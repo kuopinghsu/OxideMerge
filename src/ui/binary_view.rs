@@ -1820,6 +1820,7 @@ impl BinaryView {
             );
             if self.find.focus {
                 r.request_focus();
+                widgets::select_all(ui.ctx(), r.id, &self.find.query);
                 self.find.focus = false;
             }
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -1861,10 +1862,13 @@ impl BinaryView {
             .fixed_size(vec2(320.0, 0.0))
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ui.ctx(), |ui| {
-                if widgets::dialog_title(ui, tr("cmd.goto_offset")) {
-                    open = false;
-                }
-                ui.horizontal(|ui| {
+                // A menu or a dialog over this one has the keys while it is open.
+                let covered = widgets::modal_open(ui.ctx()) || egui::Popup::is_any_open(ui.ctx());
+                let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
+                let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
+                let close = widgets::dialog_title_close(ui, tr("cmd.goto_offset"));
+                open &= !close.clicked();
+                let field = ui.horizontal(|ui| {
                     ui.label(tr("label.offset"));
                     let hint = format!("0 – 0x{:X}", max_len.saturating_sub(1));
                     let r = ui.add(
@@ -1872,14 +1876,20 @@ impl BinaryView {
                             .hint_text(hint)
                             .desired_width(f32::INFINITY),
                     );
-                    r.request_focus();
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    // Enter takes the keys from the field: look before giving them back.
+                    if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         go = true;
                     }
+                    r
                 });
                 widgets::dialog_footer(ui, |ui| {
-                    go |= widgets::primary_button(ui, tr("btn.ok")).clicked();
-                    open &= !widgets::secondary_button(ui, tr("btn.cancel")).clicked();
+                    let ok = widgets::primary_button(ui, tr("btn.ok"));
+                    let cancel = widgets::secondary_button(ui, tr("btn.cancel"));
+                    go |= ok.clicked();
+                    open &= !cancel.clicked();
+                    if let Some(keys) = keys {
+                        keys.end(ui.ctx(), &[&field.inner, &ok, &cancel, &close]);
+                    }
                 });
             });
         if go {

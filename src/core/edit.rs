@@ -120,6 +120,17 @@ pub fn replace(
 /// as jamo is never split.
 pub type Pos = (usize, usize);
 
+/// Like [`clamp`] for the end of a span: a `pos` inside a character moves past it, so that
+/// the span still takes in all of it.
+pub fn clamp_end(lines: &[String], pos: Pos) -> Pos {
+    let start = clamp(lines, pos);
+    if start.0 != pos.0 || start.1 >= pos.1 {
+        return start;
+    }
+    let text = &lines[start.0];
+    (start.0, grapheme_next(text, start.1).unwrap_or(text.len()))
+}
+
 /// `pos` moved to the nearest place that exists in `lines`: on the line, and at the start of the
 /// character it falls in.
 pub fn clamp(lines: &[String], pos: Pos) -> Pos {
@@ -356,6 +367,40 @@ pub fn word_at(line: &str, at: usize) -> Range<usize> {
     last.filter(|r| r.end == at).unwrap_or(at..at)
 }
 
+/// Whether `span`, a run of characters from [`word_spans`], is a word rather than spaces or
+/// punctuation.
+fn is_word_span(span: &str) -> bool {
+    span.chars().any(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// The word that byte `at` of `line` is in, or else the one ending there.
+pub fn identifier_at(line: &str, at: usize) -> Option<Range<usize>> {
+    let mut ending = None;
+    for (a, b, _) in word_spans(line) {
+        if a > at {
+            break;
+        }
+        if at <= b && is_word_span(&line[a..b]) {
+            if at < b {
+                return Some(a..b);
+            }
+            ending = Some(a..b);
+        }
+    }
+    ending
+}
+
+/// Where `word` stands in `line` as a whole word, as a double-click would select it.
+pub fn whole_word_matches(line: &str, word: &str) -> Vec<Range<usize>> {
+    if !is_word_span(word) || !line.contains(word) {
+        return Vec::new();
+    }
+    word_spans(line)
+        .filter(|&(a, b, _)| &line[a..b] == word)
+        .map(|(a, b, _)| a..b)
+        .collect()
+}
+
 /// Puts a copy of lines `first..=last` right after them. Returns how many lines were copied
 /// (0 when the range is not in `lines`).
 pub fn duplicate_lines(lines: &mut Vec<String>, first: usize, last: usize) -> usize {
@@ -388,6 +433,30 @@ pub fn move_lines(lines: &mut [String], first: usize, last: usize, up: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_word_at_a_place_and_where_else_it_stands_whole() {
+        let line = "x.len(len2) + len";
+        assert_eq!(identifier_at(line, 2), Some(2..5));
+        // At its end, before punctuation or the end of the line.
+        assert_eq!(identifier_at(line, 5), Some(2..5));
+        assert_eq!(identifier_at(line, line.len()), Some(14..17));
+        // Not between spaces and punctuation.
+        assert_eq!(identifier_at(line, 13), None);
+        assert_eq!(identifier_at("", 0), None);
+        assert_eq!(whole_word_matches(line, "len"), [2..5, 14..17]);
+        assert!(whole_word_matches(line, "(").is_empty());
+    }
+
+    #[test]
+    fn the_end_of_a_span_takes_in_the_whole_character() {
+        let lines = ["e\u{301}x".to_string()];
+        assert_eq!(clamp(&lines, (0, 1)), (0, 0));
+        assert_eq!(clamp_end(&lines, (0, 1)), (0, 3));
+        assert_eq!(clamp_end(&lines, (0, 3)), (0, 3));
+        assert_eq!(clamp_end(&lines, (0, 9)), (0, 4));
+        assert_eq!(clamp_end(&lines, (5, 0)), (0, 0));
+    }
 
     #[test]
     fn duplicating_and_moving_lines_keeps_every_line_once() {

@@ -12,6 +12,23 @@ pub fn pal(ui: &Ui) -> Palette {
     theme::palette(ui.visuals().dark_mode)
 }
 
+fn start_focus_id() -> egui::Id {
+    egui::Id::unique("oxidemerge_start_focus")
+}
+
+/// Notes which control has the keyboard as a frame begins, before the widgets drawn in it
+/// move it on, as they do on Tab.
+pub fn note_start_focus(ctx: &egui::Context) {
+    let focused = ctx.memory(|m| m.focused());
+    ctx.data_mut(|d| d.insert_temp(start_focus_id(), focused));
+}
+
+/// The control that had the keyboard when this frame's keys were pressed.
+pub fn start_focus(ctx: &egui::Context) -> Option<egui::Id> {
+    ctx.data(|d| d.get_temp::<Option<egui::Id>>(start_focus_id()))
+        .flatten()
+}
+
 fn modal_id() -> egui::Id {
     egui::Id::unique("oxidemerge_modal_open")
 }
@@ -899,6 +916,17 @@ pub fn search_edit_at(
     resp
 }
 
+/// Selects all of `text` in the text field `id`, so that what is typed next replaces it.
+pub fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
+    use egui::text::{CCursor, CCursorRange};
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    let end = CCursor::new(text.chars().count());
+    state
+        .cursor
+        .set_char_range(Some(CCursorRange::two(CCursor::new(0), end)));
+    state.store(ctx, id);
+}
+
 /// Tinted strip under a toolbar announcing the state of the compare, e.g. that files are identical.
 pub fn info_bar(ui: &mut Ui, icon: Icon, text: &str, color: Color32) {
     let p = pal(ui);
@@ -1389,20 +1417,133 @@ pub fn dialog_chrome(ctx: &egui::Context) -> Vec2 {
 
 /// Dialog title row with a close button; returns true when the close button was clicked.
 pub fn dialog_title(ui: &mut Ui, title: &str) -> bool {
-    let mut close = false;
-    ui.horizontal(|ui| {
+    dialog_title_close(ui, title).clicked()
+}
+
+/// [`dialog_title`] returning its close button, for [`DialogKeys`].
+pub fn dialog_title_close(ui: &mut Ui, title: &str) -> Response {
+    let row = ui.horizontal(|ui| {
         ui.label(dialog_title_text(title));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            close = icon_button(
+            icon_button(
                 ui,
                 Icon::Close,
                 &with_key(crate::i18n::tr("btn.cancel"), "Esc"),
             )
-            .clicked();
-        });
+        })
+        .inner
     });
     ui.add_space(6.0);
-    close
+    row.inner
+}
+
+/// What [`DialogKeys`] knows of a dialog from the frame before.
+#[derive(Clone)]
+struct DialogControls {
+    /// The pass it was drawn in.
+    pass: u64,
+    ids: Vec<egui::Id>,
+    /// Which of them had the focus.
+    at: usize,
+}
+
+/// The keyboard in an open dialog: Tab and Shift+Tab go round its controls, and the first of
+/// them, its field, has the focus when it opens and after the pointer is used outside it.
+/// [`Self::begin`] it before the controls are drawn, and [`Self::end`] it after them.
+pub struct DialogKeys {
+    store: egui::Id,
+    /// Whether the dialog was not drawn in the frame before.
+    opening: bool,
+    moved: bool,
+}
+
+impl DialogKeys {
+    /// Moves the focus as this frame's keys and pointer ask, ahead of the controls, so that
+    /// what is pressed after Tab in the same frame goes to the control Tab went to.
+    pub fn begin(ui: &Ui) -> Self {
+        let ctx = ui.ctx();
+        let store = ui.layer_id().id.with("dialog_keys");
+        let pass = ctx.cumulative_pass_nr();
+        let last = ctx
+            .data(|d| d.get_temp::<DialogControls>(store))
+            .filter(|last| last.pass + 1 >= pass);
+        // egui moves the focus itself on Tab and the arrow keys, in the order widgets are
+        // drawn and out of the dialog: it is told not to.
+        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        let mut keys = Self {
+            store,
+            opening: last.is_none(),
+            moved: false,
+        };
+        let Some(last) = last else { return keys };
+        // Asked of the memory: a control keeps the focus while another window has the keys.
+        let at = ctx
+            .memory(|m| last.ids.iter().position(|&id| m.has_focus(id)))
+            .unwrap_or(last.at);
+        let steps = tab_steps(ctx);
+        if steps != 0 {
+            let to = step_round(at, steps, last.ids.len());
+            ctx.memory_mut(|m| m.request_focus(last.ids[to]));
+            keys.moved = true;
+        } else if used_outside(ctx, ui.layer_id()) {
+            ctx.memory_mut(|m| m.request_focus(last.ids[0]));
+        }
+        keys
+    }
+
+    /// Whether Tab moved the focus in this frame: an Enter of the same frame is then for the
+    /// control it went to, not for the field it left.
+    pub fn moved(&self) -> bool {
+        self.moved
+    }
+
+    /// Takes the dialog's `controls` in the order Tab goes through them, the field first.
+    pub fn end(self, ctx: &egui::Context, controls: &[&Response]) {
+        if controls.is_empty() {
+            return;
+        }
+        let focused = ctx.memory(|m| controls.iter().position(|r| m.has_focus(r.id)));
+        let at = focused.unwrap_or_else(|| {
+            // Tab pressed as the dialog opened counts from the field.
+            let steps = if self.opening { tab_steps(ctx) } else { 0 };
+            let to = step_round(0, steps, controls.len());
+            controls[to].request_focus();
+            to
+        });
+        let drawn = DialogControls {
+            pass: ctx.cumulative_pass_nr(),
+            ids: controls.iter().map(|r| r.id).collect(),
+            at,
+        };
+        ctx.data_mut(|d| d.insert_temp(self.store, drawn));
+    }
+}
+
+/// How many controls on this frame's Tab and Shift+Tab presses go, taking the keys.
+fn tab_steps(ctx: &egui::Context) -> isize {
+    ctx.input_mut(|i| {
+        // Shift+Tab first: a pattern without Shift matches it too.
+        let back = i.count_and_consume_key(egui::Modifiers::SHIFT, egui::Key::Tab);
+        let on = i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::Tab);
+        on as isize - back as isize
+    })
+}
+
+/// The place `steps` on from `at` among `n`, going round.
+fn step_round(at: usize, steps: isize, n: usize) -> usize {
+    (at as isize + steps).rem_euclid(n as isize) as usize
+}
+
+/// Whether the pointer is pressed or scrolls somewhere else than on `layer`.
+fn used_outside(ctx: &egui::Context, layer: egui::LayerId) -> bool {
+    let (used, at) = ctx.input(|i| {
+        let scrolled = i
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::MouseWheel { .. }));
+        (i.pointer.any_pressed() || scrolled, i.pointer.latest_pos())
+    });
+    used && at.is_some_and(|at| ctx.layer_id_at(at) != Some(layer))
 }
 
 /// A dialog's title, without the ellipsis of the menu item that opened it.

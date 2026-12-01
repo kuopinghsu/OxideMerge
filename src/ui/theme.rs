@@ -413,7 +413,12 @@ pub struct Colors {
     pub text: Color32,
     pub text_bg: Color32,
     pub cursor_row: Color32,
+    /// Behind selected text, columns and rows of a text compare, drawn translucent so that
+    /// the line colors show through.
+    pub selection: Color32,
     pub find_hit: Color32,
+    /// Other places holding the selected text, or the word the text caret is in.
+    pub same_text: Color32,
     pub folder_error: Color32,
     pub location_bg: Color32,
     pub viewport: Color32,
@@ -434,7 +439,18 @@ pub fn colors_for(dark: bool, look: Look) -> Colors {
 /// The compare-view colors: built-in, then custom, then those of the accessibility choices.
 fn colors_with(dark: bool, look: Look, custom: &Overrides) -> Colors {
     let mut c = base_colors(dark, palette_with(dark, look, custom));
+    let built_in = (c.text, c.text_bg);
+    let built_in = if *custom == Overrides::NONE {
+        built_in
+    } else {
+        let plain = base_colors(dark, palette_with(dark, look, &Overrides::NONE));
+        (plain.text, plain.text_bg)
+    };
     custom.apply_diff(&mut c);
+    // A theme that colors the text or its background but not this highlight gets one made
+    // for it, as the built-in one was not chosen to go with them.
+    let sets_same_text = custom.sets_diff("same_text");
+    let new_colors = (c.text, c.text_bg) != built_in;
     if look.high_contrast {
         let more = |a: Color32, b: Color32| a.lerp_to_gamma(b, 0.35);
         let toward = if dark { rgb(0xFFFFFF) } else { rgb(0x000000) };
@@ -495,9 +511,15 @@ fn colors_with(dark: bool, look: Look, custom: &Overrides) -> Colors {
             &mut c.removed_sel,
             &mut c.inline_removed,
             &mut c.inline_added,
+            &mut c.same_text,
         ] {
             *col = readable(*col, text, bg, 4.5);
         }
+    }
+    // Last, to keep it apart from the line colors as they are drawn: one is made as well
+    // where those come too close to the built-in one.
+    if !sets_same_text && (new_colors || !stands_apart(c.same_text, &c)) {
+        c.same_text = same_text_for(&c, if look.high_contrast { 4.5 } else { 3.0 });
     }
     c
 }
@@ -535,6 +557,71 @@ pub(crate) fn readable(col: Color32, text: Color32, bg: Color32, min: f32) -> Co
         })
 }
 
+/// How far apart two colors are, over their red, green and blue.
+fn color_distance(a: Color32, b: Color32) -> i32 {
+    let d = |x: u8, y: u8| (i32::from(x) - i32::from(y)).abs();
+    d(a.r(), b.r()) + d(a.g(), b.g()) + d(a.b(), b.b())
+}
+
+/// The colors text can be drawn on in the compare views, other than
+/// [`Colors::same_text`]: those of the lines, current ones included, and the highlights.
+fn text_backgrounds(c: &Colors) -> [Color32; 18] {
+    [
+        c.text_bg,
+        c.find_hit,
+        c.diff,
+        c.diff_sel,
+        c.added,
+        c.added_sel,
+        c.removed,
+        c.removed_sel,
+        c.conflict,
+        c.conflict_sel,
+        c.moved,
+        c.missing,
+        c.missing_sel,
+        c.ignored,
+        c.inline,
+        c.inline_sel,
+        c.inline_added,
+        c.inline_removed,
+    ]
+}
+
+/// Whether `shade` looks like none of the [`text_backgrounds`] of `c`.
+fn stands_apart(shade: Color32, c: &Colors) -> bool {
+    text_backgrounds(c)
+        .into_iter()
+        .all(|o| color_distance(shade, o) > 24)
+}
+
+/// A highlight for [`Colors::same_text`] in the colors of `c`: a shade from the background
+/// toward the text that keeps a contrast of `min` with it, the first that looks like none of
+/// [`text_backgrounds`], or else the one least like them.
+fn same_text_for(c: &Colors, min: f32) -> Color32 {
+    let others = text_backgrounds(c);
+    let nearest = |shade: Color32| others.map(|o| color_distance(shade, o)).into_iter().min();
+    let shades = [
+        0.22, 0.18, 0.26, 0.15, 0.30, 0.34, 0.12, 0.38, 0.42, 0.10, 0.46,
+    ]
+    .map(|t| readable(c.text_bg.lerp_to_gamma(c.text, t), c.text, c.text_bg, min));
+    shades
+        .into_iter()
+        .find(|&shade| stands_apart(shade, c))
+        .or_else(|| shades.into_iter().max_by_key(|&shade| nearest(shade)))
+        .unwrap_or(c.same_text)
+}
+
+/// The built-in color behind selected text, in the fields of the application and, unless a
+/// theme sets another, in the compare views.
+fn selection_fill(dark: bool) -> Color32 {
+    if dark {
+        rgb(0x34407A)
+    } else {
+        rgb(0xD6DCFB)
+    }
+}
+
 fn base_colors(dark: bool, ui: Palette) -> Colors {
     if dark {
         Colors {
@@ -562,7 +649,9 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
             text: rgb(0xDCDFE4),
             text_bg: ui.surface,
             cursor_row: ui.accent,
+            selection: selection_fill(true),
             find_hit: rgb(0x2E5F96),
+            same_text: rgb(0x4A4D57),
             folder_error: rgb(0x3D2427),
             location_bg: rgb(0x1B1C20),
             viewport: rgb(0xA9B6FF),
@@ -595,7 +684,9 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
             text: rgb(0x1D2128),
             text_bg: ui.surface,
             cursor_row: ui.accent,
+            selection: selection_fill(false),
             find_hit: rgb(0xBBD6FF),
+            same_text: rgb(0xCDD1D9),
             folder_error: rgb(0xFFEDED),
             location_bg: rgb(0xF4F5F7),
             viewport: rgb(0x4E62E0),
@@ -688,7 +779,7 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     v.hyperlink_color = p.accent;
     v.warn_fg_color = p.warning;
     v.error_fg_color = p.danger;
-    v.selection.bg_fill = if dark { rgb(0x34407A) } else { rgb(0xD6DCFB) };
+    v.selection.bg_fill = selection_fill(dark);
     v.selection.stroke = Stroke::new(1.0_f32, if dark { rgb(0xDDE3FF) } else { rgb(0x2B3AA8) });
     v.slider_trailing_fill = true;
     v.striped = false;
@@ -859,6 +950,107 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Look::from_bits(compact.bits()), compact);
+    }
+
+    #[test]
+    fn the_same_text_highlight_is_told_apart_in_every_look() {
+        for bits in 0..8 {
+            let look = Look::from_bits(bits);
+            for dark in [false, true] {
+                let c = colors_for(dark, look);
+                for hl in text_backgrounds(&c) {
+                    assert!(
+                        color_distance(c.same_text, hl) > 24,
+                        "dark {dark}, {look:?}: same text vanishes on {hl:?}"
+                    );
+                }
+                assert!(contrast_ratio(c.text, c.same_text) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn shipped_themes_show_the_same_text_highlight_in_every_look() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes");
+        let mut lost = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let file = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let themes = crate::ui::theme_file::read_file(&path).unwrap();
+            for (dark, theme) in themes.themes() {
+                for bits in 0..8 {
+                    let look = Look::from_bits(bits);
+                    let c = colors_with(dark, look, &Overrides::of(theme));
+                    let min = if look.high_contrast { 4.5 } else { 3.0 };
+                    let readable = contrast_ratio(c.text, c.same_text);
+                    if readable < min {
+                        lost.push(format!("{file} dark={dark} {look:?}: text {readable:.2}:1"));
+                    }
+                    let nearest = text_backgrounds(&c)
+                        .map(|o| color_distance(c.same_text, o))
+                        .into_iter()
+                        .min();
+                    if nearest <= Some(24) {
+                        lost.push(format!("{file} dark={dark} {look:?}: {nearest:?}"));
+                    }
+                }
+            }
+        }
+        lost.sort();
+        assert!(lost.is_empty(), "{} lost:\n{}", lost.len(), lost.join("\n"));
+    }
+
+    #[test]
+    fn a_theme_without_a_same_text_color_gets_one_made_of_its_text_colors() {
+        let theme = |colors: &[(&str, &str)]| CustomTheme {
+            diff: colors
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Default::default()
+        };
+        let built_in = custom_colors(true, &theme(&[])).same_text;
+        // Other colors leave the built-in one.
+        let c = custom_colors(true, &theme(&[("find_hit", "#102030")]));
+        assert_eq!(c.same_text, built_in);
+        // New text colors bring a highlight between them.
+        let own = [("text", "#002B36"), ("text_bg", "#FDF6E3")];
+        let c = custom_colors(true, &theme(&own));
+        assert_ne!(c.same_text, built_in);
+        assert!(color_distance(c.same_text, c.text_bg) > 24);
+        assert!(contrast_ratio(c.text, c.same_text) >= 3.0);
+        // So does a new application background, which the compare views take.
+        let surface = CustomTheme {
+            ui: [("surface".to_string(), "#301030".to_string())].into(),
+            ..Default::default()
+        };
+        let c = custom_colors(true, &surface);
+        assert_ne!(c.same_text, built_in);
+        assert!(color_distance(c.same_text, c.text_bg) > 24);
+        // A color the theme sets is taken as it is.
+        let set = [own[0], own[1], ("same_text", "#123456")];
+        let c = custom_colors(true, &theme(&set));
+        assert_eq!(c.same_text, rgb(0x123456));
+    }
+
+    #[test]
+    fn a_theme_can_set_the_selection_color_of_the_compare_views() {
+        for (dark, built_in) in [(false, 0xD6DCFB), (true, 0x34407A)] {
+            let plain = custom_colors(dark, &CustomTheme::default());
+            assert_eq!(plain.selection, rgb(built_in));
+            // The fields of the application keep the built-in one.
+            assert_eq!(selection_fill(dark), rgb(built_in));
+            let theme = CustomTheme {
+                diff: [("selection".to_string(), "#80A040".to_string())].into(),
+                ..Default::default()
+            };
+            let c = custom_colors(dark, &theme);
+            assert_eq!(c.selection, rgb(0x80A040));
+            assert_eq!(c.same_text, plain.same_text);
+        }
     }
 
     #[test]

@@ -64,7 +64,7 @@ pub const UI_KEYS: [&str; 26] = [
 ];
 
 /// The compare-view colors, by their key under `diff`, in the order of [`diff_slots`].
-pub const DIFF_KEYS: [&str; 28] = [
+pub const DIFF_KEYS: [&str; 30] = [
     "diff",
     "diff_sel",
     "added",
@@ -88,7 +88,9 @@ pub const DIFF_KEYS: [&str; 28] = [
     "text",
     "text_bg",
     "cursor_row",
+    "selection",
     "find_hit",
+    "same_text",
     "folder_error",
     "location_bg",
     "viewport",
@@ -130,7 +132,7 @@ pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 26] {
 }
 
 /// The compare-view colors of `c`, in the order of [`DIFF_KEYS`].
-pub fn diff_slots(c: &mut Colors) -> [&mut Color32; 28] {
+pub fn diff_slots(c: &mut Colors) -> [&mut Color32; 30] {
     [
         &mut c.diff,
         &mut c.diff_sel,
@@ -155,7 +157,9 @@ pub fn diff_slots(c: &mut Colors) -> [&mut Color32; 28] {
         &mut c.text,
         &mut c.text_bg,
         &mut c.cursor_row,
+        &mut c.selection,
         &mut c.find_hit,
+        &mut c.same_text,
         &mut c.folder_error,
         &mut c.location_bg,
         &mut c.viewport,
@@ -338,6 +342,14 @@ impl Overrides {
                 *slot = c;
             }
         }
+    }
+
+    /// Whether the compare-view color `key` is changed.
+    pub fn sets_diff(&self, key: &str) -> bool {
+        DIFF_KEYS
+            .iter()
+            .zip(self.diff)
+            .any(|(k, c)| *k == key && c.is_some())
     }
 
     /// Puts the changed compare-view colors into `c`.
@@ -604,6 +616,8 @@ fn drop_built_in(theme: &mut CustomTheme, dark: bool) {
             .position(|u| u == k)
             .is_none_or(|i| built_in[i] != *v)
     });
+    // Looked at last: what it is without being set depends on the theme's other colors.
+    let same_text = theme.diff.remove("same_text");
     // The compare views take their background and current-line colors from the application's,
     // so compare them with the built-in colors that follow the changed application colors.
     let ui_only = CustomTheme {
@@ -618,6 +632,14 @@ fn drop_built_in(theme: &mut CustomTheme, dark: bool) {
             .position(|d| d == k)
             .is_none_or(|i| built_in[i] != *v)
     });
+    // A theme's own colors can make another highlight than the built-in one. One equal to
+    // that, as an export writes it, is left to follow later changes of those colors.
+    if let Some(given) = same_text {
+        let without = crate::ui::theme::custom_colors(dark, theme).same_text;
+        if hex(rgba(without)) != given {
+            theme.diff.insert("same_text".into(), given);
+        }
+    }
 }
 
 /// Reads and checks the theme file at `path`.
@@ -1181,6 +1203,47 @@ mod tests {
         }
         let top: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
         assert_eq!(top, ["$schema", "dark", "light", "name"]);
+    }
+
+    #[test]
+    fn a_made_same_text_color_is_not_kept_as_a_set_one() {
+        let light = |extra: &[(&str, &str)]| CustomTheme {
+            diff: [("text", "#002B36"), ("text_bg", "#FDF6E3")]
+                .iter()
+                .chain(extra)
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Default::default()
+        };
+        let round_trip = |theme: &CustomTheme| {
+            let file = export("", theme, &CustomTheme::default());
+            import(&file).unwrap().light.unwrap()
+        };
+        // Written to the file as every color is, it is not read back as a change.
+        let theme = light(&[]);
+        assert!(export("", &theme, &CustomTheme::default()).contains("same_text"));
+        assert_eq!(round_trip(&theme), theme);
+        // One that was set stays, also when it is the built-in color, which differs from
+        // what these text colors would make.
+        let built_in = crate::ui::theme::custom_colors(false, &CustomTheme::default());
+        for set in ["#123456".to_string(), hex(rgba(built_in.same_text))] {
+            let theme = light(&[("same_text", &set)]);
+            assert_eq!(round_trip(&theme), theme, "{set}");
+        }
+        // Every shipped theme comes back from an export as it was.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let shipped = read_file(&path).unwrap();
+            let (light, dark) = (shipped.light.unwrap(), shipped.dark.unwrap());
+            let back = import(&export("", &light, &dark)).unwrap();
+            for theme in [back.light.unwrap(), back.dark.unwrap()] {
+                assert!(!theme.diff.contains_key("same_text"), "{path:?}");
+            }
+        }
     }
 
     #[test]

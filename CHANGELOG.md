@@ -61,6 +61,14 @@ release on GitHub uses its section of this file as the release notes.
 - The Linux AppImage carries update information, and each release publishes its
   `.AppImage.zsync` file beside it, so AppImageUpdate and similar tools can update it to the
   latest release, downloading only what changed.
+- Side by side, the text selected with the text cursor, or without a selection the word the
+  cursor is in, is highlighted wherever it appears in any pane of a text comparison. A whole word
+  matches only whole words, and case matters. The highlight's color is `same_text` under
+  *Compare views* in the theme editor and theme files; unless it is set, a theme that changes
+  the compare views' text or background color, or whose line colors come close to the built-in
+  highlight, gets one made to differ from them.
+- The color behind selected text, columns and rows of a text comparison is `selection` under
+  *Compare views* in the theme editor and theme files.
 
 ### Changed
 
@@ -83,6 +91,14 @@ release on GitHub uses its section of this file as the release notes.
   and which AppImage's excludelist says not to bundle. When a system lacks them and the window
   cannot open, the AppImage names the packages to install. Its desktop entry is listed under
   Development and Revision Control only, so it no longer appears twice in some menus.
+- Side by side, *Find* (Ctrl+F, Cmd+F on macOS) takes the text selected within a line as the
+  search text, escaped when *Regular expression* is on. The search text is selected in the field,
+  in binary, folder and multi-file comparisons too, so typing replaces it.
+- Side by side, *Find next* and *Find previous* select each match in turn, including several on
+  one line, instead of going from line to line, and the current match has an outline. *Replace*
+  replaces the selected match. A match is selected with the text cursor, so Copy copies it, typing
+  replaces it and the arrow keys move the cursor; after closing the find bar, press Esc twice to
+  move from row to row again.
 
 ### Fixed
 
@@ -92,6 +108,19 @@ release on GitHub uses its section of this file as the release notes.
 - Search fields (Options, the command palette, folder and all-differences filters) draw their
   magnifier icon and clear button inside the field again, instead of outside its left and right
   edges, where the icon could overlap the control beside it.
+- Enter in the *Go to line*, *Go to offset* and *Select by name* dialogs does what *OK* does and
+  closes the dialog, instead of doing nothing.
+- *Go to line* moves the text cursor to the start of the line, instead of leaving it where it was.
+- The message that another program changed a file wraps beside *Reload* and *Ignore*, instead of
+  pushing both buttons out of the window when the path was long or the window narrow.
+- In the *Go to line*, *Go to offset* and *Select by name* dialogs, Tab and Shift+Tab reach the
+  buttons and go round the dialog, instead of staying in the field.
+- *Go to line* is not offered in the *Formatted*, *Tree* and *Semantic* views, where it opened a
+  dialog that was never shown; a dialog still open closes when one of these views is chosen.
+- Keys pressed while a button or field has the keyboard no longer change the compared text: Tab
+  from the find bar moved on and indented or replaced the selection as well, and Enter, Backspace
+  or typing on a button edited the files. Tab in the text indents without also moving the keyboard
+  to a button.
 
 ## [0.9.10] - 2026-11-27
 

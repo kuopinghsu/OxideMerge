@@ -4049,6 +4049,8 @@ struct Menus {
     can_take_both: bool,
     /// The text compare shows the inline view, which edits no text (differences still copy).
     inline_view: bool,
+    /// Whether another view is shown in place of a text compare's lines.
+    no_lines: bool,
     /// The text compare has synchronization points, or a line picked for one.
     has_sync_points: bool,
     /// The tab compares two or more paths.
@@ -4093,6 +4095,7 @@ impl Menus {
                 Save | Undo | NextDiff | PrevDiff | FirstDiff | LastDiff | CopyRight | CopyLeft,
                 Text | Binary | Image,
             ) => true,
+            (GotoLine, Text) => !self.no_lines,
             (
                 Redo | Find | FindNext | FindPrev | GotoLine | CopyAllRight | CopyAllLeft,
                 Text | Binary,
@@ -11209,7 +11212,14 @@ impl OxideMergeApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let typing = widgets::typing(ctx);
+        // A Go to dialog is as good as typing, also with the focus on one of its buttons: the
+        // keys of the view behind it, such as copying a difference, stay away.
+        let going = match self.tabs.get(self.active).map(|t| t.content.view()) {
+            Some(Content::Text(v)) => v.goto.is_some(),
+            Some(Content::Binary(v)) => v.goto.is_some(),
+            _ => false,
+        };
+        let typing = going || widgets::typing(ctx);
         // Open menus, context menus and popups take Escape to close.
         let escape_reserved = egui::Popup::is_any_open(ctx)
             || match self.tabs.get(self.active).map(|t| t.content.view()) {
@@ -11294,6 +11304,7 @@ impl OxideMergeApp {
             },
             can_take_both: matches!(view, Some(Content::Text(v)) if v.can_take_both()),
             inline_view: matches!(view, Some(Content::Text(v)) if v.shows_inline()),
+            no_lines: matches!(view, Some(Content::Text(v)) if !v.shows_lines()),
             has_sync_points: matches!(view, Some(Content::Text(v)) if v.has_sync_points()),
             has_source: tab.is_some_and(|t| t.source.len() >= 2),
             folder_busy: matches!(view, Some(Content::Folder(v)) if v.is_running()),
@@ -14590,6 +14601,9 @@ impl eframe::App for OxideMergeApp {
             }
         }
         let ctx = &root.ctx().clone();
+        if ctx.current_pass_index() == 0 {
+            widgets::note_start_focus(ctx);
+        }
         // While the Options dialog is open, its theme mode, KDE setting and colors are shown, so
         // theme editor changes are seen at once, and Cancel restores the previous appearance.
         let (mode, kde_on) = match &self.options_dlg {

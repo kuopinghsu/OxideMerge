@@ -572,8 +572,11 @@ Use these keys to move through a file:
 |Go to the next or previous conflict (three-way comparison)
 
 |kbd:[Ctrl+G]
-|Go to a line number
+|Go to a line number; the text cursor, if there is one, moves to the start of that line
 |===
+
+The *Formatted*, *Tree* and *Semantic* views show no line numbers, so *Go to line* is not available
+in them.
 
 If you opened the file from a folder comparison, navigation continues into the other files. After
 the last difference, kbd:[Alt+↓] opens the next file that has differences. Before the first
@@ -656,6 +659,7 @@ To keep the previous content of a file, turn on *Keep a .bak copy when saving ov
 *Options → General*. OxideMerge then keeps the old content as `<name>.bak`. The next save replaces
 this backup, so it is not a version history.
 
+[[editing-text]]
 === Editing text
 
 You can edit any pane that is not read-only. Click in the text to place the cursor there and type,
@@ -707,6 +711,9 @@ as in any text editor.
 . Ends the selection (the cursor stays where it was).
 . Removes the cursor, so that the arrow keys move from row to row again.
 . Closes the tab.
+* Keys go to the text only while no button or field has the keyboard. After kbd:[Tab] from the find
+  bar to a button, for example, what you press is for that button and the files are not changed. To
+  type in the text again, click in it, or press kbd:[Esc].
 * Input methods work at the cursor, so you can type Chinese, Japanese or Korean.
 * In very large files, typing within a line stays fast: OxideMerge compares the files again once you
   pause for a moment, or before any other key, click or command, so the colors of the line you are
@@ -819,12 +826,36 @@ again:
 
 === Find and replace
 
-* kbd:[Ctrl+F] opens the find bar. kbd:[F3] and kbd:[Shift+F3] find the next and previous match, and
-  kbd:[Esc] closes the bar.
+* kbd:[Ctrl+F] opens the find bar. Side by side, text selected within one line becomes the search
+  text, with its special characters escaped when *Regular expression* is on. Otherwise, and while
+  you are typing in the find bar, the last search text stays. Either way it is selected in the
+  field, so you can type a new one at once.
+* kbd:[F3] and kbd:[Shift+F3] find the next and previous match, and kbd:[Esc] closes the bar. Side
+  by side, each match is selected in turn, including several on one line, and the current one has
+  an outline while the find bar is open. In the inline and table views, the search goes from one
+  line with a match to the next.
+* Side by side, a match is selected with the text cursor, so what applies to a selection applies to
+  it (see <<editing-text>>): kbd:[Ctrl+C] copies it, typing replaces it, and the arrow keys move
+  the cursor. To move from row to row with the arrow keys again, close the find bar, then press
+  kbd:[Esc] twice.
 * kbd:[Ctrl+H] (kbd:[Cmd+Alt+F] on macOS) opens find and replace.
 * The search options are *Match case*, *Whole word* and *Regular expression*. With a regular
   expression, `$1` in the replacement text stands for the first captured group.
 * You can undo *Replace all* in a single step.
+
+[[same-text]]
+==== Highlight the same text
+
+Side by side, OxideMerge highlights in every pane the places that hold the text you are on:
+
+* With the text cursor in a word, or at its end, that whole word is highlighted everywhere, where
+  the cursor is too.
+* When you select a whole word, for example with a double-click, the other places that hold it as a
+  whole word are highlighted.
+* When you select any other text within one line, the same text is highlighted wherever else it is.
+
+The highlighting matches case. It does not appear for a selection of only spaces or over several
+lines. Search matches keep their own color.
 
 === Bookmarks
 
@@ -1355,7 +1386,8 @@ The toolbar contains the following commands, from left to right:
 * *Filter* selects which files and folders are compared (see <<filters>>).
 * *Rules* selects the compare rules file for this comparison (see <<compare-rules>>).
 * *Compare method* selects how files are compared (see <<compare-methods>>).
-* *Find by name* (kbd:[Ctrl+F]) shows only the items whose names contain the text you type.
+* *Find by name* (kbd:[Ctrl+F]) shows only the items whose names contain the text you type. It selects
+  the text already in the field, so you can type a new one at once.
 * *Side panel*, at the right end, opens a drawer with the review, verification and baseline panels
   (see <<analysis>>).
 
@@ -1462,7 +1494,8 @@ comparison toolbar, or choose *Compare → All differences*. The filter and the 
 folder comparison apply.
 
 * The list on the left shows each file and its number of differences. To shorten the list, use
-  *Filter files…* (kbd:[Ctrl+F]). Click a file to scroll to it.
+  *Filter files…* (kbd:[Ctrl+F]), which selects the text already in the field, so you can type a
+  new one at once. Click a file to scroll to it.
 * Each file appears as a card that shows its differences side by side. Click the arrow in a card
   header to collapse or expand the card. The toolbar collapses or expands all cards.
 * kbd:[Alt+↓] and kbd:[Alt+↑] move through the differences of all files. When you open *All
@@ -1803,7 +1836,8 @@ sides scroll together.
 
 * kbd:[Alt+↓] and kbd:[Alt+↑] go to the next and the previous difference.
 * kbd:[Ctrl+F] finds hexadecimal bytes, such as `DE AD BE EF`, or text, on any side. The side with
-  the match is scrolled into view; if you are editing, editing moves to that side.
+  the match is scrolled into view; if you are editing, editing moves to that side. The last search
+  text is selected in the field, so you can type a new one at once.
 * kbd:[Ctrl+G] goes to an offset, which you can write as `0x1F00`, `1F00h` or a decimal number.
 * You can copy differences to the other side and save them, as in a text comparison.
 
@@ -5096,8 +5130,14 @@ The colors are in three groups:
   title bar, tab strip and status bar), `text`, `accent`, the control states and the identity
   colors of the left, middle and right sides.
 * *Compare views*: the colors of the compare views, such as `added`, `removed`, `diff` (changed
-  lines), `inline` (the changed words within them), `conflict`, `moved`, `gutter_bg` and
-  `find_hit`. The `_sel` colors are used for the current difference.
+  lines), `inline` (the changed words within them), `conflict`, `moved`, `gutter_bg`, `selection`
+  (behind the selected text, columns and rows of a text comparison, drawn slightly translucent so
+  that the line colors show through), `find_hit`
+  and `same_text` (the highlight of <<same-text,the same text>>). A theme that changes `text` or
+  `text_bg`, or the `surface` color of the *Interface* that `text_bg` follows, without setting
+  `same_text` gets a shade between its background and text, chosen to differ from the line colors.
+  So does one whose line colors come close to the built-in highlight, and the dark appearance with
+  *High contrast*. The `_sel` colors are used for the current difference.
 * *Syntax*: the colors of highlighted code, by the names Zed themes use, such as `comment`,
   `keyword`, `string`, `string.escape`, `number`, `type`, `function`, `property` and `tag`. Each
   colors every kind of code its name stands for, in every language, and the JSON, YAML and XML
@@ -5319,6 +5359,12 @@ kbd:[Enter] or kbd:[Space] presses the one that has the focus. You can type the 
 page, start the comparison, go to a difference, copy it, save, close the tab and quit with the
 keyboard alone. A dialog takes the focus when it opens. When it closes, with kbd:[Esc] or one of its
 buttons, the focus goes back to the control that opened it.
+
+The *Go to line*, *Go to offset* and *Select by name* dialogs open with the cursor in their field,
+where kbd:[Enter] does what *OK* does. kbd:[Tab] and kbd:[Shift+Tab] go round the field and the
+buttons of the dialog. The *Go to line* and *Go to offset* dialogs stay open while you click, drag
+or scroll in the comparison behind them, and each of these puts the keyboard back in the dialog's
+field.
 
 .General
 [cols="2,3"]

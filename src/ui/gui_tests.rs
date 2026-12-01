@@ -6199,6 +6199,455 @@ fn shortened_tab_labels_keep_both_filename_suffixes() {
 }
 
 #[test]
+fn enter_goes_to_the_line_typed_and_closes_the_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let text = "one\ntwo\nthree\nfour\n";
+    write(d, &[("a.txt", text), ("b.txt", text)]);
+    let mut gui = Gui::start("goto_line", compare(&[d.join("a.txt"), d.join("b.txt")]));
+    // With a text caret too: Enter is for the dialog, not for the file.
+    for caret in [false, true] {
+        if caret {
+            gui.key(CMD, Key::F);
+            gui.type_text("two");
+            gui.key(Modifiers::NONE, Key::Enter);
+            gui.key(Modifiers::NONE, Key::Escape);
+            assert!(gui.text_view().caret().is_some());
+        }
+        gui.key(CMD, Key::G);
+        assert!(gui.text_view().goto.is_some());
+        gui.type_text("3");
+        gui.key(Modifiers::NONE, Key::Enter);
+        assert!(gui.text_view().goto.is_none());
+        assert_eq!(gui.text_view().cursor_row, Some(2));
+        let lines = &gui.text_view().panes[0].doc.lines;
+        assert_eq!(lines, &["one", "two", "three", "four"]);
+        // The text caret goes along; without one, none appears.
+        let at = |gui: &Gui| gui.text_view().caret().map(|c| (c.pane, c.pos, c.anchor));
+        assert_eq!(at(&gui), caret.then_some((0, (2, 0), (2, 0))));
+    }
+    // The keys go on from there, and a number past the end means the last line.
+    gui.key(Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(gui.text_view().caret().map(|c| c.pos), Some((3, 0)));
+    for (typed, line) in [("1", 0), ("99", 3)] {
+        gui.key(CMD, Key::G);
+        gui.type_text(typed);
+        gui.key(Modifiers::NONE, Key::Enter);
+        assert_eq!(gui.text_view().caret().map(|c| c.pos), Some((line, 0)));
+    }
+}
+
+#[test]
+fn enter_goes_to_the_offset_typed_and_closes_the_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (a, b) = (d.join("a.bin"), d.join("b.bin"));
+    std::fs::write(&a, [0u8; 64]).unwrap();
+    std::fs::write(&b, [1u8; 64]).unwrap();
+    let mut gui = Gui::start("goto_offset", compare(&[a, b]));
+    gui.key(CMD, Key::G);
+    gui.type_text("0x20");
+    gui.key(Modifiers::NONE, Key::Enter);
+    let Content::Binary(v) = gui.app.tabs[gui.app.active].content.view_mut() else {
+        panic!("expected a binary comparison");
+    };
+    assert!(v.goto.is_none());
+    assert_eq!(v.cursor, Some(0x20));
+}
+
+/// The control with the keyboard: its name, or "field" for a text field.
+fn keyboard_on(gui: &Gui) -> String {
+    match &gui.focus {
+        Some(w) if w.role == accesskit::Role::TextInput => "field".into(),
+        Some(w) => w.label.clone(),
+        None => "nothing".into(),
+    }
+}
+
+/// Presses Tab, or Shift+Tab, once for each of `stops`, checking where the keyboard goes.
+fn tab_through(gui: &mut Gui, back: bool, stops: &[&str]) {
+    for (i, &stop) in stops.iter().enumerate() {
+        gui.tab(back);
+        assert_eq!(keyboard_on(gui), stop, "step {i}, back {back}");
+    }
+}
+
+/// The space bar as a keyboard sends it: the key, and the space it types.
+fn space_bar(gui: &mut Gui) {
+    gui.events.push(Event::Text(" ".into()));
+    gui.key(Modifiers::NONE, Key::Space);
+}
+
+#[test]
+fn tab_goes_round_the_go_to_line_dialog_and_its_buttons_work_from_the_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (left, right) = ("one\ntwo\nthree\nfour\n", "one\n2\nthree\nfour\n");
+    write(d, &[("a.txt", left), ("b.txt", right)]);
+    let mut gui = Gui::start("goto_tab", compare(&[d.join("a.txt"), d.join("b.txt")]));
+    let (ok, cancel) = (tr("btn.ok"), tr("btn.cancel"));
+    let close = widgets::with_key(cancel, "Esc");
+    let unchanged = |gui: &Gui| {
+        let panes = &gui.text_view().panes;
+        assert_eq!(panes[0].doc.lines, ["one", "two", "three", "four"]);
+        assert_eq!(panes[1].doc.lines, ["one", "2", "three", "four"]);
+    };
+
+    gui.key(CMD, Key::G);
+    assert_eq!(keyboard_on(&gui), "field");
+    tab_through(&mut gui, false, &[ok, cancel, &close, "field", ok]);
+    tab_through(&mut gui, true, &["field", &close, cancel, ok, "field"]);
+    // Typing goes into the field again once Tab is back on it.
+    gui.type_text("3");
+
+    // The keys of the comparison behind stay away while a button has the keyboard.
+    gui.tab(false);
+    gui.key(Modifiers::ALT, Key::ArrowRight);
+    unchanged(&gui);
+    assert!(gui.text_view().goto.is_some());
+
+    // OK goes to the line.
+    if keyboard_on(&gui) != ok {
+        gui.key(Modifiers::NONE, Key::Tab);
+    }
+    assert_eq!(keyboard_on(&gui), ok);
+    gui.key(Modifiers::NONE, Key::Enter);
+    assert!(gui.text_view().goto.is_none());
+    assert_eq!(gui.text_view().cursor_row, Some(2));
+    unchanged(&gui);
+
+    // Cancel and the close button leave the cursor where it is.
+    for stops in [&[ok, cancel][..], &[ok, cancel, &close]] {
+        gui.key(CMD, Key::G);
+        gui.type_text("1");
+        tab_through(&mut gui, false, stops);
+        gui.key(Modifiers::NONE, Key::Enter);
+        assert!(gui.text_view().goto.is_none(), "{stops:?}");
+        assert_eq!(gui.text_view().cursor_row, Some(2), "{stops:?}");
+        unchanged(&gui);
+    }
+
+    // The space bar presses a button too, and types nothing into a file with a text cursor.
+    gui.key(CMD, Key::F);
+    gui.type_text("two");
+    gui.key(Modifiers::NONE, Key::Enter);
+    gui.key(Modifiers::NONE, Key::Escape);
+    assert!(gui.text_view().caret().is_some());
+    gui.key(CMD, Key::G);
+    gui.type_text("4");
+    gui.tab(false);
+    space_bar(&mut gui);
+    assert!(gui.text_view().goto.is_none());
+    assert_eq!(gui.text_view().caret().map(|c| c.pos), Some((3, 0)));
+    unchanged(&gui);
+
+    // Escape closes the dialog from a button as well, and only the dialog.
+    gui.key(CMD, Key::G);
+    gui.tab(false);
+    gui.key(Modifiers::NONE, Key::Escape);
+    assert!(gui.text_view().goto.is_none());
+    assert_eq!(gui.app.tabs.len(), 1);
+    assert!(gui.text_view().caret().is_some());
+
+    // A click elsewhere gives the keyboard back to the field.
+    gui.key(CMD, Key::G);
+    gui.click_at(egui::pos2(200.0, 500.0));
+    assert!(gui.text_view().goto.is_some());
+    assert_eq!(keyboard_on(&gui), "field");
+    gui.type_text("2");
+    assert_eq!(gui.text_view().goto.as_deref(), Some("2"));
+    unchanged(&gui);
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+/// Puts presses of keys into the events of the next frame.
+fn queue_presses(gui: &mut Gui, presses: &[(Modifiers, Key)]) {
+    for &(modifiers, key) in presses {
+        gui.events.push(Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+    }
+}
+
+#[test]
+fn tab_is_not_lost_however_fast_it_comes() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (left, right) = ("one\ntwo\nthree\nfour\n", "one\n2\nthree\nfour\n");
+    write(d, &[("a.txt", left), ("b.txt", right)]);
+    let mut gui = Gui::start(
+        "goto_fast_tab",
+        compare(&[d.join("a.txt"), d.join("b.txt")]),
+    );
+    let (ok, cancel) = (tr("btn.ok"), tr("btn.cancel"));
+    let close = widgets::with_key(cancel, "Esc");
+    let none = Modifiers::NONE;
+    gui.key(CMD, Key::G);
+
+    // A key held down: one press in each frame, with none between.
+    let mut went = Vec::new();
+    for _ in 0..8 {
+        queue_presses(&mut gui, &[(none, Key::Tab)]);
+        gui.frame();
+        went.push(keyboard_on(&gui));
+    }
+    let round = [ok, cancel, &close, "field"];
+    assert_eq!(went, [round, round].concat());
+    let mut went = Vec::new();
+    for _ in 0..4 {
+        queue_presses(&mut gui, &[(Modifiers::SHIFT, Key::Tab)]);
+        gui.frame();
+        went.push(keyboard_on(&gui));
+    }
+    assert_eq!(went, [&close, cancel, ok, "field"]);
+
+    // Several presses in one frame count one each.
+    queue_presses(&mut gui, &[(none, Key::Tab), (none, Key::Tab)]);
+    gui.frame();
+    assert_eq!(keyboard_on(&gui), cancel);
+    let both = [(none, Key::Tab), (Modifiers::SHIFT, Key::Tab)];
+    queue_presses(&mut gui, &both);
+    gui.frame();
+    assert_eq!(keyboard_on(&gui), cancel);
+
+    // Enter in the frame of a Tab is for the control Tab went to: here from the field to
+    // Cancel, which goes nowhere.
+    queue_presses(&mut gui, &[(none, Key::Tab), (none, Key::Tab)]);
+    gui.frame();
+    assert_eq!(keyboard_on(&gui), "field");
+    gui.type_text("4");
+    let before = gui.text_view().cursor_row;
+    assert_ne!(before, Some(3));
+    let tabs = [(none, Key::Tab), (none, Key::Tab), (none, Key::Enter)];
+    queue_presses(&mut gui, &tabs);
+    gui.frame();
+    gui.settle();
+    assert!(gui.text_view().goto.is_none());
+    assert_eq!(gui.text_view().cursor_row, before);
+
+    // The arrow keys do not take the keyboard out of the dialog from a button.
+    gui.key(CMD, Key::G);
+    gui.tab(false);
+    for arrow in [
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+    ] {
+        queue_presses(&mut gui, &[(none, arrow)]);
+        gui.frame();
+        assert_eq!(keyboard_on(&gui), ok, "{arrow:?}");
+    }
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+#[test]
+fn the_go_to_dialog_keeps_its_button_while_away_and_takes_back_the_field_after_the_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let text: String = (1..200).map(|i| format!("line {i}\n")).collect();
+    write(d, &[("a.txt", &text), ("b.txt", &text)]);
+    let mut gui = Gui::start("goto_pointer", compare(&[d.join("a.txt"), d.join("b.txt")]));
+    let ok = tr("btn.ok");
+    gui.key(CMD, Key::G);
+    gui.tab(false);
+    assert_eq!(keyboard_on(&gui), ok);
+
+    // Another window takes the keys for a while: the button still has them afterwards.
+    gui.focused = false;
+    gui.frames(3);
+    gui.focused = true;
+    gui.settle();
+    assert_eq!(keyboard_on(&gui), ok);
+
+    // Scrolling the files behind gives them back to the field.
+    let beside = egui::pos2(200.0, 500.0);
+    gui.events.push(Event::PointerMoved(beside));
+    gui.events.push(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -120.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    gui.frames(3);
+    gui.settle();
+    assert_eq!(keyboard_on(&gui), "field");
+
+    // So does selecting text there by dragging.
+    gui.tab(false);
+    assert_eq!(keyboard_on(&gui), ok);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    gui.events.push(Event::PointerMoved(beside));
+    gui.events.push(button(beside, true));
+    gui.frame();
+    let further = beside + egui::vec2(60.0, 40.0);
+    gui.events.push(Event::PointerMoved(further));
+    gui.frames(2);
+    gui.events.push(button(further, false));
+    gui.settle();
+    assert!(gui.text_view().caret().is_some_and(|c| c.anchor != c.pos));
+    assert_eq!(keyboard_on(&gui), "field");
+    gui.type_text("7");
+    assert_eq!(gui.text_view().goto.as_deref(), Some("7"));
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+#[test]
+fn views_without_lines_have_no_go_to_dialog_and_keep_their_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a.xml", "<a><b>one</b></a>\n"),
+            ("b.xml", "<a><b>two</b></a>\n"),
+        ],
+    );
+    let mut gui = Gui::start("goto_tree", compare(&[d.join("a.xml"), d.join("b.xml")]));
+    for view in [tr("analysis.tree"), tr("analysis.semantic")] {
+        // Open as the view is chosen: it closes.
+        gui.click(tr("analysis.text"));
+        gui.key(CMD, Key::G);
+        assert!(gui.text_view().goto.is_some());
+        gui.click(view);
+        assert!(gui.text_view().goto.is_none(), "{view}");
+        // Asked for in the view: none opens, and the view's other keys go on working.
+        gui.key(CMD, Key::G);
+        assert!(gui.text_view().goto.is_none(), "{view}");
+        let wrap = gui.text_view().wrap;
+        gui.key(Modifiers::ALT, Key::Z);
+        assert_ne!(gui.text_view().wrap, wrap, "{view}");
+    }
+    gui.click(tr("analysis.text"));
+    gui.key(CMD, Key::G);
+    assert_eq!(keyboard_on(&gui), "field");
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+#[test]
+fn shift_tab_just_after_select_by_name_opens_goes_to_its_last_button() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("left/a.txt", "1"), ("right/a.txt", "2")]);
+    let mut gui = Gui::start(
+        "pattern_fast_tab",
+        compare(&[d.join("left"), d.join("right")]),
+    );
+    gui.click(tr("cmd.select_pattern"));
+    gui.key(Modifiers::NONE, Key::Escape);
+    let Content::Folder(v) = gui.app.tabs[gui.app.active].content.view_mut() else {
+        panic!("expected a folder comparison");
+    };
+    v.open_select_pattern();
+    gui.frame();
+    queue_presses(&mut gui, &[(Modifiers::SHIFT, Key::Tab)]);
+    gui.frame();
+    assert_eq!(keyboard_on(&gui), tr("btn.cancel"));
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+#[test]
+fn tab_goes_round_the_go_to_offset_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (a, b) = (d.join("a.bin"), d.join("b.bin"));
+    std::fs::write(&a, [0u8; 64]).unwrap();
+    std::fs::write(&b, [1u8; 64]).unwrap();
+    let mut gui = Gui::start("offset_tab", compare(&[a, b]));
+    let (ok, cancel) = (tr("btn.ok"), tr("btn.cancel"));
+    let close = widgets::with_key(cancel, "Esc");
+    let view = |gui: &mut Gui| {
+        let Content::Binary(v) = gui.app.tabs[gui.app.active].content.view_mut() else {
+            panic!("expected a binary comparison");
+        };
+        (v.goto.is_some(), v.cursor)
+    };
+    gui.key(CMD, Key::G);
+    assert_eq!(keyboard_on(&gui), "field");
+    tab_through(&mut gui, false, &[ok, cancel, &close, "field"]);
+    tab_through(&mut gui, true, &[&close, cancel, ok, "field"]);
+    gui.type_text("0x20");
+    tab_through(&mut gui, false, &[ok]);
+    space_bar(&mut gui);
+    assert_eq!(view(&mut gui), (false, Some(0x20)));
+    gui.key(CMD, Key::G);
+    gui.type_text("0x10");
+    tab_through(&mut gui, false, &[ok, cancel]);
+    gui.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(view(&mut gui), (false, Some(0x20)));
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+#[test]
+fn tab_goes_round_the_select_by_name_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "1"),
+            ("left/b.txt", "2"),
+            ("right/a.txt", "1"),
+        ],
+    );
+    let mut gui = Gui::start("pattern_tab", compare(&[d.join("left"), d.join("right")]));
+    let (ok, cancel) = (tr("btn.ok"), tr("btn.cancel"));
+    let selected = format!("2 {}", tr("label.selected"));
+    // Cancel, with the pattern typed, selects nothing.
+    gui.click(tr("cmd.select_pattern"));
+    assert_eq!(keyboard_on(&gui), "field");
+    gui.type_text("*.txt");
+    tab_through(&mut gui, false, &[ok, cancel, "field", ok]);
+    tab_through(&mut gui, true, &["field", cancel]);
+    space_bar(&mut gui);
+    assert!(!gui.shows(tr("hint.select_pattern")));
+    assert!(!gui.shows_text(&selected));
+    // OK selects.
+    gui.click(tr("cmd.select_pattern"));
+    gui.type_text("*.txt");
+    tab_through(&mut gui, false, &[ok]);
+    gui.key(Modifiers::NONE, Key::Enter);
+    assert!(!gui.shows(tr("hint.select_pattern")));
+    assert!(gui.shows_text(&selected), "{}", gui.describe());
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+#[test]
+fn enter_selects_the_names_matching_the_pattern_and_closes_the_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "1"),
+            ("left/b.txt", "2"),
+            ("left/c.md", "3"),
+            ("right/a.txt", "1"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "select_pattern",
+        compare(&[d.join("left"), d.join("right")]),
+    );
+    gui.click(tr("cmd.select_pattern"));
+    assert!(gui.shows(tr("hint.select_pattern")));
+    gui.type_text("*.txt");
+    gui.key(Modifiers::NONE, Key::Enter);
+    assert!(!gui.shows(tr("hint.select_pattern")));
+    assert!(gui.shows_text(&format!("2 {}", tr("label.selected"))));
+}
+
+#[test]
 fn lines_are_found_copied_and_pasted_with_the_keyboard() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -6217,9 +6666,14 @@ fn lines_are_found_copied_and_pasted_with_the_keyboard() {
     assert_eq!(gui.text_view().find.query, "gam");
     let row = gui.text_view().cursor_row.expect("the match is selected");
     assert_eq!(gui.text_view().diff.rows[row].line(0), Some(2));
+    assert_eq!(gui.text_view().caret_text().as_deref(), Some("gam"));
     gui.key(Modifiers::NONE, Key::Escape);
     assert!(!gui.text_view().find.open);
 
+    // The next Escapes drop the selected match and the text caret: the keys then select rows.
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.key(Modifiers::NONE, Key::Escape);
+    assert!(gui.text_view().caret().is_none());
     gui.key(CMD, Key::Home);
     gui.key(Modifiers::SHIFT, Key::ArrowDown);
     gui.events.push(Event::Copy);
@@ -6902,6 +7356,151 @@ fn files_changed_outside_are_reloaded_unless_edited() {
     assert_eq!(gui.text_view().panes[1].doc.lines, ["one", "two", "mine"]);
     gui.click(tr("btn.reload"));
     assert_eq!(gui.text_view().panes[1].doc.lines, ["theirs"]);
+}
+
+#[test]
+fn a_long_path_leaves_reload_and_ignore_in_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("a-long-folder-name-".repeat(8));
+    std::fs::create_dir(&d).unwrap();
+    write(&d, &[("a.txt", "one\n"), ("b.txt", "two\n")]);
+    let mut gui = Gui::start(
+        "outside_changes_long",
+        compare(&[d.join("a.txt"), d.join("b.txt")]),
+    );
+    gui.screen = egui::vec2(640.0, 400.0);
+    gui.settle();
+    gui.key(Modifiers::NONE, Key::ArrowRight);
+    gui.key(CMD, Key::End);
+    gui.events.push(Event::Paste("mine\n".into()));
+    gui.frames(2);
+    std::fs::write(d.join("b.txt"), "theirs\n").unwrap();
+    touch_later(&d.join("b.txt"), 10);
+    gui.refocus();
+    let window = Rect::from_min_size(Pos2::ZERO, gui.screen);
+    let message = gui
+        .widgets
+        .iter()
+        .find(|w| w.label.contains("b.txt") && w.label.contains("another program"))
+        .expect("the change is told")
+        .rect;
+    assert!(window.contains_rect(message), "{message:?}");
+    for label in [tr("btn.reload"), tr("btn.ignore")] {
+        let button = gui.widget(label).rect;
+        assert!(window.contains_rect(button), "{label}: {button:?}");
+        assert!(
+            !button.intersects(message),
+            "{label}: {button:?} {message:?}"
+        );
+    }
+    gui.click(tr("btn.reload"));
+    assert_eq!(gui.text_view().panes[1].doc.lines, ["theirs"]);
+}
+
+#[test]
+fn keys_pressed_away_from_the_text_leave_the_files_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let text = "one\ntwo\nthree\ntwo\n";
+    write(d, &[("a.txt", text), ("b.txt", text)]);
+    let lines = |gui: &Gui| {
+        let panes = &gui.text_view().panes;
+        [panes[0].doc.lines.clone(), panes[1].doc.lines.clone()]
+    };
+    let unchanged = ["one", "two", "three", "two"];
+    // A match is selected, and the keyboard is in the find field.
+    let found = |name| {
+        let mut gui = Gui::start(name, compare(&[d.join("a.txt"), d.join("b.txt")]));
+        gui.key(CMD, Key::F);
+        gui.type_text("w");
+        gui.key(Modifiers::NONE, Key::Enter);
+        assert_eq!(gui.text_view().caret_text().as_deref(), Some("w"));
+        gui
+    };
+    // Tab and Shift+Tab move the keyboard on, from the field and from control to control.
+    for back in [false, true] {
+        let mut gui = found("keys_tab");
+        let mut stops = Vec::new();
+        for _ in 0..12 {
+            gui.tab(back);
+            assert_eq!(lines(&gui), [unchanged, unchanged], "back {back} {stops:?}");
+            stops.extend(gui.focus.as_ref().map(|w| w.label.clone()));
+        }
+        stops.dedup();
+        assert!(stops.len() > 3, "back {back}: {stops:?}");
+    }
+    // What is pressed or typed on a button is not for the files.
+    for key in [Key::Enter, Key::Space, Key::Backspace, Key::Delete] {
+        let mut gui = found("keys_on_button");
+        gui.tab(true);
+        assert!(gui.focus.is_some(), "{key:?}");
+        let caret = gui.text_view().caret().map(|c| (c.anchor, c.pos));
+        gui.key(Modifiers::NONE, key);
+        gui.type_text("Z");
+        assert_eq!(lines(&gui), [unchanged, unchanged], "{key:?}");
+        assert_eq!(
+            gui.text_view().caret().map(|c| (c.anchor, c.pos)),
+            caret,
+            "{key:?}"
+        );
+    }
+    // A click in the text takes the keyboard back.
+    let mut gui = found("keys_click_back");
+    gui.tab(true);
+    let line = gui.text_view().caret().unwrap().pos.0;
+    assert_eq!(line, 1);
+    gui.click_at(egui::pos2(200.0, 500.0));
+    assert!(gui.focus.is_none() || gui.focus.as_ref().unwrap().role == accesskit::Role::Document);
+    gui.type_text("Z");
+    assert_ne!(lines(&gui)[0], unchanged);
+}
+
+#[test]
+fn tab_in_the_text_indents_and_stays_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let text = "    one\n    two\n";
+    write(d, &[("a.txt", text), ("b.txt", text)]);
+    let mut gui = Gui::start("text_tab", compare(&[d.join("a.txt"), d.join("b.txt")]));
+    gui.key(Modifiers::NONE, Key::ArrowDown);
+    gui.key(Modifiers::NONE, Key::Enter);
+    assert!(gui.text_view().caret().is_some());
+    let line = |gui: &Gui| {
+        let c = gui.text_view().caret().unwrap();
+        gui.text_view().panes[c.pane].doc.lines[c.pos.0].clone()
+    };
+    let before = line(&gui);
+    for _ in 0..2 {
+        gui.key(Modifiers::NONE, Key::Tab);
+        assert!(
+            gui.focus.is_none(),
+            "{:?}",
+            gui.focus.as_ref().map(|w| &w.label)
+        );
+    }
+    gui.type_text("Q");
+    let after = line(&gui);
+    assert!(
+        after.len() > before.len() + 1 && after.contains('Q'),
+        "{after:?}"
+    );
+    gui.key(Modifiers::SHIFT, Key::Tab);
+    assert!(gui.focus.is_none());
+    assert!(line(&gui).len() < after.len());
+    // Escape puts the cursor away, and Tab then moves through the controls.
+    gui.key(Modifiers::NONE, Key::Escape);
+    assert!(gui.text_view().caret().is_none());
+    let kept = line_all(&gui);
+    gui.tab(false);
+    gui.tab(false);
+    assert!(gui.focus.is_some());
+    assert_eq!(line_all(&gui), kept);
+}
+
+/// The lines of both panes of the text compare shown.
+fn line_all(gui: &Gui) -> Vec<Vec<String>> {
+    let panes = &gui.text_view().panes;
+    panes.iter().map(|p| p.doc.lines.clone()).collect()
 }
 
 #[test]
@@ -8439,6 +9038,30 @@ fn exact_impact_findings_link_to_the_folder_review_workspace() {
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
 }
 
+/// Scrolls the General page of the open options until the layout choices are in sight. How far
+/// down they are depends on what is above them, which differs between systems.
+fn show_layout_options(gui: &mut Gui) {
+    for _ in 0..20 {
+        // The note under the choices, clear of the dialog's buttons.
+        let note = gui.widget(tr("view.layout_help")).rect;
+        if note.bottom() + 10.0 <= gui.widget(tr("btn.ok")).rect.top() {
+            return;
+        }
+        gui.events
+            .push(Event::PointerMoved((gui.screen / 2.0).to_pos2()));
+        gui.events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -60.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        gui.frames(3);
+        gui.settle();
+    }
+    panic!("the layout choices did not scroll into sight");
+}
+
 #[test]
 fn text_layout_settings_apply_immediately_and_keep_merge_content_correct() {
     let dir = tempfile::tempdir().unwrap();
@@ -8454,10 +9077,12 @@ fn text_layout_settings_apply_immediately_and_keep_merge_content_correct() {
         compare(&[dir.path().join("a.txt"), dir.path().join("b.txt")]),
     );
     gui.click(tr("menu.options").trim_end_matches(['.', '…']));
+    show_layout_options(&mut gui);
     gui.click(tr("view.layout_aligned"));
     gui.click(tr("btn.cancel"));
     assert_eq!(gui.app.cfg.text_layout, TextLayout::Compact);
     gui.click(tr("menu.options").trim_end_matches(['.', '…']));
+    show_layout_options(&mut gui);
     gui.click(tr("view.layout_aligned"));
     gui.click(tr("btn.ok"));
     assert_eq!(gui.app.cfg.text_layout, TextLayout::Aligned);

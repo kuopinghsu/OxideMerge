@@ -222,6 +222,46 @@ fn prettified(doc: &TextDoc) -> Option<TextDoc> {
     Some(d)
 }
 
+/// For each stretch between two of the sorted `cuts`, which of `ranges` it starts in, the
+/// first of them if there are several.
+fn covering<'a>(
+    cuts: &[usize],
+    ranges: impl Iterator<Item = &'a Range<usize>>,
+) -> Vec<Option<usize>> {
+    let mut found = vec![None; cuts.len().saturating_sub(1)];
+    for (i, r) in ranges.enumerate() {
+        let from = cuts.partition_point(|&c| c < r.start).min(found.len());
+        for (slot, &at) in found[from..].iter_mut().zip(&cuts[from..]) {
+            if at >= r.end {
+                break;
+            }
+            slot.get_or_insert(i);
+        }
+    }
+    found
+}
+
+/// The text that stands out wherever it is in the files: what is selected with the text
+/// caret, or the word the caret is in.
+struct SameText {
+    text: String,
+    /// Only where it is a whole word.
+    whole_word: bool,
+}
+
+impl SameText {
+    fn ranges(&self, line: &str) -> Vec<Range<usize>> {
+        let line = clip_line(line);
+        if self.whole_word {
+            edit::whole_word_matches(line, &self.text)
+        } else {
+            line.match_indices(&self.text)
+                .map(|(i, m)| i..i + m.len())
+                .collect()
+        }
+    }
+}
+
 /// A line being typed in its own editor in one pane (see [`TextView::begin_edit`]).
 struct EditState {
     row: usize,
@@ -370,6 +410,8 @@ pub struct FindState {
     pub focus: bool,
     pub show_replace: bool,
     pub replace: String,
+    /// Whether one of the fields of the find bar had the keys when it was last drawn.
+    focused: bool,
 }
 
 /// The query, match case, whole word and regular expression settings of a search.
@@ -1776,6 +1818,8 @@ pub struct TextView {
     formatted_mode: bool,
     /// Whether the Formatted view was shown last frame, so difference commands step through it.
     formatted_active: bool,
+    /// Whether the Formatted, Tree or Semantic view was drawn in place of the lines.
+    lines_hidden: bool,
     /// The Formatted view and the one being made.
     formatted: Box<FormattedSession>,
     merge_validation_generation: Option<u64>,
@@ -1937,6 +1981,7 @@ impl TextView {
             tree: Default::default(),
             formatted_mode: false,
             formatted_active: false,
+            lines_hidden: false,
             formatted: Default::default(),
             merge_validation_generation: None,
             merge_freshness: None,
@@ -3401,13 +3446,22 @@ impl TextView {
         trf(key, &[("side", side)])
     }
 
+    /// Whether a control other than the files has the keyboard, or had it when this frame's
+    /// keys were pressed: keys pressed on a button, the Tab that went there from the find
+    /// field among them, are not for the files.
+    fn another_control_has_keys(&self, ctx: &egui::Context) -> bool {
+        let files = self.id.with("body");
+        let other = |focus: Option<egui::Id>| focus.is_some_and(|id| id != files);
+        other(widgets::start_focus(ctx)) || other(ctx.memory(|m| m.focused()))
+    }
+
     /// Whether typed text would go into the caret's pane now: it can be edited, no other field
     /// has the keyboard and the window has it. The caret is drawn dimmed otherwise.
     fn caret_live(&self, ctx: &egui::Context) -> bool {
         self.caret()
             .is_some_and(|c| !self.panes[c.pane].doc.read_only)
             && !self.shows_inline()
-            && !widgets::typing(ctx)
+            && !self.another_control_has_keys(ctx)
             && ctx.input(|i| i.focused)
     }
 
@@ -6026,7 +6080,19 @@ impl TextView {
 
     // ---------- find ----------
 
+    /// Opens the find bar with all of its query selected. Text selected within a line of the
+    /// files becomes the query, unless the keys are already in the find bar.
     pub fn open_find(&mut self) {
+        if !(self.find.open && self.find.focused) {
+            if let Some(text) = self.selection_in_line() {
+                self.find.query = if self.find.regex {
+                    regex::escape(text)
+                } else {
+                    text.to_string()
+                };
+                self.status.clear();
+            }
+        }
         self.find.open = true;
         self.find.focus = true;
     }
@@ -6060,6 +6126,67 @@ impl TextView {
         }
     }
 
+    /// Whether the files are shown as text side by side, where text can be selected.
+    fn side_by_side_text(&self) -> bool {
+        self.view_mode() == ViewMode::Text && !self.shows_inline()
+    }
+
+    /// Whether the view shown has lines for *Go to line* to go to.
+    pub fn shows_lines(&self) -> bool {
+        !self.lines_hidden
+    }
+
+    /// The text selected with the caret, when it is within one line.
+    fn selection_in_line(&self) -> Option<&str> {
+        if !self.side_by_side_text() {
+            return None;
+        }
+        let c = self.caret().filter(Caret::has_selection)?;
+        let (a, b) = c.range();
+        let line = self.panes.get(c.pane)?.doc.lines.get(a.0)?;
+        line.get(a.1..b.1).filter(|_| a.0 == b.0)
+    }
+
+    /// The text to point out wherever it is: the selection, unless it is only spaces or goes
+    /// over several lines, or without one the word at the caret.
+    fn same_text(&self) -> Option<SameText> {
+        if !self.side_by_side_text() {
+            return None;
+        }
+        let c = self.caret()?;
+        let (a, b) = c.range();
+        let line = self.panes.get(c.pane)?.doc.lines.get(a.0)?;
+        let line = clip_line(line);
+        if !c.has_selection() {
+            let word = edit::identifier_at(line, a.1)?;
+            return Some(SameText {
+                text: line[word].to_string(),
+                whole_word: true,
+            });
+        }
+        let text = self.selection_in_line().filter(|t| !t.trim().is_empty())?;
+        Some(SameText {
+            text: text.to_string(),
+            whole_word: edit::identifier_at(line, a.1) == Some(a.1..b.1),
+        })
+    }
+
+    /// The text caret find goes on from: the one of the active pane, while the cursor row is
+    /// still on its lines.
+    fn find_origin(&self) -> Option<Caret> {
+        if !self.side_by_side_text() {
+            return None;
+        }
+        let row = self.diff.rows.get(self.cursor_row?)?;
+        self.caret().filter(|c| {
+            let (a, b) = c.range();
+            c.pane == self.active_pane && row.line(c.pane).is_some_and(|l| a.0 <= l && l <= b.0)
+        })
+    }
+
+    /// Goes to the next or the previous match in the active pane, wrapping around. Side by
+    /// side, the text caret selects each match in turn; in the other views, the cursor row
+    /// goes from one line with a match to the next.
     pub fn find_next(&mut self, forward: bool) {
         let Some(re) = self.valid_matcher() else {
             return;
@@ -6069,29 +6196,75 @@ impl TextView {
         if total == 0 {
             return;
         }
-        let start = self
-            .cursor_row
-            .unwrap_or(if forward { total - 1 } else { 0 });
-        for k in 1..=total {
+        // Where to go on from in the first line searched: after the selection, or before it.
+        let from = self.find_origin().map(|c| {
+            let (a, b) = c.range();
+            if forward {
+                b
+            } else {
+                a
+            }
+        });
+        let start = match from {
+            Some((l, _)) => self.diff.row_of_line(pane, l),
+            None => self
+                .cursor_row
+                .unwrap_or(if forward { total - 1 } else { 0 }),
+        };
+        // The first line is searched from the caret, and again as a whole after all others.
+        for k in usize::from(from.is_none())..=total {
             let r = if forward {
                 (start + k) % total
             } else {
                 (start + total * 2 - k) % total
             };
-            if let Some(l) = self.diff.rows[r].line(pane) {
-                if re.is_match(&self.panes[pane].doc.lines[l]) {
+            let Some(l) = self.diff.rows[r].line(pane) else {
+                continue;
+            };
+            let mut matches = re
+                .find_iter(&self.panes[pane].doc.lines[l])
+                .filter(|m| match from.filter(|_| k == 0) {
+                    // An empty match at the caret is the one it is on.
+                    Some((_, at)) if forward => {
+                        m.start() > at || (m.start() == at && !m.is_empty())
+                    }
+                    Some((_, at)) => m.end() <= at && m.start() < at,
+                    None => true,
+                })
+                .map(|m| m.range());
+            let found = if forward {
+                matches.next()
+            } else {
+                matches.last()
+            };
+            if let Some(m) = found {
+                if self.side_by_side_text() {
+                    let (a, b) = self.match_span(pane, l, &m);
+                    self.place_caret(pane, a, false);
+                    self.place_caret(pane, b, true);
+                } else {
                     self.cursor_row = Some(r);
                     self.scroll_to = Some(r);
                     self.cur_block = self.diff.rows[r].block();
-                    self.status.clear();
-                    return;
                 }
+                self.status.clear();
+                return;
             }
         }
         self.status = trf("msg.not_found", &[("text", self.find.query.clone())]);
     }
 
-    /// Replaces the first match on the current line of the active pane, then finds the next one.
+    /// The ends of a selection of the match `m` of line `l`.
+    fn match_span(&self, pane: usize, l: usize, m: &Range<usize>) -> (edit::Pos, edit::Pos) {
+        let lines = &self.panes[pane].doc.lines;
+        (
+            edit::clamp(lines, (l, m.start)),
+            edit::clamp_end(lines, (l, m.end)),
+        )
+    }
+
+    /// Replaces the selected match, or else the first one from the caret (without a caret,
+    /// the first one on the current line of the active pane), then finds the next one.
     pub fn replace_next(&mut self) {
         let Some(re) = self.valid_matcher() else {
             return;
@@ -6101,22 +6274,39 @@ impl TextView {
             .cursor_row
             .and_then(|r| self.diff.rows.get(r))
             .and_then(|r| r.line(pane));
-        if let Some(l) = line.filter(|&l| re.is_match(&self.panes[pane].doc.lines[l])) {
+        let origin = self.find_origin().map(|c| c.range());
+        let line = origin.map(|(a, _)| a.0).or(line);
+        let found = line.and_then(|l| {
+            let text = &self.panes[pane].doc.lines[l];
+            let at = origin.map_or(0, |(a, _)| a.1);
+            let m = re
+                .find_iter(text)
+                .map(|m| m.range())
+                .find(|m| m.start >= at || origin == Some(self.match_span(pane, l, m)))?;
+            Some((l, m))
+        });
+        if let Some((l, m)) = found {
             if !self.writable(pane) {
                 return;
             }
             let row = self.cursor_row;
             let text = &self.panes[pane].doc.lines[l];
-            let new = if self.find.regex {
-                re.replacen(text, 1, self.find.replace.as_str())
-            } else {
-                re.replacen(text, 1, regex::NoExpand(&self.find.replace))
+            let mut with = String::new();
+            match re.captures_at(text, m.start).filter(|_| self.find.regex) {
+                Some(groups) => groups.expand(&self.find.replace, &mut with),
+                None => with.push_str(&self.find.replace),
             }
-            .into_owned();
+            let new = [&text[..m.start], &with, &text[m.end..]].concat();
             self.push_undo();
             self.panes[pane].doc.lines[l] = new;
             self.mark_changed(&[pane]);
-            self.cursor_row = row.map(|_| self.diff.row_of_line(pane, l));
+            if self.side_by_side_text() {
+                // The search goes on after what was put in, never inside it.
+                let end = edit::clamp_end(&self.panes[pane].doc.lines, (l, m.start + with.len()));
+                self.place_caret(pane, end, false);
+            } else {
+                self.cursor_row = row.map(|_| self.diff.row_of_line(pane, l));
+            }
         }
         self.find_next(true);
     }
@@ -6157,10 +6347,18 @@ impl TextView {
         }
     }
 
+    /// Goes to `line` (from 1) of the active pane. A text caret moves to the start of it.
     pub fn goto_line(&mut self, line: usize) {
-        let r = self
-            .diff
-            .row_of_line(self.active_pane, line.saturating_sub(1));
+        let line = line.saturating_sub(1);
+        if self.caret().is_some() && !self.table_mode {
+            self.place_caret(self.active_pane, (line, 0), false);
+            // Scrolled as a jump, not as a caret that moved: from the first column, with a
+            // line far away a third of the way down.
+            self.caret_reveal = false;
+            self.hscroll = 0.0;
+            return;
+        }
+        let r = self.diff.row_of_line(self.active_pane, line);
         self.cursor_row = Some(r);
         self.scroll_to = Some(r);
     }
@@ -6514,6 +6712,7 @@ impl TextView {
         spans: Option<&LineSpans>,
         inline: &[Range<usize>],
         hits: &[Range<usize>],
+        same: (&[Range<usize>], Color32),
         inline_bg: Color32,
         hit_bg: Color32,
         color: Color32,
@@ -6529,29 +6728,31 @@ impl TextView {
                 cuts.push(r.end.min(text.len()));
             }
         }
-        for r in inline.iter().chain(hits) {
+        for r in inline.iter().chain(hits).chain(same.0) {
             cuts.push(r.start.min(text.len()));
             cuts.push(r.end.min(text.len()));
         }
         cuts.sort_unstable();
         cuts.dedup();
+        // Found once for each range: a long line can have thousands, one at every cut.
+        let syntax = covering(
+            &cuts,
+            spans.into_iter().flat_map(|sp| sp.iter().map(|s| &s.0)),
+        );
+        let [hit, same_here, changed] = [hits, same.0, inline].map(|r| covering(&cuts, r.iter()));
         let mut job = LayoutJob::default();
         let mut col = 0usize;
-        for w in cuts.windows(2) {
+        for (i, w) in cuts.windows(2).enumerate() {
             let (a, b) = (w[0], w[1]);
             if a >= b || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
                 continue;
             }
-            let fg = spans
-                .and_then(|sp| {
-                    sp.iter()
-                        .find(|(r, _)| r.start <= a && a < r.end)
-                        .map(|(_, c)| *c)
-                })
-                .unwrap_or(color);
-            let bg = if hits.iter().any(|r| r.start <= a && a < r.end) {
+            let fg = spans.zip(syntax[i]).map_or(color, |(sp, s)| sp[s].1);
+            let bg = if hit[i].is_some() {
                 hit_bg
-            } else if inline.iter().any(|r| r.start <= a && a < r.end) {
+            } else if same_here[i].is_some() {
+                same.1
+            } else if changed[i].is_some() {
                 inline_bg
             } else {
                 Color32::TRANSPARENT
@@ -7154,7 +7355,7 @@ impl TextView {
         let step = row_h + ui.spacing().item_spacing.y;
         // Enter or F2 edits the cursor line side by side, as they edit a line there.
         let free = self.keys_enabled
-            && !widgets::typing(ui.ctx())
+            && !self.another_control_has_keys(ui.ctx())
             && self.goto.is_none()
             && !widgets::modal_open(ui.ctx());
         if free
@@ -7314,6 +7515,7 @@ impl TextView {
                         spans,
                         inline,
                         &hits,
+                        (&[], Color32::TRANSPARENT),
                         inline_bg,
                         c.find_hit,
                         fg,
@@ -7413,7 +7615,7 @@ impl TextView {
     /// Returns the index in `lines` the cursor moved to; `line_h` is the height of a line.
     fn unified_keys(&mut self, ui: &Ui, lines: &[ULine], line_h: f32) -> Option<usize> {
         if !self.keys_enabled
-            || widgets::typing(ui.ctx())
+            || self.another_control_has_keys(ui.ctx())
             || self.goto.is_some()
             || widgets::modal_open(ui.ctx())
             || lines.is_empty()
@@ -7489,15 +7691,18 @@ impl TextView {
         let mut ignore = false;
         widgets::toolbar(ui, |ui| {
             let pal = widgets::pal(ui);
-            widgets::inline_icon(ui, Icon::Warning, pal.warning);
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(trf("msg.changed_on_disk", &[("file", names.join(", "))]))
-                    .color(pal.warning),
-            );
+            // The buttons take their room first, from the right, and the message wraps in
+            // what is left, so that a long path never pushes them out of the window.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ignore = widgets::ghost_button(ui, tr("btn.ignore")).clicked();
                 reload = widgets::ghost_button(ui, tr("btn.reload")).clicked();
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    widgets::inline_icon(ui, Icon::Warning, pal.warning);
+                    ui.add_space(4.0);
+                    let message = trf("msg.changed_on_disk", &[("file", names.join(", "))]);
+                    let message = egui::RichText::new(message).color(pal.warning);
+                    ui.add(egui::Label::new(message).wrap());
+                });
             });
         });
         if reload {
@@ -7522,6 +7727,7 @@ impl TextView {
             );
             if self.find.focus {
                 r.request_focus();
+                widgets::select_all(ui.ctx(), r.id, &self.find.query);
                 self.find.focus = false;
             }
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -7539,6 +7745,7 @@ impl TextView {
             {
                 self.find.open = false;
             }
+            self.find.focused = r.has_focus();
             if let Some(Err(e)) = self.matcher() {
                 let danger = widgets::pal(ui).danger;
                 ui.painter().rect_stroke(
@@ -7592,6 +7799,7 @@ impl TextView {
                 self.replace_next();
                 r.request_focus();
             }
+            self.find.focused |= r.has_focus();
             ui.add_space(4.0);
             if widgets::bar_secondary_button(ui, tr("cmd.replace")).clicked() {
                 self.replace_next();
@@ -7951,6 +8159,18 @@ impl TextView {
         self.scroll_to = self.cursor_row;
     }
 
+    /// After the text took a Tab, keeps egui from also moving the keyboard to a control.
+    fn keep_tab(&self, ctx: &egui::Context, tab: bool) {
+        if tab {
+            ctx.memory_mut(|m| {
+                m.move_focus(egui::FocusDirection::None);
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+    }
+
     fn handle_keys(&mut self, ui: &Ui) {
         if !self.keys_enabled
             || widgets::typing(ui.ctx())
@@ -7962,10 +8182,32 @@ impl TextView {
         {
             return;
         }
+        let files = self.id.with("body");
+        let before = widgets::start_focus(ui.ctx());
+        let tab = ui.input(|i| i.key_pressed(Key::Tab));
+        if tab {
+            // Tab is for the text only while no control has the keyboard; from one, the files
+            // included, it goes on to the next.
+            if before.is_some() {
+                return;
+            }
+        } else if self.another_control_has_keys(ui.ctx()) {
+            return;
+        }
         if self.col_sel.is_some() && self.col_keys(ui) {
+            self.keep_tab(ui.ctx(), tab);
             return;
         }
         if self.caret.is_some() && self.caret_keys(ui) {
+            self.keep_tab(ui.ctx(), tab);
+            return;
+        }
+        if tab
+            && ui
+                .ctx()
+                .memory(|m| m.focused())
+                .is_some_and(|id| id != files)
+        {
             return;
         }
         let pasted = ui.input(|i| {
@@ -8197,6 +8439,7 @@ impl TextView {
                 None,
                 inline,
                 &[],
+                (&[], Color32::TRANSPARENT),
                 inline_bg,
                 c.find_hit,
                 c.text,
@@ -8731,7 +8974,7 @@ impl TextView {
 
     fn handle_table_keys(&mut self, ui: &Ui) {
         if !self.keys_enabled
-            || widgets::typing(ui.ctx())
+            || self.another_control_has_keys(ui.ctx())
             || self.table.edit.is_some()
             || self.goto.is_some()
             || widgets::modal_open(ui.ctx())
@@ -10603,24 +10846,34 @@ impl TextView {
                 .fixed_size(vec2(320.0, 0.0))
                 .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
                 .show(ui.ctx(), |ui| {
-                    if widgets::dialog_title(ui, tr("dlg.goto")) {
-                        open = false;
-                    }
-                    ui.horizontal(|ui| {
+                    // A menu or a dialog over this one has the keys while it is open.
+                    let covered =
+                        widgets::modal_open(ui.ctx()) || egui::Popup::is_any_open(ui.ctx());
+                    let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
+                    let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
+                    let close = widgets::dialog_title_close(ui, tr("dlg.goto"));
+                    open &= !close.clicked();
+                    let field = ui.horizontal(|ui| {
                         ui.label(tr("label.line"));
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut g)
                                 .hint_text(format!("1 – {max}"))
                                 .desired_width(f32::INFINITY),
                         );
-                        r.request_focus();
-                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        // Enter takes the keys from the field: look before giving them back.
+                        if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             go = true;
                         }
+                        r
                     });
                     widgets::dialog_footer(ui, |ui| {
-                        go |= widgets::primary_button(ui, tr("btn.ok")).clicked();
-                        open &= !widgets::secondary_button(ui, tr("btn.cancel")).clicked();
+                        let ok = widgets::primary_button(ui, tr("btn.ok"));
+                        let cancel = widgets::secondary_button(ui, tr("btn.cancel"));
+                        go |= ok.clicked();
+                        open &= !cancel.clicked();
+                        if let Some(keys) = keys {
+                            keys.end(ui.ctx(), &[&field.inner, &ok, &cancel, &close]);
+                        }
                     });
                 });
             if go {
@@ -11725,7 +11978,11 @@ impl TextView {
         }
         self.table_tabs(kinds.documents.is_some());
         let format = kinds.format;
-        if self.formatted_ui(ui, cfg, c, kinds.documents) || self.analysis_ui(ui, format) {
+        self.lines_hidden =
+            self.formatted_ui(ui, cfg, c, kinds.documents) || self.analysis_ui(ui, format);
+        if self.lines_hidden {
+            // These views have no lines to go to, and the dialog is not drawn in them.
+            self.goto = None;
             return;
         }
         if self.outcome() == Outcome::Identical {
@@ -11825,6 +12082,14 @@ impl TextView {
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Document, true, tr("help.text_compare"))
         });
+        // A press in the files takes the keyboard back from a control Tab went to.
+        if resp.is_pointer_button_down_on() {
+            ui.memory_mut(|m| {
+                if let Some(id) = m.focused().filter(|&id| id != resp.id) {
+                    m.surrender_focus(id);
+                }
+            });
+        }
 
         let digits = self
             .panes
@@ -12013,6 +12278,7 @@ impl TextView {
                 None,
                 &[],
                 &[],
+                (&[], Color32::TRANSPARENT),
                 Color32::TRANSPARENT,
                 Color32::TRANSPARENT,
                 Color32::WHITE,
@@ -12161,6 +12427,7 @@ impl TextView {
                 None,
                 &[],
                 &[],
+                (&[], Color32::TRANSPARENT),
                 Color32::TRANSPARENT,
                 Color32::TRANSPARENT,
                 Color32::WHITE,
@@ -12269,6 +12536,7 @@ impl TextView {
             self.carets()
         };
         let caret_live = self.caret_live(ui.ctx());
+        let same_text = self.same_text();
         let mut caret_rect: Option<Rect> = None;
 
         // painting
@@ -12313,11 +12581,7 @@ impl TextView {
                     && caret.is_none()
                     && selection.is_some_and(|(a, b)| (a..=b).contains(&r))
                 {
-                    tp.rect_filled(
-                        row_rect,
-                        0.0,
-                        ui.visuals().selection.bg_fill.gamma_multiply(0.7),
-                    );
+                    tp.rect_filled(row_rect, 0.0, c.selection.gamma_multiply(0.7));
                 }
                 if let Some(s) = self.col().filter(|s| s.pane == p) {
                     let (a, b) = s.rows();
@@ -12345,7 +12609,7 @@ impl TextView {
                         tp.rect_filled(
                             Rect::from_min_max(pos2(x0, y), pos2(x1, y + row_h)),
                             0.0,
-                            ui.visuals().selection.bg_fill.gamma_multiply(0.8),
+                            c.selection.gamma_multiply(0.8),
                         );
                     }
                 }
@@ -12414,11 +12678,23 @@ impl TextView {
                         .map(|v| v[p].as_slice())
                         .unwrap_or(&[]);
                     let hits = self.find_hits(line);
+                    let mut same = same_text.as_ref().map_or_else(Vec::new, |s| s.ranges(line));
+                    // Selections show as selections, under no highlight of their own.
+                    same.retain(|m| {
+                        !carets
+                            .iter()
+                            .filter(|k| k.pane == p && k.has_selection())
+                            .any(|k| {
+                                let (a, b) = k.range();
+                                a < (l, m.end) && (l, m.start) < b
+                            })
+                    });
                     let job = Self::line_job(
                         line,
                         spans,
                         inline,
                         &hits,
+                        (&same, c.same_text),
                         inline_bg,
                         c.find_hit,
                         fg,
@@ -12448,6 +12724,8 @@ impl TextView {
                     let end = xs.get(seg + 1).copied().unwrap_or(f32::INFINITY);
                     (start <= gx && (gx < end || xs.len() == seg + 1)).then_some(left + gx - start)
                 };
+                // The match find is on, framed to tell it from the others.
+                let mut current_match = None;
                 for k in carets.iter().filter(|k| k.pane == p && k.has_selection()) {
                     let (a, b) = k.range();
                     if (a.0..=b.0).contains(&l) {
@@ -12472,11 +12750,14 @@ impl TextView {
                             (left - self.hscroll + g0, left - self.hscroll + g1)
                         };
                         if x1 > x0 {
-                            tp.rect_filled(
-                                Rect::from_min_max(pos2(x0, y), pos2(x1, y + row_h)),
-                                0.0,
-                                ui.visuals().selection.bg_fill.gamma_multiply(0.8),
-                            );
+                            let rect = Rect::from_min_max(pos2(x0, y), pos2(x1, y + row_h));
+                            tp.rect_filled(rect, 0.0, c.selection.gamma_multiply(0.8));
+                            if Some(*k) == caret
+                                && a.0 == b.0
+                                && self.find_hits(line).contains(&(a.1..b.1))
+                            {
+                                current_match = Some(rect);
+                            }
                         }
                     }
                 }
@@ -12491,6 +12772,14 @@ impl TextView {
                             .intersect(text_rect);
                     tp.with_clip_rect(clip)
                         .galley(pos2(left - sx, y + 1.0), galley.clone(), fg);
+                }
+                if let Some(rect) = current_match {
+                    tp.rect_stroke(
+                        rect,
+                        2.0,
+                        Stroke::new(1.0_f32, c.text),
+                        egui::StrokeKind::Inside,
+                    );
                 }
                 // The other carets: bars only (the input method composes at the primary one).
                 for k in carets
@@ -16711,6 +17000,321 @@ mod tests {
         // Typed text goes to the find field, not the file.
         frame(&mut v, &ctx, vec![egui::Event::Text("x".into())]);
         assert_eq!(lines(&v, 0), ["alpha"]);
+    }
+
+    /// The selection of the caret, as (pane, from, to).
+    fn selected(v: &TextView) -> Option<(usize, edit::Pos, edit::Pos)> {
+        v.caret().map(|c| {
+            let (a, b) = c.range();
+            (c.pane, a, b)
+        })
+    }
+
+    #[test]
+    fn find_takes_the_selected_text_or_selects_the_last_query() {
+        let ctx = egui::Context::default();
+        let typed = |t: &str| vec![egui::Event::Text(t.into())];
+        let mut v = two_way("alpha a.b(\nbeta\n", "alpha a.b(\nbeta\n");
+        frame(&mut v, &ctx, vec![]);
+        // The selection becomes the query; the caret stays on it.
+        v.place_caret(0, (0, 0), false);
+        v.place_caret(0, (0, 5), true);
+        v.open_find();
+        assert_eq!(v.find.query, "alpha");
+        frame(&mut v, &ctx, vec![]);
+        assert_eq!(selected(&v), Some((0, (0, 0), (0, 5))));
+        // All of it is selected in the field, so typing replaces it.
+        frame(&mut v, &ctx, typed("x"));
+        assert_eq!(v.find.query, "x");
+        assert_eq!(lines(&v, 0), ["alpha a.b(", "beta"]);
+        // With the keys in the field, Find again selects what is there.
+        v.open_find();
+        assert_eq!(v.find.query, "x");
+        frame(&mut v, &ctx, vec![]);
+        frame(&mut v, &ctx, typed("beta"));
+        assert_eq!(v.find.query, "beta");
+        // Without a selection the last query stays, selected as well.
+        v.find.open = false;
+        v.place_caret(0, (0, 2), false);
+        frame(&mut v, &ctx, vec![]);
+        v.open_find();
+        assert_eq!(v.find.query, "beta");
+        frame(&mut v, &ctx, vec![]);
+        frame(&mut v, &ctx, vec![]);
+        frame(&mut v, &ctx, typed("z"));
+        assert_eq!(v.find.query, "z");
+        // A selection over several lines is not a query.
+        v.find.open = false;
+        v.place_caret(0, (0, 0), false);
+        v.place_caret(0, (1, 2), true);
+        v.open_find();
+        assert_eq!(v.find.query, "z");
+        // A regular expression search looks for the selected text itself.
+        v.find.open = false;
+        v.find.regex = true;
+        v.place_caret(1, (0, 6), false);
+        v.place_caret(1, (0, 10), true);
+        v.open_find();
+        assert_eq!(v.find.query, r"a\.b\(");
+        // Rows selected in the inline view are not text.
+        v.find.open = false;
+        v.find.query = "kept".into();
+        v.unified = true;
+        v.open_find();
+        assert_eq!(v.find.query, "kept");
+    }
+
+    #[test]
+    fn find_takes_a_new_selection_while_the_bar_is_open() {
+        let ctx = egui::Context::default();
+        let mut v = two_way("alpha beta\n", "gamma\n");
+        frame(&mut v, &ctx, vec![]);
+        v.open_find();
+        frame(&mut v, &ctx, vec![]);
+        frame(&mut v, &ctx, vec![]);
+        assert!(v.find.focused);
+        // A double-click on a word of the left file, which takes the keys from the field.
+        let out = frame(&mut v, &ctx, vec![]);
+        let at = out
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "alpha beta" => {
+                    let cursor = egui::text::CCursor::new(8);
+                    Some(t.pos + t.galley.pos_from_cursor(cursor).center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("the line is drawn");
+        frame(&mut v, &ctx, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false, true, false] {
+            let button = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&mut v, &ctx, vec![button]);
+        }
+        assert_eq!(v.caret_text().as_deref(), Some("beta"));
+        assert!(!v.find.focused);
+        v.open_find();
+        assert_eq!(v.find.query, "beta");
+    }
+
+    #[test]
+    fn find_next_selects_each_match_in_turn() {
+        let ctx = egui::Context::default();
+        let mut v = two_way("ab ab\nx\nab\n", "ab ab\nx\nab\n");
+        frame(&mut v, &ctx, vec![]);
+        v.find.query = "ab".into();
+        let at = |l: usize, a: usize| Some((0, (l, a), (l, a + 2)));
+        for want in [at(0, 0), at(0, 3), at(2, 0), at(0, 0)] {
+            v.find_next(true);
+            assert_eq!(selected(&v), want);
+        }
+        for want in [at(2, 0), at(0, 3), at(0, 0), at(2, 0)] {
+            v.find_next(false);
+            assert_eq!(selected(&v), want);
+        }
+        // From a caret inside a line, the next match of that line.
+        v.place_caret(0, (0, 1), false);
+        v.find_next(true);
+        assert_eq!(selected(&v), at(0, 3));
+        // The only match is found again.
+        v.find.query = "x".into();
+        v.find_next(true);
+        v.find_next(true);
+        assert_eq!(selected(&v), Some((0, (1, 0), (1, 1))));
+        // Empty matches do not hold the search in place.
+        v.find.regex = true;
+        v.find.query = "$".into();
+        for want in [(2, 2), (0, 5), (1, 1), (2, 2)] {
+            v.find_next(true);
+            assert_eq!(v.caret().map(|c| c.pos), Some(want));
+        }
+        for want in [(1, 1), (0, 5), (2, 2)] {
+            v.find_next(false);
+            assert_eq!(v.caret().map(|c| c.pos), Some(want));
+        }
+        // Nor does a match of part of a character, which selects all of it.
+        let mut v = two_way("e\u{301} e\u{301}\n", "\n");
+        v.find.query = "e".into();
+        for want in [(0, 3), (4, 7), (0, 3)] {
+            v.find_next(true);
+            assert_eq!(selected(&v), Some((0, (0, want.0), (0, want.1))));
+        }
+    }
+
+    #[test]
+    fn enter_in_the_find_field_goes_through_the_matches_without_editing() {
+        let ctx = egui::Context::default();
+        let enter = |m| vec![key(Key::Enter, m)];
+        let mut v = two_way("ab ab ab\n", "ab ab ab\n");
+        frame(&mut v, &ctx, vec![]);
+        v.place_caret(0, (0, 0), false);
+        v.place_caret(0, (0, 2), true);
+        v.open_find();
+        frame(&mut v, &ctx, vec![]);
+        frame(&mut v, &ctx, vec![]);
+        frame(&mut v, &ctx, enter(Modifiers::NONE));
+        assert_eq!(selected(&v), Some((0, (0, 3), (0, 5))));
+        frame(&mut v, &ctx, enter(Modifiers::NONE));
+        assert_eq!(selected(&v), Some((0, (0, 6), (0, 8))));
+        frame_with(&mut v, &ctx, enter(Modifiers::SHIFT), Modifiers::SHIFT);
+        assert_eq!(selected(&v), Some((0, (0, 3), (0, 5))));
+        assert_eq!(lines(&v, 0), ["ab ab ab"]);
+    }
+
+    #[test]
+    fn replace_takes_the_selected_match_and_goes_on_after_it() {
+        let ctx = egui::Context::default();
+        let mut v = two_way("aa aa aa\n", "\n");
+        frame(&mut v, &ctx, vec![]);
+        v.find.query = "a(a)".into();
+        v.find.regex = true;
+        v.find.replace = "${1}a$1".into();
+        v.place_caret(0, (0, 3), false);
+        v.place_caret(0, (0, 5), true);
+        v.replace_next();
+        assert_eq!(lines(&v, 0), ["aa aaa aa"]);
+        assert_eq!(selected(&v), Some((0, (0, 7), (0, 9))));
+    }
+
+    #[test]
+    fn the_selection_or_the_word_at_the_caret_stands_out_in_every_pane() {
+        let ctx = egui::Context::default();
+        let text = "cat catalog Cat\nconcat cat\n";
+        let mut v = two_way(text, text);
+        let colors = theme::colors(false);
+        // The text drawn on the highlight, one entry for each place it is drawn.
+        let marked = |v: &mut TextView| -> Vec<String> {
+            let out = frame(v, &ctx, vec![]);
+            let mut found = Vec::new();
+            for shape in &out.shapes {
+                let egui::Shape::Text(t) = &shape.shape else {
+                    continue;
+                };
+                for s in &t.galley.job.sections {
+                    if s.format.background == colors.same_text {
+                        let range = s.byte_range.start.0..s.byte_range.end.0;
+                        found.push(t.galley.job.text[range].to_string());
+                    }
+                }
+            }
+            found
+        };
+        assert_eq!(marked(&mut v), Vec::<String>::new());
+        // A caret in a word: that whole word, with its case, in both panes.
+        v.place_caret(0, (0, 1), false);
+        assert_eq!(marked(&mut v), ["cat"; 4]);
+        // At its end too.
+        v.place_caret(0, (0, 3), false);
+        assert_eq!(marked(&mut v), ["cat"; 4]);
+        // A whole word selected, as a double-click does: the others, not the selection.
+        v.place_caret(0, (0, 0), false);
+        v.place_caret(0, (0, 3), true);
+        assert_eq!(marked(&mut v), ["cat"; 3]);
+        // Part of a word: wherever it is.
+        v.place_caret(0, (0, 4), false);
+        v.place_caret(0, (0, 6), true);
+        assert_eq!(marked(&mut v), ["ca"; 7]);
+        // Spaces, and text over several lines, point out nothing.
+        v.place_caret(0, (0, 3), false);
+        v.place_caret(0, (0, 4), true);
+        assert_eq!(marked(&mut v), Vec::<String>::new());
+        v.place_caret(0, (0, 0), false);
+        v.place_caret(0, (1, 3), true);
+        assert_eq!(marked(&mut v), Vec::<String>::new());
+        // Find hits are drawn over it.
+        v.place_caret(0, (0, 1), false);
+        v.find.open = true;
+        v.find.query = "cat".into();
+        v.find.match_case = true;
+        assert_eq!(marked(&mut v), Vec::<String>::new());
+    }
+
+    #[test]
+    fn each_stretch_of_a_line_finds_the_first_range_it_starts_in() {
+        let cuts = [0, 2, 3, 5, 8, 9];
+        // Unsorted, overlapping, empty and past the end, as `any` over all of them would see.
+        let ranges = [5..8, 2..5, 3..9, 4..4, 20..30];
+        let want: Vec<Option<usize>> = cuts[..cuts.len() - 1]
+            .iter()
+            .map(|&a| ranges.iter().position(|r| r.contains(&a)))
+            .collect();
+        assert_eq!(covering(&cuts, ranges.iter()), want);
+        assert_eq!(covering(&[], ranges.iter()), []);
+    }
+
+    #[test]
+    fn a_line_with_very_many_highlights_is_laid_out_quickly() {
+        let line = "a ".repeat(4000);
+        let ranges: Vec<Range<usize>> = (0..4000).map(|i| 2 * i..2 * i + 1).collect();
+        let colors = theme::colors(false);
+        let started = std::time::Instant::now();
+        for _ in 0..50 {
+            let job = TextView::line_job(
+                &line,
+                None,
+                &[],
+                &[],
+                (&ranges, colors.same_text),
+                Color32::TRANSPARENT,
+                colors.find_hit,
+                colors.text,
+                &FontId::monospace(12.0),
+                4,
+                false,
+            );
+            assert_eq!(job.sections.len(), 8000);
+            assert_eq!(job.sections[7998].format.background, colors.same_text);
+            assert_eq!(job.sections[7999].format.background, Color32::TRANSPARENT);
+        }
+        // Searching all ranges at every cut took tens of seconds here in a debug build.
+        let took = started.elapsed();
+        assert!(took.as_secs() < 10, "{took:?}");
+    }
+
+    #[test]
+    fn selected_text_columns_and_rows_take_the_theme_selection_color() {
+        let ctx = egui::Context::default();
+        let mut v = two_way("alpha beta\ngamma\n", "alpha beta\ngamma\n");
+        frame(&mut v, &ctx, vec![]);
+        let mut colors = theme::colors(false);
+        colors.selection = Color32::from_rgb(0x80, 0xA0, 0x40);
+        // The rectangles filled in the color, at the strength selections are drawn with.
+        let filled = |v: &mut TextView, amount: f32| {
+            let want = colors.selection.gamma_multiply(amount);
+            let cfg = Config::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 500.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| v.ui(ui, &cfg, &colors));
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == want))
+                .count()
+        };
+        assert_eq!(filled(&mut v, 0.8), 0);
+        v.place_caret(0, (0, 0), false);
+        v.place_caret(0, (0, 5), true);
+        assert_eq!(filled(&mut v, 0.8), 1);
+        v.caret = None;
+        v.col_sel = Some(Box::new(ColSel {
+            pane: 0,
+            anchor: (0, 0),
+            head: (1, 3),
+        }));
+        assert_eq!(filled(&mut v, 0.8), 2);
+        v.col_sel = None;
+        v.cursor_row = Some(1);
+        v.sel_anchor = Some(0);
+        assert_eq!(filled(&mut v, 0.7), 2);
     }
 
     #[test]

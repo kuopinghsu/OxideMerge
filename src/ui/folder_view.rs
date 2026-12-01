@@ -2901,6 +2901,7 @@ impl FolderView {
         let (mut keep, mut run) = (true, false);
         widgets::modal(ui.ctx(), self.id.with("select_pattern")).show(ui.ctx(), |ui| {
             ui.set_min_width(380.0);
+            let keys = widgets::DialogKeys::begin(ui);
             widgets::dialog_heading(ui, tr("cmd.select_pattern"));
             ui.label(tr("hint.select_pattern"));
             let r = ui.add(
@@ -2908,19 +2909,17 @@ impl FolderView {
                     .hint_text("*.c; *.h")
                     .desired_width(f32::INFINITY),
             );
-            r.request_focus();
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            if !keys.moved() && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 run = true;
             }
             widgets::dialog_footer(ui, |ui| {
-                if widgets::primary_button(ui, tr("btn.ok")).clicked() {
-                    run = true;
-                }
-                if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
-                    || ui.input(|i| i.key_pressed(Key::Escape))
-                {
+                let ok = widgets::primary_button(ui, tr("btn.ok"));
+                let cancel = widgets::secondary_button(ui, tr("btn.cancel"));
+                run |= ok.clicked();
+                if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     keep = false;
                 }
+                keys.end(ui.ctx(), &[&r, &ok, &cancel]);
             });
         });
         if run {
@@ -3627,6 +3626,7 @@ impl FolderView {
                 );
                 if std::mem::take(&mut self.focus_search) {
                     search.request_focus();
+                    widgets::select_all(ui.ctx(), search.id, &self.search);
                 }
                 if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
                     self.search.clear();
