@@ -169,9 +169,13 @@ fn entry_row<A>(
         painter.rect_filled(rect, crate::ui::theme::radius::SM, p.control_hover);
     }
     let cy = rect.center().y;
+    let icon_w = crate::ui::theme::icon_px(16.0);
     icons::paint(
         &painter,
-        Rect::from_center_size(pos2(rect.left() + 18.0, cy), vec2(16.0, 16.0)),
+        Rect::from_center_size(
+            pos2(rect.left() + 10.0 + icon_w / 2.0, cy),
+            vec2(icon_w, icon_w),
+        ),
         e.icon,
         if selected { p.accent } else { p.text_dim },
     );
@@ -219,7 +223,7 @@ fn entry_row<A>(
     let label = ui.fonts_mut(|f| f.layout_job(job));
     let clip = Rect::from_min_max(rect.min, pos2(detail_x - 12.0, rect.max.y));
     painter.with_clip_rect(clip).galley(
-        pos2(rect.left() + 36.0, cy - label.size().y / 2.0),
+        pos2(rect.left() + 20.0 + icon_w, cy - label.size().y / 2.0),
         label,
         p.text,
     );

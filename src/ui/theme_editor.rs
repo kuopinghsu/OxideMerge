@@ -173,6 +173,7 @@ impl ThemeEditor {
             .preview_open
             .unwrap_or_else(|| ui.ctx().content_rect().height() >= 580.0);
         let preview = egui::CollapsingHeader::new(tr("theme.preview"))
+            .icon(widgets::collapse_chevron)
             .id_salt("theme_preview")
             .open(Some(preview_open))
             // Not indented, so the sample lines up with the controls above and below it.
@@ -213,6 +214,7 @@ impl ThemeEditor {
             let mut chosen = None;
             let mark = self.mark(cfg);
             let shown = egui::ComboBox::from_id_salt("theme_presets")
+                .icon(widgets::combo_chevron)
                 .selected_text(tr("theme.presets"))
                 .height(460.0)
                 .show_ui(ui, |ui| {

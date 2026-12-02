@@ -1501,88 +1501,106 @@ impl DiffsView {
         let cur = self.current.is_some();
         let mut refresh = false;
         widgets::toolbar(ui, |ui| {
-            if widgets::ghost_icon_button(ui, Icon::Refresh, tr("cmd.refresh"))
-                .on_hover_text(Cmd::Refresh.shown_key())
-                .clicked()
-            {
-                refresh = true;
-            }
-            if widgets::icon_button(ui, Icon::ExpandAll, tr("cmd.expand_all")).clicked() {
-                self.expand_all(true);
-            }
-            if widgets::icon_button(ui, Icon::CollapseAll, tr("cmd.collapse_all")).clicked() {
-                self.expand_all(false);
-            }
-            widgets::toolbar_sep(ui);
-            if widgets::icon_button(ui, Icon::First, &Cmd::FirstDiff.tip()).clicked() {
-                self.first();
-            }
-            if widgets::icon_button_hint(
-                ui,
-                Icon::Prev,
-                &Cmd::PrevDiff.tip(),
-                tr("tip.nav_all_diffs"),
-            )
-            .clicked()
-            {
-                self.step(false);
-            }
-            if widgets::icon_button_hint(
-                ui,
-                Icon::Next,
-                &Cmd::NextDiff.tip(),
-                tr("tip.nav_all_diffs"),
-            )
-            .clicked()
-            {
-                self.step(true);
-            }
-            if widgets::icon_button(ui, Icon::Last, &Cmd::LastDiff.tip()).clicked() {
-                self.last();
-            }
-            widgets::toolbar_sep(ui);
-            let (right_tip, left_tip) = if n == 2 {
-                (Cmd::CopyRight.tip(), Cmd::CopyLeft.tip())
-            } else {
-                (
-                    tr("cmd.copy_from_left").to_string(),
-                    tr("cmd.copy_from_right").to_string(),
-                )
-            };
-            let (to_right, to_left) = if n == 2 { (1, 0) } else { (1, 1) };
-            if widgets::icon_button_enabled(
-                ui,
-                cur && self.writable(to_right),
-                Icon::CopyRight,
-                &right_tip,
-            )
-            .clicked()
-            {
-                self.copy_current(true);
-            }
-            if widgets::icon_button_enabled(
-                ui,
-                cur && self.writable(to_left),
-                Icon::CopyLeft,
-                &left_tip,
-            )
-            .clicked()
-            {
-                self.copy_current(false);
-            }
-            widgets::toolbar_sep(ui);
-            if widgets::icon_button_enabled(ui, !self.undo.is_empty(), Icon::Undo, &Cmd::Undo.tip())
-                .clicked()
-            {
-                self.undo();
-            }
-            if widgets::icon_button_enabled(ui, self.is_modified(), Icon::File, &Cmd::Save.tip())
-                .clicked()
-            {
-                if let Err(e) = self.save_modified() {
-                    self.error = Some(e.to_string());
+            // Grouped and captioned as the text view's toolbar is.
+            let wide = ui.available_width() > 1250.0;
+            let caption = |k: &'static str| wide.then(|| tr(k));
+            widgets::tool_group(ui, None, |ui| {
+                if widgets::ghost_icon_button(ui, Icon::Refresh, tr("cmd.refresh"))
+                    .on_hover_text(Cmd::Refresh.shown_key())
+                    .clicked()
+                {
+                    refresh = true;
                 }
-            }
+                if widgets::icon_button(ui, Icon::ExpandAll, tr("cmd.expand_all")).clicked() {
+                    self.expand_all(true);
+                }
+                if widgets::icon_button(ui, Icon::CollapseAll, tr("cmd.collapse_all")).clicked() {
+                    self.expand_all(false);
+                }
+            });
+            widgets::tool_group(ui, caption("toolbar.differences"), |ui| {
+                if widgets::icon_button(ui, Icon::First, &Cmd::FirstDiff.tip()).clicked() {
+                    self.first();
+                }
+                if widgets::icon_button_hint(
+                    ui,
+                    Icon::Prev,
+                    &Cmd::PrevDiff.tip(),
+                    tr("tip.nav_all_diffs"),
+                )
+                .clicked()
+                {
+                    self.step(false);
+                }
+                if widgets::icon_button_hint(
+                    ui,
+                    Icon::Next,
+                    &Cmd::NextDiff.tip(),
+                    tr("tip.nav_all_diffs"),
+                )
+                .clicked()
+                {
+                    self.step(true);
+                }
+                if widgets::icon_button(ui, Icon::Last, &Cmd::LastDiff.tip()).clicked() {
+                    self.last();
+                }
+            });
+            widgets::tool_group(ui, caption("toolbar.copy"), |ui| {
+                let (right_tip, left_tip) = if n == 2 {
+                    (Cmd::CopyRight.tip(), Cmd::CopyLeft.tip())
+                } else {
+                    (
+                        tr("cmd.copy_from_left").to_string(),
+                        tr("cmd.copy_from_right").to_string(),
+                    )
+                };
+                let (to_right, to_left) = if n == 2 { (1, 0) } else { (1, 1) };
+                if widgets::icon_button_enabled(
+                    ui,
+                    cur && self.writable(to_right),
+                    Icon::CopyRight,
+                    &right_tip,
+                )
+                .clicked()
+                {
+                    self.copy_current(true);
+                }
+                if widgets::icon_button_enabled(
+                    ui,
+                    cur && self.writable(to_left),
+                    Icon::CopyLeft,
+                    &left_tip,
+                )
+                .clicked()
+                {
+                    self.copy_current(false);
+                }
+            });
+            widgets::tool_group(ui, caption("menu.edit"), |ui| {
+                if widgets::icon_button_enabled(
+                    ui,
+                    !self.undo.is_empty(),
+                    Icon::Undo,
+                    &Cmd::Undo.tip(),
+                )
+                .clicked()
+                {
+                    self.undo();
+                }
+                if widgets::icon_button_enabled(
+                    ui,
+                    self.is_modified(),
+                    Icon::File,
+                    &Cmd::Save.tip(),
+                )
+                .clicked()
+                {
+                    if let Err(e) = self.save_modified() {
+                        self.error = Some(e.to_string());
+                    }
+                }
+            });
         });
         if refresh {
             self.refresh(cfg);
@@ -1742,7 +1760,8 @@ impl DiffsView {
         let n = self.n();
 
         // Names of the sides above the columns.
-        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+        // A side chip and the root, as the folder compare heads its sides.
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
         let painter = ui.painter_at(head);
         painter.rect_filled(head, 0.0, p.surface_alt);
         painter.hline(
@@ -1757,25 +1776,22 @@ impl DiffsView {
                 pos2(inner.left() + s as f32 * col_w, head.top()),
                 vec2(col_w, head.height()),
             );
+            let color = widgets::side_color(ui, s, n);
+            let chip_g = widgets::chip_galley(ui, side_name(s, n), color);
+            let size = widgets::chip_size(&chip_g);
+            let chip = Rect::from_min_size(pos2(col.left(), col.center().y - size.y / 2.0), size);
+            widgets::paint_chip(&painter, chip, chip_g, color, widgets::tint(ui, color));
+            let root = self.display_roots.get(s).cloned().unwrap_or_default();
             let mut job = LayoutJob::default();
             job.append(
-                side_name(s, n),
-                0.0,
-                TextFormat::simple(
-                    theme::semibold(theme::size::small()),
-                    widgets::side_color(ui, s, n),
-                ),
-            );
-            let root = self.display_roots.get(s).cloned().unwrap_or_default();
-            job.append(
                 &root,
-                8.0,
+                0.0,
                 TextFormat::simple(FontId::proportional(theme::size::small()), p.text_dim),
             );
-            job.wrap = one_line(col.width() - 8.0);
+            job.wrap = one_line(col.width() - size.x - 16.0);
             let g = ui.fonts_mut(|f| f.layout_job(job));
             painter.galley(
-                pos2(col.left() + 4.0, col.center().y - g.size().y / 2.0),
+                pos2(chip.right() + 8.0, col.center().y - g.size().y / 2.0),
                 g,
                 p.text,
             );
@@ -1834,7 +1850,7 @@ impl DiffsView {
                 let a = match self.lines[i] {
                     Line::File(f) => self.file_header(ui, rect, f),
                     Line::Hunk(f, h) => self.hunk_header(ui, rect, f, h),
-                    Line::Row(f, r) => self.row(ui, rect, f, r, &look),
+                    Line::Row(f, r) => self.row(ui, rect, i, (f, r), &look),
                     Line::Note(f) => {
                         self.note(ui, rect, f);
                         None
@@ -1894,6 +1910,7 @@ impl DiffsView {
             egui::StrokeKind::Inside,
         );
         let c = pos2(rect.left() + 16.0, rect.center().y);
+        let file_icon = theme::icon_px(15.0);
         let tri = if card.open {
             vec![
                 c + vec2(-4.5, -2.5),
@@ -1910,7 +1927,10 @@ impl DiffsView {
         painter.add(egui::Shape::convex_polygon(tri, p.text_dim, Stroke::NONE));
         icons::paint(
             painter,
-            Rect::from_center_size(pos2(rect.left() + 36.0, c.y), vec2(15.0, 15.0)),
+            Rect::from_center_size(
+                pos2(rect.left() + 28.5 + file_icon / 2.0, c.y),
+                vec2(file_icon, file_icon),
+            ),
             Icon::Text,
             card_color(&p, card, n),
         );
@@ -2007,7 +2027,7 @@ impl DiffsView {
             0.0,
             TextFormat::simple(theme::semibold(theme::size::control()), p.text),
         );
-        let left = rect.left() + 50.0;
+        let left = rect.left() + 35.0 + file_icon;
         name.wrap = one_line((sx - 12.0 - left).max(20.0));
         let g = ui.fonts_mut(|fonts| fonts.layout_job(name));
         painter.galley(pos2(left, c.y - g.size().y / 2.0), g, p.text);
@@ -2112,7 +2132,16 @@ impl DiffsView {
         act
     }
 
-    fn row(&self, ui: &mut Ui, rect: Rect, f: usize, r: usize, look: &Look) -> Option<Act> {
+    /// Row `r` of file `f`, the `i`th line of the list. A row of context between two close
+    /// differences is listed under both, so its id comes from where it is listed.
+    fn row(
+        &self,
+        ui: &mut Ui,
+        rect: Rect,
+        i: usize,
+        (f, r): (usize, usize),
+        look: &Look,
+    ) -> Option<Act> {
         let p = pal(ui);
         let d = self.cards[f].diffs().filter(|d| d.loaded())?;
         let cells = self.cells.get(&(f, r))?;
@@ -2122,7 +2151,7 @@ impl DiffsView {
         let longest = d.docs.iter().map(|d| d.lines.len()).max().unwrap_or(0);
         let gutter = (longest.max(1).to_string().len().max(3) as f32) * look.char_w + 14.0;
         let col_w = rect.width() / n as f32;
-        let resp = ui.interact(rect, self.id.with(("row", f, r)), Sense::click());
+        let resp = ui.interact(rect, self.id.with(("row", i)), Sense::click());
         let hover = resp.hover_pos();
         let mut tip = None;
         let painter = ui.painter();

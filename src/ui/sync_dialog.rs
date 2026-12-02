@@ -300,7 +300,7 @@ impl SyncDialog {
                         Some(plan) => {
                             ui.add_enabled_ui(false, |ui| self.preview(ui, &plan));
                             widgets::dialog_footer(ui, |ui| {
-                                // In the color it had: the same button, out of reach.
+                                // The same button, out of reach.
                                 ui.add_enabled_ui(false, |ui| {
                                     let deletes = plan.deletions() > 0;
                                     apply_button(ui, tr("folder_sync.apply"), deletes)
@@ -670,23 +670,23 @@ impl SyncDialog {
         ui.add_space(theme::space::MD as f32);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            let all = format!("{} {}", tr("folder_sync.all"), plan.operations.len());
-            if pill(ui, true, self.shown.is_none() && !self.renames, &all, 24.0).clicked() {
+            let all = Some(plan.operations.len());
+            let all_on = self.shown.is_none() && !self.renames;
+            if widgets::filter_chip(ui, all_on, tr("folder_sync.all"), all, None).clicked() {
                 (self.shown, self.renames) = (None, false);
             }
             for a in Action::ALL {
                 let n = plan.count(a);
-                let label = format!("{} {n}", tr(a.key()));
                 let on = self.shown == Some(a) && !self.renames;
-                let dot = share_color(a, &pal);
-                if n > 0 && dot_pill(ui, on, dot, &label).clicked() {
+                let dot = Some(share_color(a, &pal));
+                if n > 0 && widgets::filter_chip(ui, on, tr(a.key()), Some(n), dot).clicked() {
                     (self.shown, self.renames) = (Some(a), false);
                 }
             }
-            let renames = format!("{} {}", tr("folder_sync.action_rename"), e.renames);
+            let renames = tr("folder_sync.action_rename");
             // Renames are copies, so they have no part of the bar of their own, and no dot.
             if e.renames > 0
-                && pill(ui, true, self.renames, &renames, 24.0)
+                && widgets::filter_chip(ui, self.renames, renames, Some(e.renames), None)
                     .on_hover_text(tr("tip.sync_renames"))
                     .clicked()
             {
@@ -779,13 +779,16 @@ impl SyncDialog {
             BADGE_WIDTH - 2.0 * BADGE_PADDING,
             theme::semibold(theme::size::small()),
         );
-        let badge_size = badge.size() + vec2(2.0 * BADGE_PADDING, 4.0);
+        let badge_size = widgets::chip_size(&badge).min(vec2(f32::INFINITY, rect.height()));
         let badge_rect =
             egui::Rect::from_min_size(egui::pos2(left, mid - badge_size.y / 2.0), badge_size);
-        ui.painter()
-            .rect_filled(badge_rect, theme::radius::LG, widgets::tint(ui, color));
-        ui.painter()
-            .galley(badge_rect.min + vec2(BADGE_PADDING, 2.0), badge, color);
+        widgets::paint_chip(
+            ui.painter(),
+            badge_rect,
+            badge,
+            color,
+            widgets::tint(ui, color),
+        );
         let size_right = left + BADGE_WIDTH + SIZE_WIDTH;
         ui.painter().text(
             egui::pos2(size_right, mid),
@@ -920,28 +923,6 @@ fn pill(ui: &mut Ui, enabled: bool, selected: bool, label: &str, height: f32) ->
 /// Diameter of the color dot that keys a filter to its part of [`share_bar`].
 const DOT: f32 = 7.0;
 
-/// A filter pill, 24 tall, whose label follows a dot in the color of what it filters. The dot
-/// is painted in room left before the text, so the pill is named by its label alone.
-fn dot_pill(ui: &mut Ui, selected: bool, dot: Color32, label: &str) -> egui::Response {
-    let font = egui::FontId::proportional(theme::size::dense());
-    let mut job = egui::text::LayoutJob::default();
-    // No color of its own, so the button colors it as selected, hovered or disabled.
-    job.append(
-        label,
-        DOT + theme::space::XS as f32,
-        egui::TextFormat::simple(font, Color32::PLACEHOLDER),
-    );
-    let resp = ui.add(
-        egui::Button::selectable(selected, job)
-            .corner_radius(theme::radius::MD)
-            .min_size(vec2(0.0, 24.0)),
-    );
-    let pad = ui.spacing().button_padding.x;
-    let center = egui::pos2(resp.rect.left() + pad + DOT / 2.0, resp.rect.center().y);
-    paint_dot(ui, center, dot);
-    resp
-}
-
 /// The color dot of a kind of change, centered on `center`; dimmed when `ui` is disabled.
 fn paint_dot(ui: &Ui, center: egui::Pos2, color: Color32) {
     let fill = if ui.is_enabled() {
@@ -1063,14 +1044,11 @@ enum Step {
 
 /// A filled button, red when it deletes, so applying never looks like previewing.
 fn apply_button(ui: &mut Ui, label: &str, deletes: bool) -> egui::Response {
-    let pal = widgets::pal(ui);
-    let fill = if deletes { pal.danger } else { pal.accent };
-    ui.add(
-        egui::Button::new(RichText::new(label).color(pal.on_accent).strong())
-            .fill(fill)
-            .corner_radius(theme::radius::MD)
-            .min_size(vec2(120.0, 32.0)),
-    )
+    if deletes {
+        widgets::danger_button(ui, label)
+    } else {
+        widgets::primary_button(ui, label)
+    }
 }
 
 /// The color of `a` for text: its badge on a row. See [`share_color`] for its fills.

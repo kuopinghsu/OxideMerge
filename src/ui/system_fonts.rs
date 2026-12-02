@@ -316,11 +316,10 @@ fn detect() -> (SystemFont, SystemFont) {
 #[cfg(any(test, windows))]
 const WINDOWS_MESSAGE_PT: f32 = 9.0;
 
-/// The interface size on Windows by default, in points: a little above Fluent's 14px body
-/// text, which modern Windows apps use, rather than the 9pt of classic dialogs; egui's text,
-/// unhinted, reads smaller than Windows' own at the same size.
+/// The interface size on Windows by default, in points: Fluent's 14px body text, which
+/// modern Windows apps use, rather than the 9pt of classic dialogs.
 #[cfg(any(test, windows))]
-pub(crate) const WINDOWS_UI_PT: f32 = 11.0;
+pub(crate) const WINDOWS_UI_PT: f32 = 10.5;
 
 /// The code size on Windows, in points, as Notepad's Consolas.
 #[cfg(all(not(test), windows))]
@@ -688,8 +687,8 @@ mod tests {
         // The default 9pt message font gives the default interface size.
         assert_eq!(windows_ui_size(WINDOWS_MESSAGE_PT), WINDOWS_UI_PT);
         // A larger message font grows the interface in proportion, by half points.
-        assert_eq!(windows_ui_size(12.0), 14.5);
-        assert_eq!(windows_ui_size(18.0), 22.0);
+        assert_eq!(windows_ui_size(12.0), 14.0);
+        assert_eq!(windows_ui_size(18.0), 21.0);
     }
 
     #[test]

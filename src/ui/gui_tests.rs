@@ -302,30 +302,44 @@ impl Gui {
         self.settle();
     }
 
+    /// Turns the mouse wheel by `dy` points with the pointer at `at`.
+    fn wheel(&mut self, at: Pos2, dy: f32) {
+        self.events.push(Event::PointerMoved(at));
+        self.events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        self.frames(3);
+    }
+
     /// Scrolls the view under the middle of the window until the widget `label` is in it: above
     /// the bottom edge and below the toolbars and headers over the list, unless the list goes no
     /// further. A list only draws the rows in view, so one not drawn yet is further down.
     fn scroll_to(&mut self, label: &str) {
-        let middle = Pos2::new(SCREEN.x / 2.0, SCREEN.y / 2.0);
         let (top, bottom) = (SCREEN.y / 4.0, SCREEN.y - 40.0);
         for _ in 0..50 {
             let rect = self.resting_rect(label);
-            let dy = if rect.is_none_or(|r| r.bottom() > bottom) {
-                -120.0
-            } else if rect.is_some_and(|r| r.top() < top) {
-                120.0
-            } else {
-                return;
-            };
-            self.events.push(Event::PointerMoved(middle));
-            self.events.push(Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, dy),
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-                modifiers: Modifiers::NONE,
+            // Over the widget, as near as the screen allows, so the scroll goes to the area it
+            // is in, such as a side panel or a list inside it, and not to whatever is in the
+            // middle of the window.
+            let middle = rect.map_or(Pos2::new(SCREEN.x / 2.0, SCREEN.y / 2.0), |r| {
+                Pos2::new(r.center().x, r.center().y.clamp(top, bottom - 60.0))
             });
-            self.frames(3);
+            // A step of at most 120 points, and only as far as brings the widget just inside:
+            // a list shorter than a step, squeezed in at the end of a panel, would otherwise be
+            // scrolled past the widget, leaving it hidden under what is above the list.
+            const STEP: f32 = 120.0;
+            const MARGIN: f32 = 20.0;
+            let dy = match rect {
+                None => -STEP,
+                Some(r) if r.bottom() > bottom => -(r.bottom() - bottom + MARGIN).min(STEP),
+                Some(r) if r.top() < top => (top - r.top() + MARGIN).min(STEP),
+                Some(_) => return,
+            };
+            self.wheel(middle, dy);
             if rect.is_some() && self.resting_rect(label) == rect {
                 return;
             }
@@ -1276,13 +1290,13 @@ fn turning_recovery_off_deletes_the_snapshot_at_once() {
     );
 }
 
-/// A configuration in `lang` with the fonts at Windows' default sizes, the largest any desktop
-/// gives by default (GNOME's 11 pt too): text 11 pt at 96 dpi, a little bigger than the size
+/// A configuration in `lang` with the fonts at the largest size any desktop gives by default,
+/// GNOME's 11 pt (Windows' is 10.5 pt): text 11 pt at 96 dpi, a little bigger than the size
 /// the type scale was made for, so the layouts that fit are checked at the size most people
 /// see, whatever desktop runs the tests.
-fn windows_sized_config(lang: &str) -> Config {
-    use crate::ui::system_fonts::{px_to_pt, WINDOWS_UI_PT};
-    let size = px_to_pt(WINDOWS_UI_PT * 96.0 / 72.0);
+fn largest_default_config(lang: &str) -> Config {
+    use crate::ui::system_fonts::px_to_pt;
+    let size = px_to_pt(11.0 * 96.0 / 72.0);
     let font = crate::config::FontChoice {
         family: String::new(),
         size,
@@ -1305,7 +1319,7 @@ fn dialog_buttons_fit_a_small_window_in_every_language() {
     let window = Rect::from_min_size(Pos2::ZERO, small);
     let snapshot = recovery::Snapshot::new(Vec::new(), 0, 0);
     for lang in i18n::languages().iter().map(|l| l.code.clone()) {
-        let cfg = windows_sized_config(&lang);
+        let cfg = largest_default_config(&lang);
         let mut gui = Gui::with_config("dialog_buttons_fit", cfg, None);
         gui.screen = small;
         let check = |gui: &Gui, what: &str, labels: &[&str]| {
@@ -1375,7 +1389,7 @@ fn menus_and_options_fit_a_small_window_in_every_language() {
     let window = Rect::from_min_size(Pos2::ZERO, small).expand(1.0);
     let mut found = Vec::new();
     for lang in i18n::languages().iter().map(|l| l.code.clone()) {
-        let cfg = windows_sized_config(&lang);
+        let cfg = largest_default_config(&lang);
         let mut gui = Gui::with_config(
             "menus_fit",
             cfg,
@@ -2224,7 +2238,7 @@ fn folders_are_synchronized_after_a_preview_and_a_confirmation() {
     gui.wait_until("the plan summary", |g| g.shows(&summary));
     assert!(gui.shows_text("extra.txt"), "the deletion is not listed");
     // A filter is named by its words and count alone; its color dot is only painted.
-    let copies = format!("{} 1", tr("folder_sync.action_copy"));
+    let copies = format!("{}  (1)", tr("folder_sync.action_copy"));
     assert!(gui.shows(&copies), "no filter named {copies:?}");
     assert_eq!(
         read(&roots[1].join("a.txt")),
@@ -2642,11 +2656,11 @@ fn html_source_does_not_offer_the_semantic_and_tree_views() {
                      Content::Web(w) if matches!(w.inner.as_deref(), Some(Content::Text(_))))
         });
         assert!(
-            !gui.shows(tr("analysis.semantic")),
+            !gui.shows(tr("view.mode_semantic")),
             "{name}.html source offers the Semantic view"
         );
         assert!(
-            !gui.shows(tr("analysis.tree")),
+            !gui.shows(tr("view.mode_tree")),
             "{name}.html source offers the Tree view"
         );
         // The source itself is still there to compare as text.
@@ -6514,9 +6528,9 @@ fn views_without_lines_have_no_go_to_dialog_and_keep_their_keys() {
         ],
     );
     let mut gui = Gui::start("goto_tree", compare(&[d.join("a.xml"), d.join("b.xml")]));
-    for view in [tr("analysis.tree"), tr("analysis.semantic")] {
+    for view in [tr("view.mode_tree"), tr("view.mode_semantic")] {
         // Open as the view is chosen: it closes.
-        gui.click(tr("analysis.text"));
+        gui.click(tr("view.mode_text"));
         gui.key(CMD, Key::G);
         assert!(gui.text_view().goto.is_some());
         gui.click(view);
@@ -6528,7 +6542,7 @@ fn views_without_lines_have_no_go_to_dialog_and_keep_their_keys() {
         gui.key(Modifiers::ALT, Key::Z);
         assert_ne!(gui.text_view().wrap, wrap, "{view}");
     }
-    gui.click(tr("analysis.text"));
+    gui.click(tr("view.mode_text"));
     gui.key(CMD, Key::G);
     assert_eq!(keyboard_on(&gui), "field");
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
@@ -6754,6 +6768,49 @@ fn settings_defaults_preserve_saved_workspaces_session_data_and_themes() {
     assert_eq!(cfg.rules_migrated, before.rules_migrated);
     assert_eq!(cfg.light_colors, before.light_colors);
     assert_eq!(cfg.dark_colors, before.dark_colors);
+}
+
+/// A form's drop-down lists its choices as the chips' pick lists do: rows of one height,
+/// the chosen one checked, and a click picks one and closes the list.
+#[test]
+fn a_settings_drop_down_lists_pick_rows() {
+    use crate::core::folder::CompareMethod;
+    let mut gui = Gui::start("settings_drop_down_rows", None);
+    gui.app.open_options(OptTab::Folder);
+    gui.settle();
+    // The drop-down itself, not its label after it.
+    let combo = gui
+        .widgets
+        .iter()
+        .find(|w| w.role == accesskit::Role::ComboBox && named(w, tr("label.method")))
+        .expect("the drop-down")
+        .rect;
+    gui.click_at(combo.center());
+    let names = CompareMethod::ALL.map(|m| tr(m.key()));
+    let rows: Vec<_> = gui
+        .widgets
+        .iter()
+        .filter(|w| w.role == accesskit::Role::CheckBox && names.contains(&w.label.as_str()))
+        .map(|w| (w.label.clone(), w.rect.height(), w.toggled))
+        .collect();
+    assert_eq!(rows.len(), names.len(), "{rows:?}");
+    let height = super::widgets::pick_row_height();
+    assert!(rows.iter().all(|r| (r.1 - height).abs() < 0.5), "{rows:?}");
+    let chosen = tr(gui.app.cfg.folder.method.key());
+    assert!(
+        rows.iter()
+            .all(|r| (r.2 == Some(accesskit::Toggled::True)) == (r.0 == chosen)),
+        "only the method in use is checked: {rows:?}"
+    );
+    gui.click(tr(CompareMethod::Size.key()));
+    assert!(
+        !gui.widgets.iter().any(
+            |w| w.role == accesskit::Role::CheckBox && w.label == tr(CompareMethod::Date.key())
+        ),
+        "picking closes the list"
+    );
+    gui.click(tr("btn.ok"));
+    assert_eq!(gui.app.cfg.folder.method, CompareMethod::Size);
 }
 
 #[test]
@@ -8343,14 +8400,14 @@ fn arrow_down_from_a_row_that_is_not_listed_selects_the_next_listed_row() {
         "table_arrow_from_unlisted",
         compare(&[dir.path().join("left.csv"), dir.path().join("right.csv")]),
     );
-    gui.click("Position");
+    gui.click("Match rows by Position");
     gui.click("Key columns");
     assert_eq!(
         gui.text_view().selected_record(1),
         Some(2),
         "starts on the changed record"
     );
-    gui.click("Added  2");
+    gui.click("Added  (2)");
     gui.key(Modifiers::NONE, Key::ArrowDown);
     gui.settle();
     assert_eq!(gui.text_view().selected_record(1), Some(4));
@@ -8392,11 +8449,11 @@ fn table_rows_matched_by_key_from_the_toolbar_copy_and_reopen_from_a_project() {
         "table_match_by_key",
         compare(&[dir.path().join("left.csv"), dir.path().join("right.csv")]),
     );
-    assert!(gui.shows("Match rows by"));
-    gui.click("Position");
+    assert!(gui.shows("Match rows by Position"));
+    gui.click("Match rows by Position");
     gui.click("Key columns");
     assert!(gui.text_view().table_match.by_key());
-    assert!(gui.shows_text("Modified  1") && gui.shows_text("Reordered  2"));
+    assert!(gui.shows_text("Modified  (1)") && gui.shows_text("Reordered  (2)"));
     assert_eq!(gui.text_view().diff_position(), (None, 2));
     gui.click("Options");
     gui.click("Ignore row order");
@@ -8537,7 +8594,7 @@ fn semantic_values_copy_between_sides_and_undo() {
         "semantic_copy",
         compare(&[dir.path().join("a.json"), dir.path().join("b.json")]),
     );
-    gui.click(tr("analysis.semantic"));
+    gui.click(tr("view.mode_semantic"));
     gui.wait_until("semantic report", |gui| gui.shows_text("30 → 60"));
     // the last button belongs to the last change, the timeout
     gui.click(tr("analysis.copy_to_left"));
@@ -8584,7 +8641,7 @@ fn semantic_three_way_shows_conflicts_and_takes_a_side_into_the_middle() {
             dir.path().join("right.yaml"),
         ]),
     );
-    gui.click(tr("analysis.semantic"));
+    gui.click(tr("view.mode_semantic"));
     let conflict = format!("{} · $[\"mode\"]", tr("analysis.state_conflict"));
     gui.wait_until("three-way report", |gui| gui.shows(&conflict));
     assert!(gui.shows(&format!("{} · $[\"port\"]", tr("analysis.state_left"))));
@@ -8616,7 +8673,7 @@ fn semantic_view_jumps_back_to_source_without_writing() {
         "semantic_view",
         compare(&[dir.path().join("a.json"), dir.path().join("b.json")]),
     );
-    gui.click(tr("analysis.semantic"));
+    gui.click(tr("view.mode_semantic"));
     gui.wait_until("semantic report", |gui| {
         gui.shows_text("timeout") && gui.shows_text("30 → 60")
     });
@@ -8640,7 +8697,7 @@ fn xml_tree_view_aligns_rows_navigates_and_shows_source_without_writing() {
         "xml_tree_view",
         compare(&[dir.path().join("a.xml"), dir.path().join("b.xml")]),
     );
-    gui.click(tr("analysis.tree"));
+    gui.click(tr("view.mode_tree"));
     let summary = trf(
         "analysis.tree_summary",
         &[
@@ -8690,7 +8747,7 @@ fn value_tree_view_aligns_json_yaml_and_toml_by_key() {
         "value_tree_view",
         compare(&[dir.path().join("a.json"), dir.path().join("b.json")]),
     );
-    gui.click(tr("analysis.tree"));
+    gui.click(tr("view.mode_tree"));
     let summary = trf(
         "analysis.tree_summary",
         &[
@@ -8747,7 +8804,7 @@ fn xml_tree_key_rules_pair_reordered_elements_and_warn_about_duplicates() {
         "xml_tree_keys",
         compare(&[dir.path().join("a.xml"), dir.path().join("b.xml")]),
     );
-    gui.click(tr("analysis.tree"));
+    gui.click(tr("view.mode_tree"));
     gui.wait_until("tree", |gui| gui.shows(tr("analysis.tree_expand_changes")));
     gui.click(tr("analysis.tree_keys"));
     gui.type_text("book@id");
@@ -8759,7 +8816,7 @@ fn xml_tree_key_rules_pair_reordered_elements_and_warn_about_duplicates() {
         "xml_tree_duplicates",
         compare(&[dir.path().join("a.xml"), dir.path().join("c.xml")]),
     );
-    gui.click(tr("analysis.tree"));
+    gui.click(tr("view.mode_tree"));
     gui.wait_until("tree", |gui| gui.shows(tr("analysis.tree_expand_changes")));
     gui.click(tr("analysis.tree_keys"));
     gui.type_text("book@id");
@@ -8794,7 +8851,7 @@ fn semantic_tree_groups_paths_and_an_array_key_pairs_moved_elements() {
         "semantic_tree",
         compare(&[dir.path().join("a.json"), dir.path().join("b.json")]),
     );
-    gui.click(tr("analysis.semantic"));
+    gui.click(tr("view.mode_semantic"));
     let wait_for = |gui: &mut Gui, label: &str| gui.wait_until(label, |gui| gui.shows(label));
     wait_for(&mut gui, "[\"items\"] (4)");
     assert!(gui.shows("[\"name\"] (1)"));
@@ -8843,7 +8900,7 @@ fn yaml_and_toml_compares_offer_the_semantic_view() {
                 dir.path().join(format!("b.{ext}")),
             ]),
         );
-        gui.click(tr("analysis.semantic"));
+        gui.click(tr("view.mode_semantic"));
         gui.wait_until(before, |gui| gui.shows(before));
         assert!(gui.shows("[\"db\"][\"port\"] (1)"));
         assert!(gui.shows(tr("analysis.array_key")));
@@ -8903,7 +8960,7 @@ fn start_page_baselines_open_frozen_binary_bytes_without_original_inputs() {
     std::fs::write(a.join("merge.txt"), "one\n").unwrap();
     std::fs::write(b.join("merge.txt"), "<<<<<<< ours\none\n").unwrap();
     let mut gui = Gui::start("baseline_binary", None);
-    gui.click(tr("baseline.title"));
+    gui.click(tr("start.baselines"));
     gui.click(tr("baseline.left"));
     gui.type_text(&format!("folder:{}", a.display()));
     gui.click(tr("baseline.right"));
@@ -8913,8 +8970,10 @@ fn start_page_baselines_open_frozen_binary_bytes_without_original_inputs() {
     wait_for(&mut gui, tr("baseline.captured"));
     let category = |key: &'static str, rest: &str| format!("{} {rest}", tr(key));
     let renamed = category("baseline.cat.renamed_modified", "new.cfg");
-    let priority = format!("{} 1", tr("baseline.high_priority"));
-    assert!(gui.shows(&category("baseline.cat.binary_changed", "1")));
+    // a filter chip is named by its label and count
+    let chip = |key: &'static str, n: &str| format!("{}  ({n})", tr(key));
+    let priority = chip("baseline.high_priority", "1");
+    assert!(gui.shows(&chip("baseline.cat.binary_changed", "1")));
     assert!(gui.shows(&priority));
     assert!(gui.shows(&renamed));
     assert!(gui.shows(&trf(
@@ -8926,7 +8985,7 @@ fn start_page_baselines_open_frozen_binary_bytes_without_original_inputs() {
         gui.scroll_to(label);
         gui.click(label);
     };
-    click(&mut gui, &category("baseline.cat.renamed_modified", "1"));
+    click(&mut gui, &chip("baseline.cat.renamed_modified", "1"));
     assert!(gui.shows(&renamed));
     assert!(!gui.shows(&category("baseline.cat.binary_changed", "a.bin")));
     click(&mut gui, tr("baseline.not_rename"));
@@ -8971,7 +9030,7 @@ fn semantic_source_navigation_merges_the_selected_later_block_only() {
         "semantic_source_merge",
         compare(&[dir.path().join("a.json"), dir.path().join("b.json")]),
     );
-    gui.click(tr("analysis.semantic"));
+    gui.click(tr("view.mode_semantic"));
     let source = format!("{} 2:6", tr("analysis.source"));
     gui.wait_until(&source, |gui| gui.shows(&source));
     gui.click(&source);
@@ -9038,28 +9097,130 @@ fn exact_impact_findings_link_to_the_folder_review_workspace() {
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
 }
 
-/// Scrolls the General page of the open options until the layout choices are in sight. How far
-/// down they are depends on what is above them, which differs between systems.
-fn show_layout_options(gui: &mut Gui) {
-    for _ in 0..20 {
-        // The note under the choices, clear of the dialog's buttons.
-        let note = gui.widget(tr("view.layout_help")).rect;
-        if note.bottom() + 10.0 <= gui.widget(tr("btn.ok")).rect.top() {
+/// A font's size is typed in points, or picked from the scale stops of the desktop's size;
+/// 1x follows the desktop again.
+#[test]
+fn a_font_size_is_typed_or_picked_from_the_scale_stops() {
+    use crate::config::FontChoice;
+    let mut gui = Gui::start("font_size_scale", None);
+    let system = crate::ui::system_fonts::code();
+    let range = FontChoice::SIZES;
+    let size_box = trf(
+        "opt.font_size_tip",
+        &[
+            ("min", points(f64::from(*range.start()))),
+            ("max", points(f64::from(*range.end()))),
+        ],
+    );
+    let slider = format!("{} \u{2013} {}", tr("opt.code_font"), tr("opt.font_scale"));
+    let open = |gui: &mut Gui| {
+        gui.app.open_options(OptTab::General);
+        gui.settle();
+    };
+
+    // Typed, and taken with Enter.
+    open(&mut gui);
+    gui.click(&size_box);
+    gui.key(CMD, Key::A);
+    gui.type_text("15,5");
+    gui.key(Modifiers::NONE, Key::Enter);
+    gui.click(tr("btn.ok"));
+    assert_eq!(gui.app.cfg.code_font.size, 15.5);
+
+    // The ends of the slider are its smallest and largest stops.
+    open(&mut gui);
+    let rect = gui.widget(&slider).rect;
+    gui.click_at(egui::pos2(rect.left() + 2.0, rect.center().y));
+    gui.click(tr("btn.ok"));
+    assert_eq!(
+        gui.app.cfg.code_font.size,
+        FontChoice::scale_size(system, 0, &range)
+    );
+    open(&mut gui);
+    let rect = gui.widget(&slider).rect;
+    gui.click_at(egui::pos2(rect.right() - 2.0, rect.center().y));
+    gui.click(tr("btn.ok"));
+    assert_eq!(
+        gui.app.cfg.code_font.size,
+        FontChoice::scale_size(system, 4, &range)
+    );
+
+    // From the keyboard: three stops down from 1.5x is 1x, which follows the desktop.
+    open(&mut gui);
+    let rect = gui.widget(&slider).rect;
+    gui.click_at(egui::pos2(rect.right() - 2.0, rect.center().y));
+    gui.key(Modifiers::NONE, Key::ArrowLeft);
+    gui.key(Modifiers::NONE, Key::ArrowLeft);
+    gui.key(Modifiers::NONE, Key::ArrowLeft);
+    gui.click(tr("btn.ok"));
+    assert_eq!(gui.app.cfg.code_font.size, 0.0);
+    assert_eq!(gui.app.cfg.code_font.scale_stop(system, &range), Some(1));
+}
+
+/// A setting's slider takes its value from where it is clicked, ends included, and steps by
+/// one from the arrow keys; its value box is named after it.
+#[test]
+fn a_setting_slider_is_clicked_or_stepped() {
+    let mut gui = Gui::start("setting_slider", None);
+    let slider = tr("opt.bytes_per_line");
+    let open = |gui: &mut Gui| {
+        gui.app.open_options(OptTab::Media);
+        gui.settle();
+    };
+    // The slider, not its label after it.
+    let rail = |gui: &Gui| {
+        gui.widgets
+            .iter()
+            .find(|w| w.role == accesskit::Role::Slider && named(w, slider))
+            .expect("the slider")
+            .rect
+    };
+
+    open(&mut gui);
+    // Its value box is read out as the same setting.
+    assert!(
+        gui.widgets
+            .iter()
+            .any(|w| w.role == accesskit::Role::SpinButton && named(w, slider)),
+        "the value box is named"
+    );
+    let rect = rail(&gui);
+    gui.click_at(egui::pos2(rect.left() + 1.0, rect.center().y));
+    gui.click(tr("btn.ok"));
+    assert_eq!(gui.app.cfg.binary_bytes_per_line, 4);
+
+    open(&mut gui);
+    let rect = rail(&gui);
+    gui.click_at(egui::pos2(rect.right() - 1.0, rect.center().y));
+    gui.key(Modifiers::NONE, Key::ArrowLeft);
+    gui.key(Modifiers::NONE, Key::ArrowLeft);
+    gui.click(tr("btn.ok"));
+    assert_eq!(gui.app.cfg.binary_bytes_per_line, 62);
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+/// Scrolls the General page of Options until the layout setting is above the dialog's
+/// buttons: the fonts above it take most of a small window.
+fn show_layout_setting(gui: &mut Gui) {
+    let ok = gui.widget(tr("btn.ok")).rect;
+    let ok_top = ok.top();
+    // Over the page, above the buttons.
+    let pane = egui::pos2(ok.left() - 300.0, ok_top - 120.0);
+    for _ in 0..10 {
+        if gui.widget(tr("view.layout_aligned")).rect.bottom() < ok_top {
             return;
         }
-        gui.events
-            .push(Event::PointerMoved((gui.screen / 2.0).to_pos2()));
+        gui.events.push(Event::PointerMoved(pane));
         gui.events.push(Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -60.0),
+            delta: egui::vec2(0.0, -120.0),
             phase: egui::TouchPhase::Move,
             source: egui::MouseWheelSource::Wheel,
             modifiers: Modifiers::NONE,
         });
-        gui.frames(3);
-        gui.settle();
+        gui.frames(6);
     }
-    panic!("the layout choices did not scroll into sight");
+    panic!("the layout setting stays under the dialog's buttons");
 }
 
 #[test]
@@ -9077,12 +9238,12 @@ fn text_layout_settings_apply_immediately_and_keep_merge_content_correct() {
         compare(&[dir.path().join("a.txt"), dir.path().join("b.txt")]),
     );
     gui.click(tr("menu.options").trim_end_matches(['.', '…']));
-    show_layout_options(&mut gui);
+    show_layout_setting(&mut gui);
     gui.click(tr("view.layout_aligned"));
     gui.click(tr("btn.cancel"));
     assert_eq!(gui.app.cfg.text_layout, TextLayout::Compact);
     gui.click(tr("menu.options").trim_end_matches(['.', '…']));
-    show_layout_options(&mut gui);
+    show_layout_setting(&mut gui);
     gui.click(tr("view.layout_aligned"));
     gui.click(tr("btn.ok"));
     assert_eq!(gui.app.cfg.text_layout, TextLayout::Aligned);
@@ -9223,13 +9384,13 @@ fn folder_chips_count_each_kind_and_hide_it() {
     );
     let mut gui = Gui::start("folder_chips", compare(&[d.join("left"), d.join("right")]));
     gui.settle();
-    let identical = format!("{}  1", tr("view.identical"));
+    let identical = format!("{}  (1)", tr("view.identical"));
     let only_left = format!(
-        "{}  1",
+        "{}  (1)",
         trf("stats.only_in", &[("side", tr("side.left").into())])
     );
-    assert!(gui.shows(&format!("{}  3", tr("analysis.all"))));
-    assert!(gui.shows(&format!("{}  1", tr("view.different"))));
+    assert!(gui.shows(&format!("{}  (3)", tr("view.all"))));
+    assert!(gui.shows(&format!("{}  (1)", tr("view.different"))));
     assert!(gui.shows(&only_left));
     assert!(gui.shows("same.txt"));
 
@@ -9243,7 +9404,7 @@ fn folder_chips_count_each_kind_and_hide_it() {
     gui.frames(3);
     assert!(!gui.shows("gone.txt"));
 
-    gui.click(&format!("{}  3", tr("analysis.all")));
+    gui.click(&format!("{}  (3)", tr("view.all")));
     gui.frames(3);
     assert!(gui.shows("same.txt") && gui.shows("gone.txt"));
 }
@@ -9575,7 +9736,7 @@ fn the_xml_tree_takes_the_keyboard_with_tab_alone_and_moves_with_the_arrow_keys(
         "xml_tree_keyboard",
         compare(&[dir.path().join("a.xml"), dir.path().join("b.xml")]),
     );
-    gui.click(tr("analysis.tree"));
+    gui.click(tr("view.mode_tree"));
     gui.wait_until("the tree rows", |gui| {
         gui.widgets
             .iter()
@@ -9589,7 +9750,7 @@ fn the_xml_tree_takes_the_keyboard_with_tab_alone_and_moves_with_the_arrow_keys(
     );
 
     let tree = gui.tab_to("the tree", |w| w.role == accesskit::Role::Tree);
-    assert_eq!(tree.label, tr("analysis.tree"), "the tree is not named");
+    assert_eq!(tree.label, tr("view.mode_tree"), "the tree is not named");
 
     // The arrow keys move through the rows from there, with no click first, and what the
     // keyboard is on is named after the row, which is what a screen reader reads out.
@@ -10469,7 +10630,7 @@ fn a_revision_of_a_file_opens_in_the_same_views_as_two_files() {
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
     // Check the available views independently of transient loading controls.
     let views = |gui: &Gui| {
-        ["analysis.text", "analysis.table", "analysis.formatted"].map(|key| {
+        ["view.mode_text", "view.mode_table", "view.mode_formatted"].map(|key| {
             gui.controls
                 .iter()
                 .any(|w| w.role == accesskit::Role::Button && named(w, tr(key)))

@@ -116,6 +116,15 @@ impl Category {
         }
     }
 }
+
+/// Risk flag for a change under a path the user marked important. The text is what
+/// exported reports say; the app shows it translated.
+pub const FLAG_IMPORTANT_PATH: &str =
+    "User important-path rule matched; compatibility has not been validated";
+/// Risk flag for a changed file that still holds conflict-marker candidates.
+pub const FLAG_CONFLICT_MARKERS: &str =
+    "Conflict marker candidates remain; inspect the captured source manually";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReleaseChange {
     pub id: String,
@@ -556,14 +565,12 @@ pub fn compare_with(
                 .iter()
                 .any(|p| path.contains(p) || old_path.as_ref().is_some_and(|o| o.contains(p)))
         {
-            vec!["User important-path rule matched; compatibility has not been validated".into()]
+            vec![FLAG_IMPORTANT_PATH.into()]
         } else {
             Vec::new()
         };
         if conflict_marker_candidates {
-            risk_flags.push(
-                "Conflict marker candidates remain; inspect the captured source manually".into(),
-            );
+            risk_flags.push(FLAG_CONFLICT_MARKERS.into());
         }
         let before_digest = a.map(|f| f.digest.clone());
         let after_digest = b.map(|f| f.digest.clone());

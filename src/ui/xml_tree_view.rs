@@ -91,8 +91,9 @@ pub struct XmlTreeView {
     /// The repeated elements shown as a table: their parent row, expanded name and name as
     /// written.
     collection: Option<(usize, String, String)>,
-    /// The table of [`Self::collection`], and the comparison, parent row and name it is of.
-    collection_table: Option<((u64, usize, String), Collection)>,
+    /// The table of [`Self::collection`], the comparison, parent row and name it is of, and
+    /// the counts of its filter chips.
+    collection_table: Option<(CollectionKey, Collection, [usize; 4])>,
     collection_hidden: HashSet<String>,
     collection_filter: Option<Filter>,
     /// The files are JSON, YAML or TOML rather than XML.
@@ -350,6 +351,14 @@ impl XmlTreeView {
     }
 
     fn toolbar(&mut self, ui: &mut Ui, diff: &TreeDiff) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = theme::space::SM as f32;
+            self.toolbar_rows(ui, diff);
+        });
+        ui.add_space(theme::space::XS as f32);
+    }
+
+    fn toolbar_rows(&mut self, ui: &mut Ui, diff: &TreeDiff) {
         let c = diff.counts;
         ui.horizontal_wrapped(|ui| {
             ui.label(trf(
@@ -364,52 +373,54 @@ impl XmlTreeView {
             ));
             widgets::toolbar_sep(ui);
             let (at, total) = self.position(diff);
-            if widgets::icon_button(
-                ui,
-                super::icons::Icon::First,
-                &super::commands::Cmd::FirstDiff.tip(),
-            )
-            .clicked()
-            {
-                self.edge(diff, true);
-            }
-            if widgets::icon_button(
-                ui,
-                super::icons::Icon::Prev,
-                &super::commands::Cmd::PrevDiff.tip(),
-            )
-            .clicked()
-            {
-                self.step(diff, false);
-            }
-            ui.label(match at {
-                Some(n) => trf(
-                    "analysis.tree_position",
-                    &[("n", (n + 1).to_string()), ("total", total.to_string())],
-                ),
-                None => trf(
-                    "analysis.tree_position_none",
-                    &[("total", total.to_string())],
-                ),
+            widgets::outlined_group(ui, |ui| {
+                if widgets::icon_button(
+                    ui,
+                    super::icons::Icon::First,
+                    &super::commands::Cmd::FirstDiff.tip(),
+                )
+                .clicked()
+                {
+                    self.edge(diff, true);
+                }
+                if widgets::icon_button(
+                    ui,
+                    super::icons::Icon::Prev,
+                    &super::commands::Cmd::PrevDiff.tip(),
+                )
+                .clicked()
+                {
+                    self.step(diff, false);
+                }
+                ui.label(match at {
+                    Some(n) => trf(
+                        "analysis.tree_position",
+                        &[("n", (n + 1).to_string()), ("total", total.to_string())],
+                    ),
+                    None => trf(
+                        "analysis.tree_position_none",
+                        &[("total", total.to_string())],
+                    ),
+                });
+                if widgets::icon_button(
+                    ui,
+                    super::icons::Icon::Next,
+                    &super::commands::Cmd::NextDiff.tip(),
+                )
+                .clicked()
+                {
+                    self.step(diff, true);
+                }
+                if widgets::icon_button(
+                    ui,
+                    super::icons::Icon::Last,
+                    &super::commands::Cmd::LastDiff.tip(),
+                )
+                .clicked()
+                {
+                    self.edge(diff, false);
+                }
             });
-            if widgets::icon_button(
-                ui,
-                super::icons::Icon::Next,
-                &super::commands::Cmd::NextDiff.tip(),
-            )
-            .clicked()
-            {
-                self.step(diff, true);
-            }
-            if widgets::icon_button(
-                ui,
-                super::icons::Icon::Last,
-                &super::commands::Cmd::LastDiff.tip(),
-            )
-            .clicked()
-            {
-                self.edge(diff, false);
-            }
         });
         ui.horizontal_wrapped(|ui| {
             let before = self.filter;
@@ -450,22 +461,28 @@ impl XmlTreeView {
                     }
                 }
             }
-            widgets::toolbar_sep(ui);
-            if ui.button(tr("analysis.tree_expand_changes")).clicked() {
-                self.reset(diff);
-            }
-            if ui.button(tr("analysis.tree_collapse_unchanged")).clicked() {
-                self.collapse_unchanged(diff);
-            }
-            ui.label(tr("analysis.tree_expand_level"));
-            let level = ui.add(egui::DragValue::new(&mut self.level).range(0..=64));
-            if level.changed() {
-                self.expand_to_level(diff, self.level);
-            }
-            if ui.button(tr("analysis.tree_reset")).clicked() {
-                self.reset(diff);
-                self.level = 0;
-            }
+            // Actions on what is open, not filters: compact, at the far end of the row.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::compact_button(ui, tr("analysis.tree_reset")).clicked() {
+                    self.reset(diff);
+                    self.level = 0;
+                }
+                let level = ui.add_sized(
+                    [36.0 * theme::ui_scale().max(1.0), 24.0 + theme::grow()],
+                    egui::DragValue::new(&mut self.level).range(0..=64),
+                );
+                if level.changed() {
+                    self.expand_to_level(diff, self.level);
+                }
+                ui.label(egui::RichText::new(tr("analysis.tree_expand_level")).small());
+                widgets::toolbar_sep(ui);
+                if widgets::compact_button(ui, tr("analysis.tree_collapse_unchanged")).clicked() {
+                    self.collapse_unchanged(diff);
+                }
+                if widgets::compact_button(ui, tr("analysis.tree_expand_changes")).clicked() {
+                    self.reset(diff);
+                }
+            });
         });
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("analysis.tree_search"));
@@ -723,7 +740,7 @@ impl XmlTreeView {
         let response = ui.interact(rect, id, Sense::focusable_noninteractive());
         let label = match self.selected {
             Some(r) => self.row_text(diff, r),
-            None => tr("analysis.tree").to_owned(),
+            None => tr("view.mode_tree").to_owned(),
         };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tree, true, &label));
         if pressed {
@@ -909,10 +926,11 @@ impl XmlTreeView {
         if !open && hidden > 0 {
             let text = trf("analysis.tree_changes_badge", &[("n", hidden.to_string())]);
             let side = if row.sides[1].is_some() { 1 } else { 0 };
-            let small = egui::TextStyle::Small.resolve(ui.style());
-            let galley =
-                ui.fonts_mut(|f| f.layout_no_wrap(text, small, widgets::pal(ui).on_accent));
-            let size = galley.size() + egui::vec2(10.0, 2.0);
+            let accent = widgets::pal(ui).accent;
+            let galley = widgets::chip_galley(ui, &text, accent);
+            // As tall as a chip, but never taller than the row it sits on.
+            let size =
+                widgets::chip_size(&galley).min(egui::vec2(f32::INFINITY, rect.height() - 2.0));
             let chip = Rect::from_min_size(
                 egui::pos2(
                     sides[side].max.x - size.x - 4.0,
@@ -920,8 +938,7 @@ impl XmlTreeView {
                 ),
                 size,
             );
-            painter.rect_filled(chip, 6.0, widgets::pal(ui).accent);
-            painter.galley(chip.min + egui::vec2(5.0, 1.0), galley, Color32::WHITE);
+            widgets::paint_chip(&painter, chip, galley, accent, widgets::tint(ui, accent));
         }
         toggles
     }
@@ -1247,12 +1264,22 @@ impl XmlTreeView {
         display: &str,
     ) {
         let key = (identity(diff), parent, name.to_owned());
-        let table = match self.collection_table.take() {
-            Some((made, table)) if made == key => table,
-            _ => diff.collection(parent, name),
+        let (table, counts) = match self.collection_table.take() {
+            Some((made, table, counts)) if made == key => (table, counts),
+            _ => {
+                let table = diff.collection(parent, name);
+                let counts = COLLECTION_FILTERS.map(|(f, _)| {
+                    table
+                        .rows
+                        .iter()
+                        .filter(|item| collection_takes(diff, f, item.row))
+                        .count()
+                });
+                (table, counts)
+            }
         };
-        self.collection_table_ui(ui, diff, display, &table);
-        self.collection_table = Some((key, table));
+        self.collection_table_ui(ui, diff, display, &table, counts);
+        self.collection_table = Some((key, table, counts));
     }
 
     fn collection_table_ui(
@@ -1261,9 +1288,11 @@ impl XmlTreeView {
         diff: &TreeDiff,
         display: &str,
         table: &Collection,
+        counts: [usize; 4],
     ) {
+        let takes = |f: Filter, row: usize| collection_takes(diff, f, row);
         ui.horizontal_wrapped(|ui| {
-            if ui.button(tr("analysis.tree_collection_tree")).clicked() {
+            if widgets::bar_secondary_button(ui, tr("analysis.tree_collection_tree")).clicked() {
                 self.collection = None;
             }
             ui.strong(format!(
@@ -1271,28 +1300,53 @@ impl XmlTreeView {
                 shown_name(diff, display),
                 table.rows.len()
             ));
-            ui.selectable_value(&mut self.collection_filter, None, tr("analysis.all"));
-            for (f, key) in [
-                (Filter::Added, "analysis.added"),
-                (Filter::Removed, "analysis.removed"),
-                (Filter::Modified, "analysis.modified"),
-                (Filter::Moved, "analysis.moved"),
-            ] {
-                ui.selectable_value(&mut self.collection_filter, Some(f), tr(key));
+            widgets::toolbar_sep(ui);
+            let all = self.collection_filter.is_none();
+            if widgets::filter_chip(ui, all, tr("analysis.all"), Some(table.rows.len()), None)
+                .clicked()
+            {
+                self.collection_filter = None;
             }
-            ui.menu_button(tr("analysis.tree_columns"), |ui| {
-                widgets::menu_scroll(ui, |ui| {
-                    for column in &table.columns {
-                        let mut on = !self.collection_hidden.contains(column);
-                        if widgets::checkbox(ui, &mut on, column).changed() {
-                            if on {
-                                self.collection_hidden.remove(column);
-                            } else {
-                                self.collection_hidden.insert(column.clone());
-                            }
-                        }
-                    }
+            for ((f, key), n) in COLLECTION_FILTERS.into_iter().zip(counts) {
+                let on = self.collection_filter == Some(f);
+                if widgets::filter_chip(ui, on, tr(key), Some(n), None).clicked() {
+                    self.collection_filter = if on { None } else { Some(f) };
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::secondary_controls(ui);
+                // A chip, as the other toolbars' choices are: how many columns are shown.
+                let shown = table
+                    .columns
+                    .iter()
+                    .filter(|c| !self.collection_hidden.contains(*c))
+                    .count();
+                let chip = ui.push_id("tree_columns", |ui| {
+                    widgets::chip_button(
+                        ui,
+                        widgets::Icon::Table,
+                        tr("analysis.tree_columns"),
+                        &format!("{shown}/{}", table.columns.len()),
+                        true,
+                    )
                 });
+                egui::Popup::from_toggle_button_response(&chip.inner)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .frame(widgets::pick_frame(ui))
+                    .show(|ui| {
+                        widgets::menu_scroll(ui, |ui| {
+                            for column in &table.columns {
+                                let mut on = !self.collection_hidden.contains(column);
+                                if widgets::checkbox(ui, &mut on, column).changed() {
+                                    if on {
+                                        self.collection_hidden.remove(column);
+                                    } else {
+                                        self.collection_hidden.insert(column.clone());
+                                    }
+                                }
+                            }
+                        });
+                    });
             });
         });
         if table.nested {
@@ -1308,16 +1362,7 @@ impl XmlTreeView {
         let rows: Vec<_> = table
             .rows
             .iter()
-            .filter(|item| {
-                filter.is_none_or(|f| match f {
-                    // a modified element has its changes below it
-                    Filter::Modified => {
-                        let row = &diff.rows[item.row];
-                        row.kind == RowKind::Same && row.changes > row.is_change() as usize
-                    }
-                    f => f.takes(diff, item.row),
-                })
-            })
+            .filter(|item| filter.is_none_or(|f| takes(f, item.row)))
             .collect();
         let mut clicked = None;
         let height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
@@ -1436,6 +1481,29 @@ fn value_color(tag: &str, colors: &theme::Colors, text: Color32) -> Color32 {
     Color32::from_rgb(rgb.0, rgb.1, rgb.2)
 }
 
+/// The comparison, parent row and name a collection's table is of.
+type CollectionKey = (u64, usize, String);
+
+/// The filters of a collection's table, with the names of their chips.
+const COLLECTION_FILTERS: [(Filter, &str); 4] = [
+    (Filter::Added, "analysis.added"),
+    (Filter::Removed, "analysis.removed"),
+    (Filter::Modified, "analysis.modified"),
+    (Filter::Moved, "analysis.moved"),
+];
+
+/// Whether the filter `f` of a collection's table takes `row`: a modified element has its
+/// changes below it.
+fn collection_takes(diff: &TreeDiff, f: Filter, row: usize) -> bool {
+    match f {
+        Filter::Modified => {
+            let r = &diff.rows[row];
+            r.kind == RowKind::Same && r.changes > r.is_change() as usize
+        }
+        f => f.takes(diff, row),
+    }
+}
+
 /// A rounded filter toggle: a colored dot, its name and a count. Screen readers and tests read
 /// it as `name  (n)`.
 pub fn filter_chip(
@@ -1445,59 +1513,7 @@ pub fn filter_chip(
     n: usize,
     dot: Option<Color32>,
 ) -> egui::Response {
-    let pal = widgets::pal(ui);
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let small = egui::TextStyle::Small.resolve(ui.style());
-    let fg = if selected { pal.on_accent } else { pal.text };
-    let name_g = ui.painter().layout_no_wrap(name.to_owned(), font, fg);
-    let count_fg = if selected {
-        pal.on_accent
-    } else {
-        pal.text_dim
-    };
-    let count_g = ui.painter().layout_no_wrap(n.to_string(), small, count_fg);
-    let dot_w = if dot.is_some() { 12.0 } else { 0.0 };
-    let w = 10.0 + dot_w + name_g.size().x + 6.0 + count_g.size().x + 10.0;
-    let h = name_g.size().y.max(18.0) + 4.0;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(w, h), Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, selected, format!("{name}  ({n})"))
-    });
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let fill = if selected {
-            pal.accent
-        } else if response.hovered() {
-            pal.control_hover
-        } else {
-            pal.control
-        };
-        p.rect_filled(rect, h / 2.0, fill);
-        if !selected {
-            p.rect_stroke(
-                rect,
-                h / 2.0,
-                egui::Stroke::new(1.0, pal.border),
-                egui::StrokeKind::Inside,
-            );
-        }
-        let mut x = rect.min.x + 10.0;
-        if let Some(dot) = dot {
-            let color = if selected { pal.on_accent } else { dot };
-            p.circle_filled(egui::pos2(x + 3.5, rect.center().y), 3.5, color);
-            x += dot_w;
-        }
-        let ny = rect.center().y - name_g.size().y / 2.0;
-        let name_w = name_g.size().x;
-        p.galley(egui::pos2(x, ny), name_g, fg);
-        x += name_w + 6.0;
-        let cy = rect.center().y - count_g.size().y / 2.0;
-        p.galley(egui::pos2(x, cy), count_g, count_fg);
-        if response.has_focus() {
-            widgets::focus_ring(ui, &response, rect, (h / 2.0) as u8);
-        }
-    }
-    response
+    widgets::filter_chip(ui, selected, name, Some(n), dot)
 }
 
 fn status_name(diff: &TreeDiff, r: usize) -> &'static str {

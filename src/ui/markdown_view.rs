@@ -508,41 +508,44 @@ impl MarkdownView {
     pub fn nav(&mut self, ui: &mut Ui) {
         self.nav_drawn = true;
         let any = !self.diffs.is_empty();
-        if widgets::icon_button_enabled(ui, any, Icon::First, &Cmd::FirstDiff.tip()).clicked() {
-            self.first_diff();
-        }
-        if widgets::icon_button_hint(ui, Icon::Prev, &Cmd::PrevDiff.tip(), tr("tip.nav_diff"))
-            .clicked()
-            && !self.prev_diff()
-        {
-            self.step_file = Some(false);
-        }
-        if widgets::icon_button_hint(ui, Icon::Next, &Cmd::NextDiff.tip(), tr("tip.nav_diff"))
-            .clicked()
-            && !self.next_diff()
-        {
-            self.step_file = Some(true);
-        }
-        if widgets::icon_button_enabled(ui, any, Icon::Last, &Cmd::LastDiff.tip()).clicked() {
-            self.last_diff();
-        }
-        ui.add_space(6.0);
         let pal = widgets::pal(ui);
         let total = self.diffs.len();
         let (text, fg, bg) = match self.cur {
             _ if total == 0 => (
                 tr("web.md_identical").to_string(),
                 pal.text_dim,
-                pal.surface,
+                pal.control,
             ),
-            Some(d) => (format!("{} / {total}", d + 1), pal.accent, pal.accent_soft),
+            Some(d) => (format!("{} / {total}", d + 1), pal.text, pal.control),
             None => (
                 trf("msg.diff_count", &[("total", total.to_string())]),
                 pal.text_dim,
-                pal.surface,
+                pal.control,
             ),
         };
-        widgets::chip(ui, &text, fg, bg).on_hover_text(self.status_line());
+        // In an outlined group with the position between the arrows, as the text view has it.
+        let caption = (ui.available_width() > 1250.0).then(|| tr("toolbar.differences"));
+        widgets::tool_group(ui, caption, |ui| {
+            if widgets::icon_button_enabled(ui, any, Icon::First, &Cmd::FirstDiff.tip()).clicked() {
+                self.first_diff();
+            }
+            if widgets::icon_button_hint(ui, Icon::Prev, &Cmd::PrevDiff.tip(), tr("tip.nav_diff"))
+                .clicked()
+                && !self.prev_diff()
+            {
+                self.step_file = Some(false);
+            }
+            widgets::chip(ui, &text, fg, bg).on_hover_text(self.status_line());
+            if widgets::icon_button_hint(ui, Icon::Next, &Cmd::NextDiff.tip(), tr("tip.nav_diff"))
+                .clicked()
+                && !self.next_diff()
+            {
+                self.step_file = Some(true);
+            }
+            if widgets::icon_button_enabled(ui, any, Icon::Last, &Cmd::LastDiff.tip()).clicked() {
+                self.last_diff();
+            }
+        });
     }
 
     /// `location` shows the location pane, as it does in the text compare.

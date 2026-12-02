@@ -163,7 +163,7 @@ impl SaveJob {
             ui.add_space(8.0);
             egui::Grid::new("save_job_grid")
                 .num_columns(2)
-                .spacing([12.0, 8.0])
+                .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
                     ui.label(tr("job.name"));
                     ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(340.0));
@@ -462,7 +462,7 @@ impl RunJob {
                 step = Some(RunStep::Close);
             }
             ui.label(RichText::new(self.path.display().to_string()).monospace());
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             match &self.state {
                 RunState::Confirm => {
                     let syncs: Vec<(usize, &Job)> = self
@@ -532,7 +532,10 @@ impl RunJob {
                     });
                     widgets::dialog_footer(ui, |ui| {
                         if ui
-                            .add_enabled(!stopping, egui::Button::new(tr("btn.stop")))
+                            .add_enabled_ui(!stopping, |ui| {
+                                widgets::secondary_button(ui, tr("btn.stop"))
+                            })
+                            .inner
                             .clicked()
                         {
                             self.stop();
@@ -578,8 +581,7 @@ impl RunJob {
                                             .file_name()
                                             .map(|n| n.to_string_lossy().into_owned())
                                             .unwrap_or_default();
-                                        if ui
-                                            .small_button(tr("job.open_output"))
+                                        if widgets::bar_secondary_button(ui, tr("job.open_output"))
                                             .on_hover_text(name)
                                             .clicked()
                                         {
@@ -587,7 +589,9 @@ impl RunJob {
                                         }
                                     }
                                     if let Some(open) = compare_step(job, &dir) {
-                                        if ui.small_button(tr("job.open_compare")).clicked() {
+                                        if widgets::bar_secondary_button(ui, tr("job.open_compare"))
+                                            .clicked()
+                                        {
                                             step = Some(open);
                                         }
                                     }

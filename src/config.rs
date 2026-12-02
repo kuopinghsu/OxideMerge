@@ -71,23 +71,6 @@ impl FontChoice {
         18.0
     };
 
-    /// The sizes the size picker of Options lists within `range`, in points, with `current`
-    /// among them.
-    pub fn size_choices(current: f32, range: &std::ops::RangeInclusive<f32>) -> Vec<f32> {
-        let mut sizes: Vec<f32> = [
-            6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0, 22.0, 24.0,
-            28.0, 32.0, 36.0, 40.0,
-        ]
-        .into_iter()
-        .filter(|s| range.contains(s))
-        .collect();
-        if range.contains(&current) && !sizes.iter().any(|s| (s - current).abs() < 0.05) {
-            sizes.push(current);
-            sizes.sort_by(f32::total_cmp);
-        }
-        sizes
-    }
-
     /// Makes the font `step` points bigger or smaller than the size in use, within `range`.
     pub fn step(
         &mut self,
@@ -115,6 +98,128 @@ impl FontChoice {
         } else {
             system.size
         }
+    }
+
+    /// The sizes the scale slider of Options stops at, against the desktop's size.
+    pub const SCALES: [f32; 5] = [0.9, 1.0, 1.1, 1.3, 1.5];
+
+    /// The size of the scale stop `stop` in points: the desktop's size times its scale, to a
+    /// tenth of a point and within `range`.
+    pub fn scale_size(
+        system: &crate::ui::system_fonts::SystemFont,
+        stop: usize,
+        range: &std::ops::RangeInclusive<f32>,
+    ) -> f32 {
+        let scale = Self::SCALES[stop.min(Self::SCALES.len() - 1)];
+        ((system.size * scale * 10.0).round() / 10.0).clamp(*range.start(), *range.end())
+    }
+
+    /// The scale stops the slider shows, as indices into [`Self::SCALES`]: those whose sizes
+    /// differ once kept within `range`, as the 1.3× and 1.5× of a large desktop font can both
+    /// be the largest size. Of stops of the same size, 1× is kept, or else the smallest scale.
+    pub fn scale_stops(
+        system: &crate::ui::system_fonts::SystemFont,
+        range: &std::ops::RangeInclusive<f32>,
+    ) -> Vec<usize> {
+        let mut stops: Vec<usize> = Vec::new();
+        for i in 0..Self::SCALES.len() {
+            let size = Self::scale_size(system, i, range);
+            match stops.last_mut() {
+                Some(last) if (Self::scale_size(system, *last, range) - size).abs() < 0.05 => {
+                    if Self::SCALES[i] == 1.0 {
+                        *last = i;
+                    }
+                }
+                _ => stops.push(i),
+            }
+        }
+        stops
+    }
+
+    /// The stop of [`Self::scale_stops`] the size in use is on, if any: 1× while it follows
+    /// the desktop.
+    pub fn scale_stop(
+        &self,
+        system: &crate::ui::system_fonts::SystemFont,
+        range: &std::ops::RangeInclusive<f32>,
+    ) -> Option<usize> {
+        let stops = Self::scale_stops(system, range);
+        let one = stops.iter().position(|&i| Self::SCALES[i] == 1.0);
+        if self.size <= 0.0 {
+            return one;
+        }
+        let size = self.size_in(system, range);
+        let on = |p: &usize| (Self::scale_size(system, stops[*p], range) - size).abs() < 0.05;
+        one.filter(on).or_else(|| (0..stops.len()).find(on))
+    }
+
+    /// Where the size in use falls along [`Self::scale_stops`], in stops: 2.5 is halfway
+    /// between the third and the fourth. A size past the first or last stop, such as one typed
+    /// or kept from a scale no longer offered, is up to a stop beyond it (-0.5 is half the
+    /// first step below the first stop), so that the slider doesn't show it on that stop.
+    pub fn scale_at(
+        &self,
+        system: &crate::ui::system_fonts::SystemFont,
+        range: &std::ops::RangeInclusive<f32>,
+    ) -> f32 {
+        if let Some(stop) = self.scale_stop(system, range) {
+            return stop as f32;
+        }
+        let stops = Self::scale_stops(system, range);
+        let size = self.size_in(system, range);
+        let last = stops.len() - 1;
+        let at = |p: usize| Self::scale_size(system, stops[p], range);
+        // Past an end, in steps the size of the step beside it.
+        let beyond = |from: f32, step: f32| {
+            if step > 0.0 {
+                ((size - from) / step).clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        if size < at(0) {
+            let step = if last > 0 { at(1) - at(0) } else { 0.0 };
+            return beyond(at(0), step).min(0.0);
+        }
+        if size > at(last) {
+            let step = if last > 0 {
+                at(last) - at(last - 1)
+            } else {
+                0.0
+            };
+            return last as f32 + beyond(at(last), step).max(0.0);
+        }
+        (0..last)
+            .find(|&p| size <= at(p + 1))
+            .map_or(last as f32, |p| {
+                let (a, b) = (at(p), at(p + 1));
+                p as f32 + if b > a { (size - a) / (b - a) } else { 0.0 }
+            })
+    }
+
+    /// Sets the size to the stop `stop` of [`Self::scale_stops`]; at 1× the font follows the
+    /// desktop's size again.
+    pub fn set_scale(
+        &mut self,
+        system: &crate::ui::system_fonts::SystemFont,
+        stop: usize,
+        range: &std::ops::RangeInclusive<f32>,
+    ) {
+        let stops = Self::scale_stops(system, range);
+        let i = stops[stop.min(stops.len() - 1)];
+        self.size = if Self::SCALES[i] == 1.0 {
+            0.0
+        } else {
+            Self::scale_size(system, i, range)
+        };
+    }
+
+    /// Reads a size typed in points ("13", "12.5" or "12,5"): to a tenth of a point within
+    /// `range`, or `None` when it is no number.
+    pub fn typed_size(text: &str, range: &std::ops::RangeInclusive<f32>) -> Option<f32> {
+        let text = text.trim().trim_end_matches("pt").trim().replace(',', ".");
+        let size: f32 = text.parse().ok().filter(|s: &f32| s.is_finite())?;
+        Some(((size * 10.0).round() / 10.0).clamp(*range.start(), *range.end()))
     }
 
     /// [`Self::size_or`] within `range`: the size used.
@@ -1065,7 +1170,84 @@ mod tests {
     }
 
     #[test]
-    fn font_sizes_step_by_a_point_and_list_the_one_in_use() {
+    fn font_scale_stops_follow_the_desktop_size_and_typed_sizes_are_read() {
+        let system = crate::ui::system_fonts::SystemFont {
+            family: String::new(),
+            label: String::new(),
+            size: 13.0,
+        };
+        let range = FontChoice::SIZES;
+        let mut font = FontChoice::default();
+        // Following the desktop is 1x.
+        assert_eq!(font.scale_stop(&system, &range), Some(1));
+        assert_eq!(font.scale_at(&system, &range), 1.0);
+        // Each stop is the desktop's size times its scale, to a tenth of a point.
+        let sizes: Vec<f32> = (0..FontChoice::SCALES.len())
+            .map(|i| FontChoice::scale_size(&system, i, &range))
+            .collect();
+        assert_eq!(sizes, [11.7, 13.0, 14.3, 16.9, 19.5]);
+        font.set_scale(&system, 3, &range);
+        assert_eq!(font.size, 16.9);
+        assert_eq!(font.scale_stop(&system, &range), Some(3));
+        // 1x follows the desktop again rather than keeping its size.
+        font.set_scale(&system, 1, &range);
+        assert_eq!(font.size, 0.0);
+        // The desktop's size set by hand is on 1x too.
+        font.size = 13.0;
+        assert_eq!(font.scale_stop(&system, &range), Some(1));
+        // A size between two stops falls between them on the slider.
+        font.size = 15.6;
+        assert_eq!(font.scale_stop(&system, &range), None);
+        let at = font.scale_at(&system, &range);
+        assert!((at - 2.5).abs() < 0.01, "{at}");
+        // Past the end stops, up to a stop beyond them, rather than on them: a size kept from
+        // a scale no longer offered, such as 0.8x (10.4), is not shown as 0.9x.
+        font.size = 40.0;
+        assert_eq!(font.scale_at(&system, &range), 5.0);
+        font.size = 6.0;
+        assert_eq!(font.scale_at(&system, &range), -1.0);
+        font.size = 11.05;
+        let at = font.scale_at(&system, &range);
+        assert!((at + 0.5).abs() < 0.01, "{at}");
+        font.size = 10.4;
+        assert_eq!(font.scale_stop(&system, &range), None);
+        assert!(font.scale_at(&system, &range) < 0.0);
+        // A stop past the largest size allowed stops at it.
+        let ui = 6.0..=18.0;
+        assert_eq!(FontChoice::scale_size(&system, 4, &ui), 18.0);
+        // Stops of the same size once kept in range are shown once, and the largest is
+        // reached: 1.3x and 1.5x of 14.7 are both 18.
+        let large = crate::ui::system_fonts::SystemFont {
+            size: 14.7,
+            ..system.clone()
+        };
+        assert_eq!(FontChoice::scale_stops(&large, &ui), [0, 1, 2, 3]);
+        let mut font = FontChoice::default();
+        font.set_scale(&large, 3, &ui);
+        assert_eq!(font.size, 18.0);
+        assert_eq!(font.scale_stop(&large, &ui), Some(3));
+        assert_eq!(font.scale_at(&large, &ui), 3.0);
+        // 1x is kept over a smaller scale of the same size.
+        let tiny = crate::ui::system_fonts::SystemFont {
+            size: 6.0,
+            ..system.clone()
+        };
+        let tiny_stops = FontChoice::scale_stops(&tiny, &ui);
+        assert_eq!(tiny_stops[0], 1);
+        // Typed sizes: points, a comma for the decimal, a unit, and the range.
+        assert_eq!(FontChoice::typed_size(" 12.5 ", &range), Some(12.5));
+        assert_eq!(FontChoice::typed_size("12,5", &range), Some(12.5));
+        assert_eq!(FontChoice::typed_size("14pt", &range), Some(14.0));
+        assert_eq!(FontChoice::typed_size("13.26", &range), Some(13.3));
+        assert_eq!(FontChoice::typed_size("99", &range), Some(40.0));
+        assert_eq!(FontChoice::typed_size("2", &range), Some(6.0));
+        assert_eq!(FontChoice::typed_size("big", &range), None);
+        assert_eq!(FontChoice::typed_size("", &range), None);
+        assert_eq!(FontChoice::typed_size("NaN", &range), None);
+    }
+
+    #[test]
+    fn font_sizes_step_by_a_point_within_their_range() {
         let system = crate::ui::system_fonts::code();
         let code = FontChoice::SIZES;
         let mut font = FontChoice::default();
@@ -1077,19 +1259,7 @@ mod tests {
         font.size = *code.start();
         font.step(system, -1.0, &code);
         assert_eq!(font.size, *code.start());
-        // An odd size, as an older version's converted one, is listed in order.
-        let sizes = FontChoice::size_choices(10.5, &code);
-        assert!(sizes.windows(2).all(|w| w[0] < w[1]));
-        assert!(sizes.contains(&10.5) && sizes.contains(&12.0));
-        assert_eq!(
-            FontChoice::size_choices(12.0, &code).len(),
-            FontChoice::size_choices(0.0, &code).len()
-        );
-        // The list starts at the smallest size allowed and ends at the largest.
-        assert_eq!(sizes.first(), Some(code.start()));
-        assert_eq!(sizes.last(), Some(code.end()));
         let ui = FontChoice::UI_SIZES;
-        assert_eq!(FontChoice::size_choices(0.0, &ui).last(), Some(ui.end()));
         // The interface font stops at its own, smaller largest size.
         let mut font = FontChoice {
             size: *ui.end(),

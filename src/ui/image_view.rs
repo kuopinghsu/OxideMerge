@@ -402,6 +402,10 @@ impl ImageView {
         widgets::toolbar(ui, |ui| {
             let pal = widgets::pal(ui);
             let compact = ui.available_width() < 1180.0;
+            // Grouped as the text view's toolbar is; captioned only where there is room, as
+            // the mode switch and the highlight settings already take much of the row.
+            let roomy = ui.available_width() > 1500.0;
+            let group_caption = |k: &'static str| roomy.then(|| tr(k));
             widgets::segmented(
                 ui,
                 &mut self.mode,
@@ -413,31 +417,32 @@ impl ImageView {
                     (ImgMode::Difference, tr("img.difference")),
                 ],
             );
-            widgets::toolbar_sep(ui);
-            if widgets::icon_button(ui, Icon::ZoomOut, tr("cmd.zoom_out")).clicked() {
-                self.zoom = (self.zoom / 1.25).max(0.02);
-            }
-            widgets::chip(
-                ui,
-                &format!("{:.0}%", self.zoom * 100.0),
-                pal.text,
-                pal.control,
-            );
-            if widgets::icon_button(ui, Icon::ZoomIn, tr("cmd.zoom_in")).clicked() {
-                self.zoom = (self.zoom * 1.25).min(64.0);
-            }
-            let fit = if compact {
-                widgets::icon_button(ui, Icon::Fit, tr("img.fit"))
-            } else {
-                widgets::ghost_icon_button(ui, Icon::Fit, tr("img.fit"))
-            };
-            if fit.clicked() {
-                self.fit = true;
-            }
-            if widgets::ghost_button(ui, "1:1").clicked() {
-                self.zoom = 1.0;
-                self.offset = Vec2::ZERO;
-            }
+            widgets::tool_group(ui, group_caption("menu.view"), |ui| {
+                if widgets::icon_button(ui, Icon::ZoomOut, tr("cmd.zoom_out")).clicked() {
+                    self.zoom = (self.zoom / 1.25).max(0.02);
+                }
+                widgets::chip(
+                    ui,
+                    &format!("{:.0}%", self.zoom * 100.0),
+                    pal.text,
+                    pal.control,
+                );
+                if widgets::icon_button(ui, Icon::ZoomIn, tr("cmd.zoom_in")).clicked() {
+                    self.zoom = (self.zoom * 1.25).min(64.0);
+                }
+                let fit = if compact {
+                    widgets::icon_button(ui, Icon::Fit, tr("img.fit"))
+                } else {
+                    widgets::ghost_icon_button(ui, Icon::Fit, tr("img.fit"))
+                };
+                if fit.clicked() {
+                    self.fit = true;
+                }
+                if widgets::ghost_button(ui, "1:1").clicked() {
+                    self.zoom = 1.0;
+                    self.offset = Vec2::ZERO;
+                }
+            });
             widgets::toolbar_sep(ui);
             widgets::toggle_icon_button(
                 ui,
@@ -455,40 +460,72 @@ impl ImageView {
                 }
             };
             caption(ui, tr("img.threshold"));
-            let r = ui.add(egui::DragValue::new(&mut self.threshold).range(0..=255));
+            let r = ui.add_sized(
+                [
+                    44.0 * crate::ui::theme::ui_scale().max(1.0),
+                    28.0 + crate::ui::theme::grow(),
+                ],
+                egui::DragValue::new(&mut self.threshold).range(0..=255),
+            );
             recompute |= settled(r.on_hover_text(tr("img.threshold")));
             caption(ui, tr("img.block_size"));
-            let r = ui.add(egui::DragValue::new(&mut self.block).range(1..=256));
+            let r = ui.add_sized(
+                [
+                    44.0 * crate::ui::theme::ui_scale().max(1.0),
+                    28.0 + crate::ui::theme::grow(),
+                ],
+                egui::DragValue::new(&mut self.block).range(1..=256),
+            );
             recompute |= settled(r.on_hover_text(tr("img.block_size")));
             if self.mode == ImgMode::Overlay {
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(tr("img.alpha")).color(pal.text_dim));
                 ui.add(egui::Slider::new(&mut self.overlay_alpha, 0.0..=1.0).show_value(false));
             }
-            widgets::toolbar_sep(ui);
-            if widgets::icon_button_hint(ui, Icon::Prev, &Cmd::PrevDiff.tip(), tr("tip.nav_diff"))
+            widgets::tool_group(ui, group_caption("toolbar.differences"), |ui| {
+                if widgets::icon_button_hint(
+                    ui,
+                    Icon::Prev,
+                    &Cmd::PrevDiff.tip(),
+                    tr("tip.nav_diff"),
+                )
                 .clicked()
-                && !self.prev_diff()
-            {
-                self.step_file = Some(false);
-            }
-            if widgets::icon_button_hint(ui, Icon::Next, &Cmd::NextDiff.tip(), tr("tip.nav_diff"))
+                    && !self.prev_diff()
+                {
+                    self.step_file = Some(false);
+                }
+                if widgets::icon_button_hint(
+                    ui,
+                    Icon::Next,
+                    &Cmd::NextDiff.tip(),
+                    tr("tip.nav_diff"),
+                )
                 .clicked()
-                && !self.next_diff()
-            {
-                self.step_file = Some(true);
-            }
-            if widgets::icon_button(ui, Icon::CopyRight, &Cmd::CopyRight.tip()).clicked() {
-                self.copy_current(true);
-            }
-            if widgets::icon_button(ui, Icon::CopyLeft, &Cmd::CopyLeft.tip()).clicked() {
-                self.copy_current(false);
-            }
-            if widgets::icon_button_enabled(ui, !self.undo.is_empty(), Icon::Undo, &Cmd::Undo.tip())
+                    && !self.next_diff()
+                {
+                    self.step_file = Some(true);
+                }
+            });
+            widgets::tool_group(ui, group_caption("toolbar.copy"), |ui| {
+                if widgets::icon_button(ui, Icon::CopyRight, &Cmd::CopyRight.tip()).clicked() {
+                    self.copy_current(true);
+                }
+                if widgets::icon_button(ui, Icon::CopyLeft, &Cmd::CopyLeft.tip()).clicked() {
+                    self.copy_current(false);
+                }
+            });
+            widgets::tool_group(ui, group_caption("menu.edit"), |ui| {
+                if widgets::icon_button_enabled(
+                    ui,
+                    !self.undo.is_empty(),
+                    Icon::Undo,
+                    &Cmd::Undo.tip(),
+                )
                 .clicked()
-            {
-                self.undo();
-            }
+                {
+                    self.undo();
+                }
+            });
         });
         if self.outcome() == Outcome::Identical {
             let color = widgets::pal(ui).success;

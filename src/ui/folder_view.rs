@@ -161,10 +161,12 @@ impl Tally {
     fn summary(&self, n: usize) -> Option<String> {
         let mut parts = Vec::new();
         if self.different > 0 {
-            parts.push(trf(
-                "folder.n_different",
-                &[("n", self.different.to_string())],
-            ));
+            let key = if self.different == 1 {
+                "folder.n_different_one"
+            } else {
+                "folder.n_different"
+            };
+            parts.push(trf(key, &[("n", self.different.to_string())]));
         }
         for (s, &only) in self.only.iter().enumerate().take(n) {
             if only > 0 {
@@ -3103,8 +3105,8 @@ impl FolderView {
                         ui.label(self.items[*i].rel_path());
                         ui.colored_label(c.ui.warning, error.as_str());
                         ui.horizontal(|ui| {
-                            retry = ui.button(tr("btn.retry")).clicked();
-                            skip = ui.button(tr("btn.skip")).clicked();
+                            retry = widgets::secondary_button(ui, tr("btn.retry")).clicked();
+                            skip = widgets::secondary_button(ui, tr("btn.skip")).clicked();
                         });
                     });
                 }
@@ -3486,6 +3488,8 @@ impl FolderView {
                 crate::i18n::current_language(),
                 cfg.tree_mode,
                 theme::look().compact,
+                // Its buttons and their icons grow with the interface font.
+                (theme::ui_scale() * 100.0).round() as u32,
             ));
             let measured = |ui: &Ui, id: egui::Id| {
                 ui.data(|d| d.get_temp::<(egui::Id, f32)>(id))
@@ -3504,106 +3508,124 @@ impl FolderView {
                     widgets::ghost_icon_button(ui, icon, label)
                 }
             };
-            if widgets::ghost_icon_button(ui, Icon::Refresh, tr("cmd.refresh"))
-                .on_hover_text("F5")
-                .clicked()
-            {
-                refresh = true;
-            }
-            if cfg.tree_mode {
-                if widgets::icon_button(ui, Icon::ExpandAll, tr("cmd.expand_all")).clicked() {
-                    self.expand_all(true);
-                }
-                if widgets::icon_button(ui, Icon::CollapseAll, tr("cmd.collapse_all")).clicked() {
-                    self.expand_all(false);
-                }
-            }
-            let mut pane = cfg.folder_file_pane;
-            let tip = Cmd::ToggleFilePane.tip();
-            if widgets::toggle_icon_button(ui, &mut pane, Some(Icon::BottomPane), "", &tip)
-                .clicked()
-            {
-                action = Some(FolderAction::FilePane(pane));
-            }
-            widgets::toolbar_sep(ui);
-            if n == 2 {
-                if widgets::icon_button_enabled(
-                    ui,
-                    sel && self.writable(1),
-                    Icon::CopyRight,
-                    &Cmd::CopyRight.tip(),
-                )
-                .clicked()
+            // In outlined groups, as the file views' toolbars are; no captions, as this
+            // toolbar measures its own width to fall back to icons.
+            widgets::tool_group(ui, None, |ui| {
+                if widgets::ghost_icon_button(ui, Icon::Refresh, tr("cmd.refresh"))
+                    .on_hover_text("F5")
+                    .clicked()
                 {
-                    self.request_op_copy(0, 1, cfg);
+                    refresh = true;
                 }
-                if widgets::icon_button_enabled(
-                    ui,
-                    sel && self.writable(0),
-                    Icon::CopyLeft,
-                    &Cmd::CopyLeft.tip(),
-                )
-                .clicked()
+                if cfg.tree_mode {
+                    if widgets::icon_button(ui, Icon::ExpandAll, tr("cmd.expand_all")).clicked() {
+                        self.expand_all(true);
+                    }
+                    if widgets::icon_button(ui, Icon::CollapseAll, tr("cmd.collapse_all")).clicked()
+                    {
+                        self.expand_all(false);
+                    }
+                }
+                let mut pane = cfg.folder_file_pane;
+                let tip = Cmd::ToggleFilePane.tip();
+                if widgets::toggle_icon_button(ui, &mut pane, Some(Icon::BottomPane), "", &tip)
+                    .clicked()
                 {
-                    self.request_op_copy(1, 0, cfg);
+                    action = Some(FolderAction::FilePane(pane));
                 }
-                let idle = self.running.is_none() && self.file_job.is_none();
+            });
+            widgets::tool_group(ui, None, |ui| {
+                if n == 2 {
+                    if widgets::icon_button_enabled(
+                        ui,
+                        sel && self.writable(1),
+                        Icon::CopyRight,
+                        &Cmd::CopyRight.tip(),
+                    )
+                    .clicked()
+                    {
+                        self.request_op_copy(0, 1, cfg);
+                    }
+                    if widgets::icon_button_enabled(
+                        ui,
+                        sel && self.writable(0),
+                        Icon::CopyLeft,
+                        &Cmd::CopyLeft.tip(),
+                    )
+                    .clicked()
+                    {
+                        self.request_op_copy(1, 0, cfg);
+                    }
+                    let idle = self.running.is_none() && self.file_job.is_none();
+                    if ui
+                        .add_enabled_ui(idle, |ui| {
+                            labelled(ui, Icon::Sync, tr("cmd.sync_folders"))
+                                .on_hover_text(tr("folder_sync.tip"))
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.request_sync();
+                    }
+                } else {
+                    let sel = sel && self.writable(1);
+                    if widgets::icon_button_enabled(
+                        ui,
+                        sel,
+                        Icon::CopyRight,
+                        tr("cmd.copy_from_left"),
+                    )
+                    .clicked()
+                    {
+                        self.request_op_copy(0, 1, cfg);
+                    }
+                    if widgets::icon_button_enabled(
+                        ui,
+                        sel,
+                        Icon::CopyLeft,
+                        tr("cmd.copy_from_right"),
+                    )
+                    .clicked()
+                    {
+                        self.request_op_copy(2, 1, cfg);
+                    }
+                    if widgets::icon_button_enabled(
+                        ui,
+                        self.running.is_none() && self.merge_job.is_none() && self.writable(1),
+                        Icon::Bolt,
+                        tr("cmd.folder_merge"),
+                    )
+                    .clicked()
+                    {
+                        self.request_merge();
+                    }
+                }
+            });
+            widgets::tool_group(ui, None, |ui| {
+                if widgets::icon_button(ui, Icon::Check, tr("cmd.select_pattern")).clicked() {
+                    self.open_select_pattern();
+                }
+            });
+            widgets::tool_group(ui, None, |ui| {
+                let ready = self.running.is_none();
                 if ui
-                    .add_enabled_ui(idle, |ui| {
-                        labelled(ui, Icon::Sync, tr("cmd.sync_folders"))
-                            .on_hover_text(tr("folder_sync.tip"))
+                    .add_enabled_ui(ready, |ui| {
+                        labelled(ui, Icon::Compare, tr("cmd.all_diffs"))
+                            .on_hover_text(tr("diffs.tip"))
+                            .on_disabled_hover_text(tr("msg.comparing"))
                     })
                     .inner
                     .clicked()
                 {
-                    self.request_sync();
+                    action = Some(FolderAction::AllDiffs);
                 }
-            } else {
-                let sel = sel && self.writable(1);
-                if widgets::icon_button_enabled(ui, sel, Icon::CopyRight, tr("cmd.copy_from_left"))
+                if labelled(ui, Icon::Export, tr("btn.export_html"))
+                    .on_hover_text(Cmd::HtmlReport.tip())
                     .clicked()
                 {
-                    self.request_op_copy(0, 1, cfg);
+                    action = Some(FolderAction::HtmlReport);
                 }
-                if widgets::icon_button_enabled(ui, sel, Icon::CopyLeft, tr("cmd.copy_from_right"))
-                    .clicked()
-                {
-                    self.request_op_copy(2, 1, cfg);
-                }
-                if widgets::icon_button_enabled(
-                    ui,
-                    self.running.is_none() && self.merge_job.is_none() && self.writable(1),
-                    Icon::Bolt,
-                    tr("cmd.folder_merge"),
-                )
-                .clicked()
-                {
-                    self.request_merge();
-                }
-            }
-            widgets::toolbar_sep(ui);
-            if widgets::icon_button(ui, Icon::Check, tr("cmd.select_pattern")).clicked() {
-                self.open_select_pattern();
-            }
-            widgets::toolbar_sep(ui);
-            let ready = self.running.is_none();
-            if ui
-                .add_enabled_ui(ready, |ui| {
-                    labelled(ui, Icon::Compare, tr("cmd.all_diffs"))
-                        .on_hover_text(tr("diffs.tip"))
-                        .on_disabled_hover_text(tr("msg.comparing"))
-                })
-                .inner
-                .clicked()
-            {
-                action = Some(FolderAction::AllDiffs);
-            }
-            if labelled(ui, Icon::Export, tr("btn.export_html"))
-                .on_hover_text(Cmd::HtmlReport.tip())
-                .clicked()
-            {
-                action = Some(FolderAction::HtmlReport);
-            }
+            });
             let left_end = ui.cursor().min.x + 4.0;
             if wrap {
                 ui.end_row();
@@ -3974,14 +3996,17 @@ impl FolderView {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let count = |label: &str, k: usize| format!("{label}  {k}");
+                    let count = |label: &str, k: usize| (label.to_owned(), k);
                     let files = t.all();
-                    let mut chip = |ui: &mut Ui, on: &mut bool, label: String| {
-                        let r = widgets::toggle_button(ui, on, &label, &label);
-                        changed |= r.clicked();
+                    let mut chip = |ui: &mut Ui, on: &mut bool, (label, k): (String, usize)| {
+                        let r = widgets::filter_chip(ui, *on, &label, Some(k), None);
+                        if r.clicked() {
+                            *on = !*on;
+                            changed = true;
+                        }
                         r
                     };
-                    chip(ui, &mut all, count(tr("analysis.all"), files));
+                    chip(ui, &mut all, count(tr("view.all"), files));
                     widgets::toolbar_sep(ui);
                     chip(
                         ui,
@@ -4178,13 +4203,18 @@ impl FolderView {
                 summary.stale
             ));
             ui.horizontal_wrapped(|ui| {
-                let mut changed = ui
-                    .selectable_value(&mut self.review_filter, None, tr("analysis.all"))
-                    .changed();
+                let mut changed = false;
+                let all = self.review_filter.is_none();
+                if widgets::filter_chip(ui, all, tr("analysis.all"), None, None).clicked() {
+                    self.review_filter = None;
+                    changed = !all;
+                }
                 for state in State::ALL {
-                    changed |= ui
-                        .selectable_value(&mut self.review_filter, Some(state), tr(state.key()))
-                        .changed();
+                    let on = self.review_filter == Some(state);
+                    if widgets::filter_chip(ui, on, tr(state.key()), None, None).clicked() && !on {
+                        self.review_filter = Some(state);
+                        changed = true;
+                    }
                 }
                 changed |=
                     widgets::checkbox(ui, &mut self.review_stale_only, tr("workspace.stale"))
@@ -4193,7 +4223,9 @@ impl FolderView {
                     self.view_key = None;
                     self.list_gen += 1;
                 }
-                if ui.button(tr("workspace.next")).clicked() {
+            });
+            ui.horizontal_wrapped(|ui| {
+                if widgets::bar_secondary_button(ui, tr("workspace.next")).clicked() {
                     let current = self.workspace.current.as_deref();
                     let mut candidates: Vec<_> = self
                         .items
@@ -4223,7 +4255,7 @@ impl FolderView {
                         self.reveal(i, cfg);
                     }
                 }
-                if ui.button(tr("workspace.export")).clicked() {
+                if widgets::bar_secondary_button(ui, tr("workspace.export")).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .set_file_name("review-summary.json")
                         .save_file()
@@ -4233,7 +4265,7 @@ impl FolderView {
                         }
                     }
                 }
-                if ui.button(tr("workspace.update_inputs")).clicked() {
+                if widgets::bar_secondary_button(ui, tr("workspace.update_inputs")).clicked() {
                     let mut roots = Vec::new();
                     for _ in 0..self.n() {
                         if let Some(path) = rfd::FileDialog::new().pick_folder() {
@@ -4259,7 +4291,9 @@ impl FolderView {
             if let Some(i) = selected.filter(|&i| !self.items[i].is_dir) {
                 let path = self.items[i].rel_path();
                 self.workspace.current = Some(path.clone());
-                ui.label(&path);
+                ui.add_space(theme::space::SM as f32);
+                ui.separator();
+                ui.label(egui::RichText::new(&path).font(theme::semibold(theme::size::body())));
                 let mut decision = self
                     .workspace
                     .entries
@@ -4267,12 +4301,10 @@ impl FolderView {
                     .cloned()
                     .unwrap_or_default();
                 let mut changed = false;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for state in State::ALL {
-                        if ui
-                            .selectable_label(decision.state == state, tr(state.key()))
-                            .clicked()
-                        {
+                        let on = decision.state == state;
+                        if widgets::filter_chip(ui, on, tr(state.key()), None, None).clicked() {
                             match crate::core::review_state::prints(&path, &self.roots, &self.dopts)
                             {
                                 Ok(prints) => {
@@ -4292,7 +4324,11 @@ impl FolderView {
                 ui.horizontal(|ui| {
                     ui.label(tr("workspace.reviewer"));
                     changed |= ui
-                        .add(egui::TextEdit::singleline(&mut decision.reviewer).char_limit(64))
+                        .add(
+                            egui::TextEdit::singleline(&mut decision.reviewer)
+                                .char_limit(64)
+                                .desired_width(f32::INFINITY),
+                        )
                         .changed();
                 });
                 changed |= ui
@@ -4300,14 +4336,16 @@ impl FolderView {
                         egui::TextEdit::multiline(&mut decision.comment)
                             .hint_text(tr("workspace.comment"))
                             .char_limit(4096)
-                            .desired_rows(2),
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY),
                     )
                     .changed();
                 changed |= ui
                     .add(
                         egui::TextEdit::singleline(&mut decision.rationale)
                             .hint_text(tr("workspace.rationale"))
-                            .char_limit(4096),
+                            .char_limit(4096)
+                            .desired_width(f32::INFINITY),
                     )
                     .changed();
                 if decision.stale {
@@ -4588,7 +4626,57 @@ impl FolderView {
             widths.push((160.0, 40.0));
         }
         widths.extend([(230.0, 60.0), (210.0, 60.0)]);
+        let modified = widths.len() - 1;
         widths.extend((0..n).map(|_| (90.0, 30.0)));
+        // They hold text, so they grow with the interface font, as a larger font starts afresh.
+        let grow = theme::ui_scale().max(1.0);
+        for w in &mut widths {
+            w.0 = (w.0 * grow).round();
+        }
+        let font_step = (grow * 10.0).round() as u8;
+        // The Modified column starts wide enough for a time and the widest "newer" badge, at
+        // any font; narrowed with the others, it keeps the whole time and cuts the badge.
+        let (time_w, date_w) = {
+            let measure = |text: String, font: FontId| {
+                ui.painter()
+                    .layout_no_wrap(text, font, Color32::PLACEHOLDER)
+                    .size()
+                    .x
+            };
+            let time = measure(
+                fmt_time(Some(std::time::SystemTime::now())),
+                egui::TextStyle::Body.resolve(ui.style()),
+            );
+            let badge = (0..n)
+                .map(|s| {
+                    measure(
+                        trf("folder.newer", &[("side", side_name(s, n).into())]),
+                        FontId::proportional(theme::size::small()),
+                    )
+                })
+                .fold(0.0, f32::max);
+            (
+                (time + 16.0).ceil(),
+                (time + ui.spacing().item_spacing.x + badge + 16.0).ceil(),
+            )
+        };
+        widths[modified].0 = widths[modified].0.max(date_w);
+        // A size column starts wide enough for its heading, which names the side and is longer
+        // in some languages, with room for the sort mark.
+        for s in 0..n {
+            let heading = ui
+                .painter()
+                .layout_no_wrap(
+                    trf("col.side_size", &[("side", side_name(s, n).to_string())]),
+                    theme::semibold(theme::size::small()),
+                    Color32::PLACEHOLDER,
+                )
+                .size()
+                .x;
+            let pad = 2.0 * ui.spacing().button_padding.x + theme::icon_px(14.0) + 12.0;
+            let w = &mut widths[modified + 1 + s].0;
+            *w = w.max((heading + pad).ceil());
+        }
         // A list too narrow for them starts them narrower, in steps of an eighth, each step
         // keeping its own column state, so every column stays in view.
         let need = widths.iter().map(|w| w.0).sum::<f32>();
@@ -4596,13 +4684,26 @@ impl FolderView {
         let eighths = (((list_rect.width() - fixed) / need * 8.0).floor() as u8).clamp(3, 8);
         let scale = eighths as f32 / 8.0;
         let mut table = TableBuilder::new(ui)
-            .id_salt(self.id.with((folder_col, eighths)))
+            .id_salt(self.id.with((
+                folder_col,
+                eighths,
+                font_step,
+                // the Modified column is as wide as its badge in the language shown
+                crate::i18n::current_language(),
+            )))
             .striped(false)
             .resizable(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
-        for (width, least) in widths {
-            let width = width * scale;
+        for (i, (width, least)) in widths.into_iter().enumerate() {
+            let width = if i == modified {
+                // What the narrowed columns leave, up to its full width: the badge is cut only
+                // where there is no room for it.
+                let others = (need - width) * scale;
+                (list_rect.width() - fixed - others).clamp((width * scale).max(time_w), width)
+            } else {
+                width * scale
+            };
             table = table.column(Column::initial(width).at_least(least.min(width)).clip(true));
         }
         table = table.column(Column::remainder().at_least(40.0).clip(true));
@@ -4618,7 +4719,7 @@ impl FolderView {
         for s in 0..n {
             cols.push((
                 Col::Size(s),
-                format!("{} {}", side_name(s, n), tr("col.size")),
+                trf("col.side_size", &[("side", side_name(s, n).to_string())]),
             ));
         }
         cols.push((Col::Ext, tr("col.ext").into()));

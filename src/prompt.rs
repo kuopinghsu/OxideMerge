@@ -247,7 +247,7 @@ struct Hidden {
 /// its settings with and without echo, and the handlers in place before.
 #[cfg(unix)]
 mod on_signal {
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
     /// The signals handled: those that end the program, and those that stop it.
     pub(super) const SIGNALS: [i32; 7] = [
@@ -265,27 +265,25 @@ mod on_signal {
     /// Whether each of [`SIGNALS`] has the handler, its earlier one in [`STATE`].
     pub(super) static INSTALLED: [AtomicBool; 7] = [const { AtomicBool::new(false) }; 7];
 
+    #[derive(Clone, Copy)]
     pub(super) struct State {
         pub(super) echoing: libc::termios,
         pub(super) quiet: libc::termios,
         pub(super) previous: [libc::sigaction; 7],
     }
 
-    pub(super) struct Shared(std::cell::UnsafeCell<State>);
-    // SAFETY: written only by `Hidden::new`, which runs only under [`super::ASKING`], so one
-    // thread at a time, and only while no `Hidden` of that thread is alive, so while no
-    // handler is installed (`Drop` uninstalls them before the next `Hidden` is made); read by
-    // the handler, installed after the write, and by `Hidden::uninstall` on the same thread.
-    unsafe impl Sync for Shared {}
-    // SAFETY: all of it is plain data, for which zeroes are a valid value.
-    pub(super) static STATE: Shared =
-        Shared(std::cell::UnsafeCell::new(unsafe { std::mem::zeroed() }));
+    /// What the handler reads, or null before the first question. Each one is written in
+    /// full before it is stored here, never changed after, and never freed: a handler that
+    /// runs on another thread while the next question is set up may still be reading the one
+    /// before. A few hundred bytes per hidden question.
+    pub(super) static STATE: AtomicPtr<State> = AtomicPtr::new(std::ptr::null_mut());
 
-    impl Shared {
-        /// Written to only while no handler is installed.
-        pub(super) fn get(&self) -> *mut State {
-            self.0.get()
-        }
+    /// The state last stored, if any.
+    pub(super) fn state() -> Option<&'static State> {
+        let state = STATE.load(Ordering::SeqCst);
+        // SAFETY: every pointer stored is from `Box::into_raw`, never freed nor written to
+        // after it is stored.
+        (!state.is_null()).then(|| unsafe { &*state })
     }
 
     /// The signals blocked while the handler runs: all of [`SIGNALS`], so that setting the
@@ -332,10 +330,12 @@ mod on_signal {
         // SAFETY: when not null, `errno` is the calling thread's own, valid for as long as
         // the thread runs.
         let saved = (!errno.is_null()).then(|| unsafe { *errno });
-        // SAFETY: only async-signal-safe calls, on settings written before the handler was
-        // installed.
+        // Stored before any handler is installed.
+        let Some(state) = state() else {
+            return;
+        };
+        // SAFETY: only async-signal-safe calls, on settings that are never changed.
         unsafe {
-            let state = &*STATE.get();
             let fd = FD.load(Ordering::SeqCst);
             if fd >= 0 {
                 libc::tcsetattr(fd, libc::TCSAFLUSH, &state.echoing);
@@ -370,7 +370,7 @@ impl Hidden {
         let installed = &on_signal::INSTALLED;
         // SAFETY: `fd` is an open terminal for the calls, `termios` and `sigaction` are plain
         // data the calls fill in before they are read, and the state the handler reads is
-        // written before it is installed.
+        // stored, complete, before any handler is installed.
         let restore = unsafe {
             let mut echoing: libc::termios = std::mem::zeroed();
             if libc::tcgetattr(fd, &mut echoing) != 0 {
@@ -378,9 +378,13 @@ impl Hidden {
             }
             let mut quiet = echoing;
             quiet.c_lflag &= !libc::ECHO;
-            let state = on_signal::STATE.get();
-            (*state).echoing = echoing;
-            (*state).quiet = quiet;
+            let ours = on_signal::handle as extern "C" fn(i32) as usize;
+            let mut state = on_signal::State {
+                echoing,
+                quiet,
+                previous: on_signal::state().map_or_else(|| std::mem::zeroed(), |s| s.previous),
+            };
+            let mut install = [false; 7];
             for (i, signal) in on_signal::SIGNALS.into_iter().enumerate() {
                 let mut previous: libc::sigaction = std::mem::zeroed();
                 // A signal ignored, as under `nohup`, stays ignored.
@@ -390,15 +394,23 @@ impl Hidden {
                     continue;
                 }
                 // Still in place, put back by a handler that ran while the last asker
-                // uninstalled it: `previous[i]` already holds the one before it. Saving this
-                // one there instead would have the handler call itself without end.
-                if previous.sa_sigaction == on_signal::handle as extern "C" fn(i32) as usize {
+                // uninstalled it: `previous[i]`, kept from the last state, already holds the
+                // one before it. Saving this one there instead would have the handler call
+                // itself without end.
+                if previous.sa_sigaction == ours {
                     installed[i].store(true, Ordering::SeqCst);
                     continue;
                 }
-                (*state).previous[i] = previous;
+                state.previous[i] = previous;
+                install[i] = true;
+            }
+            on_signal::STATE.store(Box::into_raw(Box::new(state)), Ordering::SeqCst);
+            for (i, signal) in on_signal::SIGNALS.into_iter().enumerate() {
+                if !install[i] {
+                    continue;
+                }
                 let mut action: libc::sigaction = std::mem::zeroed();
-                action.sa_sigaction = on_signal::handle as extern "C" fn(i32) as usize;
+                action.sa_sigaction = ours;
                 action.sa_mask = on_signal::mask();
                 if libc::sigaction(signal, &action, std::ptr::null_mut()) == 0 {
                     installed[i].store(true, Ordering::SeqCst);
@@ -427,13 +439,13 @@ impl Hidden {
     fn uninstall() {
         use std::sync::atomic::Ordering;
         on_signal::FD.store(-1, Ordering::SeqCst);
+        let Some(state) = on_signal::state() else {
+            return;
+        };
         for (i, signal) in on_signal::SIGNALS.into_iter().enumerate() {
             if on_signal::INSTALLED[i].swap(false, Ordering::SeqCst) {
                 // SAFETY: puts back the handler read when installing this one.
-                unsafe {
-                    let previous = &(*on_signal::STATE.get()).previous[i];
-                    libc::sigaction(signal, previous, std::ptr::null_mut());
-                }
+                unsafe { libc::sigaction(signal, &state.previous[i], std::ptr::null_mut()) };
             }
         }
     }

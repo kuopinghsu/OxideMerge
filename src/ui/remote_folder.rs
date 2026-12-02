@@ -484,21 +484,33 @@ impl RemoteFolder {
                     widgets::checkbox(ui, &mut self.options.recursive, tr("label.recursive"))
                         .changed();
                 ui.add_space(6.0);
-                let label = self.method.key();
-                egui::ComboBox::from_id_salt("remote_contents_method")
-                    .selected_text(tr(label))
-                    .show_ui(ui, |ui| {
-                        for method in [CompareMethod::FullContents, CompareMethod::BinaryContents] {
-                            if ui
-                                .selectable_value(&mut self.method, method, tr(method.key()))
-                                .changed()
-                            {
-                                self.verified.clear();
-                                self.verified_options = None;
-                                self.counts = None;
-                            }
-                        }
-                    });
+                // A chip, as the folder toolbar's compare method is.
+                const METHODS: [CompareMethod; 2] =
+                    [CompareMethod::FullContents, CompareMethod::BinaryContents];
+                let chip = ui.push_id("remote_contents_method", |ui| {
+                    widgets::chip_button(
+                        ui,
+                        Icon::Method,
+                        tr("label.method"),
+                        tr(self.method.key()),
+                        true,
+                    )
+                });
+                let names = METHODS.map(|m| tr(m.key()));
+                if let Some(i) = widgets::chip_popup(
+                    ui,
+                    &chip.inner,
+                    &names,
+                    |i| METHODS[i] == self.method,
+                    false,
+                ) {
+                    if METHODS[i] != self.method {
+                        self.method = METHODS[i];
+                        self.verified.clear();
+                        self.verified_options = None;
+                        self.counts = None;
+                    }
+                }
                 widgets::toolbar_sep(ui);
                 open = widgets::bar_button(
                     ui,
@@ -626,7 +638,8 @@ impl RemoteFolder {
         // The list: a name, a state and each side's size, each in a column of its own.
         let (header, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), header_height()), Sense::hover());
-        let cols = Columns::of(header, sides);
+        let widths = Columns::widths(ui, sides);
+        let cols = Columns::of(header, sides, widths);
         ui.painter().rect_filled(header, 0.0, p.surface_alt);
         ui.painter().hline(
             header.x_range(),
@@ -643,7 +656,7 @@ impl RemoteFolder {
             );
         };
         caption(
-            cols.name.min + 24.0,
+            cols.name.min + theme::icon_px(16.0) + 8.0,
             Align2::LEFT_CENTER,
             tr("col.name").into(),
         );
@@ -657,7 +670,7 @@ impl RemoteFolder {
             caption(
                 col.max,
                 Align2::RIGHT_CENTER,
-                format!("{side} {}", tr("col.size")),
+                trf("col.side_size", &[("side", side.to_string())]),
             );
         }
         let mut list = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -680,6 +693,7 @@ impl RemoteFolder {
                     waiting,
                     self.selected == Some(index),
                     index % 2 == 1,
+                    widths,
                 );
                 if response.clicked() {
                     self.selected = Some(index);
@@ -790,18 +804,46 @@ struct Columns {
 }
 
 impl Columns {
-    fn of(rect: Rect, sides: usize) -> Self {
-        const STATUS: f32 = 190.0;
-        const SIZE: f32 = 96.0;
+    /// The widths of the state and size columns for a list drawn by `ui`: they grow with the
+    /// interface font, and a size column is at least as wide as its heading, which names the
+    /// side and is longer in some languages. Worked out once a frame, for the header.
+    fn widths(ui: &egui::Ui, sides: usize) -> (f32, f32) {
+        let grow = theme::ui_scale().max(1.0);
+        let heading = (0..sides)
+            .map(|side| {
+                let text = trf(
+                    "col.side_size",
+                    &[(
+                        "side",
+                        crate::core::report::side_name(side, sides).to_string(),
+                    )],
+                );
+                ui.painter()
+                    .layout_no_wrap(
+                        text,
+                        theme::semibold(theme::size::small()),
+                        Color32::PLACEHOLDER,
+                    )
+                    .size()
+                    .x
+            })
+            .fold(0.0, f32::max);
+        let status_w = (190.0 * grow).round();
+        let size_w = (96.0 * grow).round().max((heading + 16.0).ceil());
+        (status_w, size_w)
+    }
+
+    /// Where the columns are across `rect`, with the `widths` from [`Columns::widths`].
+    fn of(rect: Rect, sides: usize, (status_w, size_w): (f32, f32)) -> Self {
         let end = rect.right() - 12.0;
-        let first = end - SIZE * sides as f32;
+        let first = end - size_w * sides as f32;
         let sizes = (0..sides)
             .map(|side| {
-                let left = first + SIZE * side as f32;
-                egui::Rangef::new(left, left + SIZE)
+                let left = first + size_w * side as f32;
+                egui::Rangef::new(left, left + size_w)
             })
             .collect();
-        let status = egui::Rangef::new(first - STATUS, first);
+        let status = egui::Rangef::new(first - status_w, first);
         let start = rect.left() + 12.0;
         let name = egui::Rangef::new(start, (status.min - 12.0).max(start + 60.0));
         Self {
@@ -907,13 +949,14 @@ fn remote_compare_row(
     waiting: bool,
     selected: bool,
     striped: bool,
+    widths: (f32, f32),
 ) -> egui::Response {
     let p = pal(ui);
     let (rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &row.path));
     let sides = row.present.len();
-    let cols = Columns::of(rect, sides);
+    let cols = Columns::of(rect, sides, widths);
     let status_text = shown.text(sides);
     // The state is read out, and found by its words, as a label of its own.
     let status_rect = Rect::from_x_y_ranges(cols.status, rect.y_range());
@@ -939,7 +982,12 @@ fn remote_compare_row(
     } else {
         (Icon::File, p.text_dim)
     };
-    let icon_rect = Rect::from_center_size(pos2(cols.name.min + 8.0, mid), egui::Vec2::splat(16.0));
+    // The icon grows with the interface font, and the name starts past it.
+    let icon_w = theme::icon_px(16.0);
+    let icon_rect = Rect::from_center_size(
+        pos2(cols.name.min + icon_w / 2.0, mid),
+        egui::Vec2::splat(icon_w),
+    );
     crate::ui::icons::paint(ui.painter(), icon_rect, icon, tint);
     let font = FontId::proportional(theme::size::dense());
     let (folder, name) = match row.path.rfind('/') {
@@ -954,7 +1002,7 @@ fn remote_compare_row(
     };
     job.append(folder, 0.0, format(p.text_dim));
     job.append(name, 0.0, format(p.text));
-    let left = cols.name.min + 24.0;
+    let left = cols.name.min + icon_w + 8.0;
     let galley = egui::WidgetText::from(job).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),

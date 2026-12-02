@@ -1,4 +1,5 @@
 use super::analysis::Task;
+use super::theme;
 use super::widgets::{self, Icon};
 use crate::{
     core::{
@@ -125,7 +126,11 @@ impl BaselinePanel {
             ui.horizontal(|ui| {
                 ui.label(tr("baseline.filter"));
                 changed |= ui
-                    .add(egui::TextEdit::singleline(&mut self.scope).char_limit(1024))
+                    .add(
+                        egui::TextEdit::singleline(&mut self.scope)
+                            .char_limit(1024)
+                            .desired_width(f32::INFINITY),
+                    )
                     .changed();
             });
             ui.small(tr("baseline.syntax"));
@@ -137,7 +142,30 @@ impl BaselinePanel {
                     } else {
                         "baseline.right"
                     });
-                    let response = ui.add(egui::TextEdit::singleline(spec).hint_text(label));
+                    // The field takes what the two buttons after it leave, so both rows'
+                    // buttons line up.
+                    let font = egui::FontId::proportional(theme::size::control());
+                    let button = |text: &str| {
+                        ui.painter()
+                            .layout_no_wrap(text.into(), font.clone(), egui::Color32::PLACEHOLDER)
+                            .size()
+                    };
+                    let (folder, snapshot) = (
+                        button(tr("baseline.folder")),
+                        button(tr("baseline.snapshot")),
+                    );
+                    // as `paint_button` sizes a bar's text button: its text and room around it
+                    let buttons = folder.x + snapshot.x + 40.0 + 2.0 * ui.spacing().item_spacing.x;
+                    let height = (folder.y.max(snapshot.y) + 8.0).max(28.0);
+                    let width = (ui.available_width() - buttons).max(80.0);
+                    // as tall as the buttons, at any font
+                    let response = ui.add_sized(
+                        [width, height],
+                        egui::TextEdit::singleline(spec)
+                            .hint_text(label)
+                            .desired_width(f32::INFINITY)
+                            .align(egui::Align2::LEFT_CENTER),
+                    );
                     changed |= response.changed();
                     response.widget_info(|| {
                         let mut info =
@@ -145,13 +173,13 @@ impl BaselinePanel {
                         info.label = Some(label.into());
                         info
                     });
-                    if ui.button(tr("baseline.folder")).clicked() {
+                    if widgets::bar_secondary_button(ui, tr("baseline.folder")).clicked() {
                         if let Some(p) = rfd::FileDialog::new().pick_folder() {
                             *spec = format!("folder:{}", p.display());
                             changed = true;
                         }
                     }
-                    if ui.button(tr("baseline.snapshot")).clicked() {
+                    if widgets::bar_secondary_button(ui, tr("baseline.snapshot")).clicked() {
                         if let Some(p) = rfd::FileDialog::new()
                             .add_filter("OxideMerge review", &["oxmreview"])
                             .pick_file()
@@ -166,14 +194,19 @@ impl BaselinePanel {
                 widgets::checkbox(ui, &mut self.impact_enabled, tr("impact.title")).changed();
             ui.horizontal(|ui| {
                 ui.label(tr("baseline.important"));
-                changed |= ui.text_edit_singleline(&mut self.important).changed();
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.important)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed();
             });
             if changed {
                 self.job = None;
                 self.result = None;
                 self.error.clear();
             }
-            if ui.button(tr("baseline.compare")).clicked() {
+            if widgets::primary_button(ui, tr("baseline.compare")).clicked() {
                 self.result = None;
                 self.error.clear();
                 self.split.clear();
@@ -229,6 +262,8 @@ impl BaselinePanel {
                 ui.colored_label(ui.visuals().error_fg_color, &self.error);
             }
             if let Some(result) = &self.result {
+                ui.add_space(theme::space::SM as f32);
+                ui.separator();
                 ui.small(tr("baseline.captured"));
                 for (side, meta) in [&result.summary.left, &result.summary.right]
                     .into_iter()
@@ -252,9 +287,8 @@ impl BaselinePanel {
                 self.categories
                     .retain(|name| counts.get(*name).is_some_and(|&n| n > 0));
                 ui.horizontal_wrapped(|ui| {
-                    let mut all = self.categories.is_empty() && !self.priority_only;
-                    let label = tr("analysis.all");
-                    if widgets::toggle_icon_button(ui, &mut all, None, label, label).clicked() {
+                    let all = self.categories.is_empty() && !self.priority_only;
+                    if widgets::filter_chip(ui, all, tr("analysis.all"), None, None).clicked() {
                         self.categories.clear();
                         self.priority_only = false;
                     }
@@ -263,9 +297,9 @@ impl BaselinePanel {
                         let Some(&n) = counts.get(name).filter(|&&n| n > 0) else {
                             continue;
                         };
-                        let mut on = self.categories.contains(name);
-                        let label = format!("{} {n}", category_label(&category));
-                        if widgets::toggle_icon_button(ui, &mut on, None, &label, &label).clicked()
+                        let on = self.categories.contains(name);
+                        let label = category_label(&category);
+                        if widgets::filter_chip(ui, on, label, Some(n), None).clicked()
                             && !self.categories.remove(name)
                         {
                             self.categories.insert(name);
@@ -273,19 +307,17 @@ impl BaselinePanel {
                     }
                     let n = counts.get("high_priority").copied().unwrap_or(0);
                     if n > 0 {
-                        let label = format!("{} {n}", tr("baseline.high_priority"));
-                        widgets::toggle_icon_button(
-                            ui,
-                            &mut self.priority_only,
-                            Some(Icon::Warning),
-                            &label,
-                            &label,
-                        );
+                        let warning = widgets::pal(ui).warning;
+                        let label = tr("baseline.high_priority");
+                        let on = self.priority_only;
+                        if widgets::filter_chip(ui, on, label, Some(n), Some(warning)).clicked() {
+                            self.priority_only = !on;
+                        }
                     }
                 });
                 ui.horizontal(|ui| {
                     widgets::checkbox(ui, &mut self.changes_only, tr("baseline.changes_only"));
-                    if ui.button(tr("analysis.export")).clicked() {
+                    if widgets::bar_secondary_button(ui, tr("analysis.export")).clicked() {
                         if let Some(path) = rfd::FileDialog::new()
                             .set_file_name("release.json")
                             .save_file()
@@ -350,7 +382,7 @@ impl BaselinePanel {
                                     open_files = Some(open_change(result, change));
                                 }
                                 for flag in &change.risk_flags {
-                                    ui.small(flag);
+                                    ui.small(shown_flag(flag));
                                 }
                             }
                         });
@@ -405,7 +437,11 @@ impl BaselinePanel {
                                                 "baseline.renamed_from",
                                                 &[("path", old.clone()), ("n", n.to_string())],
                                             ));
-                                            if ui.small_button(tr("baseline.not_rename")).clicked()
+                                            if widgets::compact_button(
+                                                ui,
+                                                tr("baseline.not_rename"),
+                                            )
+                                            .clicked()
                                             {
                                                 resplit = Some(change.path.clone());
                                             }
@@ -428,12 +464,14 @@ impl BaselinePanel {
                         }
                     });
                 if !self.split.is_empty()
-                    && ui
-                        .small_button(trf(
+                    && widgets::compact_button(
+                        ui,
+                        &trf(
                             "baseline.restore_renames",
                             &[("n", self.split.len().to_string())],
-                        ))
-                        .clicked()
+                        ),
+                    )
+                    .clicked()
                 {
                     restore = true;
                 }
@@ -486,11 +524,12 @@ impl BaselinePanel {
                                         }
                                     }
                                     if self.review_links
-                                        && ui.small_button(tr("impact.review")).clicked()
+                                        && widgets::compact_button(ui, tr("impact.review"))
+                                            .clicked()
                                     {
                                         self.review_request = Some(finding.evidence.path.clone());
                                     }
-                                    if ui.small_button(tr("impact.dismiss")).clicked() {
+                                    if widgets::compact_button(ui, tr("impact.dismiss")).clicked() {
                                         self.dismissed.insert(finding.id.clone());
                                     }
                                 });
@@ -573,4 +612,33 @@ fn open_change(result: &ResultSet, change: &baseline::ReleaseChange) -> Captured
         })
         .collect();
     CapturedComparison::Text(docs)
+}
+
+/// A risk flag in the app's language: the flags the summary makes are kept in English for
+/// exported reports, and shown here through their translation.
+fn shown_flag(flag: &str) -> &str {
+    match flag {
+        baseline::FLAG_IMPORTANT_PATH => tr("baseline.flag_important_path"),
+        baseline::FLAG_CONFLICT_MARKERS => tr("baseline.flag_conflict_markers"),
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_summary_risk_flags_are_shown_through_their_translation() {
+        // English keeps the report text; another flag passes through unchanged.
+        assert_eq!(
+            shown_flag(baseline::FLAG_IMPORTANT_PATH),
+            tr("baseline.flag_important_path")
+        );
+        assert_eq!(
+            shown_flag(baseline::FLAG_CONFLICT_MARKERS),
+            tr("baseline.flag_conflict_markers")
+        );
+        assert_eq!(shown_flag("Something else"), "Something else");
+    }
 }

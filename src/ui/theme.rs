@@ -94,6 +94,13 @@ pub fn ui_scale() -> f32 {
     ui_px() / crate::ui::system_fonts::CLASSIC_PX
 }
 
+/// An icon drawn `classic` px wide at the size the type scale was made for, grown with the
+/// interface font so it keeps pace with the text beside it. Never shrunk below `classic`: the
+/// icons are drawn for that size and get muddy smaller.
+pub fn icon_px(classic: f32) -> f32 {
+    (classic * ui_scale().max(1.0)).round()
+}
+
 /// The smallest window at the size the type scale was made for.
 pub const MIN_WINDOW: egui::Vec2 = egui::vec2(640.0, 400.0);
 
@@ -785,7 +792,9 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     v.striped = false;
     v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
     // Binning places each glyph at a quarter pixel, which egui's own notes say looks blurrier;
-    // glyphs on whole pixels keep their hinted stems sharp.
+    // glyphs on whole pixels keep their hinted stems sharp. The interface fonts turn it back on
+    // for themselves (see `fonts::code_only_fonts`), as their letters are unevenly spaced
+    // without it.
     v.text_options.subpixel_binning = false;
 
     let control = CornerRadius::same(radius::MD);

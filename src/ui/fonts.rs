@@ -524,6 +524,20 @@ fn definitions(lang: &str, families: &Families) -> FontDefinitions {
     let mono =
         load_family(&mut fonts, &families.code, 400).or_else(|| load_first(&mut fonts, MONO_FONTS));
     if let Some((name, _)) = mono {
+        // The code font has an entry of its own when the interface uses the same face, so
+        // that it can be tweaked apart from it (see `code_only_fonts`).
+        let shared = fonts
+            .families
+            .iter()
+            .any(|(family, names)| *family != FontFamily::Monospace && names.contains(&name));
+        let name = match fonts.font_data.get(&name).filter(|_| shared).cloned() {
+            Some(data) => {
+                let own = format!("code:{name}");
+                fonts.font_data.insert(own.clone(), data);
+                own
+            }
+            None => name,
+        };
         fonts
             .families
             .entry(FontFamily::Monospace)
@@ -569,10 +583,35 @@ fn definitions(lang: &str, families: &Families) -> FontDefinitions {
     fonts
         .families
         .insert(FontFamily::Name(crate::ui::theme::SEMIBOLD.into()), family);
-    for data in fonts.font_data.values_mut() {
-        Arc::make_mut(data).tweak.hinting_target = LIGHT_HINTING;
+    let code_only = code_only_fonts(&fonts);
+    for (name, data) in fonts.font_data.iter_mut() {
+        let tweak = &mut Arc::make_mut(data).tweak;
+        tweak.hinting_target = LIGHT_HINTING;
+        tweak.subpixel_binning = Some(!code_only.contains(name));
     }
     fonts
+}
+
+/// The fonts only the code font's family uses. The others, those of the interface, are placed
+/// at quarter pixels: light hinting keeps their linear advances, and snapping each glyph to a
+/// whole pixel instead leaves uneven gaps between letters, as in "sample s". Code text keeps
+/// whole pixels, as its columns are even anyway; egui never bins CJK glyphs, whatever the font.
+fn code_only_fonts(fonts: &FontDefinitions) -> std::collections::HashSet<String> {
+    let mono = FontFamily::Monospace;
+    let others: std::collections::HashSet<&String> = fonts
+        .families
+        .iter()
+        .filter(|(family, _)| **family != mono)
+        .flat_map(|(_, names)| names)
+        .collect();
+    fonts
+        .families
+        .get(&mono)
+        .into_iter()
+        .flatten()
+        .filter(|name| !others.contains(name))
+        .cloned()
+        .collect()
 }
 
 /// Whether the font's licence lets a PDF embed it as a report does: a subset of its outlines,
@@ -837,6 +876,25 @@ mod tests {
         );
     }
 
+    /// The interface fonts, regular and semibold, are placed at quarter pixels, as letters on
+    /// whole pixels are unevenly spaced; the code font keeps whole pixels.
+    fn assert_binning(defs: &FontDefinitions) {
+        let binning = |family: &FontFamily| {
+            let name = &defs.families[family][0];
+            defs.font_data[name].tweak.subpixel_binning
+        };
+        let semibold = FontFamily::Name(crate::ui::theme::SEMIBOLD.into());
+        assert_eq!(binning(&FontFamily::Proportional), Some(true));
+        assert_eq!(binning(&semibold), Some(true));
+        assert_eq!(binning(&FontFamily::Monospace), Some(false));
+    }
+
+    #[test]
+    fn interface_fonts_are_binned_and_the_code_font_is_not() {
+        assert_binning(&definitions("en", &Families::default()));
+        assert_binning(&definitions("zh-TW", &Families::default()));
+    }
+
     /// An installed family named for the UI and code fonts comes first in both, ahead of the
     /// path lists, and reports embed it too where its licence allows.
     #[test]
@@ -863,6 +921,13 @@ mod tests {
             .font_data
             .values()
             .all(|d| d.tweak.hinting_target == LIGHT_HINTING));
+        // The one face in both roles is two fonts: code text keeps whole pixels while the
+        // interface's letters are placed at quarter pixels.
+        assert_ne!(
+            defs.families[&FontFamily::Proportional][0],
+            defs.families[&FontFamily::Monospace][0]
+        );
+        assert_binning(&defs);
         // A family that isn't installed leaves the path lists in charge.
         let none = Families {
             ui: "No Such Family Anywhere".into(),

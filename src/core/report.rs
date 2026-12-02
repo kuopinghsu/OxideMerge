@@ -367,10 +367,16 @@ pub fn generate(
         tr("col.result").into(),
     ];
     for s in 0..panes {
-        header.push(format!("{} {}", side_name(s, panes), tr("col.date")));
+        header.push(trf(
+            "col.side_date",
+            &[("side", side_name(s, panes).to_string())],
+        ));
     }
     for s in 0..panes {
-        header.push(format!("{} {}", side_name(s, panes), tr("col.size")));
+        header.push(trf(
+            "col.side_size",
+            &[("side", side_name(s, panes).to_string())],
+        ));
     }
     header.push(tr("col.ext").into());
     let rows: Vec<(CmpStatus, Vec<String>)> = items

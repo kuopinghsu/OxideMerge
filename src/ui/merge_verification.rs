@@ -1,5 +1,6 @@
 //! Read-only folder merge verification; the existing merge confirmation remains the write path.
 use super::analysis::Task;
+use super::widgets;
 use crate::{
     core::{
         analysis,
@@ -76,7 +77,10 @@ impl FolderVerification {
         {
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(!busy, egui::Button::new(tr("analysis.preview_merge")))
+                    .add_enabled_ui(!busy, |ui| {
+                        widgets::bar_secondary_button(ui, tr("analysis.preview_merge"))
+                    })
+                    .inner
                     .clicked()
                 {
                     self.plan = None;
@@ -94,10 +98,10 @@ impl FolderVerification {
                     }));
                 }
                 if ui
-                    .add_enabled(
-                        !busy && self.plan.is_some(),
-                        egui::Button::new(tr("analysis.validate_result")),
-                    )
+                    .add_enabled_ui(!busy && self.plan.is_some(), |ui| {
+                        widgets::bar_secondary_button(ui, tr("analysis.validate_result"))
+                    })
+                    .inner
                     .clicked()
                 {
                     let plan = self.plan.as_ref().unwrap().clone();
@@ -112,10 +116,10 @@ impl FolderVerification {
                     }));
                 }
                 if ui
-                    .add_enabled(
-                        self.plan.is_some(),
-                        egui::Button::new(tr("analysis.export")),
-                    )
+                    .add_enabled_ui(self.plan.is_some(), |ui| {
+                        widgets::bar_secondary_button(ui, tr("analysis.export"))
+                    })
+                    .inner
                     .clicked()
                 {
                     if let Some(path) = rfd::FileDialog::new()
@@ -161,7 +165,7 @@ impl FolderVerification {
                             if ui
                                 .selectable_label(
                                     false,
-                                    format!("{}: {}", action.operation, action.path),
+                                    format!("{}: {}", action.operation_label(), action.path),
                                 )
                                 .clicked()
                             {
@@ -170,7 +174,10 @@ impl FolderVerification {
                         }
                         for f in self.report.as_ref().map_or(&plan.findings, |r| &r.findings) {
                             if ui
-                                .selectable_label(false, format!("{:?}: {}", f.severity, f.message))
+                                .selectable_label(
+                                    false,
+                                    format!("{}: {}", f.severity.label(), f.shown_message()),
+                                )
                                 .clicked()
                             {
                                 navigate = f.hunk_id.as_ref().and_then(|id| {

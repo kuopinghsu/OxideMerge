@@ -5,6 +5,7 @@ use super::{
     diff::{BlockKind, DiffOptions, DiffResult},
     text::{self, TextDoc},
 };
+use crate::i18n::{tr, tr_en, trf, trf_en};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -30,7 +31,11 @@ pub struct ValidationFinding {
     pub row: Option<usize>,
     pub severity: ValidationSeverity,
     pub mechanical: bool,
+    /// What was found, in English, as reports keep it; [`Self::shown_message`] translates it.
     pub message: String,
+    /// The values the message names, such as a setting or a path, for its translation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<(String, String)>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MergeAction {
@@ -66,19 +71,189 @@ pub struct MergeValidationReport {
     pub output_digest: Option<String>,
     pub limitations: Vec<String>,
 }
+impl ValidationSeverity {
+    /// The severity's name in the interface language.
+    pub fn label(&self) -> &'static str {
+        tr(match self {
+            Self::Info => "analysis.sev_info",
+            Self::Warning => "analysis.sev_warning",
+            Self::Error => "analysis.sev_error",
+        })
+    }
+}
+impl MergeAction {
+    /// The operation's name in the interface language; an unknown one as it is written.
+    pub fn operation_label(&self) -> &str {
+        match self.operation.as_str() {
+            "merge" => tr("analysis.op_merge"),
+            "conflict" => tr("analysis.op_conflict"),
+            "copy" => tr("analysis.op_copy"),
+            "create_directory" => tr("analysis.op_create_directory"),
+            "delete" => tr("analysis.op_delete"),
+            "prune_if_empty" => tr("analysis.op_prune_if_empty"),
+            "retain" => tr("analysis.op_retain"),
+            other => other,
+        }
+    }
+}
 fn finding(
-    id: &str,
+    id: FindingId,
     severity: ValidationSeverity,
     mechanical: bool,
     message: &str,
 ) -> ValidationFinding {
     ValidationFinding {
-        id: id.into(),
+        id: id.as_str().into(),
         hunk_id: None,
         row: None,
         severity,
         mechanical,
         message: message.into(),
+        args: Vec::new(),
+    }
+}
+
+/// The values of a message, kept with its finding for its translation.
+fn owned_args(args: &[(&str, String)]) -> Vec<(String, String)> {
+    args.iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect()
+}
+
+/// What a finding is about. A new kind must say how its message is translated, as the match
+/// in [`Self::message_key`] takes every one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FindingId {
+    NearbyEdits,
+    SharedSetting,
+    MergedStructureInvalid,
+    UnresolvedConflict,
+    DeletionReview,
+    EncodingLoss,
+    ConflictMarker,
+    OutputMismatch,
+    OutputMatches,
+    InputChanged,
+    InputNotRechecked,
+    InvalidSides,
+    AnalysisLimit,
+    InputNotFingerprinted,
+    CopyNotFingerprinted,
+    RetainedNotFingerprinted,
+    InputsChangedDuringPreview,
+    StaleInputs,
+    SourceChanged,
+    FolderOutputMismatch,
+}
+
+impl FindingId {
+    const ALL: [Self; 20] = [
+        Self::NearbyEdits,
+        Self::SharedSetting,
+        Self::MergedStructureInvalid,
+        Self::UnresolvedConflict,
+        Self::DeletionReview,
+        Self::EncodingLoss,
+        Self::ConflictMarker,
+        Self::OutputMismatch,
+        Self::OutputMatches,
+        Self::InputChanged,
+        Self::InputNotRechecked,
+        Self::InvalidSides,
+        Self::AnalysisLimit,
+        Self::InputNotFingerprinted,
+        Self::CopyNotFingerprinted,
+        Self::RetainedNotFingerprinted,
+        Self::InputsChangedDuringPreview,
+        Self::StaleInputs,
+        Self::SourceChanged,
+        Self::FolderOutputMismatch,
+    ];
+
+    /// The id reports name it by.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NearbyEdits => "nearby_edits",
+            Self::SharedSetting => "shared_setting",
+            Self::MergedStructureInvalid => "merged_structure_invalid",
+            Self::UnresolvedConflict => "unresolved_conflict",
+            Self::DeletionReview => "deletion_review",
+            Self::EncodingLoss => "encoding_loss",
+            Self::ConflictMarker => "conflict_marker",
+            Self::OutputMismatch => "output_mismatch",
+            Self::OutputMatches => "output_matches",
+            Self::InputChanged => "input_changed",
+            Self::InputNotRechecked => "input_not_rechecked",
+            Self::InvalidSides => "invalid_sides",
+            Self::AnalysisLimit => "analysis_limit",
+            Self::InputNotFingerprinted => "input_not_fingerprinted",
+            Self::CopyNotFingerprinted => "copy_not_fingerprinted",
+            Self::RetainedNotFingerprinted => "retained_not_fingerprinted",
+            Self::InputsChangedDuringPreview => "inputs_changed_during_preview",
+            Self::StaleInputs => "stale_inputs",
+            Self::SourceChanged => "source_changed",
+            Self::FolderOutputMismatch => "folder_output_mismatch",
+        }
+    }
+
+    /// The text of its message, for its translation; `None` for an error of reading or
+    /// checking a file, shown as the system words it.
+    fn message_key(self) -> Option<&'static str> {
+        match self {
+            Self::NearbyEdits => Some("analysis.v_nearby_edits"),
+            Self::SharedSetting => Some("analysis.v_shared_setting"),
+            Self::MergedStructureInvalid => Some("analysis.v_structure_lost"),
+            Self::UnresolvedConflict => Some("analysis.v_unresolved_conflict"),
+            Self::DeletionReview => Some("analysis.v_deletion_review"),
+            Self::EncodingLoss => Some("analysis.v_encoding_loss"),
+            Self::ConflictMarker => Some("analysis.v_conflict_marker"),
+            Self::OutputMismatch => Some("analysis.v_output_mismatch"),
+            Self::OutputMatches => Some("analysis.v_output_matches"),
+            Self::InputChanged => Some("analysis.v_input_changed"),
+            Self::InputNotRechecked => Some("analysis.v_input_not_rechecked"),
+            Self::InvalidSides => Some("analysis.v_invalid_sides"),
+            Self::AnalysisLimit => Some("analysis.v_analysis_limit"),
+            Self::InputNotFingerprinted => None,
+            Self::CopyNotFingerprinted => Some("analysis.v_copy_not_fingerprinted"),
+            Self::RetainedNotFingerprinted => Some("analysis.v_retained_not_fingerprinted"),
+            Self::InputsChangedDuringPreview => Some("analysis.v_inputs_changed_during_preview"),
+            Self::StaleInputs => Some("analysis.v_stale_inputs"),
+            Self::SourceChanged => Some("analysis.v_source_changed"),
+            Self::FolderOutputMismatch => None,
+        }
+    }
+}
+
+/// The text of the finding `id`, for its translation; `None` for one shown as written, as
+/// one a later version wrote.
+fn message_key(id: &str) -> Option<&'static str> {
+    FindingId::ALL
+        .into_iter()
+        .find(|f| f.as_str() == id)
+        .and_then(FindingId::message_key)
+}
+
+impl ValidationFinding {
+    /// What was found, in the interface language; as the report says it when the finding is
+    /// not one the app knows.
+    pub fn shown_message(&self) -> String {
+        match message_key(&self.id) {
+            Some(key) => {
+                let args: Vec<(&str, String)> = self
+                    .args
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.clone()))
+                    .collect();
+                // A finding kept without the values its text names, as one written before
+                // they were kept, reads better in English than with gaps.
+                if self.args.is_empty() && tr(key).contains('{') {
+                    self.message.clone()
+                } else {
+                    trf(key, &args)
+                }
+            }
+            None => self.message.clone(),
+        }
     }
 }
 /// Unchanged base lines between edits of the two sides below which they count as close.
@@ -107,19 +282,21 @@ type Edit<'a> = (&'a str, std::ops::Range<usize>, String, usize, Vec<String>);
 /// Heuristic warnings over the one-sided edits, in base order: edits of the two sides close
 /// together, and a setting each side changes in a different place.
 fn nearby_and_shared_settings(edits: &[Edit], findings: &mut Vec<ValidationFinding>) {
-    let mut warn = |id: &str, message: String, hunk: &str, row: usize| {
-        let mut f = finding(id, ValidationSeverity::Warning, false, &message);
-        f.hunk_id = Some(hunk.to_owned());
-        f.row = Some(row);
-        findings.push(f);
-    };
+    let mut warn =
+        |id: FindingId, message: String, args: Vec<(String, String)>, hunk: &str, row: usize| {
+            let mut f = finding(id, ValidationSeverity::Warning, false, &message);
+            f.args = args;
+            f.hunk_id = Some(hunk.to_owned());
+            f.row = Some(row);
+            findings.push(f);
+        };
     for pair in edits.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
         if a.0 != b.0 && b.1.start.saturating_sub(a.1.end) <= NEARBY {
             warn(
-                "nearby_edits",
-                "Both sides edit lines close together; check that the merged lines still fit."
-                    .into(),
+                FindingId::NearbyEdits,
+                tr_en("analysis.v_nearby_edits").into(),
+                Vec::new(),
                 &b.2,
                 b.3,
             );
@@ -135,8 +312,9 @@ fn nearby_and_shared_settings(edits: &[Edit], findings: &mut Vec<ValidationFindi
         for key in &right.4 {
             if left.contains(key) && seen.insert(key) {
                 warn(
-                    "shared_setting",
-                    format!("Both sides change the setting `{key}` in different places."),
+                    FindingId::SharedSetting,
+                    trf_en("analysis.v_shared_setting", &[("key", key.to_string())]),
+                    vec![("key".into(), key.to_string())],
                     &right.2,
                     right.3,
                 );
@@ -167,15 +345,18 @@ fn structure_lost(docs: &[TextDoc], preview: &TextDoc) -> Option<ValidationFindi
         return None;
     }
     let error = super::semantic::parse(&preview.text(), format).err()?;
-    Some(finding(
-        "merged_structure_invalid",
+    let args = [
+        ("format", format.label().to_string()),
+        ("error", format!("{error:#}")),
+    ];
+    let mut f = finding(
+        FindingId::MergedStructureInvalid,
         ValidationSeverity::Warning,
         false,
-        &format!(
-            "The merged file no longer reads as {}: {error:#}. Both sides may add the same table or key.",
-            format.label()
-        ),
-    ))
+        &trf_en("analysis.v_structure_lost", &args),
+    );
+    f.args = owned_args(&args);
+    Some(f)
 }
 
 pub fn doc_fingerprint(doc: &TextDoc) -> String {
@@ -247,10 +428,10 @@ pub fn text_plan(
         };
         if origin == "manual_review" {
             let mut f = finding(
-                "unresolved_conflict",
+                FindingId::UnresolvedConflict,
                 ValidationSeverity::Error,
                 true,
-                "This block requires explicit manual resolution; preview retains the base.",
+                tr_en("analysis.v_unresolved_conflict"),
             );
             f.hunk_id = Some(id.clone());
             f.row = Some(block.first_row);
@@ -262,7 +443,12 @@ pub fn text_plan(
                 _ => block.ranges[0].is_empty() && block.ranges[2].is_empty(),
             }
         {
-            let mut f = finding("deletion_review", ValidationSeverity::Warning, false, "Deletion is mechanically mergeable; check whether removing this content is intended.");
+            let mut f = finding(
+                FindingId::DeletionReview,
+                ValidationSeverity::Warning,
+                false,
+                tr_en("analysis.v_deletion_review"),
+            );
             f.hunk_id = Some(id.clone());
             f.row = Some(block.first_row);
             findings.push(f);
@@ -289,10 +475,10 @@ pub fn text_plan(
     let bytes = text::encode(&preview.text(), preview.encoding, preview.bom);
     if text::decode(&bytes, Some(preview.encoding)).0 != preview.text() {
         findings.push(finding(
-            "encoding_loss",
+            FindingId::EncodingLoss,
             ValidationSeverity::Error,
             true,
-            "The preview cannot round-trip in its selected encoding.",
+            tr_en("analysis.v_encoding_loss"),
         ));
     }
     let mut plan = MergePlan { version: 1, id: String::new(), inputs, rules: options.clone(), policy: "Existing three-way merge; conflicting blocks retain base; ignored edits follow active rules".into(), rollback: "Preview writes nothing. Existing Save and folder merge confirmation/backup policy applies.".into(), actions, findings, expected_digest: Some(analysis::digest(&bytes)), preview: Some(preview.text()), source_fingerprints: Vec::new() };
@@ -307,21 +493,26 @@ pub fn validate(plan: &MergePlan, output: &TextDoc, actual: &[u8]) -> MergeValid
         .any(|l| l.starts_with("<<<<<<<") || l.starts_with("=======") || l.starts_with(">>>>>>>"))
     {
         findings.push(finding(
-            "conflict_marker",
+            FindingId::ConflictMarker,
             ValidationSeverity::Error,
             true,
-            "Conflict marker candidates remain in the result; inspect them manually.",
+            tr_en("analysis.v_conflict_marker"),
         ));
     }
     let digest = analysis::digest(actual);
     if plan.expected_digest.as_deref() != Some(&digest) {
-        findings.push(finding("output_mismatch", ValidationSeverity::Error, true, "Result bytes differ from the planned preview, including encoding/BOM/EOL/final newline."));
+        findings.push(finding(
+            FindingId::OutputMismatch,
+            ValidationSeverity::Error,
+            true,
+            tr_en("analysis.v_output_mismatch"),
+        ));
     } else {
         findings.push(finding(
-            "output_matches",
+            FindingId::OutputMatches,
             ValidationSeverity::Info,
             true,
-            "Result bytes match the planned preview exactly.",
+            tr_en("analysis.v_output_matches"),
         ));
     }
     let status = if findings
@@ -352,15 +543,20 @@ pub fn validate_file(plan: &MergePlan, path: &Path) -> anyhow::Result<MergeValid
         match analysis::read(Path::new(source)) {
             Ok(bytes) if analysis::digest(&bytes) != *expected => {
                 report.findings.push(finding(
-                    "input_changed",
+                    FindingId::InputChanged,
                     ValidationSeverity::Error,
                     true,
-                    "An input changed since preview; re-preview before validating.",
+                    tr_en("analysis.v_input_changed"),
                 ));
                 report.status = ValidationStatus::Failed;
             }
             Err(_) => {
-                report.findings.push(finding("input_not_rechecked", ValidationSeverity::Warning, true, "An original input is unavailable; byte equality of the result does not verify source freshness."));
+                report.findings.push(finding(
+                    FindingId::InputNotRechecked,
+                    ValidationSeverity::Warning,
+                    true,
+                    tr_en("analysis.v_input_not_rechecked"),
+                ));
                 if report.status == ValidationStatus::Passed {
                     report.status = ValidationStatus::Warning;
                 }
@@ -393,10 +589,10 @@ pub fn folder_plan_control(
     let mut plan = MergePlan { version: 1, id: String::new(), inputs: roots.iter().map(|p| (p.display().to_string(), String::new())).collect(), rules: options.clone(), policy: "Existing byte-exact folder merge; middle is destination; no files are written by this plan".into(), rollback: "Existing per-file atomic replacement and configured backups; multi-file operations are not transactional.".into(), actions: Vec::new(), findings: Vec::new(), expected_digest: None, preview: None, source_fingerprints: Vec::new() };
     if roots.len() != 3 {
         plan.findings.push(finding(
-            "invalid_sides",
+            FindingId::InvalidSides,
             ValidationSeverity::Error,
             true,
-            "Folder merge analysis requires three roots",
+            tr_en("analysis.v_invalid_sides"),
         ));
         plan.id = analysis::identity(&plan);
         return plan;
@@ -411,10 +607,10 @@ pub fn folder_plan_control(
         || items.iter().flat_map(|i| i.size).flatten().sum::<u64>() > analysis::MAX_TOTAL * 3
     {
         plan.findings.push(finding(
-            "analysis_limit",
+            FindingId::AnalysisLimit,
             ValidationSeverity::Error,
             true,
-            "Folder merge analysis exceeds its entry/byte limits; narrow the selected scope.",
+            tr_en("analysis.v_analysis_limit"),
         ));
         plan.id = analysis::identity(&plan);
         return plan;
@@ -424,7 +620,7 @@ pub fn folder_plan_control(
         Ok(f) => plan.source_fingerprints = f.clone(),
         Err(e) => {
             plan.findings.push(finding(
-                "input_not_fingerprinted",
+                FindingId::InputNotFingerprinted,
                 ValidationSeverity::Error,
                 true,
                 &e.to_string(),
@@ -461,7 +657,12 @@ pub fn folder_plan_control(
         };
         let path = item.rel_path();
         if operation == "copy" && !item.is_dir && bytes.is_none() {
-            plan.findings.push(finding("copy_not_fingerprinted", ValidationSeverity::Warning, true, "Copy content could not be fingerprinted within analysis limits; this is not a verified copy plan."));
+            plan.findings.push(finding(
+                FindingId::CopyNotFingerprinted,
+                ValidationSeverity::Warning,
+                true,
+                tr_en("analysis.v_copy_not_fingerprinted"),
+            ));
         }
         plan.actions.push(MergeAction {
             id: analysis::identity(&(&path, &origin, &bytes)),
@@ -488,10 +689,10 @@ pub fn folder_plan_control(
         .map(|bytes| analysis::digest(&bytes));
         if digest.is_none() {
             plan.findings.push(finding(
-                "retained_not_fingerprinted",
+                FindingId::RetainedNotFingerprinted,
                 ValidationSeverity::Warning,
                 true,
-                "An unchanged destination could not be fingerprinted and cannot be verified.",
+                tr_en("analysis.v_retained_not_fingerprinted"),
             ));
         }
         plan.actions.push(MergeAction {
@@ -510,20 +711,20 @@ pub fn folder_plan_control(
         != Some(&plan.source_fingerprints)
     {
         plan.findings.push(finding(
-            "inputs_changed_during_preview",
+            FindingId::InputsChangedDuringPreview,
             ValidationSeverity::Error,
             true,
-            "Inputs changed while planning; compare again before merging",
+            tr_en("analysis.v_inputs_changed_during_preview"),
         ));
     }
     plan.actions
         .sort_by(|a, b| (&a.path, &a.operation).cmp(&(&b.path, &b.operation)));
     if !raw.stale.is_empty() {
         plan.findings.push(finding(
-            "stale_inputs",
+            FindingId::StaleInputs,
             ValidationSeverity::Error,
             true,
-            "Files changed since scan; refresh before merging.",
+            tr_en("analysis.v_stale_inputs"),
         ));
     }
     plan.id = analysis::identity(&plan);
@@ -609,12 +810,15 @@ pub fn validate_folder_control(
                 }
             };
             if !matched {
-                findings.push(finding(
-                    "source_changed",
+                let args = [("side", (side + 1).to_string()), ("path", rel.to_string())];
+                let mut f = finding(
+                    FindingId::SourceChanged,
                     ValidationSeverity::Error,
                     true,
-                    &format!("Source changed since preview: side {} {rel}", side + 1),
-                ));
+                    &trf_en("analysis.v_source_changed", &args),
+                );
+                f.args = owned_args(&args);
+                findings.push(f);
             }
         }
     }
@@ -682,7 +886,7 @@ pub fn validate_folder_control(
             }
             Err(error) => {
                 let mut f = finding(
-                    "folder_output_mismatch",
+                    FindingId::FolderOutputMismatch,
                     ValidationSeverity::Error,
                     true,
                     &format!("{}: {error:#}", action.path),
@@ -710,6 +914,37 @@ pub fn validate_folder_control(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn findings_keep_english_and_are_shown_through_their_translation() {
+        // Every kind of finding with a translated message has its text, read back by its id.
+        for id in super::FindingId::ALL {
+            if let Some(key) = id.message_key() {
+                assert_ne!(crate::i18n::tr_en(key), key, "{id:?} has no English text");
+                assert_eq!(super::message_key(id.as_str()), Some(key));
+            }
+        }
+        // The report keeps English; the values it names come back in the translation.
+        let args = [("side", "2".to_string()), ("path", "a/b.txt".to_string())];
+        let mut f = super::finding(
+            super::FindingId::SourceChanged,
+            ValidationSeverity::Error,
+            true,
+            &crate::i18n::trf_en("analysis.v_source_changed", &args),
+        );
+        f.args = super::owned_args(&args);
+        assert!(f.message.contains("a/b.txt"));
+        assert_eq!(
+            f.shown_message(),
+            crate::i18n::trf("analysis.v_source_changed", &args)
+        );
+        // Kept without its values, as one written before they were kept: as written.
+        f.args.clear();
+        assert_eq!(f.shown_message(), f.message);
+        // One the app does not know shows as written.
+        f.id = "from_a_later_version".into();
+        assert_eq!(f.shown_message(), f.message);
+    }
+
     use super::*;
     #[test]
     fn folder_plan_verifies_retained_deleted_created_and_merged_outputs_and_source_drift() {

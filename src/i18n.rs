@@ -237,6 +237,21 @@ pub fn translations(key: &'static str) -> Vec<&'static str> {
     out
 }
 
+/// The English text of `key`, whatever the interface language: for text kept in files and
+/// reports, which read the same for everyone.
+pub fn tr_en(key: &'static str) -> &'static str {
+    english().get(key).copied().unwrap_or(key)
+}
+
+/// [`trf`] in English, as [`tr_en`].
+pub fn trf_en(key: &'static str, args: &[(&str, String)]) -> String {
+    let mut s = tr_en(key).to_string();
+    for (k, v) in args {
+        s = s.replace(&format!("{{{k}}}"), v);
+    }
+    s
+}
+
 /// Translates and substitutes `{name}` placeholders.
 pub fn trf(key: &'static str, args: &[(&str, String)]) -> String {
     let mut s = tr(key).to_string();

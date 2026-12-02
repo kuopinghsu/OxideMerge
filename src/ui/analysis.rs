@@ -51,7 +51,7 @@ impl<T: Send + 'static> Task<T> {
                 crate::i18n::tr("analysis.progress"),
                 self.progress.load(Ordering::Relaxed)
             ));
-            if ui.button(crate::i18n::tr("btn.cancel")).clicked() {
+            if crate::ui::widgets::compact_button(ui, crate::i18n::tr("btn.cancel")).clicked() {
                 self.cancel.store(true, Ordering::Relaxed);
             }
         });

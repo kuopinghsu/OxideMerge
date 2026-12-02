@@ -1289,13 +1289,30 @@ fn change_label(change: &crate::core::semantic::Change) -> String {
     }
 }
 
+/// A changed value on one line, its whitespace made visible: a line break as ↵ and a tab
+/// as ⇥, and each space as · when the value is only whitespace, as a pretty-printed XML
+/// text node between elements is. A raw line break would end the row in the middle.
+fn shown_value(v: &str) -> String {
+    let blank = v.chars().all(char::is_whitespace);
+    v.replace("\r\n", "\n")
+        .chars()
+        .map(|c| match c {
+            '\n' | '\r' => '↵',
+            '\t' => '⇥',
+            ' ' if blank => '·',
+            c => c,
+        })
+        .collect()
+}
+
 /// The values of a change, how sure its pairing is, and links to where it is in panes `panes`
-/// (of its first and second side).
+/// (of its first and second side), followed on the same row by what `more` adds.
 fn change_details(
     ui: &mut Ui,
     change: &crate::core::semantic::Change,
     panes: [usize; 2],
     out: &mut Option<SemanticAction>,
+    more: impl FnOnce(&mut Ui, &mut Option<SemanticAction>),
 ) {
     // the old value on a red ground and the new on a green one, as the text view marks them
     let colors = super::theme::colors(ui.visuals().dark_mode);
@@ -1309,7 +1326,11 @@ fn change_details(
     };
     let mut job = egui::text::LayoutJob::default();
     match change.before.as_deref() {
-        Some(v) => job.append(&shorten(v, 512), 0.0, fmt(colors.inline_removed, text)),
+        Some(v) => job.append(
+            &shown_value(&shorten(v, 512)),
+            0.0,
+            fmt(colors.inline_removed, text),
+        ),
         None => job.append(
             "∅",
             0.0,
@@ -1322,7 +1343,11 @@ fn change_details(
         fmt(Color32::TRANSPARENT, widgets::pal(ui).text_dim),
     );
     match change.after.as_deref() {
-        Some(v) => job.append(&shorten(v, 512), 0.0, fmt(colors.inline_added, text)),
+        Some(v) => job.append(
+            &shown_value(&shorten(v, 512)),
+            0.0,
+            fmt(colors.inline_added, text),
+        ),
         None => job.append(
             "∅",
             0.0,
@@ -1342,17 +1367,20 @@ fn change_details(
     if change.ambiguous {
         ui.colored_label(widgets::pal(ui).warning, tr("analysis.ambiguous_hint"));
     }
+    ui.add_space(theme::space::XXS as f32);
     ui.horizontal_wrapped(|ui| {
         for (side, span) in change.spans.iter().enumerate() {
             if let Some(span) = span {
                 let pane = panes[side];
                 let link = format!("{} {}:{}", tr("analysis.source"), pane + 1, span.line);
-                if ui.button(link).clicked() {
+                if widgets::compact_button(ui, &link).clicked() {
                     *out = Some(SemanticAction::Jump(pane, span.line - 1));
                 }
             }
         }
+        more(ui, out);
     });
+    ui.add_space(theme::space::XS as f32);
 }
 
 /// The changes of a two-way semantic report under `node`, each a section with its values,
@@ -1378,16 +1406,17 @@ fn semantic_tree_ui(
             .color(color)
             .strong();
         egui::CollapsingHeader::new(header)
+            .icon(widgets::collapse_chevron)
             .id_salt(&change.id)
             .default_open(true)
             .show(ui, |ui| {
-                change_details(ui, change, [0, 1], out);
-                if change.kind == ChangeKind::Moved {
-                    return;
-                }
-                ui.horizontal(|ui| {
+                change_details(ui, change, [0, 1], out, |ui, out| {
+                    if change.kind == ChangeKind::Moved {
+                        return;
+                    }
+                    widgets::toolbar_sep(ui);
                     for (to, key) in [(0, "analysis.copy_to_left"), (1, "analysis.copy_to_right")] {
-                        if writable[to] && ui.button(tr(key)).clicked() {
+                        if writable[to] && widgets::compact_button(ui, tr(key)).clicked() {
                             *out = Some(SemanticAction::Copy(Box::new((*change).clone()), 1 - to));
                         }
                     }
@@ -1396,6 +1425,7 @@ fn semantic_tree_ui(
     }
     for child in &node.children {
         egui::CollapsingHeader::new(format!("{} ({})", shorten(&child.label, 240), child.count))
+            .icon(widgets::collapse_chevron)
             .id_salt(&child.label)
             .default_open(depth < 4 || child.count <= 20)
             .show(ui, |ui| {
@@ -1427,6 +1457,7 @@ fn three_way_ui(
             header
         };
         egui::CollapsingHeader::new(header)
+            .icon(widgets::collapse_chevron)
             .id_salt(("three_way", &entry.path))
             .default_open(true)
             .show(ui, |ui| {
@@ -1445,7 +1476,7 @@ fn three_way_ui(
                                 change_label(change),
                                 shorten(&change.path, 240)
                             ));
-                            change_details(ui, change, [1, pane], out);
+                            change_details(ui, change, [1, pane], out, |_, _| {});
                         });
                     }
                 }
@@ -1460,7 +1491,7 @@ fn three_way_ui(
                         let both = entry.state == MergeState::Both;
                         if !changes.is_empty()
                             && !(both && side == 1)
-                            && ui.button(tr(key)).clicked()
+                            && widgets::compact_button(ui, tr(key)).clicked()
                         {
                             *out = Some(SemanticAction::Take(Box::new((*entry).clone()), side));
                         }
@@ -6829,11 +6860,11 @@ impl TextView {
         if self.modes_elsewhere {
             return Vec::new();
         }
-        let text = (ViewMode::Text, tr("analysis.text"), None);
+        let text = (ViewMode::Text, tr("view.mode_text"), None);
         let formatted = (
             ViewMode::Formatted,
-            tr("analysis.formatted"),
-            Some(tr("analysis.formatted_tip")),
+            tr("view.mode_formatted"),
+            Some(tr("view.mode_formatted_tip")),
         );
         let documents = kinds.documents.is_some();
         if self.table_delim.is_some() {
@@ -6841,8 +6872,8 @@ impl TextView {
                 text,
                 (
                     ViewMode::Table,
-                    tr("analysis.table"),
-                    Some(tr("analysis.table_tip")),
+                    tr("view.mode_table"),
+                    Some(tr("view.mode_table_tip")),
                 ),
             ];
             if documents {
@@ -6856,14 +6887,14 @@ impl TextView {
         let Some(format) = kinds.format else {
             return Vec::new();
         };
-        let mut modes = vec![text, (ViewMode::Semantic, tr("analysis.semantic"), None)];
+        let mut modes = vec![text, (ViewMode::Semantic, tr("view.mode_semantic"), None)];
         if self.n() == 2 {
             let tip = if format == crate::core::semantic::Format::Xml {
-                "analysis.tree_tip"
+                "view.mode_tree_tip"
             } else {
-                "analysis.tree_tip_values"
+                "view.mode_tree_tip_values"
             };
-            modes.push((ViewMode::Tree, tr("analysis.tree"), Some(tr(tip))));
+            modes.push((ViewMode::Tree, tr("view.mode_tree"), Some(tr(tip))));
         }
         modes
     }
@@ -6912,7 +6943,7 @@ impl TextView {
                 }
                 match self.formatted_failure() {
                     Some((note, true)) => {
-                        widgets::chip(ui, tr("analysis.formatted"), pal.text_dim, pal.control)
+                        widgets::chip(ui, tr("view.mode_formatted"), pal.text_dim, pal.control)
                             .on_hover_text(note);
                         return;
                     }
@@ -7878,33 +7909,31 @@ impl TextView {
             } else {
                 eol.label().to_string()
             };
-            egui::ComboBox::from_id_salt((self.id, "eol", p))
-                .selected_text(eol_label)
-                .width(58.0)
-                .show_ui(ui, |ui| {
-                    for e in [Eol::CrLf, Eol::Lf, Eol::Cr] {
-                        if ui.selectable_label(e == eol, e.label()).clicked() {
-                            eol_choice = Some(e);
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(tr("tip.eol"));
-            egui::ComboBox::from_id_salt((self.id, "enc", p))
-                .selected_text(format!("{enc_name}{bom}"))
-                .width(96.0)
-                .show_ui(ui, |ui| {
-                    for e in COMMON_ENCODINGS {
-                        if ui
-                            .selectable_label(enc_name.eq_ignore_ascii_case(e), *e)
-                            .clicked()
-                        {
-                            enc_choice = TextEncoding::from_label(e);
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(tr("tip.encoding"));
+            // Chips like the folder toolbar's choices, in the footer's small text.
+            const EOLS: [Eol; 3] = [Eol::CrLf, Eol::Lf, Eol::Cr];
+            let chip = ui.push_id((self.id, "eol", p), |ui| {
+                widgets::chip_select(ui, tr("tip.eol"), &eol_label, 58.0)
+                    .on_hover_text(tr("tip.eol"))
+            });
+            let labels = EOLS.map(Eol::label);
+            if let Some(i) =
+                widgets::chip_popup(ui, &chip.inner, &labels, |i| EOLS[i] == eol, false)
+            {
+                eol_choice = Some(EOLS[i]);
+            }
+            let chip = ui.push_id((self.id, "enc", p), |ui| {
+                widgets::chip_select(ui, tr("tip.encoding"), &format!("{enc_name}{bom}"), 96.0)
+                    .on_hover_text(tr("tip.encoding"))
+            });
+            if let Some(i) = widgets::chip_popup(
+                ui,
+                &chip.inner,
+                COMMON_ENCODINGS,
+                |i| enc_name.eq_ignore_ascii_case(COMMON_ENCODINGS[i]),
+                false,
+            ) {
+                enc_choice = TextEncoding::from_label(COMMON_ENCODINGS[i]);
+            }
             let count = self.panes[p].doc.lines.len();
             let line = self
                 .cursor_row
@@ -9308,10 +9337,12 @@ impl TextView {
         let (mut apply, mut dismiss) = (false, false);
         ui.horizontal_wrapped(|ui| {
             ui.label(trf("table.hint_reordered", &[("column", column.clone())]));
-            apply = ui
-                .button(trf("table.hint_match", &[("column", column.clone())]))
-                .clicked();
-            dismiss = ui.button(tr("table.hint_dismiss")).clicked();
+            apply = widgets::bar_secondary_button(
+                ui,
+                &trf("table.hint_match", &[("column", column.clone())]),
+            )
+            .clicked();
+            dismiss = widgets::bar_secondary_button(ui, tr("table.hint_dismiss")).clicked();
         });
         if apply {
             let m = m.clone();
@@ -9319,6 +9350,19 @@ impl TextView {
         } else if dismiss {
             self.table.hint = Some(None);
         }
+    }
+
+    /// The margins and row gaps of a bar above the table, and its controls one height, as a
+    /// toolbar's are: a combo box and a menu button would otherwise each take their own.
+    fn table_bar_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(theme::space::MD, theme::space::XS))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::space::SM as f32;
+                ui.spacing_mut().interact_size.y = 28.0;
+                widgets::secondary_controls(ui);
+                add(ui);
+            });
     }
 
     /// Choosing how the table view matches records, and what matching found.
@@ -9343,18 +9387,23 @@ impl TextView {
             .unwrap_or(1)
             .max(names.len());
         ui.horizontal_wrapped(|ui| {
-            ui.label(tr("table.match_by"));
+            // Chips with their captions, as the folder toolbar's choices are.
             let mut by_key = self.table_match.by_key();
-            egui::ComboBox::from_id_salt(self.id.with("match_by"))
-                .selected_text(tr(if by_key {
-                    "table.match_keys"
-                } else {
-                    "table.match_position"
-                }))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut by_key, false, tr("table.match_position"));
-                    ui.selectable_value(&mut by_key, true, tr("table.match_keys"));
-                });
+            let ways = [tr("table.match_position"), tr("table.match_keys")];
+            let chip = ui.push_id(self.id.with("match_by"), |ui| {
+                widgets::chip_button(
+                    ui,
+                    Icon::Table,
+                    tr("table.match_by"),
+                    ways[usize::from(by_key)],
+                    true,
+                )
+            });
+            if let Some(i) =
+                widgets::chip_popup(ui, &chip.inner, &ways, |i| (i == 1) == by_key, false)
+            {
+                by_key = i == 1;
+            }
             if by_key != self.table_match.by_key() {
                 if by_key {
                     self.table_match.header = true;
@@ -9372,9 +9421,19 @@ impl TextView {
                 .iter()
                 .map(|k| key_label(k, &names))
                 .collect();
-            ui.menu_button(
-                format!("{}: {}", tr("table.choose_keys"), chosen.join(" + ")),
-                |ui| {
+            let chip = ui.push_id(self.id.with("match_keys"), |ui| {
+                widgets::chip_button(
+                    ui,
+                    Icon::Check,
+                    tr("table.choose_keys"),
+                    &chosen.join(" + "),
+                    true,
+                )
+            });
+            egui::Popup::from_toggle_button_response(&chip.inner)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .frame(widgets::pick_frame(ui))
+                .show(|ui| {
                     widgets::menu_scroll(ui, |ui| {
                         let listed: Vec<KeyColumn> = (0..width)
                             .map(|column| key_column(&names, column, self.table_match.header))
@@ -9398,15 +9457,15 @@ impl TextView {
                             }
                         }
                     })
-                },
-            );
+                });
             // The settings seldom changed are a click away, so the bar stays on one line.
-            egui::containers::menu::MenuButton::new(tr("table.options"))
-                .config(
-                    egui::containers::menu::MenuConfig::new()
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-                )
-                .ui(ui, |ui| {
+            let chip = ui.push_id(self.id.with("match_options"), |ui| {
+                widgets::chip_button(ui, Icon::Settings, tr("table.options"), "", true)
+            });
+            egui::Popup::from_toggle_button_response(&chip.inner)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .frame(widgets::pick_frame(ui))
+                .show(|ui| {
                     let mut header = self.table_match.header;
                     if widgets::checkbox(ui, &mut header, tr("table.header_row")).changed() {
                         self.table_match.header = header;
@@ -9503,7 +9562,7 @@ impl TextView {
                         ("total", total.to_string()),
                     ],
                 ));
-                if ui.button(tr("btn.cancel")).clicked() {
+                if widgets::bar_secondary_button(ui, tr("btn.cancel")).clicked() {
                     job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             });
@@ -9517,7 +9576,9 @@ impl TextView {
                     if d.ignore_order && n.moved > 0 {
                         ui.weak(tr("table.order_ignored"));
                     }
-                    if n.ambiguous > 0 && ui.button(tr("table.show_ambiguous")).clicked() {
+                    if n.ambiguous > 0
+                        && widgets::bar_secondary_button(ui, tr("table.show_ambiguous")).clicked()
+                    {
                         let ambiguous = || {
                             (0..d.rows.len()).filter(|&i| d.rows[i].state == RowState::Ambiguous)
                         };
@@ -9542,7 +9603,8 @@ impl TextView {
                         ),
                     );
                     if *problem == table_match::Problem::Cancelled {
-                        again = ui.button(tr("table.match_again")).clicked();
+                        again =
+                            widgets::bar_secondary_button(ui, tr("table.match_again")).clicked();
                     }
                 });
             }
@@ -10063,53 +10125,53 @@ impl TextView {
         ui.horizontal_wrapped(|ui| {
             for (filter, key, count) in chips {
                 let always = matches!(filter, RowFilter::All | RowFilter::Changed);
-                if (count > 0 || always || self.table.filter == filter)
-                    && ui
-                        .selectable_label(
-                            self.table.filter == filter,
-                            format!("{}  {count}", tr(key)),
-                        )
-                        .clicked()
+                let on = self.table.filter == filter;
+                if (count > 0 || always || on)
+                    && widgets::filter_chip(ui, on, tr(key), Some(count), None).clicked()
                 {
                     self.table.filter = filter;
                 }
             }
-            ui.separator();
-            widgets::toggle_button(
-                ui,
-                &mut self.table.changed_only,
-                tr("table.changed_columns"),
-                tr("tip.table_changed_columns"),
-            );
-            if self.table.other.is_some() || self.table.other_job.is_some() {
-                let mut formatted = !self.table.stored_values;
+            // How the table is shown, not which rows: apart, at the far end of the row.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 widgets::toggle_button(
                     ui,
-                    &mut formatted,
-                    tr("table.formatted_values"),
-                    tr("tip.table_formatted_values"),
+                    &mut self.table.changed_only,
+                    tr("table.changed_columns"),
+                    tr("tip.table_changed_columns"),
                 );
-                self.table.stored_values = !formatted;
-            }
-            let fitted = self.table.fit;
-            widgets::toggle_button(
-                ui,
-                &mut self.table.fit,
-                tr("table.fit_columns"),
-                tr("tip.table_fit_columns"),
-            );
-            // What is listed is measured again, as its contents differ.
-            let listed = (self.table.filter, self.table.changed_only, hidden);
-            let before = (filter_before, changed_before, hidden_before);
-            self.table.fit_now |= self.table.fit && (!fitted || listed != before);
-            self.table.restore_scroll |= self.table.fit != fitted;
-            if hidden > 0
-                && ui
-                    .button(trf("table.show_columns", &[("count", hidden.to_string())]))
+                if self.table.other.is_some() || self.table.other_job.is_some() {
+                    let mut formatted = !self.table.stored_values;
+                    widgets::toggle_button(
+                        ui,
+                        &mut formatted,
+                        tr("table.formatted_values"),
+                        tr("tip.table_formatted_values"),
+                    );
+                    self.table.stored_values = !formatted;
+                }
+                let fitted = self.table.fit;
+                widgets::toggle_button(
+                    ui,
+                    &mut self.table.fit,
+                    tr("table.fit_columns"),
+                    tr("tip.table_fit_columns"),
+                );
+                // What is listed is measured again, as its contents differ.
+                let listed = (self.table.filter, self.table.changed_only, hidden);
+                let before = (filter_before, changed_before, hidden_before);
+                self.table.fit_now |= self.table.fit && (!fitted || listed != before);
+                self.table.restore_scroll |= self.table.fit != fitted;
+                if hidden > 0
+                    && widgets::bar_secondary_button(
+                        ui,
+                        &trf("table.show_columns", &[("count", hidden.to_string())]),
+                    )
                     .clicked()
-            {
-                self.table.hidden.retain(|h| h.0 != sheet);
-            }
+                {
+                    self.table.hidden.retain(|h| h.0 != sheet);
+                }
+            });
         });
     }
 
@@ -10221,13 +10283,9 @@ impl TextView {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             for (i, tab) in tabs.iter().enumerate() {
+                                // Chips, as the other choices of one of several are.
                                 let on = i == self.table.sheet;
-                                let text = if on {
-                                    RichText::new(tab).strong()
-                                } else {
-                                    RichText::new(tab)
-                                };
-                                if ui.selectable_label(on, text).clicked() {
+                                if widgets::filter_chip(ui, on, tab, None, None).clicked() {
                                     pick = Some(i);
                                 }
                             }
@@ -10266,14 +10324,14 @@ impl TextView {
         if let Some(error) = self.table.docs.iter().find_map(|t| t.as_ref().err()) {
             ui.colored_label(c.ui.warning, error);
             ui.label(tr("table.invalid"));
-            if ui.button(tr("cmd.table_mode")).clicked() {
+            if widgets::bar_secondary_button(ui, tr("cmd.table_mode")).clicked() {
                 self.table_mode = false;
             }
             return;
         }
         self.note_sheets();
         if self.n() == 2 && !self.several_sheets() {
-            self.table_match_bar(ui, c);
+            Self::table_bar_frame(ui, |ui| self.table_match_bar(ui, c));
         }
         if self.table.job.is_some() {
             return;
@@ -10312,7 +10370,7 @@ impl TextView {
             self.table.changed_columns = Some(self.changed_columns());
         }
         self.load_other_cells();
-        self.table_tools(ui);
+        Self::table_bar_frame(ui, |ui| self.table_tools(ui));
         let merge_gaps = self.table_merge_gaps();
         self.formula_bar(ui, c, &merge_gaps);
         self.sheet_tabs(ui, c);
@@ -10410,7 +10468,17 @@ impl TextView {
         egui::ScrollArea::horizontal()
             .id_salt(self.id.with("table_horizontal"))
             .show(ui, |ui| {
-                ui.set_min_width(shown.len() as f32 * 140.0 + 60.0);
+                // The record column fits its heading, which is longer in some languages.
+                let record_w = {
+                    let font = egui::TextStyle::Small.resolve(ui.style());
+                    let label = ui.painter().layout_no_wrap(
+                        tr("table.record").to_owned(),
+                        font,
+                        Color32::PLACEHOLDER,
+                    );
+                    (8.0 + label.size().x + 8.0).max(55.0).ceil()
+                };
+                ui.set_min_width(shown.len() as f32 * 140.0 + record_w + 5.0);
                 // Cells touch, with grid lines between them, as in a spreadsheet.
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let view = ui.clip_rect();
@@ -10422,14 +10490,26 @@ impl TextView {
                 let mut header_band = None;
                 // The rows drawn, as in the diff, with their height on screen.
                 let mut drawn: Vec<(usize, egui::Rangef)> = Vec::new();
+                // A column's header holds its name over where it is, at any font.
+                let header_h = (4.0
+                    + ui.text_style_height(&egui::TextStyle::Body)
+                    + ui.text_style_height(&egui::TextStyle::Small)
+                    + 6.0)
+                    .max(40.0)
+                    .ceil();
                 let mut builder = egui_extras::TableBuilder::new(ui)
                     // Fitted widths are kept apart from those set by hand, which come back.
-                    .id_salt(self.id.with(("records", self.table.sheet, fit)))
+                    .id_salt(self.id.with((
+                        "records",
+                        self.table.sheet,
+                        fit,
+                        crate::i18n::current_language(),
+                    )))
                     .resizable(true)
                     .striped(false)
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                     .sense(Sense::click())
-                    .column(egui_extras::Column::initial(55.0).at_least(40.0))
+                    .column(egui_extras::Column::initial(record_w).at_least(40.0))
                     .columns(
                         egui_extras::Column::initial(140.0)
                             .at_least(40.0)
@@ -10443,7 +10523,7 @@ impl TextView {
                     builder = builder.vertical_scroll_offset(offset);
                 }
                 let body = builder
-                    .header(40.0, |mut header| {
+                    .header(header_h, |mut header| {
                         header.col(|ui| {
                             band.set(Some(ui.max_rect().y_range()));
                             fill_cell(ui, c.gutter_bg);
@@ -10480,6 +10560,7 @@ impl TextView {
                                     edit_cell = Some((p, 0, column));
                                 }
                                 cell.context_menu(|ui| {
+                                    widgets::menu_setup(ui);
                                     if ui.button(tr("table.hide_column")).clicked() {
                                         hide = Some((p, column));
                                         ui.close();
@@ -10597,6 +10678,7 @@ impl TextView {
                                                 ui.weak("←");
                                             }
                                             cell.on_hover_text(tip).context_menu(|ui| {
+                                                widgets::menu_setup(ui);
                                                 if ui.button(tr("table.hide_column")).clicked() {
                                                     hide = Some((p, column));
                                                     ui.close();
@@ -10668,6 +10750,7 @@ impl TextView {
                                         }
                                     }
                                     cell.context_menu(|ui| {
+                                        widgets::menu_setup(ui);
                                         if let Some(r) = aligned.line(p) {
                                             if ui
                                                 .add_enabled(
@@ -10720,7 +10803,7 @@ impl TextView {
                 let Some(header_band) = header_band.filter(|_| scrolled) else {
                     return;
                 };
-                let record_width = ui.data(|d| d.get_temp(width_id)).unwrap_or(55.0);
+                let record_width = ui.data(|d| d.get_temp(width_id)).unwrap_or(record_w);
                 let key_width = if key_columns.iter().all(Vec::is_empty) {
                     0.0
                 } else {
@@ -11002,9 +11085,15 @@ impl TextView {
             let mut changed = false;
             ui.horizontal_wrapped(|ui| {
                 for state in State::ALL {
-                    if ui
-                        .selectable_label(decision.state == state, tr(state.key()))
-                        .clicked()
+                    // Chips, as the other choices of one of several are.
+                    if widgets::filter_chip(
+                        ui,
+                        decision.state == state,
+                        tr(state.key()),
+                        None,
+                        None,
+                    )
+                    .clicked()
                     {
                         decision.id = id.clone();
                         decision.fingerprint = id.clone();
@@ -11019,14 +11108,16 @@ impl TextView {
                     egui::TextEdit::multiline(&mut decision.comment)
                         .hint_text(tr("workspace.comment"))
                         .char_limit(4096)
-                        .desired_rows(2),
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
                 )
                 .changed();
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(&mut decision.rationale)
                         .hint_text(tr("workspace.rationale"))
-                        .char_limit(4096),
+                        .char_limit(4096)
+                        .desired_width(f32::INFINITY),
                 )
                 .changed();
             if ambiguous || decision.stale {
@@ -11091,7 +11182,7 @@ impl TextView {
             let Some(ui) = ui else { return };
             {
                 ui.horizontal(|ui| {
-                    if ui.button(tr("analysis.preview_merge")).clicked() {
+                    if widgets::bar_secondary_button(ui, tr("analysis.preview_merge")).clicked() {
                         self.merge_preview = None;
                         self.merge_validation = None;
                         let docs: Vec<_> = self.panes.iter().map(|p| p.doc.clone()).collect();
@@ -11105,7 +11196,8 @@ impl TextView {
                                 anyhow::ensure!(
                                     docs.iter()
                                         .all(|d| d.text().len() as u64 <= analysis::MAX_FILE),
-                                    "Merge analysis is limited to 16 MiB per text input"
+                                    "{}",
+                                    tr("analysis.too_large")
                                 );
                                 let mut view = Self::new(docs, &cfg);
                                 view.opts = opts;
@@ -11117,10 +11209,10 @@ impl TextView {
                         ));
                     }
                     if ui
-                        .add_enabled(
-                            plan_current,
-                            egui::Button::new(tr("analysis.validate_result")),
-                        )
+                        .add_enabled_ui(plan_current, |ui| {
+                            widgets::bar_secondary_button(ui, tr("analysis.validate_result"))
+                        })
+                        .inner
                         .clicked()
                     {
                         let plan = self.merge_preview.as_ref().unwrap();
@@ -11137,10 +11229,10 @@ impl TextView {
                         }
                     }
                     if ui
-                        .add_enabled(
-                            self.merge_preview.is_some(),
-                            egui::Button::new(tr("analysis.export")),
-                        )
+                        .add_enabled_ui(self.merge_preview.is_some(), |ui| {
+                            widgets::bar_secondary_button(ui, tr("analysis.export"))
+                        })
+                        .inner
                         .clicked()
                     {
                         if let Some(path) = rfd::FileDialog::new()
@@ -11178,20 +11270,22 @@ impl TextView {
                         plan.actions.len()
                     ));
                     if let Some(preview) = &plan.preview {
-                        egui::CollapsingHeader::new(tr("analysis.preview")).show(ui, |ui| {
-                            egui::ScrollArea::vertical()
-                                .max_height(160.0)
-                                .show(ui, |ui| {
-                                    let excerpt = preview
-                                        .lines()
-                                        .take(200)
-                                        .map(|line| line.chars().take(500).collect::<String>())
-                                        .collect::<Vec<_>>()
-                                        .join("\n");
-                                    ui.monospace(excerpt);
-                                    ui.small(tr("analysis.preview_limit"));
-                                });
-                        });
+                        egui::CollapsingHeader::new(tr("analysis.preview"))
+                            .icon(widgets::collapse_chevron)
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .max_height(160.0)
+                                    .show(ui, |ui| {
+                                        let excerpt = preview
+                                            .lines()
+                                            .take(200)
+                                            .map(|line| line.chars().take(500).collect::<String>())
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        ui.monospace(excerpt);
+                                        ui.small(tr("analysis.preview_limit"));
+                                    });
+                            });
                     }
                     let status = self
                         .merge_validation
@@ -11216,14 +11310,14 @@ impl TextView {
                                     .selectable_label(
                                         false,
                                         format!(
-                                            "{:?} · {} · {}",
-                                            finding.severity,
+                                            "{} · {} · {}",
+                                            finding.severity.label(),
                                             if finding.mechanical {
                                                 tr("analysis.mechanical")
                                             } else {
                                                 tr("analysis.heuristic")
                                             },
-                                            finding.message
+                                            finding.shown_message()
                                         ),
                                     )
                                     .clicked()
@@ -11299,20 +11393,37 @@ impl TextView {
     }
 
     fn analysis_ui(&mut self, ui: &mut Ui, format: Option<crate::core::semantic::Format>) -> bool {
-        use crate::core::{analysis, semantic};
         self.tree_active = false;
         let Some(format) = format else {
             return false;
         };
         // Text, Semantic and Tree are chosen in the toolbar.
         self.tree_mode &= self.n() == 2;
-        if self.tree_mode {
-            self.tree_ui(ui, format);
-            return true;
-        }
-        if !self.semantic_mode {
+        if !self.tree_mode && !self.semantic_mode {
             return false;
         }
+        // Inset from the window's edges, as the toolbar and the bars above the panes are.
+        let side = theme::space::MD;
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: side,
+                right: side,
+                top: 0,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                if self.tree_mode {
+                    self.tree_ui(ui, format);
+                } else {
+                    self.semantic_ui(ui, format);
+                }
+            });
+        true
+    }
+
+    /// The Semantic view: what changed in the structure of JSON, YAML, TOML or XML.
+    fn semantic_ui(&mut self, ui: &mut Ui, format: crate::core::semantic::Format) {
+        use crate::core::{analysis, semantic};
         // While the array key is being typed, the report keeps the key it was made with. The
         // field stays shown while a report is made, so typing in it goes on.
         let typed_id = self.id.with("array_key_typed");
@@ -11424,13 +11535,18 @@ impl TextView {
         }
         if let Some((_, task)) = &self.semantic_job {
             task.status(ui);
-            return true;
+            return;
         }
         let Some((generation, report)) = self.semantic_cache.take() else {
             ui.label(&self.status);
-            return true;
+            return;
         };
-        ui.small(tr("analysis.semantic_policy"));
+        ui.add_space(theme::space::SM as f32);
+        // Wrapped, so the whole policy shows in a narrow window.
+        ui.add(
+            egui::Label::new(egui::RichText::new(tr("analysis.semantic_policy")).small()).wrap(),
+        );
+        ui.add_space(theme::space::XS as f32);
         if let Some(message) = &self.semantic_message {
             ui.colored_label(widgets::pal(ui).warning, message);
         }
@@ -11462,7 +11578,6 @@ impl TextView {
             }
             Some(SemanticAction::Take(..)) | None => {}
         }
-        true
     }
 
     /// Moves the cursor of the text panes to 0-based `line` of pane `side`.
@@ -11617,7 +11732,7 @@ impl TextView {
                     ui.colored_label(p.danger, error.as_str());
                 }
                 ui.add_space(6.0);
-                if ui.button(tr("analysis.text_fallback")).clicked() {
+                if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked() {
                     self.formatted_mode = false;
                     self.formatted_active = false;
                     ui.ctx().request_repaint();
@@ -11636,7 +11751,15 @@ impl TextView {
         self.tree_active = true;
         let values = format != crate::core::semantic::Format::Xml;
         self.tree.view.values = values;
-        ui.small(tr(super::xml_tree_view::policy_key(values)));
+        ui.add_space(theme::space::SM as f32);
+        // Wrapped, so the whole policy shows in a narrow window.
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(tr(super::xml_tree_view::policy_key(values))).small(),
+            )
+            .wrap(),
+        );
+        ui.add_space(theme::space::XS as f32);
         let keys = self.tree.view.applied_keys.trim().to_owned();
         let options = TreeOptions::parse(&keys);
         // a comparison of one format is not kept for another
@@ -11695,10 +11818,10 @@ impl TextView {
                 ui.colored_label(widgets::pal(ui).danger, &error);
                 let mut retry = false;
                 ui.horizontal(|ui| {
-                    if ui.button(tr("analysis.text_fallback")).clicked() {
+                    if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked() {
                         self.tree_mode = false;
                     }
-                    retry = ui.button(tr("analysis.tree_retry")).clicked();
+                    retry = widgets::bar_secondary_button(ui, tr("analysis.tree_retry")).clicked();
                 });
                 if !retry {
                     self.tree.cache = Some((generation, keys, Err(error)));
@@ -11765,7 +11888,7 @@ impl TextView {
             for error in &report.errors {
                 ui.colored_label(widgets::pal(ui).danger, error);
             }
-            if ui.button(tr("analysis.text_fallback")).clicked() {
+            if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked() {
                 self.semantic_mode = false;
             }
             return;
@@ -11802,7 +11925,11 @@ impl TextView {
                     self.semantic_filter = if on { None } else { Some(kind) };
                 }
             }
-            if ui.button(tr("analysis.export")).clicked() {
+            // An action, not a filter: at the far end of the row, apart from the chips.
+            let export = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::compact_icon_button(ui, super::icons::Icon::Export, tr("analysis.export"))
+            });
+            if export.inner.clicked() {
                 self.export_semantic(report);
             }
         });
@@ -11821,9 +11948,12 @@ impl TextView {
         let page = self.semantic_pager(ui, shown.len());
         let tree = semantic::PathTree::of(page.map(|i| shown[i]));
         let writable = [0, 1].map(|p| !self.panes[p].doc.read_only);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            semantic_tree_ui(ui, &tree, 0, writable, action);
-        });
+        // Fill the panel, so the scroll bar sits at its right edge whatever the rows' width.
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                semantic_tree_ui(ui, &tree, 0, writable, action);
+            });
     }
 
     /// Errors, notes, filters and the paged entries of a semantic report of three files.
@@ -11838,22 +11968,41 @@ impl TextView {
             for error in &report.errors {
                 ui.colored_label(widgets::pal(ui).danger, error);
             }
-            if ui.button(tr("analysis.text_fallback")).clicked() {
+            if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked() {
                 self.semantic_mode = false;
             }
             return;
         }
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.semantic_state_filter, None, tr("analysis.all"));
-            for (state, key) in [
+        ui.horizontal_wrapped(|ui| {
+            let all = self.semantic_state_filter.is_none();
+            let total = report.entries.len();
+            if widgets::filter_chip(ui, all, tr("analysis.all"), Some(total), None).clicked() {
+                self.semantic_state_filter = None;
+            }
+            let states = [
                 (MergeState::Conflict, "analysis.state_conflict"),
                 (MergeState::Left, "analysis.state_left"),
                 (MergeState::Right, "analysis.state_right"),
                 (MergeState::Both, "analysis.state_both"),
-            ] {
-                ui.selectable_value(&mut self.semantic_state_filter, Some(state), tr(key));
+            ];
+            // Counted in one pass over the entries, as their list is filtered each frame too.
+            let mut counts = [0usize; 4];
+            for e in &report.entries {
+                if let Some(i) = states.iter().position(|(s, _)| *s == e.state) {
+                    counts[i] += 1;
+                }
             }
-            if ui.button(tr("analysis.export")).clicked() {
+            for ((state, key), n) in states.into_iter().zip(counts) {
+                let on = self.semantic_state_filter == Some(state);
+                if widgets::filter_chip(ui, on, tr(key), Some(n), None).clicked() {
+                    self.semantic_state_filter = if on { None } else { Some(state) };
+                }
+            }
+            // An action, not a filter: at the far end of the row, apart from the chips.
+            let export = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::compact_icon_button(ui, super::icons::Icon::Export, tr("analysis.export"))
+            });
+            if export.inner.clicked() {
                 self.export_semantic(report);
             }
         });
@@ -11880,9 +12029,12 @@ impl TextView {
         let page = self.semantic_pager(ui, shown.len());
         let entries = &shown[page];
         let writable = !self.panes[1].doc.read_only;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            three_way_ui(ui, entries, writable, action);
-        });
+        // Fill the panel, so the scroll bar sits at its right edge whatever the rows' width.
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                three_way_ui(ui, entries, writable, action);
+            });
     }
 
     /// Page buttons for `count` items, 100 a page; the range of the page shown.
@@ -11891,11 +12043,13 @@ impl TextView {
         let pages = count.div_ceil(PAGE).max(1);
         self.semantic_page = self.semantic_page.min(pages - 1);
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(self.semantic_page > 0, egui::Button::new("←"))
-                .on_hover_text(tr("btn.prev_page"))
-                .on_disabled_hover_text(tr("btn.prev_page"))
-                .clicked()
+            if widgets::icon_button_enabled(
+                ui,
+                self.semantic_page > 0,
+                Icon::ChevronLeft,
+                tr("btn.prev_page"),
+            )
+            .clicked()
             {
                 self.semantic_page -= 1;
             }
@@ -11906,11 +12060,13 @@ impl TextView {
                 pages,
                 count
             ));
-            if ui
-                .add_enabled(self.semantic_page + 1 < pages, egui::Button::new("→"))
-                .on_hover_text(tr("btn.next_page"))
-                .on_disabled_hover_text(tr("btn.next_page"))
-                .clicked()
+            if widgets::icon_button_enabled(
+                ui,
+                self.semantic_page + 1 < pages,
+                Icon::ChevronRight,
+                tr("btn.next_page"),
+            )
+            .clicked()
             {
                 self.semantic_page += 1;
             }
@@ -12033,7 +12189,8 @@ impl TextView {
         let mut avail = full;
         avail.max.y -= detail_h;
         let header_h = 36.0;
-        let footer_h = 28.0;
+        // Grows with the chips in it, as toolbars do with a bigger interface font.
+        let footer_h = 28.0 + theme::grow();
         let wrap = self.wrap && !self.table_mode;
         let hbar_h = if wrap { 0.0 } else { 12.0 };
         let loc_w = if cfg.show_location_pane {
@@ -12227,8 +12384,9 @@ impl TextView {
                 .then(|| pane_shared[p].get(v as usize).copied())
                 .flatten()
         };
-        let hover_v = ui
-            .input(|i| i.pointer.hover_pos())
+        // Not under a menu or popup open over the compare: the rows there aren't hovered.
+        let hover_pos = widgets::pointer_on_layer(ui);
+        let hover_v = hover_pos
             .filter(|p| body_rect.contains(*p))
             .and_then(|p| line_at(pane_at(p.x), p.y));
         let hover_block = hover_v
@@ -12242,10 +12400,7 @@ impl TextView {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
 
-        if let Some(pos) = ui
-            .input(|i| i.pointer.hover_pos())
-            .filter(|p| body_rect.contains(*p))
-        {
+        if let Some(pos) = hover_pos.filter(|p| body_rect.contains(*p)) {
             let p = pane_at(pos.x);
             let in_gutter = pos.x - (content_left + p as f32 * pane_step) < gutter_w;
             let note = match hover_v.map(|v| self.layout.lines[v]) {
@@ -12968,7 +13123,7 @@ impl TextView {
                 let right = span(div + 1);
                 let selected = self.cur_block == Some(b) || hover_block == Some(b);
                 let insertion = blk.ranges[div].is_empty() || blk.ranges[div + 1].is_empty();
-                let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| {
+                let pointer = hover_pos.filter(|p| {
                     gap.contains(*p) && p.y >= left.0.min(right.0) && p.y <= left.1.max(right.1)
                 });
                 let selected = selected || pointer.is_some();
@@ -19370,5 +19525,11 @@ mod tests {
             v.undo();
             assert!(v.panes[1].doc.lines == *state);
         }
+    }
+
+    #[test]
+    fn a_semantic_value_shows_its_whitespace_on_one_line() {
+        assert_eq!(shown_value("\n  "), "↵··");
+        assert_eq!(shown_value("a b\r\nc\td"), "a b↵c⇥d");
     }
 }
