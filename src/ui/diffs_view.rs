@@ -1631,6 +1631,7 @@ impl DiffsView {
         let search = widgets::search_edit(ui, &mut self.search, &hint, ui.available_width() - 56.0);
         if std::mem::take(&mut self.focus_search) {
             search.request_focus();
+            widgets::select_all(ui.ctx(), search.id, &self.search);
         }
         if search.changed() {
             self.stale = true;

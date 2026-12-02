@@ -203,7 +203,13 @@
             "cursor_row": {
               "$ref": "#/$defs/color"
             },
+            "selection": {
+              "$ref": "#/$defs/color"
+            },
             "find_hit": {
+              "$ref": "#/$defs/color"
+            },
+            "same_text": {
               "$ref": "#/$defs/color"
             },
             "folder_error": {

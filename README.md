@@ -81,7 +81,9 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   — paste a second text into it to compare the two, with no files needed.
 - Ignore white space, comments or lines that match a pattern. Saved comparison
   rules and number tolerances help with generated files and measurement data.
-- Use syntax highlighting, find and replace, and bookmarks.
+- Use syntax highlighting, find and replace, and bookmarks. Side by side, the selected text,
+  or the word at the text cursor, is highlighted wherever it appears, and **Find** takes the
+  selection as its search text.
 - **CSV and TSV files:** compare records in a table, including records with line breaks.
   Edit cells or copy cell values between sides. A CSV file's
   delimiter (comma, semicolon, tab or `|`, or an Excel `sep=` line) is detected from its first
