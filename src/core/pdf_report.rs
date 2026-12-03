@@ -215,22 +215,26 @@ impl Palette {
             };
             return Palette {
                 add: (
-                    background(c.added),
-                    background(c.inline_added),
+                    background(c.added_line),
+                    background(c.added_text),
                     rgb(c.ui.success),
                 ),
                 del: (
-                    background(c.removed),
-                    background(c.inline_removed),
+                    background(c.removed_line),
+                    background(c.removed_text),
                     rgb(c.ui.danger),
                 ),
-                chg: (background(c.diff), background(c.inline), rgb(c.change_bar)),
-                conf: (
-                    background(c.conflict),
-                    background(c.conflict_sel),
-                    rgb(c.conflict_bar),
+                chg: (
+                    background(c.changed_line),
+                    background(c.changed_text),
+                    rgb(c.change_marker),
                 ),
-                ign: (background(c.ignored), background(c.ignored), DIM),
+                conf: (
+                    background(c.conflict_line),
+                    background(c.conflict_line_current),
+                    rgb(c.conflict_marker),
+                ),
+                ign: (background(c.ignored_line), background(c.ignored_line), DIM),
                 status: Self::themed_status(&c.ui),
             };
         }
@@ -2942,11 +2946,19 @@ mod tests {
             let palette = Palette::new(Some(theme));
             assert_eq!(
                 palette.add.0,
-                (colors.added.r(), colors.added.g(), colors.added.b())
+                (
+                    colors.added_line.r(),
+                    colors.added_line.g(),
+                    colors.added_line.b()
+                )
             );
             assert_eq!(
                 palette.del.0,
-                (colors.removed.r(), colors.removed.g(), colors.removed.b())
+                (
+                    colors.removed_line.r(),
+                    colors.removed_line.g(),
+                    colors.removed_line.b()
+                )
             );
         }
     }
@@ -2955,7 +2967,7 @@ mod tests {
     fn pdf_statuses_follow_the_theme_and_stay_default_without_one() {
         // A theme that changes only the surface keeps the program's green for identical files.
         let mut theme = crate::ui::theme_file::CustomTheme::default();
-        theme.ui.insert("surface".into(), "#FAFAFA".into());
+        theme.ui.insert("background".into(), "#FAFAFA".into());
         let green = crate::ui::theme::custom_colors(false, &theme).ui.success;
         assert_eq!(
             Palette::new(Some(&theme)).status[0],
@@ -2982,15 +2994,15 @@ mod tests {
     fn pdf_theme_backgrounds_remain_readable_and_statuses_distinct() {
         let mut theme = crate::ui::theme_file::CustomTheme::default();
         for key in [
-            "added",
-            "removed",
-            "diff",
-            "inline",
-            "inline_added",
-            "inline_removed",
-            "conflict",
-            "conflict_sel",
-            "ignored",
+            "added_line",
+            "removed_line",
+            "changed_line",
+            "changed_text",
+            "added_text",
+            "removed_text",
+            "conflict_line",
+            "conflict_line_current",
+            "ignored_line",
         ] {
             theme.diff.insert(key.into(), "#000000".into());
         }

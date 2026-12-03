@@ -169,17 +169,17 @@ const fn rgb(hex: u32) -> Color32 {
 #[derive(Clone, Copy)]
 pub struct Palette {
     /// Title bar, tab strip and status bar.
-    pub chrome: Color32,
+    pub bar_background: Color32,
     /// Main content surface, cards and dialogs.
-    pub surface: Color32,
+    pub background: Color32,
     /// Toolbars and pane headers.
-    pub surface_alt: Color32,
+    pub background_alt: Color32,
     pub border: Color32,
     pub border_strong: Color32,
     pub control: Color32,
     pub control_hover: Color32,
     pub control_active: Color32,
-    pub input: Color32,
+    pub input_background: Color32,
     pub text: Color32,
     pub text_dim: Color32,
     /// Labels of controls that cannot be used.
@@ -188,16 +188,16 @@ pub struct Palette {
     pub accent_hover: Color32,
     pub accent_pressed: Color32,
     pub accent_soft: Color32,
-    pub on_accent: Color32,
+    pub accent_text: Color32,
     pub success: Color32,
     pub warning: Color32,
     pub danger: Color32,
     /// Identity colors of the left, middle and right sides.
     pub sides: [Color32; 3],
     /// Folder icons in lists.
-    pub folder: Color32,
+    pub folder_icon: Color32,
     /// Checkerboard behind transparent images.
-    pub checker: [Color32; 2],
+    pub transparency_checker: [Color32; 2],
 }
 
 /// Accessibility choices that change the palette and style.
@@ -309,9 +309,9 @@ fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
     custom.apply_ui(&mut p);
     if look.high_contrast {
         if dark {
-            p.chrome = rgb(0x000000);
-            p.surface = rgb(0x0B0B0D);
-            p.surface_alt = rgb(0x111215);
+            p.bar_background = rgb(0x000000);
+            p.background = rgb(0x0B0B0D);
+            p.background_alt = rgb(0x111215);
             p.border = rgb(0x6A6F7A);
             p.border_strong = rgb(0x9AA0AB);
             p.text = rgb(0xFFFFFF);
@@ -321,8 +321,8 @@ fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
             p.accent_hover = rgb(0xB8C6FF);
             p.accent_pressed = rgb(0xD2DBFF);
         } else {
-            p.chrome = rgb(0xFFFFFF);
-            p.surface_alt = rgb(0xFFFFFF);
+            p.bar_background = rgb(0xFFFFFF);
+            p.background_alt = rgb(0xFFFFFF);
             p.border = rgb(0x8A909C);
             p.border_strong = rgb(0x505662);
             p.text = rgb(0x000000);
@@ -339,15 +339,15 @@ fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
 fn base_palette(dark: bool) -> Palette {
     if dark {
         Palette {
-            chrome: rgb(0x17181B),
-            surface: rgb(0x1E1F23),
-            surface_alt: rgb(0x232429),
+            bar_background: rgb(0x17181B),
+            background: rgb(0x1E1F23),
+            background_alt: rgb(0x232429),
             border: rgb(0x2F3137),
             border_strong: rgb(0x43464E),
             control: rgb(0x2A2C31),
             control_hover: rgb(0x34363C),
             control_active: rgb(0x3D4047),
-            input: rgb(0x16171A),
+            input_background: rgb(0x16171A),
             text: rgb(0xE4E6EA),
             text_dim: rgb(0x949AA4),
             text_disabled: rgb(0x5C616B),
@@ -355,25 +355,25 @@ fn base_palette(dark: bool) -> Palette {
             accent_hover: rgb(0x93A6FF),
             accent_pressed: rgb(0xAEBCFF),
             accent_soft: rgb(0x2C3558),
-            on_accent: rgb(0x10131F),
+            accent_text: rgb(0x10131F),
             success: rgb(0x4CC38A),
             warning: rgb(0xE8B04B),
             danger: rgb(0xF2706A),
             sides: [rgb(0x8C9EFF), rgb(0xC08CF0), rgb(0x4FD1BC)],
-            folder: rgb(0xE0A42E),
-            checker: [rgb(0x26272C), rgb(0x2E3035)],
+            folder_icon: rgb(0xE0A42E),
+            transparency_checker: [rgb(0x26272C), rgb(0x2E3035)],
         }
     } else {
         Palette {
-            chrome: rgb(0xF1F2F5),
-            surface: rgb(0xFFFFFF),
-            surface_alt: rgb(0xF8F9FB),
+            bar_background: rgb(0xF1F2F5),
+            background: rgb(0xFFFFFF),
+            background_alt: rgb(0xF8F9FB),
             border: rgb(0xE1E4E9),
             border_strong: rgb(0xC9CED6),
             control: rgb(0xF0F1F4),
             control_hover: rgb(0xE6E8EC),
             control_active: rgb(0xDADDE3),
-            input: rgb(0xFFFFFF),
+            input_background: rgb(0xFFFFFF),
             text: rgb(0x1D2128),
             text_dim: rgb(0x687080),
             text_disabled: rgb(0xAEB3BC),
@@ -381,13 +381,13 @@ fn base_palette(dark: bool) -> Palette {
             accent_hover: rgb(0x3F52CC),
             accent_pressed: rgb(0x3343AE),
             accent_soft: rgb(0xE5E9FD),
-            on_accent: rgb(0xFFFFFF),
+            accent_text: rgb(0xFFFFFF),
             success: rgb(0x1F9254),
             warning: rgb(0xB7791F),
             danger: rgb(0xD63B3B),
             sides: [rgb(0x4E62E0), rgb(0x8E4EC6), rgb(0x0E8F7E)],
-            folder: rgb(0xE0A42E),
-            checker: [rgb(0xF4F5F7), rgb(0xE8EAEE)],
+            folder_icon: rgb(0xE0A42E),
+            transparency_checker: [rgb(0xF4F5F7), rgb(0xE8EAEE)],
         }
     }
 }
@@ -395,41 +395,41 @@ fn base_palette(dark: bool) -> Palette {
 /// Colors used by the compare views.
 #[derive(Clone, Copy)]
 pub struct Colors {
-    pub diff: Color32,
-    pub diff_sel: Color32,
-    pub added: Color32,
-    pub added_sel: Color32,
-    pub inline: Color32,
-    pub inline_sel: Color32,
-    pub missing: Color32,
-    pub missing_sel: Color32,
-    pub moved: Color32,
-    pub ignored: Color32,
-    pub conflict: Color32,
-    pub conflict_sel: Color32,
+    pub changed_line: Color32,
+    pub changed_line_current: Color32,
+    pub added_line: Color32,
+    pub added_line_current: Color32,
+    pub changed_text: Color32,
+    pub changed_text_current: Color32,
+    pub missing_line: Color32,
+    pub missing_line_current: Color32,
+    pub moved_line: Color32,
+    pub ignored_line: Color32,
+    pub conflict_line: Color32,
+    pub conflict_line_current: Color32,
     /// Removed and added lines of the inline view, and the changed text within them.
-    pub removed: Color32,
-    pub removed_sel: Color32,
-    pub inline_removed: Color32,
-    pub inline_added: Color32,
+    pub removed_line: Color32,
+    pub removed_line_current: Color32,
+    pub removed_text: Color32,
+    pub added_text: Color32,
     /// Change markers in the gutter and the location pane.
-    pub change_bar: Color32,
-    pub conflict_bar: Color32,
-    pub gutter_bg: Color32,
+    pub change_marker: Color32,
+    pub conflict_marker: Color32,
+    pub gutter_background: Color32,
     pub gutter_text: Color32,
     pub text: Color32,
-    pub text_bg: Color32,
-    pub cursor_row: Color32,
+    pub text_background: Color32,
+    pub current_line: Color32,
     /// Behind selected text, columns and rows of a text compare, drawn translucent so that
     /// the line colors show through.
-    pub selection: Color32,
-    pub find_hit: Color32,
+    pub text_selection: Color32,
+    pub search_match: Color32,
     /// Other places holding the selected text, or the word the text caret is in.
-    pub same_text: Color32,
-    pub folder_error: Color32,
-    pub location_bg: Color32,
-    pub viewport: Color32,
-    pub table_grid: Color32,
+    pub text_occurrence: Color32,
+    pub folder_error_row: Color32,
+    pub overview_background: Color32,
+    pub overview_viewport: Color32,
+    pub table_grid_line: Color32,
     pub ui: Palette,
     /// Whether these are the colors of the dark appearance.
     pub dark: bool,
@@ -446,33 +446,39 @@ pub fn colors_for(dark: bool, look: Look) -> Colors {
 /// The compare-view colors: built-in, then custom, then those of the accessibility choices.
 fn colors_with(dark: bool, look: Look, custom: &Overrides) -> Colors {
     let mut c = base_colors(dark, palette_with(dark, look, custom));
-    let built_in = (c.text, c.text_bg);
+    let built_in = (c.text, c.text_background);
     let built_in = if *custom == Overrides::NONE {
         built_in
     } else {
         let plain = base_colors(dark, palette_with(dark, look, &Overrides::NONE));
-        (plain.text, plain.text_bg)
+        (plain.text, plain.text_background)
     };
     custom.apply_diff(&mut c);
     // A theme that colors the text or its background but not this highlight gets one made
     // for it, as the built-in one was not chosen to go with them.
-    let sets_same_text = custom.sets_diff("same_text");
-    let new_colors = (c.text, c.text_bg) != built_in;
+    let sets_text_occurrence = custom.sets_diff("text_occurrence");
+    let new_colors = (c.text, c.text_background) != built_in;
+    // So does the selection: the built-in one, made for the built-in text colors, can leave
+    // light text on a pale fill, and one whose line colors come close to it.
+    let selection_clear = nearest_other(c.text_selection, &c, true) > CLEARLY_APART;
+    if (new_colors || !selection_clear) && !custom.sets_diff("text_selection") {
+        c.text_selection = text_selection_for(&c);
+    }
     if look.high_contrast {
         let more = |a: Color32, b: Color32| a.lerp_to_gamma(b, 0.35);
         let toward = if dark { rgb(0xFFFFFF) } else { rgb(0x000000) };
         for col in [
-            &mut c.inline,
-            &mut c.inline_sel,
-            &mut c.inline_added,
-            &mut c.inline_removed,
-            &mut c.change_bar,
-            &mut c.conflict_bar,
+            &mut c.changed_text,
+            &mut c.changed_text_current,
+            &mut c.added_text,
+            &mut c.removed_text,
+            &mut c.change_marker,
+            &mut c.conflict_marker,
         ] {
             *col = more(*col, toward);
         }
         // Row colors further from the background they are drawn on.
-        let bg = c.text_bg;
+        let bg = c.text_background;
         let away = |col: Color32| {
             let ch =
                 |a: u8, b: u8| (b as f32 + (a as f32 - b as f32) * 1.7).clamp(0.0, 255.0) as u8;
@@ -483,50 +489,59 @@ fn colors_with(dark: bool, look: Look, custom: &Overrides) -> Colors {
             )
         };
         for col in [
-            &mut c.diff,
-            &mut c.diff_sel,
-            &mut c.added,
-            &mut c.added_sel,
-            &mut c.removed,
-            &mut c.removed_sel,
-            &mut c.missing,
-            &mut c.missing_sel,
-            &mut c.moved,
-            &mut c.conflict,
-            &mut c.conflict_sel,
+            &mut c.changed_line,
+            &mut c.changed_line_current,
+            &mut c.added_line,
+            &mut c.added_line_current,
+            &mut c.removed_line,
+            &mut c.removed_line_current,
+            &mut c.missing_line,
+            &mut c.missing_line_current,
+            &mut c.moved_line,
+            &mut c.conflict_line,
+            &mut c.conflict_line_current,
         ] {
             *col = away(*col);
         }
         c.text = c.ui.text;
         c.gutter_text = c.ui.text_dim;
         // Brighter highlights must not cost the text on them its contrast: WCAG AA for text.
-        let (text, bg) = (c.text, c.text_bg);
+        let (text, bg) = (c.text, c.text_background);
         for col in [
-            &mut c.diff,
-            &mut c.diff_sel,
-            &mut c.added,
-            &mut c.added_sel,
-            &mut c.inline,
-            &mut c.inline_sel,
-            &mut c.missing,
-            &mut c.missing_sel,
-            &mut c.moved,
-            &mut c.ignored,
-            &mut c.conflict,
-            &mut c.conflict_sel,
-            &mut c.removed,
-            &mut c.removed_sel,
-            &mut c.inline_removed,
-            &mut c.inline_added,
-            &mut c.same_text,
+            &mut c.changed_line,
+            &mut c.changed_line_current,
+            &mut c.added_line,
+            &mut c.added_line_current,
+            &mut c.changed_text,
+            &mut c.changed_text_current,
+            &mut c.missing_line,
+            &mut c.missing_line_current,
+            &mut c.moved_line,
+            &mut c.ignored_line,
+            &mut c.conflict_line,
+            &mut c.conflict_line_current,
+            &mut c.removed_line,
+            &mut c.removed_line_current,
+            &mut c.removed_text,
+            &mut c.added_text,
+            &mut c.text_occurrence,
+            &mut c.text_selection,
         ] {
             *col = readable(*col, text, bg, 4.5);
         }
     }
+    // High contrast moves the line colors: a selection that has come close to one of them is
+    // made again, as readable as the rest.
+    if look.high_contrast && nearest_other(c.text_selection, &c, true) <= CLEARLY_APART {
+        c.text_selection = text_selection_for(&c);
+    }
     // Last, to keep it apart from the line colors as they are drawn: one is made as well
-    // where those come too close to the built-in one.
-    if !sets_same_text && (new_colors || !stands_apart(c.same_text, &c)) {
-        c.same_text = same_text_for(&c, if look.high_contrast { 4.5 } else { 3.0 });
+    // where those come too close to the built-in one, or in high contrast, which moves the
+    // line colors, to the one a theme sets.
+    let apart = stands_apart(c.text_occurrence, &c);
+    let clear = nearest_other(c.text_occurrence, &c, false) > CLEARLY_APART;
+    if (!sets_text_occurrence && (new_colors || !clear)) || (look.high_contrast && !apart) {
+        c.text_occurrence = text_occurrence_for(&c, if look.high_contrast { 4.5 } else { 3.0 });
     }
     c
 }
@@ -571,29 +586,47 @@ fn color_distance(a: Color32, b: Color32) -> i32 {
 }
 
 /// The colors text can be drawn on in the compare views, other than
-/// [`Colors::same_text`]: those of the lines, current ones included, and the highlights.
-fn text_backgrounds(c: &Colors) -> [Color32; 18] {
+/// [`Colors::text_occurrence`]: those of the lines, current ones included, the highlights and the
+/// selection, so that a selected word stands out from the other places it is pointed out.
+fn text_backgrounds(c: &Colors) -> [Color32; 19] {
     [
-        c.text_bg,
-        c.find_hit,
-        c.diff,
-        c.diff_sel,
-        c.added,
-        c.added_sel,
-        c.removed,
-        c.removed_sel,
-        c.conflict,
-        c.conflict_sel,
-        c.moved,
-        c.missing,
-        c.missing_sel,
-        c.ignored,
-        c.inline,
-        c.inline_sel,
-        c.inline_added,
-        c.inline_removed,
+        c.text_background,
+        c.text_selection,
+        c.search_match,
+        c.changed_line,
+        c.changed_line_current,
+        c.added_line,
+        c.added_line_current,
+        c.removed_line,
+        c.removed_line_current,
+        c.conflict_line,
+        c.conflict_line_current,
+        c.moved_line,
+        c.missing_line,
+        c.missing_line_current,
+        c.ignored_line,
+        c.changed_text,
+        c.changed_text_current,
+        c.added_text,
+        c.removed_text,
     ]
 }
+
+/// How near `shade` comes to the nearest of the [`text_backgrounds`] of `c`, leaving out the
+/// selection's own place when `shade` is to be the selection: by its place, not its color, so
+/// a selection the same color as another of them is not taken for itself.
+fn nearest_other(shade: Color32, c: &Colors, as_selection: bool) -> i32 {
+    text_backgrounds(c)
+        .into_iter()
+        .enumerate()
+        .filter(|&(i, _)| !(as_selection && i == SELECTION_PLACE))
+        .map(|(_, o)| color_distance(shade, o))
+        .min()
+        .unwrap_or(i32::MAX)
+}
+
+/// Where [`Colors::text_selection`] is among the [`text_backgrounds`].
+const SELECTION_PLACE: usize = 1;
 
 /// Whether `shade` looks like none of the [`text_backgrounds`] of `c`.
 fn stands_apart(shade: Color32, c: &Colors) -> bool {
@@ -602,25 +635,92 @@ fn stands_apart(shade: Color32, c: &Colors) -> bool {
         .all(|o| color_distance(shade, o) > 24)
 }
 
-/// A highlight for [`Colors::same_text`] in the colors of `c`: a shade from the background
-/// toward the text that keeps a contrast of `min` with it, the first that looks like none of
-/// [`text_backgrounds`], or else the one least like them.
-fn same_text_for(c: &Colors, min: f32) -> Color32 {
-    let others = text_backgrounds(c);
-    let nearest = |shade: Color32| others.map(|o| color_distance(shade, o)).into_iter().min();
-    let shades = [
-        0.22, 0.18, 0.26, 0.15, 0.30, 0.34, 0.12, 0.38, 0.42, 0.10, 0.46,
-    ]
-    .map(|t| readable(c.text_bg.lerp_to_gamma(c.text, t), c.text, c.text_bg, min));
-    shades
-        .into_iter()
-        .find(|&shade| stands_apart(shade, c))
-        .or_else(|| shades.into_iter().max_by_key(|&shade| nearest(shade)))
-        .unwrap_or(c.same_text)
+/// The warm color the highlight of [`Colors::text_occurrence`] is a tint of, which none of the line
+/// colors (blue, green, red, grey) nor the search's blue is.
+fn text_occurrence_hue(dark: bool) -> Color32 {
+    if dark {
+        rgb(0xD9A32B)
+    } else {
+        rgb(0xF2B92E)
+    }
 }
 
-/// The built-in color behind selected text, in the fields of the application and, unless a
-/// theme sets another, in the compare views.
+/// A highlight for [`Colors::text_occurrence`] in the colors of `c`: a warm tint of the background
+/// that keeps a contrast of `min` with the text, the first plainly another color than all of
+/// [`text_backgrounds`] (the lines, the changed words, the selection and the matches of a
+/// search); else a shade toward the text, as for a theme whose own colors are warm; else the
+/// first that looks like none of them, or the one least like them.
+fn text_occurrence_for(c: &Colors, min: f32) -> Color32 {
+    let others = text_backgrounds(c);
+    let nearest = |shade: Color32| others.map(|o| color_distance(shade, o)).into_iter().min();
+    let hue = text_occurrence_hue(c.dark);
+    let warm = [0.45, 0.38, 0.52, 0.32, 0.60].map(|t| c.text_background.lerp_to_gamma(hue, t));
+    let grey = [
+        0.22, 0.18, 0.26, 0.15, 0.30, 0.34, 0.12, 0.38, 0.42, 0.10, 0.46,
+    ]
+    .map(|t| c.text_background.lerp_to_gamma(c.text, t));
+    let shades: Vec<Color32> = warm
+        .into_iter()
+        .chain(grey)
+        .map(|shade| readable(shade, c.text, c.text_background, min))
+        .collect();
+    shades
+        .iter()
+        .copied()
+        .find(|&shade| nearest_other(shade, c, false) > CLEARLY_APART)
+        .or_else(|| shades.iter().copied().find(|&shade| stands_apart(shade, c)))
+        .or_else(|| shades.iter().copied().max_by_key(|&shade| nearest(shade)))
+        .unwrap_or(c.text_occurrence)
+}
+
+/// A selection for the compare views in the colors of `c`: a tint of the accent over the
+/// background, or else of violet or magenta, that keeps the text on it readable (as far as the
+/// theme's own text on its background is) and is plainly another color than all of
+/// [`text_backgrounds`]: the background, the lines and changed words of a compare, and the
+/// other matches of a search. Else the one least like them.
+fn text_selection_for(c: &Colors) -> Color32 {
+    let violet = if c.dark { rgb(0x8C6CF0) } else { rgb(0x9B7CF5) };
+    let magenta = if c.dark { rgb(0xC25BB8) } else { rgb(0xD77BD0) };
+    let tints: Vec<Color32> = [c.ui.accent, violet, magenta]
+        .into_iter()
+        .flat_map(|hue| {
+            [0.55, 0.65, 0.45, 0.75, 0.35, 0.85].map(|t| c.text_background.lerp_to_gamma(hue, t))
+        })
+        .collect();
+    let apart = |s: Color32| nearest_other(s, c, true);
+    // Readable as far as the theme's own text is; where no such tint stands apart, a little
+    // less so, but never asked for under 3:1.
+    let min = selection_contrast(c);
+    let mut least_like = Vec::new();
+    for min in [min, (min * 0.85).max(3.0)] {
+        let shades: Vec<Color32> = tints
+            .iter()
+            .map(|&shade| readable(shade, c.text, c.text_background, min))
+            .collect();
+        if let Some(clear) = shades.iter().copied().find(|&s| apart(s) > CLEARLY_APART) {
+            return clear;
+        }
+        least_like.extend(shades);
+    }
+    least_like
+        .into_iter()
+        .max_by_key(|&s| apart(s))
+        .unwrap_or(c.text_selection)
+}
+
+/// The contrast the text on a selection made for `c` has at least, unless the theme's own text
+/// is fainter still: 4.5:1, or less for a theme whose text is faint on its background, never
+/// under 3:1.
+fn selection_contrast(c: &Colors) -> f32 {
+    (contrast_ratio(c.text, c.text_background) * 0.7).clamp(3.0, 4.5)
+}
+
+/// How far, over red, green and blue, the selection and the highlight of the same text are
+/// from the other colors of the compare views (the background, the lines and changed words of
+/// a compare, the matches of a search and each other), to be told apart at a glance.
+const CLEARLY_APART: i32 = 48;
+
+/// The built-in color behind selected text in the fields of the application.
 fn selection_fill(dark: bool) -> Color32 {
     if dark {
         rgb(0x34407A)
@@ -629,75 +729,86 @@ fn selection_fill(dark: bool) -> Color32 {
     }
 }
 
+/// The built-in color behind selected text in the compare views: a deeper violet than the
+/// fields' selection, to tell the match find is on from the other matches, and the selection
+/// from the blue of changed lines and words.
+fn text_selection_fill(dark: bool) -> Color32 {
+    if dark {
+        rgb(0x5A48B0)
+    } else {
+        rgb(0xA99BF2)
+    }
+}
+
 fn base_colors(dark: bool, ui: Palette) -> Colors {
     if dark {
         Colors {
             dark,
-            diff: rgb(0x223449),
-            diff_sel: rgb(0x2D4966),
-            added: rgb(0x233C2B),
-            added_sel: rgb(0x2A5135),
-            inline: rgb(0x315D85),
-            inline_sel: rgb(0x4075A4),
-            missing: rgb(0x26272C),
-            missing_sel: rgb(0x31333A),
-            moved: rgb(0x23304A),
-            ignored: rgb(0x232428),
-            conflict: rgb(0x47272A),
-            conflict_sel: rgb(0x5C2C30),
-            removed: rgb(0x40262A),
-            removed_sel: rgb(0x542D32),
-            inline_removed: rgb(0x7C3A40),
-            inline_added: rgb(0x2F6E40),
-            change_bar: rgb(0x6AA8E8),
-            conflict_bar: rgb(0xF2706A),
-            gutter_bg: rgb(0x1B1C20),
+            changed_line: rgb(0x223449),
+            changed_line_current: rgb(0x2D4966),
+            added_line: rgb(0x233C2B),
+            added_line_current: rgb(0x2A5135),
+            changed_text: rgb(0x315D85),
+            changed_text_current: rgb(0x4075A4),
+            missing_line: rgb(0x26272C),
+            missing_line_current: rgb(0x31333A),
+            moved_line: rgb(0x23304A),
+            ignored_line: rgb(0x232428),
+            conflict_line: rgb(0x47272A),
+            conflict_line_current: rgb(0x5C2C30),
+            removed_line: rgb(0x40262A),
+            removed_line_current: rgb(0x542D32),
+            removed_text: rgb(0x7C3A40),
+            added_text: rgb(0x2F6E40),
+            change_marker: rgb(0x6AA8E8),
+            conflict_marker: rgb(0xF2706A),
+            gutter_background: rgb(0x1B1C20),
             gutter_text: rgb(0x5F646E),
             text: rgb(0xDCDFE4),
-            text_bg: ui.surface,
-            cursor_row: ui.accent,
-            selection: selection_fill(true),
-            find_hit: rgb(0x2E5F96),
-            same_text: rgb(0x4A4D57),
-            folder_error: rgb(0x3D2427),
-            location_bg: rgb(0x1B1C20),
-            viewport: rgb(0xA9B6FF),
-            table_grid: rgb(0x34363C),
+            text_background: ui.background,
+            current_line: ui.accent,
+            text_selection: text_selection_fill(true),
+            search_match: rgb(0x2E5F96),
+            text_occurrence: rgb(0x5C4B1C),
+            folder_error_row: rgb(0x3D2427),
+            overview_background: rgb(0x1B1C20),
+            overview_viewport: rgb(0xA9B6FF),
+            table_grid_line: rgb(0x34363C),
             ui,
         }
     } else {
         Colors {
             dark,
-            diff: rgb(0xE1EFFF),
-            diff_sel: rgb(0xC4DEFF),
-            added: rgb(0xE6F5D4),
-            added_sel: rgb(0xD1EDAD),
-            inline: rgb(0xA5CCFF),
-            inline_sel: rgb(0x85B8F4),
-            missing: rgb(0xF2F3F6),
-            missing_sel: rgb(0xE7E9EE),
-            moved: rgb(0xE5EDFF),
-            ignored: rgb(0xF7F8FA),
-            conflict: rgb(0xFFE4E4),
-            conflict_sel: rgb(0xFFCACA),
-            removed: rgb(0xFDECEC),
-            removed_sel: rgb(0xFBD9D9),
-            inline_removed: rgb(0xF5B8B8),
-            inline_added: rgb(0xB5E3A0),
-            change_bar: rgb(0x619BE0),
-            conflict_bar: rgb(0xE05252),
-            gutter_bg: rgb(0xF8F9FB),
+            changed_line: rgb(0xE1EFFF),
+            changed_line_current: rgb(0xC4DEFF),
+            added_line: rgb(0xE6F5D4),
+            added_line_current: rgb(0xD1EDAD),
+            changed_text: rgb(0xA5CCFF),
+            changed_text_current: rgb(0x85B8F4),
+            missing_line: rgb(0xF2F3F6),
+            missing_line_current: rgb(0xE7E9EE),
+            moved_line: rgb(0xE5EDFF),
+            ignored_line: rgb(0xF7F8FA),
+            conflict_line: rgb(0xFFE4E4),
+            conflict_line_current: rgb(0xFFCACA),
+            removed_line: rgb(0xFDECEC),
+            removed_line_current: rgb(0xFBD9D9),
+            removed_text: rgb(0xF5B8B8),
+            added_text: rgb(0xB5E3A0),
+            change_marker: rgb(0x619BE0),
+            conflict_marker: rgb(0xE05252),
+            gutter_background: rgb(0xF8F9FB),
             gutter_text: rgb(0xA2A9B4),
             text: rgb(0x1D2128),
-            text_bg: ui.surface,
-            cursor_row: ui.accent,
-            selection: selection_fill(false),
-            find_hit: rgb(0xBBD6FF),
-            same_text: rgb(0xCDD1D9),
-            folder_error: rgb(0xFFEDED),
-            location_bg: rgb(0xF4F5F7),
-            viewport: rgb(0x4E62E0),
-            table_grid: rgb(0xE6E8EC),
+            text_background: ui.background,
+            current_line: ui.accent,
+            text_selection: text_selection_fill(false),
+            search_match: rgb(0xBBD6FF),
+            text_occurrence: rgb(0xF6DA85),
+            folder_error_row: rgb(0xFFEDED),
+            overview_background: rgb(0xF4F5F7),
+            overview_viewport: rgb(0x4E62E0),
+            table_grid_line: rgb(0xE6E8EC),
             ui,
         }
     }
@@ -762,8 +873,8 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
         egui::Visuals::light()
     };
     v.override_text_color = None;
-    v.panel_fill = p.surface;
-    v.window_fill = p.surface;
+    v.panel_fill = p.background;
+    v.window_fill = p.background;
     v.window_stroke = Stroke::new(1.0_f32, p.border);
     v.window_corner_radius = CornerRadius::same(radius::XL);
     v.menu_corner_radius = CornerRadius::same(radius::LG);
@@ -780,8 +891,8 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
         color: Color32::from_black_alpha(if dark { 100 } else { 30 }),
     };
     v.window_highlight_topmost = false;
-    v.faint_bg_color = p.surface_alt;
-    v.extreme_bg_color = p.input;
+    v.faint_bg_color = p.background_alt;
+    v.extreme_bg_color = p.input_background;
     v.code_bg_color = p.control;
     v.hyperlink_color = p.accent;
     v.warn_fg_color = p.warning;
@@ -799,8 +910,8 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
 
     let control = CornerRadius::same(radius::MD);
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = p.surface;
-    w.noninteractive.weak_bg_fill = p.surface;
+    w.noninteractive.bg_fill = p.background;
+    w.noninteractive.weak_bg_fill = p.background;
     w.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
     w.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
     w.noninteractive.corner_radius = control;
@@ -866,23 +977,23 @@ mod tests {
                 };
                 let c = colors_for(dark, look);
                 let backgrounds = [
-                    ("text", c.text_bg),
-                    ("diff", c.diff),
-                    ("diff_sel", c.diff_sel),
-                    ("added", c.added),
-                    ("added_sel", c.added_sel),
-                    ("inline", c.inline),
-                    ("inline_sel", c.inline_sel),
-                    ("missing", c.missing),
-                    ("missing_sel", c.missing_sel),
-                    ("moved", c.moved),
-                    ("ignored", c.ignored),
-                    ("conflict", c.conflict),
-                    ("conflict_sel", c.conflict_sel),
-                    ("removed", c.removed),
-                    ("removed_sel", c.removed_sel),
-                    ("inline_removed", c.inline_removed),
-                    ("inline_added", c.inline_added),
+                    ("text", c.text_background),
+                    ("changed_line", c.changed_line),
+                    ("changed_line_current", c.changed_line_current),
+                    ("added_line", c.added_line),
+                    ("added_line_current", c.added_line_current),
+                    ("changed_text", c.changed_text),
+                    ("changed_text_current", c.changed_text_current),
+                    ("missing_line", c.missing_line),
+                    ("missing_line_current", c.missing_line_current),
+                    ("moved_line", c.moved_line),
+                    ("ignored_line", c.ignored_line),
+                    ("conflict_line", c.conflict_line),
+                    ("conflict_line_current", c.conflict_line_current),
+                    ("removed_line", c.removed_line),
+                    ("removed_line_current", c.removed_line_current),
+                    ("removed_text", c.removed_text),
+                    ("added_text", c.added_text),
                 ];
                 for (name, bg) in backgrounds {
                     let ratio = contrast_ratio(c.text, bg);
@@ -911,10 +1022,10 @@ mod tests {
                     d(a.r(), b.r()) + d(a.g(), b.g()) + d(a.b(), b.b())
                 };
                 for (word, line) in [
-                    (c.inline, c.diff),
-                    (c.inline_sel, c.diff_sel),
-                    (c.inline_added, c.added),
-                    (c.inline_removed, c.removed),
+                    (c.changed_text, c.changed_line),
+                    (c.changed_text_current, c.changed_line_current),
+                    (c.added_text, c.added_line),
+                    (c.removed_text, c.removed_line),
                 ] {
                     assert!(
                         apart(word, line) >= 30,
@@ -937,7 +1048,7 @@ mod tests {
                 },
             );
             let base = palette_for(dark, Look::default());
-            let contrast = |p: &Palette| (p.text.r() as i32 - p.surface.r() as i32).abs();
+            let contrast = |p: &Palette| (p.text.r() as i32 - p.background.r() as i32).abs();
             assert!(contrast(&hc) > contrast(&base));
             let hc_colors = colors_for(
                 dark,
@@ -948,9 +1059,14 @@ mod tests {
             );
             let off_bg = |c: &Colors, col: Color32| {
                 let d = |x: u8, y: u8| (x as i32 - y as i32).abs();
-                d(col.r(), c.text_bg.r()) + d(col.g(), c.text_bg.g()) + d(col.b(), c.text_bg.b())
+                d(col.r(), c.text_background.r())
+                    + d(col.g(), c.text_background.g())
+                    + d(col.b(), c.text_background.b())
             };
-            for (a, b) in [(hc_colors.diff, plain.diff), (hc_colors.added, plain.added)] {
+            for (a, b) in [
+                (hc_colors.changed_line, plain.changed_line),
+                (hc_colors.added_line, plain.added_line),
+            ] {
                 assert!(off_bg(&hc_colors, a) > off_bg(&plain, b));
             }
         }
@@ -962,24 +1078,83 @@ mod tests {
     }
 
     #[test]
-    fn the_same_text_highlight_is_told_apart_in_every_look() {
+    fn the_text_occurrence_highlight_is_told_apart_in_every_look() {
         for bits in 0..8 {
             let look = Look::from_bits(bits);
             for dark in [false, true] {
                 let c = colors_for(dark, look);
                 for hl in text_backgrounds(&c) {
                     assert!(
-                        color_distance(c.same_text, hl) > 24,
+                        color_distance(c.text_occurrence, hl) > 24,
                         "dark {dark}, {look:?}: same text vanishes on {hl:?}"
                     );
                 }
-                assert!(contrast_ratio(c.text, c.same_text) >= 4.5);
+                assert!(contrast_ratio(c.text, c.text_occurrence) >= 4.5);
             }
         }
     }
 
+    /// The match find is on is selected: its color, and that of the other places of the same
+    /// text, are at a glance another than the background's, the lines' and changed words' of a
+    /// compare and the other matches', with the text on them readable.
+    /// `SELECTION_PLACE` names the selection's place among the backgrounds, and only that one.
     #[test]
-    fn shipped_themes_show_the_same_text_highlight_in_every_look() {
+    fn the_selection_place_is_where_the_selection_is() {
+        for dark in [false, true] {
+            let mut c = colors_with(dark, Look::default(), &Overrides::NONE);
+            let marked = Color32::from_rgb(1, 2, 3);
+            c.text_selection = marked;
+            let all = text_backgrounds(&c);
+            assert_eq!(all[SELECTION_PLACE], marked);
+            assert_eq!(all.iter().filter(|&&o| o == marked).count(), 1);
+        }
+    }
+
+    #[test]
+    fn the_selection_stands_out_from_the_other_matches_in_every_theme() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes");
+        let mut themes = vec![("built-in".to_string(), false, CustomTheme::default())];
+        themes.push(("built-in".to_string(), true, CustomTheme::default()));
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let file = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let read = crate::ui::theme_file::read_file(&path).unwrap();
+            for (dark, theme) in read.themes() {
+                themes.push((file.clone(), dark, theme.clone()));
+            }
+        }
+        let mut lost = Vec::new();
+        for (file, dark, theme) in &themes {
+            for bits in 0..8 {
+                let look = Look::from_bits(bits);
+                let c = colors_with(*dark, look, &Overrides::of(theme));
+                let apart = nearest_other(c.text_selection, &c, true);
+                // As asked for, or by the theme's own text where that is fainter.
+                let min = (selection_contrast(&c) * 0.85)
+                    .max(3.0)
+                    .min(contrast_ratio(c.text, c.text_background));
+                let readable = contrast_ratio(c.text, c.text_selection);
+                if apart <= CLEARLY_APART || readable < min - 0.05 {
+                    lost.push(format!(
+                        "{file} dark={dark} {look:?}: selection {apart}, text {readable:.2}:1"
+                    ));
+                }
+                // The other places of the same text are another color than the lines, the
+                // changed words, the selection and the matches of a search.
+                let apart = nearest_other(c.text_occurrence, &c, false);
+                if apart <= CLEARLY_APART {
+                    lost.push(format!("{file} dark={dark} {look:?}: same text {apart}"));
+                }
+            }
+        }
+        assert!(lost.is_empty(), "{} lost:\n{}", lost.len(), lost.join("\n"));
+    }
+
+    #[test]
+    fn shipped_themes_show_the_text_occurrence_highlight_in_every_look() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes");
         let mut lost = Vec::new();
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -994,12 +1169,12 @@ mod tests {
                     let look = Look::from_bits(bits);
                     let c = colors_with(dark, look, &Overrides::of(theme));
                     let min = if look.high_contrast { 4.5 } else { 3.0 };
-                    let readable = contrast_ratio(c.text, c.same_text);
+                    let readable = contrast_ratio(c.text, c.text_occurrence);
                     if readable < min {
                         lost.push(format!("{file} dark={dark} {look:?}: text {readable:.2}:1"));
                     }
                     let nearest = text_backgrounds(&c)
-                        .map(|o| color_distance(c.same_text, o))
+                        .map(|o| color_distance(c.text_occurrence, o))
                         .into_iter()
                         .min();
                     if nearest <= Some(24) {
@@ -1013,7 +1188,7 @@ mod tests {
     }
 
     #[test]
-    fn a_theme_without_a_same_text_color_gets_one_made_of_its_text_colors() {
+    fn a_theme_without_a_text_occurrence_color_gets_one_made_of_its_text_colors() {
         let theme = |colors: &[(&str, &str)]| CustomTheme {
             diff: colors
                 .iter()
@@ -1021,44 +1196,91 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let built_in = custom_colors(true, &theme(&[])).same_text;
+        let built_in = custom_colors(true, &theme(&[])).text_occurrence;
         // Other colors leave the built-in one.
-        let c = custom_colors(true, &theme(&[("find_hit", "#102030")]));
-        assert_eq!(c.same_text, built_in);
+        let c = custom_colors(true, &theme(&[("search_match", "#102030")]));
+        assert_eq!(c.text_occurrence, built_in);
         // New text colors bring a highlight between them.
-        let own = [("text", "#002B36"), ("text_bg", "#FDF6E3")];
+        let own = [("text", "#002B36"), ("text_background", "#FDF6E3")];
         let c = custom_colors(true, &theme(&own));
-        assert_ne!(c.same_text, built_in);
-        assert!(color_distance(c.same_text, c.text_bg) > 24);
-        assert!(contrast_ratio(c.text, c.same_text) >= 3.0);
+        assert_ne!(c.text_occurrence, built_in);
+        assert!(color_distance(c.text_occurrence, c.text_background) > 24);
+        assert!(contrast_ratio(c.text, c.text_occurrence) >= 3.0);
         // So does a new application background, which the compare views take.
         let surface = CustomTheme {
-            ui: [("surface".to_string(), "#301030".to_string())].into(),
+            ui: [("background".to_string(), "#301030".to_string())].into(),
             ..Default::default()
         };
         let c = custom_colors(true, &surface);
-        assert_ne!(c.same_text, built_in);
-        assert!(color_distance(c.same_text, c.text_bg) > 24);
+        assert_ne!(c.text_occurrence, built_in);
+        assert!(color_distance(c.text_occurrence, c.text_background) > 24);
         // A color the theme sets is taken as it is.
-        let set = [own[0], own[1], ("same_text", "#123456")];
+        let set = [own[0], own[1], ("text_occurrence", "#123456")];
         let c = custom_colors(true, &theme(&set));
-        assert_eq!(c.same_text, rgb(0x123456));
+        assert_eq!(c.text_occurrence, rgb(0x123456));
+    }
+
+    #[test]
+    fn selected_text_stays_readable_whatever_the_theme_colors() {
+        // Light text on a dark background in a light theme, which leaves the selection unset.
+        let theme = CustomTheme {
+            diff: [("text", "#E0E0E0"), ("text_background", "#202020")]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Default::default()
+        };
+        let built_in = text_selection_fill(false);
+        let c = custom_colors(false, &theme);
+        assert!(
+            contrast_ratio(c.text, built_in) < 3.0,
+            "the case this is for"
+        );
+        assert_ne!(c.text_selection, built_in);
+        assert!(contrast_ratio(c.text, c.text_selection) >= 4.5);
+        // A selection color the theme sets is its own, outside high contrast.
+        let mut set = theme.clone();
+        set.diff.insert("text_selection".into(), "#FFFFFF".into());
+        assert_eq!(custom_colors(false, &set).text_selection, rgb(0xFFFFFF));
+        // In high contrast, every look keeps the text on it readable. High contrast takes the
+        // application's text color, so a dark background is looked at in the dark mode only.
+        for bits in 0..8 {
+            let look = Look::from_bits(bits);
+            if !look.high_contrast {
+                continue;
+            }
+            for dark in [false, true] {
+                let plain = CustomTheme::default();
+                let customs: &[&CustomTheme] = if dark {
+                    &[&theme, &set, &plain]
+                } else {
+                    &[&plain]
+                };
+                for &custom in customs {
+                    let c = colors_with(dark, look, &Overrides::of(custom));
+                    assert!(
+                        contrast_ratio(c.text, c.text_selection) >= 4.5,
+                        "{dark} {look:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
     fn a_theme_can_set_the_selection_color_of_the_compare_views() {
-        for (dark, built_in) in [(false, 0xD6DCFB), (true, 0x34407A)] {
+        for (dark, built_in, fields) in [(false, 0xA99BF2, 0xD6DCFB), (true, 0x5A48B0, 0x34407A)] {
             let plain = custom_colors(dark, &CustomTheme::default());
-            assert_eq!(plain.selection, rgb(built_in));
-            // The fields of the application keep the built-in one.
-            assert_eq!(selection_fill(dark), rgb(built_in));
+            assert_eq!(plain.text_selection, rgb(built_in));
+            // The fields of the application keep their lighter one.
+            assert_eq!(selection_fill(dark), rgb(fields));
             let theme = CustomTheme {
-                diff: [("selection".to_string(), "#80A040".to_string())].into(),
+                diff: [("text_selection".to_string(), "#80A040".to_string())].into(),
                 ..Default::default()
             };
             let c = custom_colors(dark, &theme);
-            assert_eq!(c.selection, rgb(0x80A040));
-            assert_eq!(c.same_text, plain.same_text);
+            assert_eq!(c.text_selection, rgb(0x80A040));
+            assert_eq!(c.text_occurrence, plain.text_occurrence);
         }
     }
 
@@ -1077,8 +1299,8 @@ mod tests {
                 assert!(dist(p.accent, p.accent_hover) > 20);
                 assert!(dist(p.accent_hover, p.accent_pressed) > 20);
                 // Disabled labels are dimmer than secondary text but still readable.
-                assert!(dist(p.text_disabled, p.surface) < dist(p.text_dim, p.surface));
-                assert!(dist(p.text_disabled, p.surface) > 120);
+                assert!(dist(p.text_disabled, p.background) < dist(p.text_dim, p.background));
+                assert!(dist(p.text_disabled, p.background) > 120);
                 // Sides keep distinct identity colors.
                 assert!(dist(p.sides[0], p.sides[1]) > 60 && dist(p.sides[1], p.sides[2]) > 60);
             }

@@ -62,7 +62,7 @@ mod tests {
         write(
             d,
             "a.json",
-            r##"{"name": "alpha", "dark": {"ui": {"surface": "#101010"}}}"##,
+            r##"{"name": "alpha", "dark": {"ui": {"background": "#101010"}}}"##,
         );
         write(d, "broken.json", "{");
         write(d, "notes.txt", "not a theme");

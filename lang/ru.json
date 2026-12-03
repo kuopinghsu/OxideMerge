@@ -1099,6 +1099,7 @@
   "theme.section_diff": "Окна сравнения",
   "theme.section_syntax": "Синтаксис",
   "theme.search": "Фильтр цветов",
+  "theme.search_found": "{section}: найдено {count}",
   "theme.import": "Импорт...",
   "theme.export": "Экспорт...",
   "theme.reset_all": "Сбросить все",

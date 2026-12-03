@@ -1099,6 +1099,7 @@
   "theme.section_diff": "비교 보기",
   "theme.section_syntax": "구문",
   "theme.search": "색 필터",
+  "theme.search_found": "{section}: {count}개 찾음",
   "theme.import": "가져오기...",
   "theme.export": "내보내기...",
   "theme.reset_all": "모두 초기화",

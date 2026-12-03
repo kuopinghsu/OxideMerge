@@ -6,6 +6,7 @@
 
 use crate::config::{Config, ThemeMode};
 use crate::i18n::{tr, trf};
+use crate::ui::file_dialog::Ask;
 use crate::ui::theme::{self, Colors};
 use crate::ui::theme_file::{
     self, CustomTheme, Format, Imported, Overrides, Section, DIFF_KEYS, SYNTAX_KEYS, UI_KEYS,
@@ -196,13 +197,20 @@ impl ThemeEditor {
             // A code typed in the section left is let go of by the color list, which says when it
             // can't be read.
             widgets::segmented(ui, &mut self.section, &options);
-            widgets::search_edit_at(
+            let search = widgets::search_edit_at(
                 ui,
                 &mut self.search,
                 tr("theme.search"),
                 180.0,
                 Some(widgets::segmented_height()),
             );
+            // The filter looks in every section: typed, it goes to one with colors it finds
+            // when the section shown has none.
+            if search.changed() {
+                if let Some(other) = section_for(&self.search, self.section) {
+                    self.section = other;
+                }
+            }
         });
         self.color_list(ui, cfg);
     }
@@ -320,8 +328,8 @@ impl ThemeEditor {
     fn color_list(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
         let (dark, section) = (self.dark, self.section);
         let shown = current(dark, edited(cfg, dark), section);
-        let needle = self.search.trim().to_lowercase();
-        let listed = |k: &str| needle.is_empty() || k.contains(&needle);
+        let search = self.search.clone();
+        let listed = |k: &str| filter_finds(&search, k);
         // A code typed in a row no longer listed, as the section or the search changed while it
         // had the focus, is let go of now: said, if it can't be read.
         // So is one typed in the other appearance.
@@ -343,10 +351,34 @@ impl ThemeEditor {
             }
         }
         if !section.keys().iter().any(|k| listed(k)) {
-            // Said, so an empty list doesn't look like a broken one.
+            // Said, so an empty list doesn't look like a broken one, with the sections that
+            // have colors the filter finds.
             ui.add_space(6.0);
             ui.weak(tr("palette.no_results"));
             ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for other in SECTIONS {
+                    let found = other
+                        .keys()
+                        .iter()
+                        .filter(|k| filter_finds(&search, k))
+                        .count();
+                    if other == section || found == 0 {
+                        continue;
+                    }
+                    // Said apart from the tabs' "· N", which counts the colors set.
+                    let label = trf(
+                        "theme.search_found",
+                        &[
+                            ("section", section_name(other).into()),
+                            ("count", found.to_string()),
+                        ],
+                    );
+                    if widgets::ghost_button(ui, &label).clicked() {
+                        self.section = other;
+                    }
+                }
+            });
             return;
         }
         let mono = FontId::monospace(theme::size::dense());
@@ -574,7 +606,7 @@ impl ThemeEditor {
         let Some(path) = dialog_in_themes_folder()
             .set_title(tr("theme.import"))
             .add_filter(tr("theme.file_type"), &[theme_file::EXT])
-            .pick_file()
+            .ask_file()
         else {
             return;
         };
@@ -664,7 +696,7 @@ impl ThemeEditor {
             .set_title(tr("theme.export"))
             .add_filter(tr("theme.file_type"), &[theme_file::EXT])
             .set_file_name(theme_file::file_name(name))
-            .save_file()
+            .ask_save()
         else {
             return;
         };
@@ -702,7 +734,7 @@ fn note(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32) {
         });
 }
 
-/// The strip of colors of a theme for the appearance (surface, text, accent, removed and added
+/// The strip of colors of a theme for the appearance (background, text, accent, removed and added
 /// lines); a theme without this appearance shows the colors of the one it has.
 fn swatches(theme: Option<&Imported>, dark: bool) -> Vec<Color32> {
     let theme = theme.and_then(|t| {
@@ -718,7 +750,7 @@ fn swatches(theme: Option<&Imported>, dark: bool) -> Vec<Color32> {
     theme.map_or_else(Vec::new, |(dark, t)| {
         let p = theme::custom_palette(dark, t);
         let c = theme::custom_colors(dark, t);
-        vec![p.surface, p.text, p.accent, c.removed, c.added]
+        vec![p.background, p.text, p.accent, c.removed_line, c.added_line]
     })
 }
 
@@ -963,6 +995,44 @@ fn restore_previous(cfg: &mut Config) {
     }
 }
 
+/// The sections of the editor, in the order of its tabs.
+const SECTIONS: [Section; 3] = [Section::Ui, Section::Diff, Section::Syntax];
+
+fn section_name(section: Section) -> &'static str {
+    match section {
+        Section::Ui => tr("theme.section_ui"),
+        Section::Diff => tr("theme.section_diff"),
+        Section::Syntax => tr("theme.section_syntax"),
+    }
+}
+
+/// Whether the editor's filter `search` lists the color `key`.
+fn filter_finds(search: &str, key: &str) -> bool {
+    let needle = search.trim().to_lowercase();
+    needle.is_empty() || key.contains(&needle) || also_found_by(key).contains(&needle)
+}
+
+/// The section to show for the filter `search` instead of `shown`, which lists none of its
+/// colors: the first that does.
+fn section_for(search: &str, shown: Section) -> Option<Section> {
+    let finds = |s: Section| s.keys().iter().any(|k| filter_finds(search, k));
+    (!finds(shown))
+        .then(|| SECTIONS.into_iter().find(|&s| finds(s)))
+        .flatten()
+}
+
+/// Words that also find the color `key` in the editor's filter, for colors whose key doesn't
+/// say what they are for, such as those of a search.
+fn also_found_by(key: &str) -> &'static str {
+    match key {
+        "search_match" => "find highlight",
+        "text_occurrence" => "search match find highlight same word selected text",
+        "text_selection" => "selected text select highlight search",
+        "current_line" => "caret cursor",
+        _ => "",
+    }
+}
+
 fn edited(cfg: &mut Config, dark: bool) -> &mut CustomTheme {
     if dark {
         &mut cfg.dark_colors
@@ -998,53 +1068,65 @@ fn current(dark: bool, custom: &CustomTheme, section: Section) -> Vec<Color32> {
     }
 }
 
-/// A line of the preview: its number, its text, its color and the columns of a highlight in it.
+/// A line of the preview: its number, its text, its color and the columns of the highlights
+/// in it.
 type PreviewRow = (
     &'static str,
     &'static str,
     Color32,
-    Option<(usize, usize, Color32)>,
+    Vec<(usize, usize, Color32)>,
 );
 
 /// A few lines of a compare drawn in the colors of `c`: unchanged, removed, added, changed,
-/// moved and conflicting lines, a missing line and a search hit, the code highlighted in the
-/// syntax colors of the dark or light appearance.
+/// moved and conflicting lines, a missing line, a search hit, and selected text with the same
+/// text pointed out after it, the code highlighted in the syntax colors of the dark or light
+/// appearance.
 fn preview(ui: &mut egui::Ui, c: &Colors, dark: bool) {
     let font = FontId::monospace(theme::size::dense());
     let row = ui.fonts_mut(|f| f.row_height(&font)) + 4.0;
-    let rows: [PreviewRow; 8] = [
+    let rows: [PreviewRow; 9] = [
         (
             "1",
             "fn compare(left: &str, right: &str) {",
-            c.text_bg,
-            None,
+            c.text_background,
+            vec![],
         ),
         (
             "2",
             "    let lines = split(left);",
-            c.removed,
-            Some((8, 13, c.inline_removed)),
+            c.removed_line,
+            vec![(8, 13, c.removed_text)],
         ),
         (
             "3",
             "    let rows = split(right);",
-            c.added,
-            Some((8, 12, c.inline_added)),
+            c.added_line,
+            vec![(8, 12, c.added_text)],
         ),
         (
             "4",
             "    report(&lines, Mode::Full);",
-            c.diff,
-            Some((19, 29, c.inline)),
+            c.changed_line,
+            vec![(19, 29, c.changed_text)],
         ),
-        ("5", "    let moved = true;", c.moved, None),
-        ("6", "<<<<<<< conflict", c.conflict, None),
-        ("", "", c.missing, None),
+        ("5", "    let moved = true;", c.moved_line, vec![]),
+        ("6", "<<<<<<< conflict", c.conflict_line, vec![]),
+        ("", "", c.missing_line, vec![]),
         (
             "7",
             "    find(\"needle\");",
-            c.text_bg,
-            Some((10, 16, c.find_hit)),
+            c.text_background,
+            vec![(10, 16, c.search_match)],
+        ),
+        // Selected text, drawn as the compare views draw it, and the same text after it.
+        (
+            "8",
+            "    let size = lines.len() + lines.len();",
+            c.text_background,
+            vec![
+                (15, 20, c.text_selection.gamma_multiply(0.8)),
+                (29, 34, c.text_occurrence),
+            ],
         ),
     ];
     let gutter = 34.0;
@@ -1053,7 +1135,7 @@ fn preview(ui: &mut egui::Ui, c: &Colors, dark: bool) {
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(width, row * rows.len() as f32), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, theme::radius::SM, c.text_bg);
+    painter.rect_filled(rect, theme::radius::SM, c.text_background);
     let char_w = ui.fonts_mut(|f| f.glyph_width(&font, 'm'));
     let lines: Vec<String> = rows.iter().map(|r| r.1.to_string()).collect();
     let spans = crate::ui::syntax::highlight(&lines, "rs", dark);
@@ -1073,7 +1155,7 @@ fn preview(ui: &mut egui::Ui, c: &Colors, dark: bool) {
                 sw: round(end),
                 ..Default::default()
             },
-            c.gutter_bg,
+            c.gutter_background,
         );
         painter.rect_filled(
             Rect::from_min_max(egui::pos2(gutter_rect.right(), top), line.max),
@@ -1084,11 +1166,11 @@ fn preview(ui: &mut egui::Ui, c: &Colors, dark: bool) {
             },
             bg,
         );
-        if bg != c.text_bg {
-            let color = if bg == c.conflict {
-                c.conflict_bar
+        if bg != c.text_background {
+            let color = if bg == c.conflict_line {
+                c.conflict_marker
             } else {
-                c.change_bar
+                c.change_marker
             };
             let r = Rect::from_min_size(egui::pos2(gutter - bar, top), Vec2::new(bar, row));
             painter.rect_filled(r.translate(Vec2::new(rect.left(), 0.0)), 0.0, color);
@@ -1101,7 +1183,7 @@ fn preview(ui: &mut egui::Ui, c: &Colors, dark: bool) {
             c.gutter_text,
         );
         let x = rect.left() + gutter + 8.0;
-        if let Some((from, to, color)) = mark {
+        for (from, to, color) in mark {
             let r = Rect::from_min_size(
                 egui::pos2(x + char_w * from as f32, top + 2.0),
                 Vec2::new(char_w * (to - from) as f32, row - 4.0),
@@ -1149,10 +1231,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_filter_goes_to_the_section_that_has_what_it_finds() {
+        assert_eq!(section_for("sel", Section::Ui), Some(Section::Diff));
+        assert_eq!(section_for("search", Section::Syntax), Some(Section::Diff));
+        // The section shown stays while it lists some, and when no section does.
+        assert_eq!(section_for("text", Section::Ui), None);
+        assert_eq!(section_for("no such color", Section::Ui), None);
+        assert_eq!(section_for("", Section::Syntax), None);
+    }
+
+    #[test]
+    fn the_search_colors_are_found_by_what_they_are_for() {
+        for key in ["search_match", "text_occurrence", "text_selection"] {
+            assert!(DIFF_KEYS.contains(&key));
+            assert!(filter_finds("search", key), "{key}");
+        }
+    }
+
+    #[test]
     fn restoring_previous_theme_recovers_colors_and_kde_setting() {
         let mut cfg = Config::default();
         let mut light = CustomTheme::default();
-        light.diff.insert("added".into(), "#123456".into());
+        light.diff.insert("added_line".into(), "#123456".into());
         cfg.previous_theme = Some(crate::config::PreviousTheme {
             light: light.clone(),
             dark: CustomTheme::default(),
@@ -1185,8 +1285,8 @@ mod tests {
         assert_eq!(at("string.escape"), Color32::from_rgb(0x12, 0x34, 0x56));
         assert_ne!(at("comment"), Color32::from_rgb(0x12, 0x34, 0x56));
         let mut t = CustomTheme::default();
-        t.diff.insert("added".into(), "#010203".into());
-        let i = DIFF_KEYS.iter().position(|k| *k == "added").unwrap();
+        t.diff.insert("added_line".into(), "#010203".into());
+        let i = DIFF_KEYS.iter().position(|k| *k == "added_line").unwrap();
         assert_eq!(
             current(true, &t, Section::Diff)[i],
             Color32::from_rgb(1, 2, 3)
@@ -1235,7 +1335,7 @@ mod tests {
         };
         let mut editor = ThemeEditor::new(&cfg);
         let theme =
-            theme_file::import(r##"{"name": "Dusk", "dark": {"ui": {"surface": "#202020"}}}"##)
+            theme_file::import(r##"{"name": "Dusk", "dark": {"ui": {"background": "#202020"}}}"##)
                 .unwrap();
         editor.folder = vec![theme_folder::Entry {
             file: "dusk.json".into(),
@@ -1294,7 +1394,7 @@ mod tests {
         assert_eq!(editor.mark(&cfg), None);
         // A dark theme alone keeps the light colors, now under its name.
         let dusk =
-            theme_file::import(r##"{"name": "Dusk", "dark": {"ui": {"surface": "#202020"}}}"##)
+            theme_file::import(r##"{"name": "Dusk", "dark": {"ui": {"background": "#202020"}}}"##)
                 .unwrap();
         editor.take(&mut cfg, dusk, "dusk.json".into());
         assert_eq!(cfg.dark_colors.name, "Dusk");
@@ -1310,20 +1410,20 @@ mod tests {
             ..Config::default()
         };
         let mut editor = ThemeEditor::new(&cfg);
-        let file = r##"{"name": "Pair", "light": {"ui": {"surface": "#EEEEEE"}},
-                        "dark": {"ui": {"surface": "#222222"}}}"##;
+        let file = r##"{"name": "Pair", "light": {"ui": {"background": "#EEEEEE"}},
+                        "dark": {"ui": {"background": "#222222"}}}"##;
         let imported = theme_file::import(file).unwrap();
         let (error, _) = editor.take(&mut cfg, imported, "pair.json".into());
         assert!(!error);
         assert!(!cfg.kde_colors);
-        assert_eq!(cfg.light_colors.ui["surface"], "#EEEEEE");
-        assert_eq!(cfg.dark_colors.ui["surface"], "#222222");
+        assert_eq!(cfg.light_colors.ui["background"], "#EEEEEE");
+        assert_eq!(cfg.dark_colors.ui["background"], "#222222");
         assert_eq!(cfg.dark_colors.name, "Pair");
         // A file with one appearance leaves the other one as it was.
-        let dark_only = theme_file::import(r##"{"dark": {"ui": {"surface": "#333333"}}}"##);
+        let dark_only = theme_file::import(r##"{"dark": {"ui": {"background": "#333333"}}}"##);
         editor.take(&mut cfg, dark_only.unwrap(), "dark.json".into());
-        assert_eq!(cfg.light_colors.ui["surface"], "#EEEEEE");
-        assert_eq!(cfg.dark_colors.ui["surface"], "#333333");
+        assert_eq!(cfg.light_colors.ui["background"], "#EEEEEE");
+        assert_eq!(cfg.dark_colors.ui["background"], "#333333");
         reset_all(&mut cfg);
         assert!(cfg.light_colors.is_default() && cfg.dark_colors.is_default());
     }

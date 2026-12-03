@@ -373,6 +373,13 @@ fn is_word_span(span: &str) -> bool {
     span.chars().any(|c| c.is_alphanumeric() || c == '_')
 }
 
+/// Whether `word`, the word at a place, is too slight to point out wherever it stands: one
+/// character, such as a single letter or a Chinese or Japanese character (word bounds take
+/// those one at a time), or a number, in any digits such as the fullwidth ones.
+pub fn is_minor_word(word: &str) -> bool {
+    word.chars().nth(1).is_none() || word.chars().all(char::is_numeric)
+}
+
 /// The word that byte `at` of `line` is in, or else the one ending there.
 pub fn identifier_at(line: &str, at: usize) -> Option<Range<usize>> {
     let mut ending = None;
@@ -433,6 +440,24 @@ pub fn move_lines(lines: &mut [String], first: usize, last: usize, up: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_characters_and_numbers_are_minor_words() {
+        let line = "測試 data かな カナ 한글 x 42 １２３ v2";
+        let word = |at: usize| &line[identifier_at(line, at).unwrap()];
+        // Word bounds split Chinese and hiragana one character at a time.
+        assert_eq!(word(0), "測");
+        assert!(is_minor_word(word(0)));
+        assert!(is_minor_word(word(line.find('か').unwrap())));
+        for w in ["x", "42", "１２３"] {
+            assert!(is_minor_word(word(line.find(w).unwrap())), "{w}");
+        }
+        // Words that stay whole are words.
+        for w in ["data", "カナ", "한글", "v2"] {
+            assert!(!is_minor_word(word(line.find(w).unwrap())), "{w}");
+        }
+        assert!(is_minor_word(""));
+    }
 
     #[test]
     fn finds_the_word_at_a_place_and_where_else_it_stands_whole() {

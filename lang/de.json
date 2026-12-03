@@ -1099,6 +1099,7 @@
   "theme.section_diff": "Vergleichsansichten",
   "theme.section_syntax": "Syntax",
   "theme.search": "Farben filtern",
+  "theme.search_found": "{section}: {count} gefunden",
   "theme.import": "Importieren...",
   "theme.export": "Exportieren...",
   "theme.reset_all": "Alle zurücksetzen",

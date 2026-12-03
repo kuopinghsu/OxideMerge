@@ -1,6 +1,7 @@
 use super::analysis::Task;
 use super::theme;
 use super::widgets::{self, Icon};
+use crate::ui::file_dialog::Ask;
 use crate::{
     core::{
         analysis,
@@ -174,7 +175,7 @@ impl BaselinePanel {
                         info
                     });
                     if widgets::bar_secondary_button(ui, tr("baseline.folder")).clicked() {
-                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                        if let Some(p) = rfd::FileDialog::new().ask_folder() {
                             *spec = format!("folder:{}", p.display());
                             changed = true;
                         }
@@ -182,7 +183,7 @@ impl BaselinePanel {
                     if widgets::bar_secondary_button(ui, tr("baseline.snapshot")).clicked() {
                         if let Some(p) = rfd::FileDialog::new()
                             .add_filter("OxideMerge review", &["oxmreview"])
-                            .pick_file()
+                            .ask_file()
                         {
                             *spec = format!("review:0:{}", p.display());
                             changed = true;
@@ -320,7 +321,7 @@ impl BaselinePanel {
                     if widgets::bar_secondary_button(ui, tr("analysis.export")).clicked() {
                         if let Some(path) = rfd::FileDialog::new()
                             .set_file_name("release.json")
-                            .save_file()
+                            .ask_save()
                         {
                             let inputs: Vec<_> = roots
                                 .iter()

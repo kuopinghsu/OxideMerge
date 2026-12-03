@@ -1,9 +1,9 @@
 # Feature Comparison: OxideMerge vs. WinMerge vs. Meld vs. Beyond Compare vs. Araxis Merge
 
-**Review date:** November 10, 2026\
-**OxideMerge reference:** `main` at `1198f5d`\
-**Version:** 0.9.8 (`Unreleased` in CHANGELOG; not a claim that a v0.9.8 binary is published).\
-**Other products, as documented on that date:** WinMerge 2.16.60, Meld 3.24.1, Beyond Compare 5.2.7 (Standard and Pro), Araxis Merge 2026.1 (Standard and Professional).
+**Review date:** December 3, 2026\
+**OxideMerge reference:** `main` at `2970f62`, with the uncommitted theme color changes of 0.9.11\
+**Version:** 0.9.11 (`Unreleased` in CHANGELOG; the latest published release is 0.9.10, November 27, 2026).\
+**Other products, as documented on that date:** WinMerge 2.16.60, Meld 3.24.1, Beyond Compare 5.2.8 (Standard and Pro), Araxis Merge 2026.1 (Standard and Professional).
 
 **Legend:**
 
@@ -19,6 +19,16 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 > This is a documentation-based comparison, not hands-on feature or performance validation. ✅ does not imply equal depth, implementation quality, or usability. ❌ means the documentation reviewed did not establish a capability; it is not proof that the capability is impossible. Rows describing OxideMerge-specific features (journals, review decisions, impact analysis and similar) are ❌ for another product whenever its documentation describes nothing comparable.
 
 ## Revision notes
+
+**December 3, 2026**
+
+- Product versions were rechecked. Beyond Compare 5.2.8 (build 33052, November 10, 2026) is the current release; its change log lists fixes and updated 7-Zip and UnRAR libraries, and no new feature that changes a cell. WinMerge 2.16.60, Meld 3.24.1 and Araxis Merge 2026.1 are still the current releases.
+- OxideMerge reads **RAR archives** (every version of the format up to RAR 7, solid and password-protected ones included, with encrypted file names), read-only because the UnRAR library's licence forbids writing RAR. The *ZIP / TAR / 7z / RAR comparison* and *Password-protected archives* rows cover RAR too; *Edit and save inside archives* stays ✅ for the formats that can be written (note 2). Beyond Compare's archive help lists RAR among its formats; WinMerge's and Araxis Merge's pages name 7-Zip support and ".zip, .tar, etc." without naming RAR, so their cells keep the ratings they had for the other formats.
+- A row was added for **color themes** (section 1). OxideMerge has a theme editor, 26 shipped light-and-dark themes, JSON theme files with a published schema, SourceGit theme import and the KDE Plasma color scheme (note 13). Araxis Merge documents customizable fonts and colours but no theme files (◐); the other products' cells are ? until their documentation is checked.
+- OxideMerge's other changes since the November 10 review leave the ratings as they were:
+  - SFTP folders can be compared from directory listings without downloading the files; the connection dialog lists the server as a tree with check boxes to fetch only some entries and remembers the ten most recent servers; a fetched folder leaves out what the comparison's filter excludes (note 1).
+  - Macro-enabled Word documents and templates and Excel templates are compared as documents and workbooks, a CSV file's delimiter is detected, and the Formatted web page compare shows the pages' pictures.
+  - The interface and code fonts can be chosen and follow the desktop's fonts, the selected text or the word at the caret is highlighted wherever it appears, and the Linux AppImage can update itself through `.zsync` files.
 
 **November 10, 2026**
 
@@ -80,6 +90,7 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 | Free to use | ✅ | ✅ | ✅ | ❌ | ❌ |
 | Portable execution | ✅ | ✅ | ❌ | ✅ | ❌ |
 | Dark / Light theme | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Color themes (editor, theme files) | ✅ | ? | ? | ? | ◐ |
 | Multiple languages | ✅ | ✅ | ✅ | ◐ | ◐ |
 | Command-line interface | ✅ | ✅ | ✅ | ✅ | ✅ |
 | File manager integration | ✅ | ✅ | ❌ | ✅ | ✅ |
@@ -163,7 +174,7 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 | Conversion through external programs | ✅ | ✅ | ? | ✅ | ? |
 | ELF binary structure comparison | ✅ | ❌ | ❌ | ❌ | ❌ |
 | HTML / web page comparison | ✅ | ◐ᴱ | ❌ | ✅ | ✅ |
-| ZIP / TAR / 7z comparison | ✅ | ✅ | ❌ | ✅ | ◐ᵂ |
+| ZIP / TAR / 7z / RAR comparison | ✅ | ✅ | ❌ | ✅ | ◐ᵂ |
 | Password-protected archives | ✅ | ? | ❌ | ❌ | ? |
 | Edit and save inside archives | ✅ | ◐ | ❌ | ✅ | ❌ |
 | Jupyter notebook cell-aware comparison | ✅ | ❌ | ❌ | ❌ | ❌ |
@@ -222,8 +233,8 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 
 ## Interpretation notes
 
-1. **Remote comparison works on a fetched copy:** OxideMerge connects over SFTP, FTPS or plain FTP (the dialog warns that plain FTP is unencrypted), fetches the file or folder, and compares the local copy rather than browsing the server live. Saving writes the changes back, checking each file on the server first, and *Reload from server* fetches the server's copy again. The connection dialog can list the server's folders to pick the path to fetch. These connections, including those through proxies, are tested against OpenSSH, vsftpd, ProFTPD, Dante and tinyproxy on Linux. On this computer, SFTP was also run by hand against OpenSSH 10.5p1, and anonymous FTP, including active mode, against a vsftpd 3.0.5 process running as the current user, with no chroot. Beyond Compare supports FTP in Standard and SFTP/FTPS in Pro; WinMerge only reads HTTP(S) URLs through a plugin.
-2. **Archive editing scope:** OxideMerge writes back ZIP-based formats (entries stored or compressed with Deflate, Deflate64, bzip2, LZMA, xz, Zstandard or PPMd), TAR (plain or gzip, bzip2, xz or Zstandard compressed) and 7z, including password-protected ZIP (ZipCrypto, WinZip AES) and 7z archives, which stay encrypted with the same password, and archives nested in other archives, keeping most untouched entries as they were. A changed ZIP entry compressed with LZMA or Deflate64, which can only be read, is written with Deflate, and so is an unchanged LZMA entry, because other tools refuse a copied one; an unchanged ZipCrypto entry is encrypted again, because a copy would lose the mark that says it is encrypted. RAR and split archives are not supported. Signed packages (APK, IPA, MSIX, signed JARs and the like) stay read-only on purpose, since any change would break their signature; review snapshots and web page trees opened as folders are read-only too, as they are not archives. Araxis Merge's archive support is Windows-only.
+1. **Remote comparison works on a fetched copy:** OxideMerge connects over SFTP, FTPS or plain FTP (the dialog warns that plain FTP is unencrypted), fetches the file or folder, and compares the local copy rather than browsing the server live. Saving writes the changes back, checking each file on the server first, and *Reload from server* fetches the server's copy again. The connection dialog lists the server's folders and files as a tree, to pick the path to fetch or tick only some entries, and remembers the ten most recent servers. A folder is fetched without what the comparison's filter leaves out, and saving never deletes on the server what was left out. SFTP can also compare folders from directory listings alone and check file contents on demand; copying, deleting and saving need the full download. These connections, including those through proxies, are tested against OpenSSH, vsftpd, ProFTPD, Dante and tinyproxy on Linux. On this computer, SFTP was also run by hand against OpenSSH 10.5p1, and anonymous FTP, including active mode, against a vsftpd 3.0.5 process running as the current user, with no chroot. Beyond Compare supports FTP in Standard and SFTP/FTPS in Pro; WinMerge only reads HTTP(S) URLs through a plugin.
+2. **Archive editing scope:** OxideMerge writes back ZIP-based formats (entries stored or compressed with Deflate, Deflate64, bzip2, LZMA, xz, Zstandard or PPMd), TAR (plain or gzip, bzip2, xz or Zstandard compressed) and 7z, including password-protected ZIP (ZipCrypto, WinZip AES) and 7z archives, which stay encrypted with the same password, and archives nested in other archives, keeping most untouched entries as they were. A changed ZIP entry compressed with LZMA or Deflate64, which can only be read, is written with Deflate, and so is an unchanged LZMA entry, because other tools refuse a copied one; an unchanged ZipCrypto entry is encrypted again, because a copy would lose the mark that says it is encrypted. RAR archives (up to RAR 7, solid and password-protected ones included) are read and can be copied from, but not written, as the UnRAR library's licence forbids writing RAR; split archives are not supported. Signed packages (APK, IPA, MSIX, signed JARs and the like) stay read-only on purpose, since any change would break their signature; review snapshots and web page trees opened as folders are read-only too, as they are not archives. Araxis Merge's archive support is Windows-only.
 3. **Office / PDF comparison:** OxideMerge extracts text, or shows documents as formatted Markdown block by block; original page-layout fidelity and write-back are not equivalent to native editing. WinMerge reads Word and Excel files through plugins that need Microsoft Office installed, PDF files through an Apache Tika plugin, OpenDocument files only as the archives they are, and JSON, XML and YAML only by pretty-printing them through plugins. Beyond Compare converts Word, PDF and RTF files to text, and reads JSON and XML through additional file formats that reformat them before a text comparison.
 4. **Jupyter notebooks:** cell-aware extraction is compare-only and intentionally ignores execution outputs; it is not a semantic notebook merge editor. The extracted text can be saved as a plain file and edited there.
 5. **Three-way features:** Beyond Compare requires Pro for three-way text and folder merging, and Araxis Merge requires Professional for any three-way comparison or merge. WinMerge and Meld include three-way file and folder comparison in the free product.
@@ -234,6 +245,7 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 10. **OxideMerge portable use:** an `oxidemerge.json` next to the program keeps the options, the `Rules` folder and the trusted server keys and certificates with the program. Synchronization recovery journals, WinMerge `Filters` and added `Languages` still go to the user's configuration folder; set `OXIDEMERGE_CONFIG_DIR` to keep those elsewhere too.
 11. **Semantic three-way:** OxideMerge's three-way Semantic view lists each JSON, XML, TOML or YAML path that changed on one side, both sides the same way, or in conflict, and *Use left* or *Use right* copies that side's value into the base pane, checking the result parses to the expected structure. There is no apply-all and moves are refused, so as an automatic merge it is ◐.
 12. **Araxis Merge 2026.1** removed the Perforce, Subversion and FTP file-system plugins (and the credential store they used); its read-only Git and Mercurial plugins remain, and it still works as the external comparison and merge tool of Perforce and Subversion clients, which is what its ✅ for those rows reflects.
+13. **Color themes:** OxideMerge's theme editor changes the interface and compare-view colors of the light and dark appearances, exports and imports them as JSON theme files (with `docs/theme.schema.json` for editors), and 26 themes ship in `assets/themes`. It also imports SourceGit theme files and can follow the KDE Plasma color scheme; the color-blind and high-contrast options still apply over a theme. Araxis Merge's feature list documents only customizable fonts and colours. WinMerge, Meld and Beyond Compare let colors be changed, but whether they document theme files was not checked.
 
 ## Sources
 
@@ -267,7 +279,7 @@ Beyond Compare:
 - [Running Beyond Compare from removable media](https://www.scootersoftware.com/kb/removablemedia)
 - [Picture Compare: How to Compare (tolerance, mismatch range and blend modes)](https://www.scootersoftware.com/v5help/pix_how_to_compare.html)
 - [Archive Files](https://www.scootersoftware.com/v5help/archive_files.html): formats and packer plug-ins
-- [Beyond Compare 5 change log](https://www.scootersoftware.com/download/v5changelog): 5.2.7, build 32913
+- [Beyond Compare 5 change log](https://www.scootersoftware.com/download/v5changelog): 5.2.8, build 33052
 
 Araxis Merge:
 

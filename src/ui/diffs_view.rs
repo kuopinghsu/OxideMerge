@@ -1480,7 +1480,7 @@ impl DiffsView {
             .size_range(160.0..=520.0)
             .frame(
                 egui::Frame::new()
-                    .fill(pal(ui).surface_alt)
+                    .fill(pal(ui).background_alt)
                     .inner_margin(egui::Margin::same(theme::space::MD)),
             )
             .show(ui, |ui| {
@@ -1763,7 +1763,7 @@ impl DiffsView {
         // A side chip and the root, as the folder compare heads its sides.
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
         let painter = ui.painter_at(head);
-        painter.rect_filled(head, 0.0, p.surface_alt);
+        painter.rect_filled(head, 0.0, p.background_alt);
         painter.hline(
             head.x_range(),
             head.bottom() - 0.5,
@@ -1895,7 +1895,7 @@ impl DiffsView {
         let fill = if resp.hovered() {
             p.control_hover
         } else {
-            p.surface_alt
+            p.background_alt
         };
         painter.rect(
             rect,
@@ -2051,7 +2051,11 @@ impl DiffsView {
         let current = self.current == Some((f, h));
         let resp = ui.interact(rect, self.id.with(("hunk", f, h)), Sense::click());
         let painter = ui.painter();
-        painter.rect_filled(rect, 0.0, if current { p.accent_soft } else { p.surface });
+        painter.rect_filled(
+            rect,
+            0.0,
+            if current { p.accent_soft } else { p.background },
+        );
         let border = Stroke::new(1.0_f32, p.border);
         painter.vline(rect.left() + 0.5, rect.y_range(), border);
         painter.vline(rect.right() - 0.5, rect.y_range(), border);
@@ -2170,7 +2174,7 @@ impl DiffsView {
             let num = Rect::from_min_size(col.min, vec2(gutter, col.height()));
             let text = Rect::from_min_max(pos2(num.right(), col.top()), col.max);
             let bg = row_fill(class, one_sided, colors);
-            painter.rect_filled(num, 0.0, colors.gutter_bg);
+            painter.rect_filled(num, 0.0, colors.gutter_background);
             painter.rect_filled(text, 0.0, bg);
             if s > 0 {
                 painter.vline(col.left(), col.y_range(), Stroke::new(1.0_f32, p.border));
@@ -2189,7 +2193,7 @@ impl DiffsView {
                 line.1,
                 marks,
                 look.mono,
-                (colors.text, colors.inline),
+                (colors.text, colors.changed_text),
                 text.width() - 10.0,
                 look.tab,
             );
@@ -2240,7 +2244,7 @@ impl DiffsView {
                 sw: 8,
                 se: 8,
             },
-            p.surface,
+            p.background,
             Stroke::new(1.0_f32, p.border),
             egui::StrokeKind::Inside,
         );
@@ -2285,12 +2289,12 @@ fn copy_changes(d: &Diffs, b: usize, from: usize, to: usize) -> bool {
 /// difference is lines only one of two files has.
 fn row_fill(class: &str, one_sided: bool, colors: &theme::Colors) -> Color32 {
     match class {
-        "ctx" => colors.text_bg,
-        "ign" => colors.ignored,
-        "gap" => colors.missing,
-        "conf" => colors.conflict,
-        _ if one_sided => colors.added,
-        _ => colors.diff,
+        "ctx" => colors.text_background,
+        "ign" => colors.ignored_line,
+        "gap" => colors.missing_line,
+        "conf" => colors.conflict_line,
+        _ if one_sided => colors.added_line,
+        _ => colors.changed_line,
     }
 }
 
@@ -2403,13 +2407,13 @@ mod tests {
     fn added_lines_are_not_in_the_color_of_changed_ones() {
         let c = theme::colors(false);
         for class in ["add", "del"] {
-            assert_eq!(row_fill(class, true, &c), c.added);
-            assert_eq!(row_fill(class, false, &c), c.diff);
+            assert_eq!(row_fill(class, true, &c), c.added_line);
+            assert_eq!(row_fill(class, false, &c), c.changed_line);
         }
         // The side without the lines, and lines that are not compared, stay as they are.
-        assert_eq!(row_fill("gap", true, &c), c.missing);
-        assert_eq!(row_fill("ign", true, &c), c.ignored);
-        assert_eq!(row_fill("ctx", false, &c), c.text_bg);
+        assert_eq!(row_fill("gap", true, &c), c.missing_line);
+        assert_eq!(row_fill("ign", true, &c), c.ignored_line);
+        assert_eq!(row_fill("ctx", false, &c), c.text_background);
     }
 
     fn item(name: &str, exists: [bool; 3], status: CmpStatus) -> DirItem {

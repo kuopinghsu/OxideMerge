@@ -109,11 +109,11 @@ impl Draft {
             Some(mix(ui(d, "accent")?, ui(d, "text")?, 0.3))
         });
         self.fill(Ui, "accent_soft", |d| {
-            Some(mix(ui(d, "surface")?, ui(d, "accent")?, 0.25))
+            Some(mix(ui(d, "background")?, ui(d, "accent")?, 0.25))
         });
-        self.fill(Ui, "on_accent", |d| Some(text_on(ui(d, "accent")?)));
+        self.fill(Ui, "accent_text", |d| Some(text_on(ui(d, "accent")?)));
         self.fill(Ui, "text_disabled", |d| {
-            Some(mix(ui(d, "text_dim")?, ui(d, "surface")?, 0.45))
+            Some(mix(ui(d, "text_dim")?, ui(d, "background")?, 0.45))
         });
         self.fill(Ui, "control_hover", |d| {
             Some(mix(ui(d, "control")?, ui(d, "text")?, 0.08))
@@ -122,34 +122,34 @@ impl Draft {
             Some(mix(ui(d, "control")?, ui(d, "text")?, 0.16))
         });
         self.fill(Ui, "border", |d| {
-            Some(mix(ui(d, "surface")?, ui(d, "text")?, 0.15))
+            Some(mix(ui(d, "background")?, ui(d, "text")?, 0.15))
         });
         self.fill(Ui, "border_strong", |d| {
-            Some(mix(ui(d, "surface")?, ui(d, "text")?, 0.3))
+            Some(mix(ui(d, "background")?, ui(d, "text")?, 0.3))
         });
-        self.fill(Ui, "checker_1", |d| {
-            Some(mix(ui(d, "surface")?, ui(d, "text")?, 0.04))
+        self.fill(Ui, "transparency_checker_1", |d| {
+            Some(mix(ui(d, "background")?, ui(d, "text")?, 0.04))
         });
-        self.fill(Ui, "checker_2", |d| {
-            Some(mix(ui(d, "surface")?, ui(d, "text")?, 0.1))
+        self.fill(Ui, "transparency_checker_2", |d| {
+            Some(mix(ui(d, "background")?, ui(d, "text")?, 0.1))
         });
         let diff = |d: &Draft, k: &str| d.get(Diff, k);
         // The current difference is a little stronger than the others, toward its highlight.
         for (sel, base, toward) in [
-            ("added_sel", "added", "inline_added"),
-            ("removed_sel", "removed", "inline_removed"),
-            ("diff_sel", "diff", "inline"),
-            ("conflict_sel", "conflict", "conflict_bar"),
+            ("added_line_current", "added_line", "added_text"),
+            ("removed_line_current", "removed_line", "removed_text"),
+            ("changed_line_current", "changed_line", "changed_text"),
+            ("conflict_line_current", "conflict_line", "conflict_marker"),
         ] {
             self.fill(Diff, sel, |d| {
                 Some(mix(diff(d, base)?, diff(d, toward)?, 0.3))
             });
         }
-        self.fill(Diff, "missing_sel", |d| {
-            Some(mix(diff(d, "missing")?, diff(d, "text")?, 0.05))
+        self.fill(Diff, "missing_line_current", |d| {
+            Some(mix(diff(d, "missing_line")?, diff(d, "text")?, 0.05))
         });
         self.fill(Diff, "gutter_text", |d| {
-            Some(mix(diff(d, "text")?, diff(d, "text_bg")?, 0.5))
+            Some(mix(diff(d, "text")?, diff(d, "text_background")?, 0.5))
         });
     }
 
@@ -170,12 +170,12 @@ impl Draft {
 
 /// The keys of SourceGit's `BasicColors` and the colors each one gives.
 const SOURCEGIT: &[(&str, Section, &str)] = &[
-    ("Window", Section::Ui, "surface"),
-    ("TitleBar", Section::Ui, "chrome"),
-    ("ToolBar", Section::Ui, "surface_alt"),
-    ("Contents", Section::Ui, "input"),
-    ("Contents", Section::Diff, "text_bg"),
-    ("Contents", Section::Diff, "location_bg"),
+    ("Window", Section::Ui, "background"),
+    ("TitleBar", Section::Ui, "bar_background"),
+    ("ToolBar", Section::Ui, "background_alt"),
+    ("Contents", Section::Ui, "input_background"),
+    ("Contents", Section::Diff, "text_background"),
+    ("Contents", Section::Diff, "overview_background"),
     ("Border0", Section::Ui, "border"),
     ("Border1", Section::Ui, "border_strong"),
     ("FlatButton.Background", Section::Ui, "control"),
@@ -184,13 +184,13 @@ const SOURCEGIT: &[(&str, Section, &str)] = &[
     ("FG1", Section::Diff, "text"),
     ("FG2", Section::Ui, "text_dim"),
     ("SystemAccentColor", Section::Ui, "accent"),
-    ("SystemAccentColor", Section::Diff, "cursor_row"),
-    ("Diff.EmptyBG", Section::Diff, "missing"),
-    ("Diff.AddedBG", Section::Diff, "added"),
-    ("Diff.DeletedBG", Section::Diff, "removed"),
-    ("Diff.AddedHighlight", Section::Diff, "inline_added"),
-    ("Diff.DeletedHighlight", Section::Diff, "inline_removed"),
-    ("Diff.BlockBorderHighlight", Section::Diff, "change_bar"),
+    ("SystemAccentColor", Section::Diff, "current_line"),
+    ("Diff.EmptyBG", Section::Diff, "missing_line"),
+    ("Diff.AddedBG", Section::Diff, "added_line"),
+    ("Diff.DeletedBG", Section::Diff, "removed_line"),
+    ("Diff.AddedHighlight", Section::Diff, "added_text"),
+    ("Diff.DeletedHighlight", Section::Diff, "removed_text"),
+    ("Diff.BlockBorderHighlight", Section::Diff, "change_marker"),
 ];
 
 /// A SourceGit color: `#RRGGBB`, or `#AARRGGBB` with the alpha first, as SourceGit reads it.
@@ -321,21 +321,21 @@ pub fn kde(text: &str) -> Option<Imported> {
     let neutral = get("View", "ForegroundNeutral");
     let mut d = Draft::default();
     use Section::{Diff, Ui};
-    d.set(Ui, "surface", window);
+    d.set(Ui, "background", window);
     d.set(Ui, "text", over(text_color, window));
     let header = get("Header", "BackgroundNormal").map(|c| over(c, window));
     d.set(
         Ui,
-        "chrome",
+        "bar_background",
         header.unwrap_or_else(|| mix(window, text_color, 0.04)),
     );
     let alt = get("Window", "BackgroundAlternate").map(|c| over(c, window));
     d.set(
         Ui,
-        "surface_alt",
+        "background_alt",
         alt.unwrap_or_else(|| mix(window, text_color, 0.03)),
     );
-    d.set(Ui, "input", view);
+    d.set(Ui, "input_background", view);
     if let Some(c) = get("Window", "ForegroundInactive") {
         d.set(Ui, "text_dim", over(c, window));
     }
@@ -344,11 +344,11 @@ pub fn kde(text: &str) -> Option<Imported> {
     }
     if let Some(c) = accent {
         d.set(Ui, "accent", over(c, window));
-        d.set(Diff, "cursor_row", over(c, window));
+        d.set(Diff, "current_line", over(c, window));
     }
     if let Some(c) = get("Selection", "ForegroundNormal") {
         if accent.is_some() {
-            d.set(Ui, "on_accent", c);
+            d.set(Ui, "accent_text", c);
         }
     }
     for (key, c) in [
@@ -361,35 +361,35 @@ pub fn kde(text: &str) -> Option<Imported> {
         }
     }
     // Line colors: the scheme's own colors for good, bad and focus, faint over the view.
-    d.set(Diff, "text_bg", view);
+    d.set(Diff, "text_background", view);
     d.set(Diff, "text", over(view_text, view));
-    d.set(Diff, "location_bg", view);
-    d.set(Diff, "gutter_bg", mix(view, view_text, 0.03));
-    d.set(Diff, "missing", mix(view, view_text, 0.05));
-    d.set(Diff, "ignored", mix(view, view_text, 0.02));
-    d.set(Diff, "table_grid", mix(view, view_text, 0.15));
+    d.set(Diff, "overview_background", view);
+    d.set(Diff, "gutter_background", mix(view, view_text, 0.03));
+    d.set(Diff, "missing_line", mix(view, view_text, 0.05));
+    d.set(Diff, "ignored_line", mix(view, view_text, 0.02));
+    d.set(Diff, "table_grid_line", mix(view, view_text, 0.15));
     let tint = |c: Option<Rgba>, t: f32| c.map(|c| mix(view, c, t));
     for (key, color, t) in [
-        ("added", positive, 0.15),
-        ("inline_added", positive, 0.35),
-        ("removed", negative, 0.15),
-        ("inline_removed", negative, 0.35),
-        ("conflict", negative, 0.22),
-        ("diff", focus, 0.15),
-        ("inline", focus, 0.35),
-        ("moved", focus, 0.08),
-        ("find_hit", neutral, 0.4),
+        ("added_line", positive, 0.15),
+        ("added_text", positive, 0.35),
+        ("removed_line", negative, 0.15),
+        ("removed_text", negative, 0.35),
+        ("conflict_line", negative, 0.22),
+        ("changed_line", focus, 0.15),
+        ("changed_text", focus, 0.35),
+        ("moved_line", focus, 0.08),
+        ("search_match", neutral, 0.4),
     ] {
         if let Some(c) = tint(color, t) {
             d.set(Diff, key, c);
         }
     }
     if let Some(c) = negative {
-        d.set(Diff, "conflict_bar", over(c, view));
+        d.set(Diff, "conflict_marker", over(c, view));
     }
     if let Some(c) = focus {
-        d.set(Diff, "change_bar", over(c, view));
-        d.set(Diff, "viewport", over(c, view));
+        d.set(Diff, "change_marker", over(c, view));
+        d.set(Diff, "overview_viewport", over(c, view));
     }
     d.derive();
     let name = text
@@ -464,12 +464,12 @@ mod tests {
         let mut cfg = crate::config::Config::default();
         cfg.light_colors
             .diff
-            .insert("added".into(), "#0000FF".into());
+            .insert("added_line".into(), "#0000FF".into());
         cfg.light_colors
             .ui
-            .insert("surface".into(), "#111111".into());
+            .insert("background".into(), "#111111".into());
         let mut scheme = CustomTheme::default();
-        scheme.ui.insert("surface".into(), "#EEEEEE".into());
+        scheme.ui.insert("background".into(), "#EEEEEE".into());
         let kde = Imported {
             light: Some(scheme.clone()),
             dark: None,
@@ -484,8 +484,8 @@ mod tests {
         // Migrated: the scheme with the accessible diff colors over it.
         cfg.migrated_accessible_kde = true;
         let light = shown_themes(&cfg, Some(&kde)).0.into_owned();
-        assert_eq!(light.ui.get("surface").unwrap(), "#EEEEEE");
-        assert_eq!(light.diff.get("added").unwrap(), "#0000FF");
+        assert_eq!(light.ui.get("background").unwrap(), "#EEEEEE");
+        assert_eq!(light.diff.get("added_line").unwrap(), "#0000FF");
     }
 
     /// A SourceGit theme as their repository has them (Nord, MIT license).
@@ -517,16 +517,16 @@ mod tests {
         assert!(t.dark.is_some() && t.light.is_none());
         let ui = |k: &str| theme(&t).ui.get(k).map(String::as_str);
         let diff = |k: &str| theme(&t).diff.get(k).map(String::as_str);
-        assert_eq!(ui("surface"), Some("#2E3440"));
-        assert_eq!(ui("chrome"), Some("#434C5E"));
+        assert_eq!(ui("background"), Some("#2E3440"));
+        assert_eq!(ui("bar_background"), Some("#434C5E"));
         assert_eq!(ui("text"), Some("#E5E9F0"));
         assert_eq!(ui("accent"), Some("#4C566A"));
-        assert_eq!(diff("added"), Some("#556259"));
-        assert_eq!(diff("inline_removed"), Some("#8F525C"));
-        assert_eq!(diff("text_bg"), Some("#2E3440"));
+        assert_eq!(diff("added_line"), Some("#556259"));
+        assert_eq!(diff("removed_text"), Some("#8F525C"));
+        assert_eq!(diff("text_background"), Some("#2E3440"));
         // Text on the grey accent is light, to read on it.
-        assert_eq!(ui("on_accent"), Some("#FFFFFF"));
-        assert!(theme(&t).diff.contains_key("added_sel"));
+        assert_eq!(ui("accent_text"), Some("#FFFFFF"));
+        assert!(theme(&t).diff.contains_key("added_line_current"));
         // A light one goes to the light appearance.
         let light = import(r##"{"BasicColors": {"Window": "#FDF6E3", "FG1": "#586E75"}}"##);
         assert!(light.unwrap().light.is_some());
@@ -543,7 +543,7 @@ mod tests {
                  "Diff.AddedBG": "#80FFFFFF"}}"##,
         )
         .unwrap();
-        assert_eq!(theme(&t).diff["added"], "#808080");
+        assert_eq!(theme(&t).diff["added_line"], "#808080");
     }
 
     #[test]
@@ -614,19 +614,26 @@ LookAndFeelPackage=org.kde.breezedark.desktop
         assert!(t.dark.is_some() && t.light.is_none());
         assert_eq!(theme(&t).name, "BreezeDark");
         let ui = |k: &str| theme(&t).ui[k].as_str();
-        assert_eq!(ui("surface"), "#202326");
-        assert_eq!(ui("chrome"), "#292C30");
-        assert_eq!(ui("input"), "#141618");
+        assert_eq!(ui("background"), "#202326");
+        assert_eq!(ui("bar_background"), "#292C30");
+        assert_eq!(ui("input_background"), "#141618");
         assert_eq!(ui("accent"), "#3DAEE9");
         assert_eq!(ui("success"), "#27AE60");
-        assert_eq!(theme(&t).diff["text_bg"], "#141618");
+        assert_eq!(theme(&t).diff["text_background"], "#141618");
         // Every color it sets is one the theme format has, and the result reads back.
         let file = crate::ui::theme_file::export("", &CustomTheme::default(), theme(&t));
         let back = import(&file).unwrap();
         assert!(back.dark.is_some());
         // The text stays readable on the line colors made from the scheme.
         let c = crate::ui::theme::custom_colors(true, theme(&t));
-        for bg in [c.added, c.removed, c.diff, c.conflict, c.find_hit, c.inline] {
+        for bg in [
+            c.added_line,
+            c.removed_line,
+            c.changed_line,
+            c.conflict_line,
+            c.search_match,
+            c.changed_text,
+        ] {
             assert!(
                 crate::ui::theme::contrast_ratio(c.text, bg) >= 4.5,
                 "{bg:?}"
@@ -645,8 +652,8 @@ LookAndFeelPackage=org.kde.breezedark.desktop
         let odd = "[Colors:Window]\nBackgroundNormal=1,2\nBackgroundNormal[$e]=10,20,30\n\
                    ForegroundNormal=200,200,200,255\nJunk\n[Colors:View]\nBackgroundNormal=300,0,0\n";
         let t = kde(odd).unwrap();
-        assert_eq!(theme(&t).ui["surface"], "#0A141E");
-        assert_eq!(theme(&t).ui["input"], "#0A141E");
+        assert_eq!(theme(&t).ui["background"], "#0A141E");
+        assert_eq!(theme(&t).ui["input_background"], "#0A141E");
         assert_eq!(theme(&t).name, "KDE Plasma");
     }
 }

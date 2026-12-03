@@ -652,13 +652,14 @@ impl ImageView {
         let pal = widgets::pal(ui);
         let header_rect =
             Rect::from_min_max(avail.min, pos2(avail.right(), avail.top() + header_h));
-        ui.painter().rect_filled(header_rect, 0.0, pal.surface_alt);
+        ui.painter()
+            .rect_filled(header_rect, 0.0, pal.background_alt);
         ui.painter().hline(
             header_rect.x_range(),
             header_rect.bottom() - 0.5,
             Stroke::new(1.0_f32, pal.border),
         );
-        let checker = pal.checker;
+        let checker = pal.transparency_checker;
         for p in 0..panes {
             let x0 = avail.left() + p as f32 * pane_w;
             let header =
@@ -721,7 +722,7 @@ impl ImageView {
             });
             let view = view_of(p);
             let painter = ui.painter_at(view);
-            painter.rect_filled(view, 0.0, c.missing);
+            painter.rect_filled(view, 0.0, c.missing_line);
             let img_rect =
                 Rect::from_min_size(view.min + self.offset, img_size * self.zoom).intersect(view);
             let cell = 10.0;
@@ -855,7 +856,7 @@ impl ImageView {
             let blink = (self.mode == ImgMode::Blink).then(|| self.blink_side(ui) != 0);
             let whole = Rect::from_min_size(origin, img_size * self.zoom);
             for (faint, strength) in block_marks(self.show_blocks, blink) {
-                let tint = c.conflict_bar.gamma_multiply(strength);
+                let tint = c.conflict_marker.gamma_multiply(strength);
                 for (class, tex) in self.mask_tex.iter().enumerate() {
                     if let (Some(t), true) = (tex, faint.is_none_or(|f| f == (class == 1))) {
                         painter.image(t.id(), whole, uv, tint);
@@ -871,7 +872,7 @@ impl ImageView {
                 painter.rect_stroke(
                     r.expand(2.0),
                     0.0,
-                    Stroke::new(2.0_f32, c.cursor_row),
+                    Stroke::new(2.0_f32, c.current_line),
                     StrokeKind::Outside,
                 );
             }

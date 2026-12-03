@@ -1099,6 +1099,7 @@
   "theme.section_diff": "比較ビュー",
   "theme.section_syntax": "構文",
   "theme.search": "色を絞り込み",
+  "theme.search_found": "{section}：{count} 件",
   "theme.import": "インポート...",
   "theme.export": "エクスポート...",
   "theme.reset_all": "すべてリセット",

@@ -819,11 +819,11 @@ impl XmlTreeView {
         let mut toggles = [None; 2];
         for (s, &area) in sides.iter().enumerate() {
             let fill = match (row.kind, row.sides[s].is_some()) {
-                (_, false) => Some(colors.missing),
-                (RowKind::Added, true) => Some(colors.added),
-                (RowKind::Removed, true) => Some(colors.removed),
-                (RowKind::Modified, true) if !row.within => Some(colors.diff),
-                _ if row.moved.is_some() => Some(colors.moved),
+                (_, false) => Some(colors.missing_line),
+                (RowKind::Added, true) => Some(colors.added_line),
+                (RowKind::Removed, true) => Some(colors.removed_line),
+                (RowKind::Modified, true) if !row.within => Some(colors.changed_line),
+                _ if row.moved.is_some() => Some(colors.moved_line),
                 _ => None,
             };
             if let Some(fill) = fill {
@@ -997,7 +997,7 @@ impl XmlTreeView {
                                 shown += 1;
                                 let mut f = fmt(if changed { text } else { dim }, mono);
                                 if changed {
-                                    f.background = colors.inline;
+                                    f.background = colors.changed_text;
                                 }
                                 job.append(" ", 0.0, fmt(dim, mono));
                                 job.append(
@@ -1047,7 +1047,7 @@ impl XmlTreeView {
                                     row.sides[1 - s].map(|o| &diff.docs[1 - s].nodes[o.node()]);
                                 let mut f = fmt(value_color(&node.tag, colors, text), mono);
                                 if other.is_some_and(|o| o.kind != node.kind || o.tag != node.tag) {
-                                    f.background = colors.inline;
+                                    f.background = colors.changed_text;
                                 }
                                 job.append(&shorten(&node.value, 200), 0.0, f);
                             }

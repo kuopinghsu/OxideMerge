@@ -7,11 +7,11 @@
 //! {
 //!   "name": "Soft grey",
 //!   "light": {
-//!     "ui": { "surface": "#ECEDEF", "accent": "#3E6FD8" },
-//!     "diff": { "added": "#DCEFD8", "removed": "#F6DEDE" }
+//!     "ui": { "background": "#ECEDEF", "accent": "#3E6FD8" },
+//!     "diff": { "added_line": "#DCEFD8", "removed_line": "#F6DEDE" }
 //!   },
 //!   "dark": {
-//!     "ui": { "surface": "#2A2B30" }
+//!     "ui": { "background": "#2A2B30" }
 //!   }
 //! }
 //! ```
@@ -35,15 +35,15 @@ const MAX_FILE: u64 = 1 << 20;
 
 /// The application colors, by their key under `ui`, in the order of [`ui_slots`].
 pub const UI_KEYS: [&str; 26] = [
-    "chrome",
-    "surface",
-    "surface_alt",
+    "bar_background",
+    "background",
+    "background_alt",
     "border",
     "border_strong",
     "control",
     "control_hover",
     "control_active",
-    "input",
+    "input_background",
     "text",
     "text_dim",
     "text_disabled",
@@ -51,66 +51,66 @@ pub const UI_KEYS: [&str; 26] = [
     "accent_hover",
     "accent_pressed",
     "accent_soft",
-    "on_accent",
+    "accent_text",
     "success",
     "warning",
     "danger",
     "side_left",
     "side_middle",
     "side_right",
-    "folder",
-    "checker_1",
-    "checker_2",
+    "folder_icon",
+    "transparency_checker_1",
+    "transparency_checker_2",
 ];
 
 /// The compare-view colors, by their key under `diff`, in the order of [`diff_slots`].
 pub const DIFF_KEYS: [&str; 30] = [
-    "diff",
-    "diff_sel",
-    "added",
-    "added_sel",
-    "inline",
-    "inline_sel",
-    "missing",
-    "missing_sel",
-    "moved",
-    "ignored",
-    "conflict",
-    "conflict_sel",
-    "removed",
-    "removed_sel",
-    "inline_removed",
-    "inline_added",
-    "change_bar",
-    "conflict_bar",
-    "gutter_bg",
+    "changed_line",
+    "changed_line_current",
+    "added_line",
+    "added_line_current",
+    "changed_text",
+    "changed_text_current",
+    "missing_line",
+    "missing_line_current",
+    "moved_line",
+    "ignored_line",
+    "conflict_line",
+    "conflict_line_current",
+    "removed_line",
+    "removed_line_current",
+    "removed_text",
+    "added_text",
+    "change_marker",
+    "conflict_marker",
+    "gutter_background",
     "gutter_text",
     "text",
-    "text_bg",
-    "cursor_row",
-    "selection",
-    "find_hit",
-    "same_text",
-    "folder_error",
-    "location_bg",
-    "viewport",
-    "table_grid",
+    "text_background",
+    "current_line",
+    "text_selection",
+    "search_match",
+    "text_occurrence",
+    "folder_error_row",
+    "overview_background",
+    "overview_viewport",
+    "table_grid_line",
 ];
 
 /// The colors of `p`, in the order of [`UI_KEYS`].
 pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 26] {
     let [left, middle, right] = &mut p.sides;
-    let [checker_1, checker_2] = &mut p.checker;
+    let [checker_1, checker_2] = &mut p.transparency_checker;
     [
-        &mut p.chrome,
-        &mut p.surface,
-        &mut p.surface_alt,
+        &mut p.bar_background,
+        &mut p.background,
+        &mut p.background_alt,
         &mut p.border,
         &mut p.border_strong,
         &mut p.control,
         &mut p.control_hover,
         &mut p.control_active,
-        &mut p.input,
+        &mut p.input_background,
         &mut p.text,
         &mut p.text_dim,
         &mut p.text_disabled,
@@ -118,14 +118,14 @@ pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 26] {
         &mut p.accent_hover,
         &mut p.accent_pressed,
         &mut p.accent_soft,
-        &mut p.on_accent,
+        &mut p.accent_text,
         &mut p.success,
         &mut p.warning,
         &mut p.danger,
         left,
         middle,
         right,
-        &mut p.folder,
+        &mut p.folder_icon,
         checker_1,
         checker_2,
     ]
@@ -134,36 +134,36 @@ pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 26] {
 /// The compare-view colors of `c`, in the order of [`DIFF_KEYS`].
 pub fn diff_slots(c: &mut Colors) -> [&mut Color32; 30] {
     [
-        &mut c.diff,
-        &mut c.diff_sel,
-        &mut c.added,
-        &mut c.added_sel,
-        &mut c.inline,
-        &mut c.inline_sel,
-        &mut c.missing,
-        &mut c.missing_sel,
-        &mut c.moved,
-        &mut c.ignored,
-        &mut c.conflict,
-        &mut c.conflict_sel,
-        &mut c.removed,
-        &mut c.removed_sel,
-        &mut c.inline_removed,
-        &mut c.inline_added,
-        &mut c.change_bar,
-        &mut c.conflict_bar,
-        &mut c.gutter_bg,
+        &mut c.changed_line,
+        &mut c.changed_line_current,
+        &mut c.added_line,
+        &mut c.added_line_current,
+        &mut c.changed_text,
+        &mut c.changed_text_current,
+        &mut c.missing_line,
+        &mut c.missing_line_current,
+        &mut c.moved_line,
+        &mut c.ignored_line,
+        &mut c.conflict_line,
+        &mut c.conflict_line_current,
+        &mut c.removed_line,
+        &mut c.removed_line_current,
+        &mut c.removed_text,
+        &mut c.added_text,
+        &mut c.change_marker,
+        &mut c.conflict_marker,
+        &mut c.gutter_background,
         &mut c.gutter_text,
         &mut c.text,
-        &mut c.text_bg,
-        &mut c.cursor_row,
-        &mut c.selection,
-        &mut c.find_hit,
-        &mut c.same_text,
-        &mut c.folder_error,
-        &mut c.location_bg,
-        &mut c.viewport,
-        &mut c.table_grid,
+        &mut c.text_background,
+        &mut c.current_line,
+        &mut c.text_selection,
+        &mut c.search_match,
+        &mut c.text_occurrence,
+        &mut c.folder_error_row,
+        &mut c.overview_background,
+        &mut c.overview_viewport,
+        &mut c.table_grid_line,
     ]
 }
 
@@ -617,7 +617,10 @@ fn drop_built_in(theme: &mut CustomTheme, dark: bool) {
             .is_none_or(|i| built_in[i] != *v)
     });
     // Looked at last: what it is without being set depends on the theme's other colors.
-    let same_text = theme.diff.remove("same_text");
+    let derived: Vec<(&str, String)> = ["text_selection", "text_occurrence"]
+        .into_iter()
+        .filter_map(|k| theme.diff.remove(k).map(|v| (k, v)))
+        .collect();
     // The compare views take their background and current-line colors from the application's,
     // so compare them with the built-in colors that follow the changed application colors.
     let ui_only = CustomTheme {
@@ -632,12 +635,18 @@ fn drop_built_in(theme: &mut CustomTheme, dark: bool) {
             .position(|d| d == k)
             .is_none_or(|i| built_in[i] != *v)
     });
-    // A theme's own colors can make another highlight than the built-in one. One equal to
-    // that, as an export writes it, is left to follow later changes of those colors.
-    if let Some(given) = same_text {
-        let without = crate::ui::theme::custom_colors(dark, theme).same_text;
-        if hex(rgba(without)) != given {
-            theme.diff.insert("same_text".into(), given);
+    // A theme's own colors can make another selection and highlight than the built-in ones.
+    // One equal to that, as an export writes it, is left to follow later changes of those colors.
+    for (key, given) in derived {
+        let made = crate::ui::theme::custom_colors(dark, theme);
+        let without = if key == "text_selection" {
+            made.text_selection
+        } else {
+            made.text_occurrence
+        };
+        // As colors, not as text: "#cdd1d9" and "#CDD1D9" are one color.
+        if parse_color(&given) != Some(rgba(without)) {
+            theme.diff.insert(key.into(), given);
         }
     }
 }
@@ -745,11 +754,11 @@ mod tests {
             name: "Soft \"grey\"".into(),
             ..Default::default()
         };
-        t.ui.insert("surface".into(), "#ECEDEF".into());
+        t.ui.insert("background".into(), "#ECEDEF".into());
         t.ui.insert("accent".into(), "#3E6FD8".into());
         t.ui.insert("side_middle".into(), "#AA00AA".into());
-        t.diff.insert("added".into(), "#DCEFD8".into());
-        t.diff.insert("find_hit".into(), "#FFCC0080".into());
+        t.diff.insert("added_line".into(), "#DCEFD8".into());
+        t.diff.insert("search_match".into(), "#FFCC0080".into());
         t.syntax.insert("comment".into(), "#6A737D".into());
         t.syntax.insert("string.escape".into(), "#AA00AA".into());
         t
@@ -760,8 +769,8 @@ mod tests {
             name: "Soft \"grey\"".into(),
             ..Default::default()
         };
-        t.ui.insert("surface".into(), "#2A2B30".into());
-        t.diff.insert("removed".into(), "#4B3638".into());
+        t.ui.insert("background".into(), "#2A2B30".into());
+        t.diff.insert("removed_line".into(), "#4B3638".into());
         t
     }
 
@@ -785,7 +794,7 @@ mod tests {
             assert_eq!(v[group]["ui"].as_object().unwrap().len(), UI_KEYS.len());
             assert_eq!(v[group]["diff"].as_object().unwrap().len(), DIFF_KEYS.len());
         }
-        assert_eq!(v["light"]["diff"]["find_hit"], "#FFCC0080");
+        assert_eq!(v["light"]["diff"]["search_match"], "#FFCC0080");
         // Syntax colors are written only where set, and the file names its schema.
         assert_eq!(v["light"]["syntax"].as_object().unwrap().len(), 2);
         assert!(v["dark"].get("syntax").is_none());
@@ -809,7 +818,7 @@ mod tests {
         assert_eq!(back.dark, Some(dark_sample()));
         // A theme without a name is named after its file.
         let unnamed = dir.path().join("night_owl.json");
-        std::fs::write(&unnamed, r##"{"dark": {"ui": {"surface": "#011627"}}}"##).unwrap();
+        std::fs::write(&unnamed, r##"{"dark": {"ui": {"background": "#011627"}}}"##).unwrap();
         assert_eq!(read_file(&unnamed).unwrap().name(), "night owl");
         let missing = read_file(&dir.path().join("none.json"));
         assert!(matches!(missing, Err(ThemeError::Read(_))));
@@ -843,18 +852,18 @@ mod tests {
 
     #[test]
     fn short_themes_change_only_what_they_name() {
-        let t = import(r##"{"dark": {"ui": {"surface": "#2a2b30"}}}"##).unwrap();
+        let t = import(r##"{"dark": {"ui": {"background": "#2a2b30"}}}"##).unwrap();
         assert!(t.light.is_none());
         let dark = t.dark.unwrap();
-        assert_eq!(dark.ui.get("surface").unwrap(), "#2A2B30");
+        assert_eq!(dark.ui.get("background").unwrap(), "#2A2B30");
         assert!(dark.diff.is_empty());
         let mut p = crate::ui::theme::custom_palette(true, &dark);
-        assert_eq!(p.surface, Color32::from_rgb(0x2A, 0x2B, 0x30));
+        assert_eq!(p.background, Color32::from_rgb(0x2A, 0x2B, 0x30));
         let built_in = crate::ui::theme::custom_palette(true, &CustomTheme::default());
         assert_eq!(p.accent, built_in.accent);
-        // The compare views follow the new surface.
+        // The compare views follow the new background.
         let c = crate::ui::theme::custom_colors(true, &dark);
-        assert_eq!(c.text_bg, p.surface);
+        assert_eq!(c.text_background, p.background);
         assert_eq!(ui_slots(&mut p).len(), UI_KEYS.len());
         // A schema reference is allowed, and an empty group changes nothing.
         let schema = r#"{"$schema": "theme.schema.json", "light": {}}"#;
@@ -887,7 +896,7 @@ mod tests {
             ThemeError::UnknownKey("appearance".into())
         );
         assert_eq!(
-            err(r##"{"light": {}, "ui": {"surface": "#FFFFFF"}}"##),
+            err(r##"{"light": {}, "ui": {"background": "#FFFFFF"}}"##),
             ThemeError::UnknownKey("ui".into())
         );
         assert_eq!(
@@ -900,8 +909,8 @@ mod tests {
         );
         // A diff color under `ui` is a mistake too.
         assert_eq!(
-            err(r##"{"dark": {"ui": {"added": "#FFFFFF"}}}"##),
-            ThemeError::UnknownKey("dark.ui.added".into())
+            err(r##"{"dark": {"ui": {"added_line": "#FFFFFF"}}}"##),
+            ThemeError::UnknownKey("dark.ui.added_line".into())
         );
         assert_eq!(
             err(r##"{"dark": {"syntax": {"keywords": "#FFFFFF"}}}"##),
@@ -925,10 +934,10 @@ mod tests {
         ] {
             assert_eq!(
                 err(&format!(
-                    r#"{{"light": {{}}, "dark": {{"diff": {{"added": {bad}}}}}}}"#
+                    r#"{{"light": {{}}, "dark": {{"diff": {{"added_line": {bad}}}}}}}"#
                 )),
                 ThemeError::BadColor {
-                    key: "dark.diff.added".into(),
+                    key: "dark.diff.added_line".into(),
                     value: shown.into()
                 },
                 "{bad}"
@@ -951,16 +960,16 @@ mod tests {
     #[test]
     fn settings_keep_the_readable_colors_of_a_damaged_theme() {
         let t: CustomTheme = serde_json::from_str(
-            r##"{"name": "x", "ui": {"surface": "#abcdef", "nope": "#FFFFFF", "text": 5},
-                 "diff": {"added": "red", "removed": "#11223344"}}"##,
+            r##"{"name": "x", "ui": {"background": "#abcdef", "nope": "#FFFFFF", "text": 5},
+                 "diff": {"added_line": "red", "removed_line": "#11223344"}}"##,
         )
         .unwrap();
         assert_eq!(t.name, "x");
         assert_eq!(
             t.ui.into_iter().collect::<Vec<_>>(),
-            [("surface".to_string(), "#ABCDEF".to_string())]
+            [("background".to_string(), "#ABCDEF".to_string())]
         );
-        assert_eq!(t.diff.get("removed").unwrap(), "#11223344");
+        assert_eq!(t.diff.get("removed_line").unwrap(), "#11223344");
         assert_eq!(t.diff.len(), 1);
         let none: CustomTheme = serde_json::from_str("7").unwrap();
         assert!(none.is_default());
@@ -1012,21 +1021,26 @@ mod tests {
                 let p = crate::ui::theme::custom_palette(dark, theme);
                 let c = crate::ui::theme::custom_colors(dark, theme);
                 // Each appearance is what its group says it is.
-                let on_black = contrast_ratio(p.surface, Color32::BLACK);
-                let on_white = contrast_ratio(p.surface, Color32::WHITE);
-                assert_eq!(on_black < on_white, dark, "{file}: surface {:?}", p.surface);
+                let on_black = contrast_ratio(p.background, Color32::BLACK);
+                let on_white = contrast_ratio(p.background, Color32::WHITE);
+                assert_eq!(
+                    on_black < on_white,
+                    dark,
+                    "{file}: surface {:?}",
+                    p.background
+                );
                 let checks: &[(&str, _, _, f32)] = if strict {
                     &[
-                        ("text", p.text, p.surface, 7.0),
-                        ("text on chrome", p.text, p.chrome, 7.0),
-                        ("secondary text", p.text_dim, p.surface, 4.5),
-                        ("accent label", p.on_accent, p.accent, 4.5),
-                        ("text on text_bg", c.text, c.text_bg, 4.5),
+                        ("text", p.text, p.background, 7.0),
+                        ("text on chrome", p.text, p.bar_background, 7.0),
+                        ("secondary text", p.text_dim, p.background, 4.5),
+                        ("accent label", p.accent_text, p.accent, 4.5),
+                        ("text on text_bg", c.text, c.text_background, 4.5),
                     ]
                 } else {
                     &[
-                        ("text", p.text, p.surface, 4.5),
-                        ("text on text_bg", c.text, c.text_bg, 4.5),
+                        ("text", p.text, p.background, 4.5),
+                        ("text on text_bg", c.text, c.text_background, 4.5),
                     ]
                 };
                 for &(what, fg, bg, min) in checks {
@@ -1036,21 +1050,21 @@ mod tests {
                 // As for the built-in themes, the text stands out on every line color.
                 let min = if strict { 4.5 } else { 3.0 };
                 for (name, bg) in [
-                    ("diff", c.diff),
-                    ("diff_sel", c.diff_sel),
-                    ("added", c.added),
-                    ("added_sel", c.added_sel),
-                    ("inline", c.inline),
-                    ("inline_sel", c.inline_sel),
-                    ("missing", c.missing),
-                    ("moved", c.moved),
-                    ("conflict", c.conflict),
-                    ("conflict_sel", c.conflict_sel),
-                    ("removed", c.removed),
-                    ("removed_sel", c.removed_sel),
-                    ("inline_removed", c.inline_removed),
-                    ("inline_added", c.inline_added),
-                    ("find_hit", c.find_hit),
+                    ("changed_line", c.changed_line),
+                    ("changed_line_current", c.changed_line_current),
+                    ("added_line", c.added_line),
+                    ("added_line_current", c.added_line_current),
+                    ("changed_text", c.changed_text),
+                    ("changed_text_current", c.changed_text_current),
+                    ("missing_line", c.missing_line),
+                    ("moved_line", c.moved_line),
+                    ("conflict_line", c.conflict_line),
+                    ("conflict_line_current", c.conflict_line_current),
+                    ("removed_line", c.removed_line),
+                    ("removed_line_current", c.removed_line_current),
+                    ("removed_text", c.removed_text),
+                    ("added_text", c.added_text),
+                    ("search_match", c.search_match),
                 ] {
                     let r = contrast_ratio(c.text, bg);
                     assert!(r >= min, "{file}: text on {name} {r:.2}:1");
@@ -1060,13 +1074,13 @@ mod tests {
                 let added = SYNTAX_ADDED
                     .iter()
                     .any(|f| file.starts_with(&format!("{f} (")));
-                let mut bgs = vec![("text_bg", c.text_bg)];
+                let mut bgs = vec![("text_background", c.text_background)];
                 if added {
                     bgs.extend([
-                        ("diff", c.diff),
-                        ("added", c.added),
-                        ("removed", c.removed),
-                        ("missing", c.missing),
+                        ("changed_line", c.changed_line),
+                        ("added_line", c.added_line),
+                        ("removed_line", c.removed_line),
+                        ("missing_line", c.missing_line),
                     ]);
                 }
                 for key in theme.syntax.keys() {
@@ -1146,26 +1160,71 @@ mod tests {
                 let c = crate::ui::theme::custom_colors(dark, theme);
                 // The colors to tell apart, and how far apart (CIELAB ΔE) they stay at least.
                 let pairs = [
-                    ("added/removed", c.added, c.removed, 12.0),
-                    ("added_sel/removed_sel", c.added_sel, c.removed_sel, 12.0),
                     (
-                        "inline_added/inline_removed",
-                        c.inline_added,
-                        c.inline_removed,
+                        "added_line/removed_line",
+                        c.added_line,
+                        c.removed_line,
                         12.0,
                     ),
-                    ("added/diff", c.added, c.diff, 8.0),
-                    ("removed/diff", c.removed, c.diff, 8.0),
-                    ("conflict/added", c.conflict, c.added, 8.0),
-                    ("conflict/removed", c.conflict, c.removed, 8.0),
-                    ("conflict/diff", c.conflict, c.diff, 8.0),
-                    ("find_hit/inline", c.find_hit, c.inline, 8.0),
-                    ("find_hit/inline_added", c.find_hit, c.inline_added, 8.0),
-                    ("find_hit/inline_removed", c.find_hit, c.inline_removed, 8.0),
-                    ("inline/inline_added", c.inline, c.inline_added, 6.0),
-                    ("inline/inline_removed", c.inline, c.inline_removed, 6.0),
-                    ("moved/added", c.moved, c.added, 6.0),
-                    ("moved/removed", c.moved, c.removed, 6.0),
+                    (
+                        "added_line_current/removed_line_current",
+                        c.added_line_current,
+                        c.removed_line_current,
+                        12.0,
+                    ),
+                    (
+                        "added_text/removed_text",
+                        c.added_text,
+                        c.removed_text,
+                        12.0,
+                    ),
+                    ("added_line/changed_line", c.added_line, c.changed_line, 8.0),
+                    (
+                        "removed_line/changed_line",
+                        c.removed_line,
+                        c.changed_line,
+                        8.0,
+                    ),
+                    (
+                        "conflict_line/added_line",
+                        c.conflict_line,
+                        c.added_line,
+                        8.0,
+                    ),
+                    (
+                        "conflict_line/removed_line",
+                        c.conflict_line,
+                        c.removed_line,
+                        8.0,
+                    ),
+                    (
+                        "conflict_line/changed_line",
+                        c.conflict_line,
+                        c.changed_line,
+                        8.0,
+                    ),
+                    (
+                        "search_match/changed_text",
+                        c.search_match,
+                        c.changed_text,
+                        8.0,
+                    ),
+                    ("search_match/added_text", c.search_match, c.added_text, 8.0),
+                    (
+                        "search_match/removed_text",
+                        c.search_match,
+                        c.removed_text,
+                        8.0,
+                    ),
+                    ("changed_text/added_text", c.changed_text, c.added_text, 6.0),
+                    (
+                        "changed_text/removed_text",
+                        c.changed_text,
+                        c.removed_text,
+                        6.0,
+                    ),
+                    ("moved_line/added_line", c.moved_line, c.added_line, 6.0),
+                    ("moved_line/removed_line", c.moved_line, c.removed_line, 6.0),
                 ];
                 for &(vision, m) in visions {
                     for (what, a, b, min) in pairs {
@@ -1206,9 +1265,9 @@ mod tests {
     }
 
     #[test]
-    fn a_made_same_text_color_is_not_kept_as_a_set_one() {
+    fn a_made_text_occurrence_color_is_not_kept_as_a_set_one() {
         let light = |extra: &[(&str, &str)]| CustomTheme {
-            diff: [("text", "#002B36"), ("text_bg", "#FDF6E3")]
+            diff: [("text", "#002B36"), ("text_background", "#FDF6E3")]
                 .iter()
                 .chain(extra)
                 .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1221,15 +1280,21 @@ mod tests {
         };
         // Written to the file as every color is, it is not read back as a change.
         let theme = light(&[]);
-        assert!(export("", &theme, &CustomTheme::default()).contains("same_text"));
+        assert!(export("", &theme, &CustomTheme::default()).contains("text_occurrence"));
         assert_eq!(round_trip(&theme), theme);
         // One that was set stays, also when it is the built-in color, which differs from
         // what these text colors would make.
         let built_in = crate::ui::theme::custom_colors(false, &CustomTheme::default());
-        for set in ["#123456".to_string(), hex(rgba(built_in.same_text))] {
-            let theme = light(&[("same_text", &set)]);
+        for set in ["#123456".to_string(), hex(rgba(built_in.text_occurrence))] {
+            let theme = light(&[("text_occurrence", &set)]);
             assert_eq!(round_trip(&theme), theme, "{set}");
         }
+        // Written in lowercase by hand, it is still the made one.
+        let made = hex(rgba(
+            crate::ui::theme::custom_colors(false, &theme).text_occurrence,
+        ));
+        let lower = light(&[("text_occurrence", &made.to_lowercase())]);
+        assert_eq!(round_trip(&lower), theme);
         // Every shipped theme comes back from an export as it was.
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes");
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -1239,10 +1304,9 @@ mod tests {
             }
             let shipped = read_file(&path).unwrap();
             let (light, dark) = (shipped.light.unwrap(), shipped.dark.unwrap());
-            let back = import(&export("", &light, &dark)).unwrap();
-            for theme in [back.light.unwrap(), back.dark.unwrap()] {
-                assert!(!theme.diff.contains_key("same_text"), "{path:?}");
-            }
+            let back = import(&export(&light.name, &light, &dark)).unwrap();
+            assert_eq!(back.light.as_ref(), Some(&light), "{path:?}");
+            assert_eq!(back.dark.as_ref(), Some(&dark), "{path:?}");
         }
     }
 
@@ -1254,7 +1318,7 @@ mod tests {
         assert_eq!(hex([10, 11, 12, 255]), "#0A0B0C");
         assert_eq!(hex([10, 11, 12, 128]), "#0A0B0C80");
         let t = sample();
-        let half = t.get(Section::Diff, "find_hit").unwrap();
+        let half = t.get(Section::Diff, "search_match").unwrap();
         assert_eq!(half.a(), 0x80);
     }
 }

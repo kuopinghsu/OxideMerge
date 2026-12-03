@@ -9,6 +9,7 @@ use crate::core::folder_sync::{
 };
 use crate::core::report::fmt_size;
 use crate::i18n::{tr, trf};
+use crate::ui::file_dialog::Ask;
 use crate::ui::icons::Icon;
 use crate::ui::{theme, widgets};
 use egui::{vec2, Color32, Key, Margin, RichText, Sense, Stroke, Ui};
@@ -223,7 +224,7 @@ impl SyncDialog {
     fn export(&mut self, plan: &SyncPlan) {
         let Some(path) = rfd::FileDialog::new()
             .set_file_name("sync-plan.json")
-            .save_file()
+            .ask_save()
         else {
             return;
         };
@@ -887,7 +888,7 @@ fn title(ui: &mut Ui) {
 /// The rounded, tinted panel the folders and the list of operations sit in.
 fn panel(ui: &Ui) -> egui::Frame {
     egui::Frame::new()
-        .fill(widgets::pal(ui).surface_alt)
+        .fill(widgets::pal(ui).background_alt)
         .corner_radius(theme::radius::MD)
         .inner_margin(Margin::same(theme::space::SM))
 }
@@ -940,7 +941,7 @@ fn paint_dot(ui: &Ui, center: egui::Pos2, color: Color32) {
 /// faint to read.
 fn share_color(a: Action, pal: &theme::Palette) -> Color32 {
     match a {
-        Action::CreateDir => pal.success.lerp_to_gamma(pal.surface, 0.4),
+        Action::CreateDir => pal.success.lerp_to_gamma(pal.background, 0.4),
         _ => action_color(a, pal),
     }
 }

@@ -236,7 +236,7 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>) -> bool {
 fn panel(ui: &mut egui::Ui, title: &str, sections: &[Section], mouse: bool) {
     let p = widgets::pal(ui);
     egui::Frame::new()
-        .fill(p.surface_alt)
+        .fill(p.background_alt)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(theme::radius::MD)
         .inner_margin(Margin::same(PANEL_MARGIN))

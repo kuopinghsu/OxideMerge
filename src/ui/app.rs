@@ -22,6 +22,7 @@ use crate::i18n::{self, tr, trf};
 use crate::ui::binary_view::BinaryView;
 use crate::ui::commands::{self, Cmd, Scope, BINDINGS};
 use crate::ui::diffs_view::DiffsView;
+use crate::ui::file_dialog::Ask;
 use crate::ui::folder_view::{FolderAction, FolderView};
 use crate::ui::image_view::ImageView;
 use crate::ui::palette::{Entry as PaletteEntry, Outcome as PaletteOutcome, Palette};
@@ -714,7 +715,7 @@ fn font_settings(ui: &mut egui::Ui, c: &mut Config) {
     }
     let p = pal(ui);
     egui::Frame::new()
-        .fill(theme::colors(ui.visuals().dark_mode).text_bg)
+        .fill(theme::colors(ui.visuals().dark_mode).text_background)
         .stroke(egui::Stroke::new(1.0_f32, p.border))
         .corner_radius(theme::radius::MD)
         .inner_margin(egui::Margin::symmetric(
@@ -784,7 +785,7 @@ fn font_family_pick(
                     search.clear();
                     ui.close();
                 }
-                ui.separator();
+                widgets::pick_sep(ui);
                 // The installed fonts may still be being read: the list waits for them, not
                 // the window.
                 let Some(families) = crate::ui::system_fonts::families_if_ready() else {
@@ -799,11 +800,24 @@ fn font_family_pick(
                 };
                 let first = families.iter().filter(|f| !mono || f.mono).filter(matches);
                 let rest = families.iter().filter(|f| mono && !f.mono).filter(matches);
+                // Wide enough for the longest name, measured once: the list may hold
+                // thousands, all laid out each frame it is open.
+                // Again when the interface's font changes, which the width of a sample shows
+                // whatever changed in it, or when the installed fonts are read again.
+                let sample = widgets::combo_width(ui, ["Wide Font Sample 0123"]).to_bits();
+                let generation = crate::ui::system_fonts::generation();
+                let width_id = egui::Id::unique((id, "font_list_width", sample, generation));
+                let list_width = ui.data(|d| d.get_temp::<f32>(width_id)).unwrap_or_else(|| {
+                    let w = widgets::combo_width(ui, families.iter().map(|f| f.name.as_str()));
+                    ui.data_mut(|d| d.insert_temp(width_id, w));
+                    w
+                });
+                ui.set_min_width(list_width);
                 let mut found = false;
                 for f in first.chain(rest) {
                     found = true;
-                    // A name is copied only once picked: the list may hold thousands.
-                    if widgets::combo_row(ui, choice.family == f.name, &f.name).clicked() {
+                    // A name is copied only once picked.
+                    if widgets::combo_option(ui, choice.family == f.name, &f.name).clicked() {
                         choice.family.clone_from(&f.name);
                         search.clear();
                         ui.close();
@@ -1279,7 +1293,7 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
             let files = rfd::FileDialog::new()
                 .set_title(tr("rules.import"))
                 .add_filter(tr("rules.file_type"), &[rules::EXT])
-                .pick_files();
+                .ask_files();
             if let Some(files) = files {
                 import = files;
             }
@@ -1329,7 +1343,7 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
                 .set_title(tr("rules.export"))
                 .add_filter(tr("rules.file_type"), &[rules::EXT])
                 .set_file_name(format!("{}.{}", set.name, rules::EXT))
-                .save_file();
+                .ask_save();
             if let Some(path) = path {
                 match rules::export_to(&set, &path) {
                     Ok(()) => {
@@ -1344,7 +1358,7 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
         Some(None) => {
             let dir = rfd::FileDialog::new()
                 .set_title(tr("rules.export_all"))
-                .pick_folder();
+                .ask_folder();
             if let Some(dir) = dir {
                 let done = rules::export_all(&d.rule_sets, &dir);
                 let (mut msg, failed) = copied_rules(&done, "rules.exported");
@@ -2117,7 +2131,7 @@ fn remote_advanced(ui: &mut egui::Ui, d: &mut RemoteDialog) {
                                 if widgets::icon_button(ui, Icon::File, tr("btn.browse_file"))
                                     .clicked()
                                 {
-                                    if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                    if let Some(p) = rfd::FileDialog::new().ask_file() {
                                         *path = p.display().to_string();
                                     }
                                 }
@@ -2742,7 +2756,7 @@ fn remote_row(
             );
         }
         let (icon, tint) = match entry.kind {
-            remote::EntryKind::Dir => (Icon::Folder, p.folder),
+            remote::EntryKind::Dir => (Icon::Folder, p.folder_icon),
             remote::EntryKind::File => (Icon::File, p.text_dim),
             remote::EntryKind::Link => (Icon::ChevronRight, p.text_dim),
         };
@@ -2825,7 +2839,7 @@ fn remote_row(
             } else if tick.hovered() {
                 (p.control_hover, p.text_dim)
             } else {
-                (p.input, p.border)
+                (p.input_background, p.border)
             };
             ui.painter().rect_filled(boxed, theme::radius::SM, fill);
             ui.painter().rect_stroke(
@@ -2836,7 +2850,7 @@ fn remote_row(
             );
             if selected {
                 let mark = boxed.shrink(2.0);
-                crate::ui::icons::paint(ui.painter(), mark, Icon::Check, p.on_accent);
+                crate::ui::icons::paint(ui.painter(), mark, Icon::Check, p.accent_text);
             }
         }
         tick
@@ -3207,7 +3221,7 @@ fn remote_chooser(
             );
             ui.add_space(2.0);
             let frame = egui::Frame::new()
-                .fill(p.input)
+                .fill(p.input_background)
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .corner_radius(theme::radius::MD)
                 .inner_margin(Margin::same(theme::space::XS));
@@ -4518,7 +4532,11 @@ fn recent_card(ui: &mut egui::Ui, w: f32, paths: &[String]) -> egui::Response {
     ui.painter().rect(
         rect,
         theme::radius::LG,
-        if hovered { p.surface_alt } else { p.surface },
+        if hovered {
+            p.background_alt
+        } else {
+            p.background
+        },
         Stroke::new(1.0_f32, if hovered { p.accent } else { p.border }),
         egui::StrokeKind::Inside,
     );
@@ -4767,7 +4785,7 @@ fn drop_overlay(ctx: &egui::Context, filling_dialog: bool) {
         egui::Order::Tooltip,
         egui::Id::unique("drop_overlay"),
     ));
-    painter.rect_filled(screen, 0.0, p.surface.gamma_multiply(0.82));
+    painter.rect_filled(screen, 0.0, p.background.gamma_multiply(0.82));
     let frame = screen.shrink(14.0);
     painter.rect_filled(frame, 16.0, p.accent.gamma_multiply(0.06));
     painter.extend(egui::Shape::dashed_line(
@@ -6478,7 +6496,7 @@ impl OxideMergeApp {
                                     if widgets::icon_button(ui, Icon::File, tr("btn.browse_file"))
                                         .clicked()
                                     {
-                                        if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                        if let Some(p) = rfd::FileDialog::new().ask_file() {
                                             d.key_path = p.display().to_string();
                                         }
                                     }
@@ -8955,7 +8973,7 @@ impl OxideMergeApp {
                         tr("label.saved_compare"),
                         &[saved::EXT, crate::core::review::EXT],
                     )
-                    .pick_file()
+                    .ask_file()
                 {
                     self.open(OpenRequest {
                         paths: vec![p],
@@ -8972,7 +8990,7 @@ impl OxideMergeApp {
                 if let Some(p) = rfd::FileDialog::new()
                     .set_title(tr("dlg.run_job"))
                     .add_filter(tr("label.job"), &["oxjob", "json"])
-                    .pick_file()
+                    .ask_file()
                 {
                     self.start_run_job(p);
                 }
@@ -8982,7 +9000,7 @@ impl OxideMergeApp {
             Cmd::OpenConflict => {
                 if let Some(p) = rfd::FileDialog::new()
                     .set_title(tr("menu.open_conflict"))
-                    .pick_file()
+                    .ask_file()
                 {
                     if let Err(e) = self.open_conflict(&p) {
                         self.error(e.to_string());
@@ -9436,7 +9454,7 @@ impl OxideMergeApp {
                 .set_title(title)
                 .add_filter("PDF", &["pdf"])
                 .set_file_name(&stem)
-                .save_file()
+                .ask_save()
             else {
                 return;
             };
@@ -10621,7 +10639,7 @@ impl OxideMergeApp {
         }
         let path = dlg
             .set_file_name(name.strip_suffix(".html").unwrap_or(name))
-            .save_file()?;
+            .ask_save()?;
         let ext = crate::core::text::extension(&path);
         let known = filters.iter().any(|(_, exts)| exts.contains(&ext.as_str()));
         Some(if known { path } else { with_html_ext(path) })
@@ -10698,7 +10716,7 @@ impl OxideMergeApp {
             .set_title(tr("menu.save_comparison"))
             .add_filter(tr("label.saved_compare"), &[saved::EXT])
             .set_file_name(format!("comparison.{}", saved::EXT))
-            .save_file()
+            .ask_save()
         else {
             return;
         };
@@ -10719,7 +10737,7 @@ impl OxideMergeApp {
             .set_title(tr("review.save"))
             .add_filter(tr("review.label"), &[crate::core::review::EXT])
             .set_file_name(format!("review.{}", crate::core::review::EXT))
-            .save_file()
+            .ask_save()
         else {
             return;
         };
@@ -10807,7 +10825,7 @@ impl OxideMergeApp {
                     .set_title(tr("dlg.save_job"))
                     .add_filter(tr("label.job"), &["oxjob"])
                     .set_file_name(name)
-                    .save_file()
+                    .ask_save()
                 else {
                     return;
                 };
@@ -11029,13 +11047,13 @@ impl OxideMergeApp {
                                 .desired_width(ui.available_width() - 72.0),
                         );
                         if widgets::icon_button(ui, Icon::File, tr("btn.browse_file")).clicked() {
-                            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                            if let Some(p) = rfd::FileDialog::new().ask_file() {
                                 d.path = p.display().to_string();
                             }
                         }
                         if widgets::icon_button(ui, Icon::Folder, tr("btn.browse_folder")).clicked()
                         {
-                            if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                            if let Some(p) = rfd::FileDialog::new().ask_folder() {
                                 d.path = p.display().to_string();
                             }
                         }
@@ -11114,7 +11132,7 @@ impl OxideMergeApp {
             .set_title(tr("menu.save_project"))
             .add_filter(tr("label.project"), &[project::EXT])
             .set_file_name(format!("compare.{}", project::EXT))
-            .save_file()
+            .ask_save()
         else {
             return;
         };
@@ -11133,7 +11151,7 @@ impl OxideMergeApp {
         if let Some(patch_path) = rfd::FileDialog::new()
             .set_title(tr("menu.apply_patch"))
             .add_filter(tr("label.patch_files"), &["patch", "diff"])
-            .pick_file()
+            .ask_file()
         {
             self.apply_patch_file(&patch_path);
         }
@@ -11155,7 +11173,7 @@ impl OxideMergeApp {
                 let Some(p) = rfd::FileDialog::new()
                     .set_title(trf("dlg.patch_target", &[("file", files[0].name().into())]))
                     .set_directory(&base)
-                    .pick_file()
+                    .ask_file()
                 else {
                     return;
                 };
@@ -11164,7 +11182,7 @@ impl OxideMergeApp {
                 let Some(dir) = rfd::FileDialog::new()
                     .set_title(tr("dlg.patch_folder"))
                     .set_directory(&base)
-                    .pick_folder()
+                    .ask_folder()
                 else {
                     return;
                 };
@@ -12131,7 +12149,7 @@ impl OxideMergeApp {
                                 painter.rect(
                                     card,
                                     theme::radius::MD,
-                                    p.surface,
+                                    p.background,
                                     Stroke::new(1.0, p.border_strong),
                                     egui::StrokeKind::Inside,
                                 );
@@ -12783,13 +12801,13 @@ impl OxideMergeApp {
                         }
                         ui.add_space(4.0);
                         if widgets::icon_button(ui, Icon::File, tr("btn.browse_file")).clicked() {
-                            if let Some(f) = rfd::FileDialog::new().pick_file() {
+                            if let Some(f) = rfd::FileDialog::new().ask_file() {
                                 self.start_paths[s] = f.display().to_string();
                             }
                         }
                         if widgets::icon_button(ui, Icon::Folder, tr("btn.browse_folder")).clicked()
                         {
-                            if let Some(f) = rfd::FileDialog::new().pick_folder() {
+                            if let Some(f) = rfd::FileDialog::new().ask_folder() {
                                 self.start_paths[s] = f.display().to_string();
                             }
                         }
@@ -12916,14 +12934,14 @@ impl OxideMergeApp {
                                 });
                             if widgets::icon_button(ui, Icon::File, tr("btn.browse_file")).clicked()
                             {
-                                if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                if let Some(p) = rfd::FileDialog::new().ask_file() {
                                     d.paths[s] = p.display().to_string();
                                 }
                             }
                             if widgets::icon_button(ui, Icon::Folder, tr("btn.browse_folder"))
                                 .clicked()
                             {
-                                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                if let Some(p) = rfd::FileDialog::new().ask_folder() {
                                     d.paths[s] = p.display().to_string();
                                 }
                             }
@@ -12952,7 +12970,7 @@ impl OxideMergeApp {
                 });
             ui.add_space(10.0);
             egui::Frame::new()
-                .fill(p.surface_alt)
+                .fill(p.background_alt)
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .corner_radius(theme::radius::LG)
                 .inner_margin(Margin::same(theme::space::LG))
@@ -14016,7 +14034,7 @@ impl OxideMergeApp {
                             if let Some(p) = rfd::FileDialog::new()
                                 .add_filter("Patch", &["patch", "diff"])
                                 .set_file_name("changes.patch")
-                                .save_file()
+                                .ask_save()
                             {
                                 d.path = p.display().to_string();
                             }
@@ -14302,7 +14320,7 @@ impl OxideMergeApp {
                 .show(ctx, |ui| {
                     ui.set_opacity(alpha);
                     egui::Frame::new()
-                        .fill(p.surface)
+                        .fill(p.background)
                         .stroke(Stroke::new(1.0_f32, p.border_strong))
                         .corner_radius(theme::radius::LG)
                         .shadow(ctx.global_style().visuals.popup_shadow)
@@ -14881,7 +14899,7 @@ impl eframe::App for OxideMergeApp {
         }
 
         let p = theme::palette(self.cfg.dark_mode);
-        let chrome = egui::Frame::new().fill(p.chrome);
+        let chrome = egui::Frame::new().fill(p.bar_background);
         egui::Panel::top("menu")
             .frame(chrome.inner_margin(Margin {
                 left: 10,
@@ -14910,9 +14928,9 @@ impl eframe::App for OxideMergeApp {
         let mut folder_action: Option<FolderAction> = None;
         let mut remote_files = None;
         let content_fill = if self.tabs.is_empty() {
-            p.chrome
+            p.bar_background
         } else {
-            p.surface
+            p.background
         };
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(content_fill))

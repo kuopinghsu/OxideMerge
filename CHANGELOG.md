@@ -66,15 +66,42 @@ release on GitHub uses its section of this file as the release notes.
   latest release, downloading only what changed.
 - Side by side, the text selected with the text cursor, or without a selection the word the
   cursor is in, is highlighted wherever it appears in any pane of a text comparison. A whole word
-  matches only whole words, and case matters. The highlight's color is `same_text` under
-  *Compare views* in the theme editor and theme files; unless it is set, a theme that changes
-  the compare views' text or background color, or whose line colors come close to the built-in
-  highlight, gets one made to differ from them.
-- The color behind selected text, columns and rows of a text comparison is `selection` under
-  *Compare views* in the theme editor and theme files.
+  matches only whole words, and case matters. A word of one character, such as a single letter or
+  a Chinese or Japanese character, or a number, fullwidth digits included, is highlighted only
+  when selected. The highlight's color is `text_occurrence` under *Compare views* in the theme
+  editor and theme files.
+- The color behind selected text, columns and rows of a text comparison is `text_selection` under
+  *Compare views* in the theme editor and theme files. The theme editor's preview shows both
+  colors, and its filter finds the search colors by words such as "search" and "selection".
+- So that the match a search is on and the other places of the same text are told at a glance
+  from the lines and changed words of a compare, `text_selection` and `text_occurrence` are each
+  plainly another color than all of those, than the other search matches and than each other.
+  The built-in selection is violet, and the built-in highlight of the same text a soft amber. A
+  theme that changes the compare views' text or background color without setting them, or whose
+  line colors come close to them, gets colors made the same way: a selection from its accent, or
+  else from violet or magenta, that keeps the text readable, and an amber tint of its background
+  for the same text, or where its own colors are warm a shade between its background and text.
+  Every shipped theme has both colors chosen this way.
+- Thanks to [dmitry-ry](https://github.com/dmitry-ry) for the highlighting of matching text, the
+  selection color, the find bar and dialog keyboard improvements and the combo-box pickers in
+  [pull request #3](https://github.com/kuopinghsu/OxideMerge/pull/3).
 
 ### Changed
 
+- Theme color names say what they color. *Interface*: `surface` is now `background`,
+  `surface_alt` `background_alt`, `chrome` `bar_background`, `input` `input_background`,
+  `on_accent` `accent_text`, `folder` `folder_icon`, and `checker_1` and `checker_2`
+  `transparency_checker_1` and `transparency_checker_2`. *Compare views*: the line colors end in
+  `_line` (`changed_line`, formerly `diff`, `added_line`, `removed_line`, `missing_line`,
+  `moved_line`, `conflict_line`, `ignored_line`) and those of the current difference in
+  `_current` instead of `_sel`; the changed words are `changed_text`, `added_text` and
+  `removed_text` (formerly `inline`, `inline_added` and `inline_removed`); `change_bar` and
+  `conflict_bar` are `change_marker` and `conflict_marker`, `gutter_bg` and `text_bg`
+  `gutter_background` and `text_background`, `cursor_row` `current_line`, `find_hit`
+  `search_match`, `folder_error` `folder_error_row`, `location_bg` and `viewport`
+  `overview_background` and `overview_viewport`, and `table_grid` `table_grid_line`. Theme files
+  with the earlier names are not read, so rename their keys; colors changed in the theme editor
+  under an earlier name go back to the theme's.
 - *View → Zoom* changes the code font by one point and saves it, and *Reset Zoom* goes back to the
   desktop's size rather than to 14. A *Font size* set in earlier versions becomes the code font's
   size. Text is drawn on whole pixels with light hinting, which looks sharper than before.
@@ -95,13 +122,17 @@ release on GitHub uses its section of this file as the release notes.
   cannot open, the AppImage names the packages to install. Its desktop entry is listed under
   Development and Revision Control only, so it no longer appears twice in some menus.
 - Side by side, *Find* (Ctrl+F, Cmd+F on macOS) takes the text selected within a line as the
-  search text, escaped when *Regular expression* is on. The search text is selected in the field,
+  search text, escaped when *Regular expression* is on, and put back when it is turned off. A
+  match of the search text, such as the one *Find next* selected, leaves the search as it is. The search text is selected in the field,
   in binary, folder and multi-file comparisons too, so typing replaces it.
 - Side by side, *Find next* and *Find previous* select each match in turn, including several on
-  one line, instead of going from line to line, and the current match has an outline. *Replace*
-  replaces the selected match. A match is selected with the text cursor, so Copy copies it, typing
-  replaces it and the arrow keys move the cursor; after closing the find bar, press Esc twice to
-  move from row to row again.
+  one line, instead of going from line to line, and the current match shows the selection color, not the other matches', with an outline. *Replace*
+  replaces the selected match, or else one on the cursor's line. A match is selected with the text
+  cursor, so Copy copies it and the arrow keys move the cursor, but typing, pasting, Delete and
+  Backspace leave it alone, and Tab takes the keyboard out of the text instead of indenting; *Replace* changes it, and a click
+  in the text edits there. After
+  closing the find bar, Esc goes back to moving from row to row. A pattern that matches nothing at
+  every place, such as `x*`, finds nothing, blank lines included; `^$` finds the blank lines.
 - The view switch (Text, Table, Formatted, Semantic, Tree) and its tips, the *All* chip of the
   folder filters and the *Release summary / Compare baselines* card on the start page are
   translated, as is the aligned tree's name for screen readers. Merge verification findings show in
@@ -120,6 +151,10 @@ release on GitHub uses its section of this file as the release notes.
 - Search fields (Options, the command palette, folder and all-differences filters) draw their
   magnifier icon and clear button inside the field again, instead of outside its left and right
   edges, where the icon could overlap the control beside it.
+- *Replace All* with a pattern that matches no text at every place, such as `x*`, replaces only
+  where it matches some text, as the find highlights only those, instead of putting the
+  replacement between every two characters of a line that also had a real match. A pattern that
+  matches no text in one place, such as `^`, still replaces there, and is counted.
 - Enter in the *Go to line*, *Go to offset* and *Select by name* dialogs does what *OK* does and
   closes the dialog, instead of doing nothing.
 - *Go to line* moves the text cursor to the start of the line, instead of leaving it where it was.

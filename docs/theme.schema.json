@@ -49,13 +49,13 @@
           "description": "The application's colors.",
           "additionalProperties": false,
           "properties": {
-            "chrome": {
+            "bar_background": {
               "$ref": "#/$defs/color"
             },
-            "surface": {
+            "background": {
               "$ref": "#/$defs/color"
             },
-            "surface_alt": {
+            "background_alt": {
               "$ref": "#/$defs/color"
             },
             "border": {
@@ -73,7 +73,7 @@
             "control_active": {
               "$ref": "#/$defs/color"
             },
-            "input": {
+            "input_background": {
               "$ref": "#/$defs/color"
             },
             "text": {
@@ -97,7 +97,7 @@
             "accent_soft": {
               "$ref": "#/$defs/color"
             },
-            "on_accent": {
+            "accent_text": {
               "$ref": "#/$defs/color"
             },
             "success": {
@@ -118,13 +118,13 @@
             "side_right": {
               "$ref": "#/$defs/color"
             },
-            "folder": {
+            "folder_icon": {
               "$ref": "#/$defs/color"
             },
-            "checker_1": {
+            "transparency_checker_1": {
               "$ref": "#/$defs/color"
             },
-            "checker_2": {
+            "transparency_checker_2": {
               "$ref": "#/$defs/color"
             }
           }
@@ -134,61 +134,61 @@
           "description": "The colors of the compare views.",
           "additionalProperties": false,
           "properties": {
-            "diff": {
+            "changed_line": {
               "$ref": "#/$defs/color"
             },
-            "diff_sel": {
+            "changed_line_current": {
               "$ref": "#/$defs/color"
             },
-            "added": {
+            "added_line": {
               "$ref": "#/$defs/color"
             },
-            "added_sel": {
+            "added_line_current": {
               "$ref": "#/$defs/color"
             },
-            "inline": {
+            "changed_text": {
               "$ref": "#/$defs/color"
             },
-            "inline_sel": {
+            "changed_text_current": {
               "$ref": "#/$defs/color"
             },
-            "missing": {
+            "missing_line": {
               "$ref": "#/$defs/color"
             },
-            "missing_sel": {
+            "missing_line_current": {
               "$ref": "#/$defs/color"
             },
-            "moved": {
+            "moved_line": {
               "$ref": "#/$defs/color"
             },
-            "ignored": {
+            "ignored_line": {
               "$ref": "#/$defs/color"
             },
-            "conflict": {
+            "conflict_line": {
               "$ref": "#/$defs/color"
             },
-            "conflict_sel": {
+            "conflict_line_current": {
               "$ref": "#/$defs/color"
             },
-            "removed": {
+            "removed_line": {
               "$ref": "#/$defs/color"
             },
-            "removed_sel": {
+            "removed_line_current": {
               "$ref": "#/$defs/color"
             },
-            "inline_removed": {
+            "removed_text": {
               "$ref": "#/$defs/color"
             },
-            "inline_added": {
+            "added_text": {
               "$ref": "#/$defs/color"
             },
-            "change_bar": {
+            "change_marker": {
               "$ref": "#/$defs/color"
             },
-            "conflict_bar": {
+            "conflict_marker": {
               "$ref": "#/$defs/color"
             },
-            "gutter_bg": {
+            "gutter_background": {
               "$ref": "#/$defs/color"
             },
             "gutter_text": {
@@ -197,31 +197,31 @@
             "text": {
               "$ref": "#/$defs/color"
             },
-            "text_bg": {
+            "text_background": {
               "$ref": "#/$defs/color"
             },
-            "cursor_row": {
+            "current_line": {
               "$ref": "#/$defs/color"
             },
-            "selection": {
+            "text_selection": {
               "$ref": "#/$defs/color"
             },
-            "find_hit": {
+            "search_match": {
               "$ref": "#/$defs/color"
             },
-            "same_text": {
+            "text_occurrence": {
               "$ref": "#/$defs/color"
             },
-            "folder_error": {
+            "folder_error_row": {
               "$ref": "#/$defs/color"
             },
-            "location_bg": {
+            "overview_background": {
               "$ref": "#/$defs/color"
             },
-            "viewport": {
+            "overview_viewport": {
               "$ref": "#/$defs/color"
             },
-            "table_grid": {
+            "table_grid_line": {
               "$ref": "#/$defs/color"
             }
           }

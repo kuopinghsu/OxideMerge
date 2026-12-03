@@ -3,6 +3,7 @@ pub mod app;
 pub mod binary_view;
 pub mod commands;
 pub mod diffs_view;
+pub mod file_dialog;
 pub mod folder_view;
 pub mod fonts;
 pub mod help;

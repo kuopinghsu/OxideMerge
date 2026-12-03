@@ -440,7 +440,7 @@ impl MarkdownView {
             let color = if self.cur == Some(d) {
                 c.ui.accent
             } else {
-                c.change_bar
+                c.change_marker
             };
             // The pages marked from the top of the difference to its end.
             let mut whole = [None; 3];
@@ -590,7 +590,7 @@ impl MarkdownView {
         // The location pane is the scroll bar too: its box is the part in view, and is dragged.
         let side = if location { 8.0 + 7.0 * n as f32 } else { BAR };
         let header = ui.allocate_space(vec2(ui.available_width(), HEADER)).1;
-        ui.painter().rect_filled(header, 0.0, pal.surface_alt);
+        ui.painter().rect_filled(header, 0.0, pal.background_alt);
         ui.painter().hline(
             header.x_range(),
             header.bottom() - 0.5,
@@ -676,8 +676,8 @@ impl MarkdownView {
                 &marks,
                 at(self, offset),
                 shown,
-                c.location_bg,
-                c.viewport,
+                c.overview_background,
+                c.overview_viewport,
             );
             match to {
                 Some(to) => {
@@ -749,7 +749,11 @@ impl MarkdownView {
                 if shown {
                     let top = origin.y + y;
                     let current = sel.as_ref().is_some_and(|s| s.contains(&i));
-                    let words = if current { c.inline_sel } else { c.inline };
+                    let words = if current {
+                        c.changed_text_current
+                    } else {
+                        c.changed_text
+                    };
                     let backs: Vec<_> = lefts
                         .iter()
                         .map(|_| ui.painter().add(Shape::Noop))
@@ -843,7 +847,11 @@ impl MarkdownView {
                         let mut under = Vec::new();
                         if row.changed && !present {
                             // Nothing here: a faint hatched place rather than a solid block.
-                            let fill = if current { c.missing_sel } else { c.missing };
+                            let fill = if current {
+                                c.missing_line_current
+                            } else {
+                                c.missing_line
+                            };
                             under.push(Shape::rect_filled(rect, RADIUS, fill));
                             let lines = Stroke::new(1.0_f32, c.ui.border);
                             hatch(&mut under, rect.shrink(2.0), lines);
@@ -851,9 +859,23 @@ impl MarkdownView {
                             let (fill, bar) = if !all && lefts.len() == 2 {
                                 // Text Compare uses the insertion color for either side of
                                 // a one-sided block, with the absent side shown as a gap.
-                                (if current { c.added_sel } else { c.added }, c.ui.success)
+                                (
+                                    if current {
+                                        c.added_line_current
+                                    } else {
+                                        c.added_line
+                                    },
+                                    c.ui.success,
+                                )
                             } else {
-                                (if current { c.diff_sel } else { c.diff }, c.change_bar)
+                                (
+                                    if current {
+                                        c.changed_line_current
+                                    } else {
+                                        c.changed_line
+                                    },
+                                    c.change_marker,
+                                )
                             };
                             // Let the individual changes in a paired table stand out.
                             let fill = if all && is_table(p) {
@@ -883,9 +905,9 @@ impl MarkdownView {
                         // The compared row, as the text compare outlines its cursor row.
                         if cursor == Some(i) {
                             let color = if p == active {
-                                c.cursor_row
+                                c.current_line
                             } else {
-                                c.cursor_row.gamma_multiply(0.35)
+                                c.current_line.gamma_multiply(0.35)
                             };
                             ui.painter().rect_stroke(
                                 rect,
@@ -1297,16 +1319,24 @@ struct TableColors {
 }
 
 fn table_colors(c: &Colors, selected: bool, panes: usize, pane: usize) -> TableColors {
-    let modified = if selected { c.diff_sel } else { c.diff };
+    let modified = if selected {
+        c.changed_line_current
+    } else {
+        c.changed_line
+    };
     let one_sided = match (panes, pane, selected) {
-        (2, 0, false) => c.removed,
-        (2, 0, true) => c.removed_sel,
-        (2, 1, false) => c.added,
-        (2, 1, true) => c.added_sel,
+        (2, 0, false) => c.removed_line,
+        (2, 0, true) => c.removed_line_current,
+        (2, 1, false) => c.added_line,
+        (2, 1, true) => c.added_line_current,
         _ => modified,
     };
     TableColors {
-        inline: if selected { c.inline_sel } else { c.inline },
+        inline: if selected {
+            c.changed_text_current
+        } else {
+            c.changed_text
+        },
         modified,
         one_sided,
     }
@@ -2214,7 +2244,7 @@ mod tests {
         // The block only the right page has: the left column shows the gap.
         assert_eq!(
             marks[1].columns[..2],
-            [Some(c.ui.border_strong), Some(c.change_bar)]
+            [Some(c.ui.border_strong), Some(c.change_marker)]
         );
     }
 
@@ -2240,8 +2270,8 @@ mod tests {
         let at: Vec<_> = marks.iter().map(|m| (m.start, m.len)).collect();
         let last = (PAD[1] as usize + 90, 10);
         assert_eq!(at, [last, last]);
-        assert_eq!(marks[0].columns[..2], [Some(c.change_bar), None]);
-        assert_eq!(marks[1].columns[..2], [None, Some(c.change_bar)]);
+        assert_eq!(marks[0].columns[..2], [Some(c.change_marker), None]);
+        assert_eq!(marks[1].columns[..2], [None, Some(c.change_marker)]);
     }
 
     #[test]
@@ -2270,7 +2300,7 @@ mod tests {
             assert_eq!(marks.len(), 1);
             assert_eq!(marks[0].start, (20.0 + ROW_GAP + PAD[1] + 30.0) as usize);
             assert_eq!(marks[0].len, 10);
-            assert_eq!(marks[0].columns[side], Some(c.change_bar));
+            assert_eq!(marks[0].columns[side], Some(c.change_marker));
             assert_eq!(marks[0].columns[1 - side], None);
         }
     }
@@ -2298,7 +2328,7 @@ mod tests {
         for (side, mark) in marks.iter().enumerate() {
             assert_eq!(mark.start, PAD[1] as usize + 10);
             assert_eq!(mark.len, 320);
-            assert_eq!(mark.columns[side], Some(colors.change_bar));
+            assert_eq!(mark.columns[side], Some(colors.change_marker));
         }
     }
 
@@ -2321,7 +2351,7 @@ mod tests {
         for (side, mark) in marks.iter().enumerate() {
             assert_eq!(mark.start, PAD[1] as usize + 10);
             assert_eq!(mark.len, 10);
-            assert_eq!(mark.columns[side], Some(colors.change_bar));
+            assert_eq!(mark.columns[side], Some(colors.change_marker));
         }
     }
 
@@ -2333,11 +2363,19 @@ mod tests {
             let right = table_colors(&colors, true, 2, 1);
             assert_eq!(
                 (left.modified, left.one_sided, left.inline),
-                (colors.diff, colors.removed, colors.inline)
+                (
+                    colors.changed_line,
+                    colors.removed_line,
+                    colors.changed_text
+                )
             );
             assert_eq!(
                 (right.modified, right.one_sided, right.inline),
-                (colors.diff_sel, colors.added_sel, colors.inline_sel)
+                (
+                    colors.changed_line_current,
+                    colors.added_line_current,
+                    colors.changed_text_current
+                )
             );
         }
     }

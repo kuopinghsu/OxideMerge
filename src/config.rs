@@ -1081,14 +1081,14 @@ mod tests {
 
     #[test]
     fn old_color_blind_setting_migrates_both_appearances_and_keeps_other_colors() {
-        let cfg = Config::parse(r##"{"color_blind_colors":true,"kde_colors":true,"light_colors":{"name":"Mine","ui":{"surface":"#123456"},"diff":{"added":"#00FF00"}}}"##).unwrap();
+        let cfg = Config::parse(r##"{"color_blind_colors":true,"kde_colors":true,"light_colors":{"name":"Mine","ui":{"background":"#123456"},"diff":{"added_line":"#00FF00"}}}"##).unwrap();
         assert!(cfg.kde_colors && cfg.migrated_accessible_kde);
         let previous = cfg.previous_theme.as_ref().unwrap();
         assert!(previous.kde);
-        assert_eq!(previous.light.diff.get("added").unwrap(), "#00FF00");
+        assert_eq!(previous.light.diff.get("added_line").unwrap(), "#00FF00");
         assert_eq!(cfg.light_colors.name, "Mine");
-        assert_eq!(cfg.light_colors.ui.get("surface").unwrap(), "#123456");
-        assert_ne!(cfg.light_colors.diff.get("added").unwrap(), "#00FF00");
+        assert_eq!(cfg.light_colors.ui.get("background").unwrap(), "#123456");
+        assert_ne!(cfg.light_colors.diff.get("added_line").unwrap(), "#00FF00");
         assert!(!cfg.dark_colors.diff.is_empty());
         let saved = serde_json::to_string(&cfg).unwrap();
         assert!(!saved.contains("color_blind_colors"));
@@ -1101,10 +1101,10 @@ mod tests {
         cfg.dark_colors.name = "Dusk".into();
         cfg.dark_colors
             .ui
-            .insert("surface".into(), "#2A2B30".into());
+            .insert("background".into(), "#2A2B30".into());
         cfg.light_colors
             .diff
-            .insert("added".into(), "#DCEFD8".into());
+            .insert("added_line".into(), "#DCEFD8".into());
         let reopened = Config::parse(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(reopened, cfg);
         // Unchanged themes are not written at all.
@@ -1112,7 +1112,7 @@ mod tests {
         assert!(!plain.contains("light_colors") && !plain.contains("dark_colors"));
         // A color that can't be read loses only itself.
         let cfg = Config::parse(
-            r##"{"tab_size": 3, "dark_colors": {"ui": {"surface": 3, "text": "#FFFFFF"}}}"##,
+            r##"{"tab_size": 3, "dark_colors": {"ui": {"background": 3, "text": "#FFFFFF"}}}"##,
         )
         .unwrap();
         assert_eq!(cfg.tab_size, 3);

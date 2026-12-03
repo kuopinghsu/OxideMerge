@@ -150,7 +150,7 @@ fn paint_button(
         // On the gray of a disabled call to action, dimmed text that can still be read.
         Look::Primary | Look::Danger if drawn_disabled => p.text_dim,
         _ if drawn_disabled => p.text_disabled,
-        Look::Primary | Look::Danger => p.on_accent,
+        Look::Primary | Look::Danger => p.accent_text,
         Look::Toggle(true) => p.accent,
         _ => p.text,
     };
@@ -220,7 +220,7 @@ fn paint_button(
                 } else if hovered {
                     p.control_hover
                 } else {
-                    p.surface
+                    p.background
                 },
                 Stroke::new(1.0_f32, p.border_strong),
             ),
@@ -239,7 +239,7 @@ fn paint_button(
                 if ui.visuals().dark_mode {
                     p.control_active
                 } else {
-                    p.surface
+                    p.background
                 },
                 Stroke::new(1.0_f32, p.border),
             ),
@@ -772,7 +772,7 @@ pub fn search_button(ui: &mut Ui, width: f32, hint: &str, keys: &str, label: &st
 pub fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal(ui);
     let r = egui::Frame::new()
-        .fill(p.surface_alt)
+        .fill(p.background_alt)
         .inner_margin(Margin::symmetric(theme::space::MD, theme::space::XS))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -894,7 +894,7 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
 pub fn outlined_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     let p = pal(ui);
     egui::Frame::new()
-        .fill(p.surface)
+        .fill(p.background)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(theme::radius::MD)
         .inner_margin(Margin::symmetric(theme::space::XXS, 0))
@@ -981,7 +981,7 @@ pub fn secondary_controls(ui: &mut Ui) {
     let p = pal(ui);
     let w = &mut ui.visuals_mut().widgets;
     for (v, fill) in [
-        (&mut w.inactive, p.surface),
+        (&mut w.inactive, p.background),
         (&mut w.hovered, p.control_hover),
         (&mut w.active, p.control_active),
         (&mut w.open, p.control_hover),
@@ -1178,7 +1178,7 @@ pub fn stop_slider(
         painter.circle(
             egui::pos2(hx, y),
             if hovered { HANDLE + 1.0 } else { HANDLE },
-            p.surface,
+            p.background,
             Stroke::new(2.0_f32, p.accent),
         );
         if resp.has_focus() {
@@ -1571,7 +1571,7 @@ pub fn side_chip(ui: &mut Ui, side: usize, panes: usize) -> Response {
 pub fn card(ui: &Ui) -> egui::Frame {
     let p = pal(ui);
     egui::Frame::new()
-        .fill(p.surface)
+        .fill(p.background)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(theme::radius::XL)
         .inner_margin(Margin::same(theme::space::XL))
@@ -1599,7 +1599,7 @@ pub fn drawer<T: PartialEq + Copy>(
         .size_range(280.0..=720.0)
         .frame(
             egui::Frame::new()
-                .fill(p.surface)
+                .fill(p.background)
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .inner_margin(Margin::symmetric(theme::space::LG, theme::space::CONTROL)),
         )
@@ -2208,7 +2208,7 @@ fn slider_named<N: egui::emath::Numeric>(
                 } else {
                     SLIDER_HANDLE
                 },
-                p.surface,
+                p.background,
                 Stroke::new(2.0_f32, p.accent),
             );
             if resp.has_focus() {
@@ -2447,22 +2447,51 @@ fn pick_label(ui: &Ui, rect: Rect, label: &str, font: FontId, color: Color32, ri
     );
 }
 
-/// One choice in the list of an [`egui::ComboBox`] (called in its `show_ui`): a [`pick_row`],
-/// so a form's drop-downs list their choices as the chips' pick lists do. The list widens to
-/// show `label` whole.
-pub fn combo_row(ui: &mut Ui, on: bool, label: &str) -> Response {
-    let text = ui
-        .painter()
-        .layout_no_wrap(
-            label.to_owned(),
-            FontId::proportional(theme::size::control()),
-            Color32::PLACEHOLDER,
-        )
-        .size()
-        .x;
-    ui.set_min_width(pick_gutter() + text + 16.0);
+/// How wide the list of an [`egui::ComboBox`] is to show its [`combo_option`]s labelled
+/// `labels` whole.
+pub fn combo_width<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>) -> f32 {
+    let font = FontId::proportional(theme::size::control());
+    let longest = labels
+        .into_iter()
+        .map(|l| {
+            ui.painter()
+                .layout_no_wrap(l.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    pick_gutter() + longest + 16.0
+}
+
+/// One choice in the list of an [`egui::ComboBox`] (called in its `show_ui`), drawn as a
+/// [`pick_row`] so a form's drop-downs list their choices as the chips' pick lists do, and read
+/// out as an option of a list. Rows follow each other 1 point apart, as a pick list's do; the
+/// list's own spacing is kept for whatever comes after. The list isn't widened for `label`:
+/// see [`combo_row`].
+pub fn combo_option(ui: &mut Ui, on: bool, label: &str) -> Response {
+    let p = pal(ui);
+    let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 1.0;
-    pick_row(ui, on, None, label, false)
+    let (rect, resp) = pick_row_base(ui, on, None, |enabled| {
+        WidgetInfo::selected(Role::ListBoxOption, enabled, on, label)
+    });
+    ui.spacing_mut().item_spacing.y = spacing;
+    pick_label(
+        ui,
+        rect,
+        label,
+        FontId::proportional(theme::size::control()),
+        p.text,
+        10.0,
+    );
+    resp
+}
+
+/// [`combo_option`] in a list widened to show `label` whole: for short lists. A long one
+/// measures its labels once, with [`combo_width`].
+pub fn combo_row(ui: &mut Ui, on: bool, label: &str) -> Response {
+    ui.set_min_width(combo_width(ui, [label]));
+    combo_option(ui, on, label)
 }
 
 /// [`combo_row`] that sets `current` to `alternative` when clicked, as
@@ -2524,7 +2553,7 @@ pub fn pick_switch(ui: &mut Ui, on: bool, icon: Icon, label: &str) -> Response {
             track.left() + 7.0
         };
         ui.painter()
-            .circle_filled(egui::pos2(x, track.center().y), 5.0, p.on_accent);
+            .circle_filled(egui::pos2(x, track.center().y), 5.0, p.accent_text);
     }
     resp
 }
@@ -2919,6 +2948,27 @@ mod tests {
         });
         out.textures_delta.clear();
         first
+    }
+
+    /// A drop-down's rows are a point apart, and leave the list's spacing for what follows.
+    #[test]
+    fn combo_options_keep_the_lists_spacing() {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let before = ui.spacing().item_spacing.y;
+            let a = combo_option(ui, true, "one");
+            let b = combo_option(ui, false, "two");
+            assert_eq!(b.rect.top() - a.rect.bottom(), 1.0);
+            assert_eq!(ui.spacing().item_spacing.y, before);
+        });
+        out.textures_delta.clear();
     }
 
     /// The pointer over a popup open above a view is not over the view.

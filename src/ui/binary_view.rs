@@ -1454,7 +1454,8 @@ impl BinaryView {
         let pal = widgets::pal(ui);
         let header_rect =
             Rect::from_min_max(avail.min, pos2(avail.right(), avail.top() + header_h));
-        ui.painter().rect_filled(header_rect, 0.0, pal.surface_alt);
+        ui.painter()
+            .rect_filled(header_rect, 0.0, pal.background_alt);
         ui.painter().hline(
             header_rect.x_range(),
             header_rect.bottom() - 0.5,
@@ -1582,7 +1583,7 @@ impl BinaryView {
             let x0 = left + p as f32 * pane_w;
             let rect = Rect::from_min_max(pos2(x0, top), pos2(x0 + pane_w - 2.0, bottom));
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, c.text_bg);
+            painter.rect_filled(rect, 0.0, c.text_background);
             let cursor_at = self.cursor.map(|off| self.position_of(p, off));
             for line in first..last {
                 let y = top + (line as f32 - self.scroll) * row_h;
@@ -1614,10 +1615,10 @@ impl BinaryView {
                     let sel =
                         off.is_some_and(|o| cur_range.as_ref().is_some_and(|r| r.contains(&o)));
                     let bg = match (at, differs, sel) {
-                        (None, _, _) if d < shown => c.missing,
-                        (Some(o), _, _) if self.is_moved(p, o) => c.moved,
-                        (_, true, true) => c.inline_sel,
-                        (_, true, false) => c.inline,
+                        (None, _, _) if d < shown => c.missing_line,
+                        (Some(o), _, _) if self.is_moved(p, o) => c.moved_line,
+                        (_, true, true) => c.changed_text_current,
+                        (_, true, false) => c.changed_text,
                         _ => Color32::TRANSPARENT,
                     };
                     let found = at.is_some_and(|o| {
@@ -1626,7 +1627,7 @@ impl BinaryView {
                             .is_some_and(|(side, h)| *side == p && h.contains(&o))
                     });
                     let bg = if cursor_at == Some(d) || found {
-                        c.find_hit
+                        c.search_match
                     } else {
                         bg
                     };
@@ -1687,13 +1688,13 @@ impl BinaryView {
             let loc = Rect::from_min_max(pos2(right, top), pos2(right + loc_w - 2.0, bottom));
             // Marks less than a pixel apart look the same merged.
             let merge = (total as f32 / loc.height().max(1.0)) as usize;
-            let moved = c.change_bar.gamma_multiply(0.35);
+            let moved = c.change_marker.gamma_multiply(0.35);
             self.update_marks((
                 self.generation,
                 bpl,
                 merge,
                 moved,
-                c.change_bar,
+                c.change_marker,
                 c.ui.accent,
             ));
             if let Some(t) = widgets::location_pane(
@@ -1705,8 +1706,8 @@ impl BinaryView {
                 &self.marks,
                 self.scroll,
                 visible,
-                c.location_bg,
-                c.viewport,
+                c.overview_background,
+                c.overview_viewport,
             ) {
                 self.scroll = (t - visible / 2.0).clamp(0.0, max_scroll);
             }

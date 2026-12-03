@@ -4748,7 +4748,13 @@ fn a_fetched_file_opened_in_the_background_stays_staged_for_its_tab() {
         });
         gui.frame();
     }
-    assert_eq!(gui.app.opening.len(), 1, "opened on another thread");
+    // The other thread may already have finished a file this small within the frame of the
+    // click, which then opens its tab: either way, exactly one comparison is under way or open.
+    assert_eq!(
+        gui.app.opening.len() + gui.app.tabs.len(),
+        1,
+        "opened on another thread"
+    );
     assert!(gui.app.pending_remote.is_empty(), "the fetch was claimed");
     // `settle` does not wait for an open on another thread, so wait for its tab.
     gui.wait_until("the background comparison", |g| g.app.tabs.len() == 1);
@@ -6684,8 +6690,7 @@ fn lines_are_found_copied_and_pasted_with_the_keyboard() {
     gui.key(Modifiers::NONE, Key::Escape);
     assert!(!gui.text_view().find.open);
 
-    // The next Escapes drop the selected match and the text caret: the keys then select rows.
-    gui.key(Modifiers::NONE, Key::Escape);
+    // The next Escape drops the match find selected: the keys then select rows.
     gui.key(Modifiers::NONE, Key::Escape);
     assert!(gui.text_view().caret().is_none());
     gui.key(CMD, Key::Home);
@@ -6748,12 +6753,12 @@ fn settings_defaults_preserve_saved_workspaces_session_data_and_themes() {
         .cfg
         .light_colors
         .ui
-        .insert("surface".into(), "#EEEEEE".into());
+        .insert("background".into(), "#EEEEEE".into());
     gui.app
         .cfg
         .dark_colors
         .ui
-        .insert("surface".into(), "#222222".into());
+        .insert("background".into(), "#222222".into());
     let before = gui.app.cfg.clone();
     gui.app.open_options(OptTab::General);
     gui.settle();
@@ -6771,7 +6776,7 @@ fn settings_defaults_preserve_saved_workspaces_session_data_and_themes() {
 }
 
 /// A form's drop-down lists its choices as the chips' pick lists do: rows of one height,
-/// the chosen one checked, and a click picks one and closes the list.
+/// read out as options of a list, the chosen one checked; a click picks one and closes it.
 #[test]
 fn a_settings_drop_down_lists_pick_rows() {
     use crate::core::folder::CompareMethod;
@@ -6790,7 +6795,7 @@ fn a_settings_drop_down_lists_pick_rows() {
     let rows: Vec<_> = gui
         .widgets
         .iter()
-        .filter(|w| w.role == accesskit::Role::CheckBox && names.contains(&w.label.as_str()))
+        .filter(|w| w.role == accesskit::Role::ListBoxOption && names.contains(&w.label.as_str()))
         .map(|w| (w.label.clone(), w.rect.height(), w.toggled))
         .collect();
     assert_eq!(rows.len(), names.len(), "{rows:?}");
@@ -6804,9 +6809,10 @@ fn a_settings_drop_down_lists_pick_rows() {
     );
     gui.click(tr(CompareMethod::Size.key()));
     assert!(
-        !gui.widgets.iter().any(
-            |w| w.role == accesskit::Role::CheckBox && w.label == tr(CompareMethod::Date.key())
-        ),
+        !gui.widgets
+            .iter()
+            .any(|w| w.role == accesskit::Role::ListBoxOption
+                && w.label == tr(CompareMethod::Date.key())),
         "picking closes the list"
     );
     gui.click(tr("btn.ok"));
@@ -6842,7 +6848,7 @@ fn theme_color_lists_preserve_scroll_only_within_the_editor_session() {
     let mut gui = Gui::start("theme_color_list_scroll", None);
     gui.menu(&[tr("menu.view"), tr("view.theme"), tr("theme.edit")]);
     gui.frames(20);
-    let first = gui.widget("chrome").rect;
+    let first = gui.widget("bar_background").rect;
     gui.events.push(Event::PointerMoved(first.center()));
     gui.events.push(Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -6852,8 +6858,9 @@ fn theme_color_lists_preserve_scroll_only_within_the_editor_session() {
         modifiers: Modifiers::NONE,
     });
     gui.frames(20);
-    let scrolled =
-        |gui: &Gui| !gui.shows("chrome") || gui.widget("chrome").rect.top() < first.top();
+    let scrolled = |gui: &Gui| {
+        !gui.shows("bar_background") || gui.widget("bar_background").rect.top() < first.top()
+    };
     assert!(scrolled(&gui));
     gui.click(tr("theme.section_diff"));
     gui.click(tr("theme.section_ui"));
@@ -6861,7 +6868,7 @@ fn theme_color_lists_preserve_scroll_only_within_the_editor_session() {
     gui.click(tr("btn.cancel"));
     gui.menu(&[tr("menu.view"), tr("view.theme"), tr("theme.edit")]);
     gui.frames(20);
-    assert_eq!(gui.widget("chrome").rect.top(), first.top());
+    assert_eq!(gui.widget("bar_background").rect.top(), first.top());
 }
 
 #[test]
@@ -7075,7 +7082,7 @@ fn the_theme_editor_recolors_the_application_at_once_and_cancel_puts_it_back() {
     gui.settle();
     assert!(widgets::modal_open(&gui.ctx));
     let bad = crate::ui::theme_file::ThemeError::BadColor {
-        key: "ui.chrome".into(),
+        key: "ui.bar_background".into(),
         value: "#12".into(),
     };
     assert!(gui.shows_text(&bad.to_string()), "no message for #12");
@@ -7096,7 +7103,7 @@ fn the_theme_editor_recolors_the_application_at_once_and_cancel_puts_it_back() {
     gui.click(&syntax);
     gui.settle();
     let bad = crate::ui::theme_file::ThemeError::BadColor {
-        key: "ui.chrome".into(),
+        key: "ui.bar_background".into(),
         value: "#34".into(),
     };
     assert!(gui.shows_text(&bad.to_string()), "no message for #34");
@@ -7120,11 +7127,11 @@ fn the_theme_editor_recolors_the_application_at_once_and_cancel_puts_it_back() {
         .cfg
         .light_colors
         .ui
-        .insert("surface".into(), "#ABCDEF".into());
+        .insert("background".into(), "#ABCDEF".into());
     gui.settle();
     let edited = egui::Color32::from_rgb(0xAB, 0xCD, 0xEF);
     assert_eq!(gui.ctx.global_style().visuals.panel_fill, edited);
-    assert_eq!(theme::colors(false).text_bg, edited);
+    assert_eq!(theme::colors(false).text_background, edited);
     // Choosing the dark appearance in the editor switches the application to it. A code left
     // typed in the light one is said to be wrong, not lost unsaid.
     gui.click(&hex);
@@ -7136,7 +7143,7 @@ fn the_theme_editor_recolors_the_application_at_once_and_cancel_puts_it_back() {
     gui.settle();
     assert!(gui.app.cfg.dark_mode);
     let bad = crate::ui::theme_file::ThemeError::BadColor {
-        key: "ui.chrome".into(),
+        key: "ui.bar_background".into(),
         value: "#56".into(),
     };
     assert!(gui.shows_text(&bad.to_string()), "no message for #56");
@@ -7155,7 +7162,7 @@ fn the_theme_editor_recolors_the_application_at_once_and_cancel_puts_it_back() {
         .cfg
         .light_colors
         .ui
-        .get("chrome")
+        .get("bar_background")
         .cloned();
     let dark_hex = gui
         .widgets
@@ -7182,7 +7189,7 @@ fn the_theme_editor_recolors_the_application_at_once_and_cancel_puts_it_back() {
             .cfg
             .light_colors
             .ui
-            .get("chrome")
+            .get("bar_background")
             .cloned(),
         chrome
     );
@@ -7209,7 +7216,7 @@ fn ready_made_and_folder_themes_are_listed_and_load_with_their_colors_counted() 
     let file = dir.join(format!("gui-test-{}.json", std::process::id()));
     std::fs::write(
         &file,
-        r##"{"name": "Gui Test Dusk", "light": {}, "dark": {"ui": {"surface": "#202020"}}}"##,
+        r##"{"name": "Gui Test Dusk", "light": {}, "dark": {"ui": {"background": "#202020"}}}"##,
     )
     .unwrap();
     // The list is named by its tooltip for screen readers.
@@ -7486,15 +7493,39 @@ fn keys_pressed_away_from_the_text_leave_the_files_alone() {
         stops.dedup();
         assert!(stops.len() > 3, "back {back}: {stops:?}");
     }
-    // What is pressed or typed on a button is not for the files.
+    // What is pressed or typed on a button is not for the files. The button is Word wrap,
+    // which only changes the view: Shift+Tab first reaches Export HTML, which would ask
+    // where to save a report.
+    let wrap = tr("cmd.word_wrap");
     for key in [Key::Enter, Key::Space, Key::Backspace, Key::Delete] {
         let mut gui = found("keys_on_button");
-        gui.tab(true);
-        assert!(gui.focus.is_some(), "{key:?}");
+        for _ in 0..8 {
+            gui.tab(true);
+            if gui
+                .focus
+                .as_ref()
+                .is_some_and(|w| w.label.starts_with(wrap))
+            {
+                break;
+            }
+        }
+        assert!(
+            gui.focus
+                .as_ref()
+                .is_some_and(|w| w.label.starts_with(wrap)),
+            "{key:?}: {:?}",
+            gui.focus.as_ref().map(|w| &w.label)
+        );
         let caret = gui.text_view().caret().map(|c| (c.anchor, c.pos));
+        let asked = crate::ui::file_dialog::asked();
         gui.key(Modifiers::NONE, key);
         gui.type_text("Z");
         assert_eq!(lines(&gui), [unchanged, unchanged], "{key:?}");
+        assert_eq!(
+            crate::ui::file_dialog::asked(),
+            asked,
+            "{key:?} asked for a file"
+        );
         assert_eq!(
             gui.text_view().caret().map(|c| (c.anchor, c.pos)),
             caret,
@@ -11627,7 +11658,7 @@ fn theme_editor_ok_waits_for_an_unreadable_code() {
     gui.settle();
     gui.click(tr("btn.ok"));
     let bad = crate::ui::theme_file::ThemeError::BadColor {
-        key: "ui.chrome".into(),
+        key: "ui.bar_background".into(),
         value: "#12".into(),
     };
     assert!(gui.shows_text(tr("theme.editor")), "the editor stays open");
@@ -11647,6 +11678,9 @@ fn theme_color_pickers_open_whole_inside_the_window() {
     gui.settle();
     // The editor's preview opens animated, moving the centred dialog until it is done.
     gui.frames(3);
+    // Closed, so that the list's first rows are high in the window.
+    gui.click(tr("theme.preview"));
+    gui.frames(20);
     let wells: Vec<Rect> = gui
         .widgets
         .iter()
@@ -11654,6 +11688,8 @@ fn theme_color_pickers_open_whole_inside_the_window() {
         .map(|w| w.rect)
         .collect();
     let top = *wells.first().expect("a color button");
+    // A row high in the window, with room under it for the picker.
+    assert!(top.bottom() + 450.0 < gui.screen.y, "{top:?}");
     let bottom = *wells
         .iter()
         .rfind(|r| r.bottom() < gui.screen.y - 80.0)

@@ -448,7 +448,7 @@ impl RemoteFolder {
 
         // The two folders compared, each named by its side.
         egui::Frame::new()
-            .fill(p.surface)
+            .fill(p.background)
             .inner_margin(egui::Margin::symmetric(theme::space::LG, theme::space::SM))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -621,7 +621,7 @@ impl RemoteFolder {
         // How many files are in each state, the ones that differ first.
         if !counts.is_empty() {
             egui::Frame::new()
-                .fill(p.surface)
+                .fill(p.background)
                 .inner_margin(egui::Margin::symmetric(theme::space::LG, theme::space::SM))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -640,7 +640,7 @@ impl RemoteFolder {
             ui.allocate_exact_size(vec2(ui.available_width(), header_height()), Sense::hover());
         let widths = Columns::widths(ui, sides);
         let cols = Columns::of(header, sides, widths);
-        ui.painter().rect_filled(header, 0.0, p.surface_alt);
+        ui.painter().rect_filled(header, 0.0, p.background_alt);
         ui.painter().hline(
             header.x_range(),
             header.bottom() - 0.5,
@@ -970,7 +970,7 @@ fn remote_compare_row(
     } else if resp.hovered() {
         p.control_hover
     } else if striped {
-        p.surface_alt.gamma_multiply(0.5)
+        p.background_alt.gamma_multiply(0.5)
     } else {
         Color32::TRANSPARENT
     };
@@ -978,7 +978,7 @@ fn remote_compare_row(
     let mid = rect.center().y;
 
     let (icon, tint) = if row.directory {
-        (Icon::Folder, p.folder)
+        (Icon::Folder, p.folder_icon)
     } else {
         (Icon::File, p.text_dim)
     };

@@ -1,6 +1,7 @@
 //! Read-only folder merge verification; the existing merge confirmation remains the write path.
 use super::analysis::Task;
 use super::widgets;
+use crate::ui::file_dialog::Ask;
 use crate::{
     core::{
         analysis,
@@ -124,7 +125,7 @@ impl FolderVerification {
                 {
                     if let Some(path) = rfd::FileDialog::new()
                         .set_file_name("folder-merge-plan.json")
-                        .save_file()
+                        .ask_save()
                     {
                         let result = match (&self.report, &self.plan) {
                             (Some(report), _) => analysis::report(report, &path, roots),

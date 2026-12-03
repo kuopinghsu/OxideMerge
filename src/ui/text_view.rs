@@ -14,6 +14,7 @@ use crate::core::table_match::{self, KeyColumn, RowState, TableDiff, TableMatch}
 use crate::core::text::{self, Eol, TextDoc, TextEncoding, COMMON_ENCODINGS};
 use crate::i18n::{tr, trf};
 use crate::ui::commands::Cmd;
+use crate::ui::file_dialog::Ask;
 use crate::ui::icons;
 use crate::ui::markdown_view::{MarkdownView, Prepared};
 use crate::ui::syntax::{self, LineSpans};
@@ -241,6 +242,26 @@ fn covering<'a>(
     found
 }
 
+/// Whether `re` matches nothing at every place, as `x*` does: then its empty matches are not
+/// ones to go to. Those of `$`, `^` or `^$` are: they are at one place of a line, or of some.
+fn matches_empty_everywhere(re: &Regex) -> bool {
+    // A character such a pattern passes over, with an empty match before and after it: one
+    // that is no word character, and one that is, for `x*` made a whole word (`\b(?:x*)\b`),
+    // which matches nothing at every word's start and end.
+    ["\u{1}", "a"]
+        .into_iter()
+        .any(|probe| re.find_iter(probe).filter(|m| m.is_empty()).count() >= 2)
+}
+
+/// The matches of `re` in `line` that find goes to: without the empty ones when `re`
+/// [`matches_empty_everywhere`].
+fn line_matches(re: &Regex, line: &str, empty_everywhere: bool) -> Vec<Range<usize>> {
+    re.find_iter(line)
+        .map(|m| m.range())
+        .filter(|m| !(empty_everywhere && m.is_empty()))
+        .collect()
+}
+
 /// The text that stands out wherever it is in the files: what is selected with the text
 /// caret, or the word the caret is in.
 struct SameText {
@@ -410,8 +431,25 @@ pub struct FindState {
     pub focus: bool,
     pub show_replace: bool,
     pub replace: String,
-    /// Whether one of the fields of the find bar had the keys when it was last drawn.
+    /// Whether a field or button of the find bar had the keys when it was last drawn.
     focused: bool,
+    /// The text selected in the files that *Find* took as the query, as it was before
+    /// escaping: the query follows *Regular expression* being switched while it is that text.
+    taken: Option<String>,
+}
+
+impl FindState {
+    /// After *Regular expression* was switched: a query taken from the files is escaped or
+    /// put back as it was, so that it still finds that text.
+    fn retake_query(&mut self) {
+        let Some(text) = &self.taken else { return };
+        let escaped = regex::escape(text);
+        if self.regex && self.query == *text {
+            self.query = escaped;
+        } else if !self.regex && self.query == escaped {
+            self.query = text.clone();
+        }
+    }
 }
 
 /// The query, match case, whole word and regular expression settings of a search.
@@ -452,20 +490,34 @@ pub fn find_regex(
 }
 
 /// Replaces every match of `re` in `lines`; `$1`-style groups are expanded only for regex
-/// searches. Returns how many matches were replaced.
+/// searches. Returns how many matches were replaced. Like the find, a pattern that matches
+/// nothing everywhere, such as `x*`, replaces only where it matches some text.
 pub fn replace_all(lines: &mut [String], re: &Regex, with: &str, expand: bool) -> usize {
+    let empty_everywhere = matches_empty_everywhere(re);
     let mut n = 0;
     for line in lines.iter_mut() {
-        let hits = re.find_iter(line).filter(|m| !m.is_empty()).count();
-        if hits == 0 {
+        let mut out = String::new();
+        let mut last = 0;
+        let before = n;
+        for caps in re.captures_iter(line) {
+            let m = caps.get(0).expect("a match has its whole text");
+            if empty_everywhere && m.is_empty() {
+                continue;
+            }
+            out.push_str(&line[last..m.start()]);
+            if expand {
+                caps.expand(with, &mut out);
+            } else {
+                out.push_str(with);
+            }
+            last = m.end();
+            n += 1;
+        }
+        if n == before {
             continue;
         }
-        n += hits;
-        *line = if expand {
-            re.replace_all(line, with).into_owned()
-        } else {
-            re.replace_all(line, regex::NoExpand(with)).into_owned()
-        };
+        out.push_str(&line[last..]);
+        *line = out;
     }
     n
 }
@@ -936,7 +988,7 @@ fn grid_cell(ui: &Ui, c: &Colors) {
 
 fn grid_edges(ui: &Ui, c: &Colors, bottom: bool, right: bool) {
     let rect = ui.max_rect();
-    let stroke = Stroke::new(1.0, c.table_grid);
+    let stroke = Stroke::new(1.0, c.table_grid_line);
     if bottom {
         ui.painter()
             .hline(rect.x_range(), rect.bottom() - 0.5, stroke);
@@ -950,13 +1002,13 @@ fn grid_edges(ui: &Ui, c: &Colors, bottom: bool, right: bool) {
 /// Marks a table cell of a record its side does not have.
 fn hatch_cell(ui: &Ui, c: &Colors) {
     let rect = ui.max_rect();
-    fill_cell(ui, c.missing);
+    fill_cell(ui, c.missing_line);
     let painter = ui.painter();
     let mut x = rect.left() - rect.height();
     while x < rect.right() {
         painter.line_segment(
             [pos2(x, rect.bottom()), pos2(x + rect.height(), rect.top())],
-            Stroke::new(1.0, c.table_grid),
+            Stroke::new(1.0, c.table_grid_line),
         );
         x += 8.0;
     }
@@ -1013,10 +1065,10 @@ fn cell_job(
 fn row_marker(m: &table_match::MatchedRow, c: &Colors) -> (String, String, Option<Color32>) {
     let (mark, key, fill) = match m.state {
         RowState::Identical => ("", None, None),
-        RowState::Added => ("+", Some("table.state_added"), Some(c.change_bar)),
-        RowState::Removed => ("−", Some("table.state_removed"), Some(c.change_bar)),
-        RowState::Modified => ("~", Some("table.state_modified"), Some(c.change_bar)),
-        RowState::Ambiguous => ("?", Some("table.state_ambiguous"), Some(c.conflict_bar)),
+        RowState::Added => ("+", Some("table.state_added"), Some(c.change_marker)),
+        RowState::Removed => ("−", Some("table.state_removed"), Some(c.change_marker)),
+        RowState::Modified => ("~", Some("table.state_modified"), Some(c.change_marker)),
+        RowState::Ambiguous => ("?", Some("table.state_ambiguous"), Some(c.conflict_marker)),
     };
     let mut tips: Vec<&str> = Vec::new();
     if m.header {
@@ -1028,7 +1080,11 @@ fn row_marker(m: &table_match::MatchedRow, c: &Colors) -> (String, String, Optio
         mark.push('↕');
         tips.push(tr("table.state_moved"));
     }
-    (mark, tips.join(" · "), fill.or(m.moved.then_some(c.moved)))
+    (
+        mark,
+        tips.join(" · "),
+        fill.or(m.moved.then_some(c.moved_line)),
+    )
 }
 
 /// The source of `dst` with the changed cells of record `s` of `src` copied into record `t`,
@@ -1329,7 +1385,7 @@ fn change_details(
         Some(v) => job.append(
             &shown_value(&shorten(v, 512)),
             0.0,
-            fmt(colors.inline_removed, text),
+            fmt(colors.removed_text, text),
         ),
         None => job.append(
             "∅",
@@ -1346,7 +1402,7 @@ fn change_details(
         Some(v) => job.append(
             &shown_value(&shorten(v, 512)),
             0.0,
-            fmt(colors.inline_added, text),
+            fmt(colors.added_text, text),
         ),
         None => job.append(
             "∅",
@@ -1851,6 +1907,9 @@ pub struct TextView {
     formatted_active: bool,
     /// Whether the Formatted, Tree or Semantic view was drawn in place of the lines.
     lines_hidden: bool,
+    /// The match *Find next* or *Find previous* selected, while the text caret is still on it:
+    /// keys that would change the text leave it alone, and Escape goes back to the rows.
+    found_match: Option<Caret>,
     /// The Formatted view and the one being made.
     formatted: Box<FormattedSession>,
     merge_validation_generation: Option<u64>,
@@ -2013,6 +2072,7 @@ impl TextView {
             formatted_mode: false,
             formatted_active: false,
             lines_hidden: false,
+            found_match: None,
             formatted: Default::default(),
             merge_validation_generation: None,
             merge_freshness: None,
@@ -2503,6 +2563,8 @@ impl TextView {
     }
     fn mark_changed(&mut self, panes: &[usize]) {
         self.invalidate_review();
+        // What find selected is gone or moved: it is the files' text now.
+        self.found_match = None;
         // the rows and layout are still those of the text before the change
         self.hold_view();
         // Taken out for the remapping rather than copied: a pane can have millions of lines.
@@ -4085,6 +4147,12 @@ impl TextView {
     /// Removes every caret: the keys go back to the rows.
     fn drop_carets(&mut self) {
         self.caret = None;
+        self.found_match = None;
+    }
+
+    /// Whether the text caret is on the match *Find next* or *Find previous* selected.
+    fn on_found_match(&self) -> bool {
+        !self.multi_caret() && self.found_match.is_some() && self.found_match == self.caret()
     }
 
     /// Keeps only the primary caret.
@@ -4890,6 +4958,30 @@ impl TextView {
                 }
             }
         });
+        // A match find selected is not changed by a stray key: Replace changes it, and a click
+        // in the text edits there. Escape goes back to the rows at once.
+        if !self.on_found_match() {
+            // Moved off it: the caret's place is the text's again, wherever it goes later.
+            self.found_match = None;
+        } else {
+            if inputs
+                .iter()
+                .any(|i| matches!(i, CaretInput::Key(Key::Escape, _)))
+            {
+                self.drop_carets();
+                return true;
+            }
+            inputs.retain(|i| {
+                !matches!(
+                    i,
+                    CaretInput::Text(_)
+                        | CaretInput::Paste(_)
+                        | CaretInput::Cut
+                        | CaretInput::Key(Key::Enter | Key::Backspace | Key::Delete, _)
+                )
+            });
+            preedit = None;
+        }
         if let (Some(p), Some(c)) = (preedit, &mut self.caret) {
             c.preedit = p;
         }
@@ -5255,7 +5347,7 @@ impl TextView {
             None => {
                 let Some(path) = rfd::FileDialog::new()
                     .set_title(tr("dlg.save_as"))
-                    .save_file()
+                    .ask_save()
                 else {
                     return Ok(false);
                 };
@@ -5394,7 +5486,7 @@ impl TextView {
                 dlg = dlg.set_file_name(name.to_string_lossy());
             }
         }
-        let Some(path) = dlg.save_file() else {
+        let Some(path) = dlg.ask_save() else {
             return Ok(false);
         };
         self.save_pane_to(p, &path)?;
@@ -6114,13 +6206,16 @@ impl TextView {
     /// Opens the find bar with all of its query selected. Text selected within a line of the
     /// files becomes the query, unless the keys are already in the find bar.
     pub fn open_find(&mut self) {
-        if !(self.find.open && self.find.focused) {
-            if let Some(text) = self.selection_in_line() {
+        // A match of the query, such as the one Find next selected, leaves the query as it is:
+        // its pattern or its case would be lost.
+        if !(self.find.open && self.find.focused) && !self.selection_is_a_match() {
+            if let Some(text) = self.selection_in_line().map(str::to_string) {
                 self.find.query = if self.find.regex {
-                    regex::escape(text)
+                    regex::escape(&text)
                 } else {
-                    text.to_string()
+                    text.clone()
                 };
+                self.find.taken = Some(text);
                 self.status.clear();
             }
         }
@@ -6178,6 +6273,24 @@ impl TextView {
         line.get(a.1..b.1).filter(|_| a.0 == b.0)
     }
 
+    /// Whether the text selected within a line is just what the find query matches there.
+    fn selection_is_a_match(&mut self) -> bool {
+        let Some(c) = self.caret().filter(Caret::has_selection) else {
+            return false;
+        };
+        let (a, b) = c.range();
+        if a.0 != b.0 {
+            return false;
+        }
+        let Some(Ok(re)) = self.matcher() else {
+            return false;
+        };
+        self.panes
+            .get(c.pane)
+            .and_then(|p| p.doc.lines.get(a.0))
+            .is_some_and(|line| re.find_iter(line).any(|m| m.range() == (a.1..b.1)))
+    }
+
     /// The text to point out wherever it is: the selection, unless it is only spaces or goes
     /// over several lines, or without one the word at the caret.
     fn same_text(&self) -> Option<SameText> {
@@ -6189,7 +6302,10 @@ impl TextView {
         let line = self.panes.get(c.pane)?.doc.lines.get(a.0)?;
         let line = clip_line(line);
         if !c.has_selection() {
-            let word = edit::identifier_at(line, a.1)?;
+            // Not a word of one character or a number, which would light up all over the
+            // files at every click: selected, they are pointed out too.
+            let word = edit::identifier_at(line, a.1)
+                .filter(|w| !edit::is_minor_word(&line[w.clone()]))?;
             return Some(SameText {
                 text: line[word].to_string(),
                 whole_word: true,
@@ -6242,6 +6358,7 @@ impl TextView {
                 .cursor_row
                 .unwrap_or(if forward { total - 1 } else { 0 }),
         };
+        let everywhere = matches_empty_everywhere(&re);
         // The first line is searched from the caret, and again as a whole after all others.
         for k in usize::from(from.is_none())..=total {
             let r = if forward {
@@ -6252,27 +6369,25 @@ impl TextView {
             let Some(l) = self.diff.rows[r].line(pane) else {
                 continue;
             };
-            let mut matches = re
-                .find_iter(&self.panes[pane].doc.lines[l])
+            let mut matches = line_matches(&re, &self.panes[pane].doc.lines[l], everywhere)
+                .into_iter()
                 .filter(|m| match from.filter(|_| k == 0) {
                     // An empty match at the caret is the one it is on.
-                    Some((_, at)) if forward => {
-                        m.start() > at || (m.start() == at && !m.is_empty())
-                    }
-                    Some((_, at)) => m.end() <= at && m.start() < at,
+                    Some((_, at)) if forward => m.start > at || (m.start == at && !m.is_empty()),
+                    Some((_, at)) => m.end <= at && m.start < at,
                     None => true,
-                })
-                .map(|m| m.range());
+                });
             let found = if forward {
                 matches.next()
             } else {
-                matches.last()
+                matches.next_back()
             };
             if let Some(m) = found {
                 if self.side_by_side_text() {
                     let (a, b) = self.match_span(pane, l, &m);
                     self.place_caret(pane, a, false);
                     self.place_caret(pane, b, true);
+                    self.found_match = self.caret();
                 } else {
                     self.cursor_row = Some(r);
                     self.scroll_to = Some(r);
@@ -6310,10 +6425,15 @@ impl TextView {
         let found = line.and_then(|l| {
             let text = &self.panes[pane].doc.lines[l];
             let at = origin.map_or(0, |(a, _)| a.1);
-            let m = re
-                .find_iter(text)
-                .map(|m| m.range())
-                .find(|m| m.start >= at || origin == Some(self.match_span(pane, l, m)))?;
+            let matches = line_matches(&re, text, matches_empty_everywhere(&re));
+            // The selected match, or else the first from the caret, or else the line's first,
+            // so that a press always replaces one on the line when it has one.
+            let m = matches
+                .iter()
+                .find(|m| origin == Some(self.match_span(pane, l, m)))
+                .or_else(|| matches.iter().find(|m| m.start >= at))
+                .or_else(|| matches.first())?
+                .clone();
             Some((l, m))
         });
         if let Some((l, m)) = found {
@@ -6691,13 +6811,17 @@ impl TextView {
         let blk = &self.diff.blocks[b];
         let sel = self.cur_block == Some(b);
         if blk.ignored {
-            return Some(c.ignored);
+            return Some(c.ignored_line);
         }
         let Some(l) = row.line(p) else {
-            return Some(if sel { c.missing_sel } else { c.missing });
+            return Some(if sel {
+                c.missing_line_current
+            } else {
+                c.missing_line
+            });
         };
         if !sel && self.diff.moved[p].contains(&l) {
-            return Some(c.moved);
+            return Some(c.moved_line);
         }
         if self.n() == 3 {
             // the side that equals the base is drawn lighter
@@ -6710,14 +6834,18 @@ impl TextView {
             }
         }
         if self.n() == 2 && blk.one_sided() {
-            return Some(if sel { c.added_sel } else { c.added });
+            return Some(if sel {
+                c.added_line_current
+            } else {
+                c.added_line
+            });
         }
         let conflict = blk.kind == BlockKind::Conflict && self.is_open_conflict(b);
         Some(match (conflict, sel) {
-            (true, false) => c.conflict,
-            (true, true) => c.conflict_sel,
-            (_, false) => c.diff,
-            (_, true) => c.diff_sel,
+            (true, false) => c.conflict_line,
+            (true, true) => c.conflict_line_current,
+            (_, false) => c.changed_line,
+            (_, true) => c.changed_line_current,
         })
     }
 
@@ -6729,11 +6857,11 @@ impl TextView {
             return None;
         }
         Some(if self.is_open_conflict(b) {
-            c.conflict_bar
+            c.conflict_marker
         } else if self.n() == 2 && blk.ranges[..2].iter().any(Range::is_empty) {
             c.ui.success
         } else {
-            c.change_bar
+            c.change_marker
         })
     }
 
@@ -7471,7 +7599,7 @@ impl TextView {
         let mut open = None;
         let tab = cfg.tab_size;
         let cursor_at = self.unified_cursor(&lines);
-        let shown = egui::Frame::new().fill(c.text_bg).show(ui, |ui| {
+        let shown = egui::Frame::new().fill(c.text_background).show(ui, |ui| {
             area.show_rows(ui, row_h, lines.len(), |ui, range| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let width = ui.available_width();
@@ -7484,7 +7612,7 @@ impl TextView {
                             let fill = if hovered {
                                 c.ui.control_hover
                             } else {
-                                c.ui.surface_alt
+                                c.ui.background_alt
                             };
                             ui.painter().rect_filled(rect, 0.0, fill);
                             let fg = if hovered { c.ui.accent } else { c.ui.text_dim };
@@ -7518,15 +7646,23 @@ impl TextView {
                     let ignored = r.block().is_some() && block.is_none();
                     let sel = block.is_some() && block == self.cur_block;
                     let (bg, inline_bg, sign) = match (change, pane) {
-                        (false, _) => (None, c.inline, ""),
+                        (false, _) => (None, c.changed_text, ""),
                         (true, 0) => (
-                            Some(if sel { c.removed_sel } else { c.removed }),
-                            c.inline_removed,
+                            Some(if sel {
+                                c.removed_line_current
+                            } else {
+                                c.removed_line
+                            }),
+                            c.removed_text,
                             "−",
                         ),
                         _ => (
-                            Some(if sel { c.added_sel } else { c.added }),
-                            c.inline_added,
+                            Some(if sel {
+                                c.added_line_current
+                            } else {
+                                c.added_line
+                            }),
+                            c.added_text,
                             "+",
                         ),
                     };
@@ -7548,7 +7684,7 @@ impl TextView {
                         &hits,
                         (&[], Color32::TRANSPARENT),
                         inline_bg,
-                        c.find_hit,
+                        c.search_match,
                         fg,
                         &font,
                         tab,
@@ -7559,7 +7695,7 @@ impl TextView {
                     let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
                     let painter = ui.painter();
                     let gutter = Rect::from_min_size(rect.min, vec2(gutter_w, row_h));
-                    painter.rect_filled(gutter, 0.0, c.gutter_bg);
+                    painter.rect_filled(gutter, 0.0, c.gutter_background);
                     if let Some(bg) = bg {
                         painter.rect_filled(rect.with_min_x(gutter.right()), 0.0, bg);
                         let bar = if pane == 0 { c.ui.danger } else { c.ui.success };
@@ -7594,7 +7730,7 @@ impl TextView {
                         painter.rect_stroke(
                             rect.with_min_x(gutter.right()).shrink(0.5),
                             3.0,
-                            Stroke::new(1.5_f32, c.cursor_row),
+                            Stroke::new(1.5_f32, c.current_line),
                             StrokeKind::Inside,
                         );
                     }
@@ -7776,7 +7912,7 @@ impl TextView {
             {
                 self.find.open = false;
             }
-            self.find.focused = r.has_focus();
+            let mut focused = r.has_focus();
             if let Some(Err(e)) = self.matcher() {
                 let danger = widgets::pal(ui).danger;
                 ui.painter().rect_stroke(
@@ -7788,31 +7924,43 @@ impl TextView {
                 r.on_hover_text(e);
             }
             ui.add_space(4.0);
-            widgets::toggle_button(ui, &mut self.find.match_case, "Aa", tr("label.match_case"));
-            widgets::toggle_button(ui, &mut self.find.whole_word, "ab", tr("label.whole_word"));
-            widgets::toggle_button(ui, &mut self.find.regex, ".*", tr("label.regex"));
+            let case =
+                widgets::toggle_button(ui, &mut self.find.match_case, "Aa", tr("label.match_case"));
+            let word =
+                widgets::toggle_button(ui, &mut self.find.whole_word, "ab", tr("label.whole_word"));
+            let regex = widgets::toggle_button(ui, &mut self.find.regex, ".*", tr("label.regex"));
+            if regex.clicked() {
+                self.find.retake_query();
+            }
             let key = widgets::with_key;
-            if widgets::icon_button(ui, Icon::Prev, &Cmd::FindPrev.tip_if(self.keys_enabled))
-                .clicked()
-            {
+            let prev =
+                widgets::icon_button(ui, Icon::Prev, &Cmd::FindPrev.tip_if(self.keys_enabled));
+            if prev.clicked() {
                 self.find_next(false);
             }
-            if widgets::icon_button(ui, Icon::Next, &Cmd::FindNext.tip_if(self.keys_enabled))
-                .clicked()
-            {
+            let next =
+                widgets::icon_button(ui, Icon::Next, &Cmd::FindNext.tip_if(self.keys_enabled));
+            if next.clicked() {
                 self.find_next(true);
             }
-            widgets::toggle_button(
+            let replace = widgets::toggle_button(
                 ui,
                 &mut self.find.show_replace,
                 tr("cmd.replace"),
                 &Cmd::Replace.tip_if(self.keys_enabled),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_button(ui, Icon::Close, &key(tr("btn.close"), "Esc")).clicked() {
-                    self.find.open = false;
-                }
-            });
+            let close = ui
+                .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    widgets::icon_button(ui, Icon::Close, &key(tr("btn.close"), "Esc"))
+                })
+                .inner;
+            if close.clicked() {
+                self.find.open = false;
+            }
+            focused |= [&case, &word, &regex, &prev, &next, &replace, &close]
+                .iter()
+                .any(|r| r.has_focus());
+            self.find.focused = focused;
         });
         if !self.find.show_replace {
             return;
@@ -7830,14 +7978,16 @@ impl TextView {
                 self.replace_next();
                 r.request_focus();
             }
-            self.find.focused |= r.has_focus();
             ui.add_space(4.0);
-            if widgets::bar_secondary_button(ui, tr("cmd.replace")).clicked() {
+            let one = widgets::bar_secondary_button(ui, tr("cmd.replace"));
+            if one.clicked() {
                 self.replace_next();
             }
-            if widgets::bar_secondary_button(ui, tr("cmd.replace_all")).clicked() {
+            let all = widgets::bar_secondary_button(ui, tr("cmd.replace_all"));
+            if all.clicked() {
                 self.replace_everywhere();
             }
+            self.find.focused |= [&r, &one, &all].iter().any(|r| r.has_focus());
         });
     }
 
@@ -7845,7 +7995,7 @@ impl TextView {
         let n = self.n();
         let active = self.active_pane == p;
         let pal = widgets::pal(ui);
-        ui.painter().rect_filled(rect, 0.0, pal.surface_alt);
+        ui.painter().rect_filled(rect, 0.0, pal.background_alt);
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
@@ -7886,7 +8036,7 @@ impl TextView {
 
     fn pane_footer(&mut self, ui: &mut Ui, p: usize, rect: Rect) {
         let pal = widgets::pal(ui);
-        ui.painter().rect_filled(rect, 0.0, pal.surface_alt);
+        ui.painter().rect_filled(rect, 0.0, pal.background_alt);
         ui.painter()
             .hline(rect.x_range(), rect.top(), Stroke::new(1.0_f32, pal.border));
         let mut enc_choice = None;
@@ -8216,8 +8366,9 @@ impl TextView {
         let tab = ui.input(|i| i.key_pressed(Key::Tab));
         if tab {
             // Tab is for the text only while no control has the keyboard; from one, the files
-            // included, it goes on to the next.
-            if before.is_some() {
+            // included, it goes on to the next. So it does from a match find selected, leaving the text, which
+            // Tab would otherwise indent over.
+            if before.is_some() || self.on_found_match() {
                 return;
             }
         } else if self.another_control_has_keys(ui.ctx()) {
@@ -8420,7 +8571,7 @@ impl TextView {
     /// The cursor row of every side one above the other, wrapped to the full width.
     fn line_detail(&mut self, ui: &Ui, rect: Rect, cfg: &Config, c: &Colors) {
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, c.ui.surface_alt);
+        painter.rect_filled(rect, 0.0, c.ui.background_alt);
         painter.line_segment(
             [rect.left_top(), rect.right_top()],
             Stroke::new(1.0_f32, c.ui.border),
@@ -8435,7 +8586,11 @@ impl TextView {
         let slot_h = (rect.height() - 6.0) / n as f32;
         let row = self.diff.rows[r];
         let sel = row.block().is_some() && row.block() == self.cur_block;
-        let inline_bg = if sel { c.inline_sel } else { c.inline };
+        let inline_bg = if sel {
+            c.changed_text_current
+        } else {
+            c.changed_text
+        };
         for p in 0..n {
             let slot = Rect::from_min_size(
                 pos2(rect.left(), rect.top() + 3.0 + p as f32 * slot_h),
@@ -8470,7 +8625,7 @@ impl TextView {
                 &[],
                 (&[], Color32::TRANSPARENT),
                 inline_bg,
-                c.find_hit,
+                c.search_match,
                 c.text,
                 &font,
                 cfg.tab_size,
@@ -10204,7 +10359,7 @@ impl TextView {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let ink = ui.visuals().text_color();
         egui::Frame::new()
-            .fill(pal.surface_alt)
+            .fill(pal.background_alt)
             .inner_margin(egui::Margin::symmetric(6, 3))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -10236,9 +10391,9 @@ impl TextView {
                                     .filter(|&o| changed && o != q && (q == p || o == p))
                                     .find_map(cell);
                                 let mark = if q == 0 && n == 2 {
-                                    c.inline_removed
+                                    c.removed_text
                                 } else {
-                                    c.inline_added
+                                    c.added_text
                                 };
                                 ui.add(
                                     egui::Label::new(cell_job(
@@ -10274,7 +10429,7 @@ impl TextView {
         egui::Panel::bottom(self.id.with("sheet_tabs"))
             .frame(
                 egui::Frame::new()
-                    .fill(c.gutter_bg)
+                    .fill(c.gutter_background)
                     .inner_margin(egui::Margin::symmetric(6, 3)),
             )
             .show(ui, |ui| {
@@ -10440,11 +10595,11 @@ impl TextView {
             let aligned = self.table.diff.rows[index];
             match self.keyed().and_then(|d| Some((d, d.rows.get(index)?))) {
                 Some((d, m)) => match m.state {
-                    RowState::Ambiguous => Some(c.conflict),
-                    RowState::Added => Some(c.added),
-                    RowState::Removed => Some(c.removed),
+                    RowState::Ambiguous => Some(c.conflict_line),
+                    RowState::Added => Some(c.added_line),
+                    RowState::Removed => Some(c.removed_line),
                     // A row in another place is no difference when the order is ignored.
-                    _ => (m.moved && !d.ignore_order).then_some(c.moved),
+                    _ => (m.moved && !d.ignore_order).then_some(c.moved_line),
                 },
                 None => {
                     let differs = aligned
@@ -10454,9 +10609,9 @@ impl TextView {
                     let gap = (0..n).any(|q| aligned.line(q).is_none());
                     let here = pane.is_none_or(|p| aligned.line(p).is_some());
                     (differs && gap && here).then_some(if n == 2 && aligned.line(1).is_none() {
-                        c.removed
+                        c.removed_line
                     } else {
-                        c.added
+                        c.added_line
                     })
                 }
             }
@@ -10526,7 +10681,7 @@ impl TextView {
                     .header(header_h, |mut header| {
                         header.col(|ui| {
                             band.set(Some(ui.max_rect().y_range()));
-                            fill_cell(ui, c.gutter_bg);
+                            fill_cell(ui, c.gutter_background);
                             grid_cell(ui, c);
                             ui.add_space(8.0);
                             ui.label(
@@ -10541,11 +10696,11 @@ impl TextView {
                                 fill_cell(
                                     ui,
                                     if header_row.is_some_and(|m| m.changed[p].contains(&column)) {
-                                        c.inline
+                                        c.changed_text
                                     } else if cursor.is_some() && focus == (p, column) {
                                         pal.accent_soft
                                     } else {
-                                        c.gutter_bg
+                                        c.gutter_background
                                     },
                                 );
                                 grid_cell(ui, c);
@@ -10608,7 +10763,14 @@ impl TextView {
                                 let width = ui.max_rect().width();
                                 ui.data_mut(|d| d.insert_temp(width_id, width));
                                 let on = cursor == Some(index);
-                                fill_cell(ui, if on { pal.accent_soft } else { c.gutter_bg });
+                                fill_cell(
+                                    ui,
+                                    if on {
+                                        pal.accent_soft
+                                    } else {
+                                        c.gutter_background
+                                    },
+                                );
                                 grid_cell(ui, c);
                                 let (mark, tip, edge) = match matched {
                                     Some(m) => row_marker(m, c),
@@ -10706,7 +10868,7 @@ impl TextView {
                                         .line(p)
                                         .and_then(|r| self.display_cell(p, r, column));
                                     if self.cell_changed(index, p, column, &normalizer) {
-                                        fill_cell(ui, c.inline);
+                                        fill_cell(ui, c.changed_text);
                                     } else if let Some(fill) = row_fill(index, Some(p)) {
                                         fill_cell(ui, fill);
                                     }
@@ -10819,7 +10981,7 @@ impl TextView {
                 let (base, ink, edge) = (
                     ui.visuals().panel_fill,
                     ui.visuals().text_color(),
-                    Stroke::new(1.0, c.table_grid),
+                    Stroke::new(1.0, c.table_grid_line),
                 );
                 let key_text = |index: usize| {
                     let aligned = self.table.diff.rows[index];
@@ -10851,7 +11013,11 @@ impl TextView {
                     painter.rect_filled(
                         gutter,
                         0.0,
-                        if on { pal.accent_soft } else { c.gutter_bg },
+                        if on {
+                            pal.accent_soft
+                        } else {
+                            c.gutter_background
+                        },
                     );
                     let mark = self
                         .keyed()
@@ -10885,7 +11051,7 @@ impl TextView {
                 }
                 let strip = strip(header_band);
                 let painter = ui.painter().with_clip_rect(strip.intersect(view));
-                painter.rect_filled(strip, 0.0, c.gutter_bg);
+                painter.rect_filled(strip, 0.0, c.gutter_background);
                 let keys: Vec<String> = (0..n)
                     .find(|&p| !key_columns[p].is_empty())
                     .map(|p| key_columns[p].iter().map(|&k| title(p, k)).collect())
@@ -11237,7 +11403,7 @@ impl TextView {
                     {
                         if let Some(path) = rfd::FileDialog::new()
                             .set_file_name("merge-plan.json")
-                            .save_file()
+                            .ask_save()
                         {
                             let inputs = self
                                 .panes
@@ -12079,7 +12245,7 @@ impl TextView {
     fn export_semantic(&mut self, report: &impl serde::Serialize) {
         if let Some(path) = rfd::FileDialog::new()
             .set_file_name("semantic.json")
-            .save_file()
+            .ask_save()
         {
             let inputs = self
                 .panes
@@ -12241,6 +12407,7 @@ impl TextView {
         });
         // A press in the files takes the keyboard back from a control Tab went to.
         if resp.is_pointer_button_down_on() {
+            self.found_match = None;
             ui.memory_mut(|m| {
                 if let Some(id) = m.focused().filter(|&id| id != resp.id) {
                     m.surrender_focus(id);
@@ -12704,8 +12871,8 @@ impl TextView {
                 pos2(x0 + gutter_w, body_top),
                 pos2(x0 + pane_w - 2.0, body_bottom),
             );
-            painter.rect_filled(gutter_rect, 0.0, c.gutter_bg);
-            painter.rect_filled(text_rect, 0.0, c.text_bg);
+            painter.rect_filled(gutter_rect, 0.0, c.gutter_background);
+            painter.rect_filled(text_rect, 0.0, c.text_background);
             let gp = ui.painter_at(gutter_rect);
             let tp = ui.painter_at(text_rect);
             let pane = &self.panes[p];
@@ -12736,7 +12903,7 @@ impl TextView {
                     && caret.is_none()
                     && selection.is_some_and(|(a, b)| (a..=b).contains(&r))
                 {
-                    tp.rect_filled(row_rect, 0.0, c.selection.gamma_multiply(0.7));
+                    tp.rect_filled(row_rect, 0.0, c.text_selection.gamma_multiply(0.7));
                 }
                 if let Some(s) = self.col().filter(|s| s.pane == p) {
                     let (a, b) = s.rows();
@@ -12764,7 +12931,7 @@ impl TextView {
                         tp.rect_filled(
                             Rect::from_min_max(pos2(x0, y), pos2(x1, y + row_h)),
                             0.0,
-                            c.selection.gamma_multiply(0.8),
+                            c.text_selection.gamma_multiply(0.8),
                         );
                     }
                 }
@@ -12820,7 +12987,11 @@ impl TextView {
                     .unwrap_or(false);
                 let fg = if ignored { c.gutter_text } else { c.text };
                 let sel = row.block().is_some() && row.block() == self.cur_block;
-                let inline_bg = if sel { c.inline_sel } else { c.inline };
+                let inline_bg = if sel {
+                    c.changed_text_current
+                } else {
+                    c.changed_text
+                };
                 if laid.as_ref().map(|(lr, ..)| *lr) != Some(r) {
                     let spans = if ignored {
                         None
@@ -12832,26 +13003,29 @@ impl TextView {
                         .get(&r)
                         .map(|v| v[p].as_slice())
                         .unwrap_or(&[]);
-                    let hits = self.find_hits(line);
+                    let mut hits = self.find_hits(line);
                     let mut same = same_text.as_ref().map_or_else(Vec::new, |s| s.ranges(line));
-                    // Selections show as selections, under no highlight of their own.
-                    same.retain(|m| {
-                        !carets
+                    // Selections show as selections, under no highlight of their own: the
+                    // match find is on stands out from the other matches.
+                    let selected = |m: &Range<usize>| {
+                        carets
                             .iter()
                             .filter(|k| k.pane == p && k.has_selection())
                             .any(|k| {
                                 let (a, b) = k.range();
                                 a < (l, m.end) && (l, m.start) < b
                             })
-                    });
+                    };
+                    same.retain(|m| !selected(m));
+                    hits.retain(|m| !selected(m));
                     let job = Self::line_job(
                         line,
                         spans,
                         inline,
                         &hits,
-                        (&same, c.same_text),
+                        (&same, c.text_occurrence),
                         inline_bg,
-                        c.find_hit,
+                        c.search_match,
                         fg,
                         &font,
                         tab,
@@ -12906,7 +13080,7 @@ impl TextView {
                         };
                         if x1 > x0 {
                             let rect = Rect::from_min_max(pos2(x0, y), pos2(x1, y + row_h));
-                            tp.rect_filled(rect, 0.0, c.selection.gamma_multiply(0.8));
+                            tp.rect_filled(rect, 0.0, c.text_selection.gamma_multiply(0.8));
                             if Some(*k) == caret
                                 && a.0 == b.0
                                 && self.find_hits(line).contains(&(a.1..b.1))
@@ -12967,7 +13141,7 @@ impl TextView {
                             tp.rect_filled(
                                 Rect::from_min_size(pos2(x, y), vec2(w, row_h)),
                                 0.0,
-                                c.text_bg,
+                                c.text_background,
                             );
                             tp.galley(pos2(x, y + 1.0), g, fg);
                             tp.line_segment(
@@ -12995,9 +13169,9 @@ impl TextView {
                         pos2(text_rect.right() - 1.0, line_y(v1)),
                     );
                     let color = if p == self.active_pane {
-                        c.cursor_row
+                        c.current_line
                     } else {
-                        c.cursor_row.gamma_multiply(0.35)
+                        c.current_line.gamma_multiply(0.35)
                     };
                     tp.rect_stroke(
                         rr,
@@ -13058,7 +13232,7 @@ impl TextView {
                     if hovered {
                         c.ui.control_hover
                     } else {
-                        c.ui.surface_alt
+                        c.ui.background_alt
                     },
                 );
                 for edge in [rect.top() + 0.5, rect.bottom() - 0.5] {
@@ -13100,7 +13274,7 @@ impl TextView {
             let x = content_left + div as f32 * pane_step + pane_w;
             let gap = Rect::from_min_max(pos2(x, body_top), pos2(x + link_w, body_bottom));
             let painter = ui.painter_at(gap);
-            painter.rect_filled(gap, 0.0, c.ui.surface_alt);
+            painter.rect_filled(gap, 0.0, c.ui.background_alt);
             for &b in &blocks {
                 let blk = &self.diff.blocks[b];
                 if blk.ignored {
@@ -13129,13 +13303,31 @@ impl TextView {
                 let selected = selected || pointer.is_some();
                 let (fill, edge) = if self.is_open_conflict(b) {
                     (
-                        if selected { c.conflict_sel } else { c.conflict },
-                        c.conflict_bar,
+                        if selected {
+                            c.conflict_line_current
+                        } else {
+                            c.conflict_line
+                        },
+                        c.conflict_marker,
                     )
                 } else if insertion {
-                    (if selected { c.added_sel } else { c.added }, c.ui.success)
+                    (
+                        if selected {
+                            c.added_line_current
+                        } else {
+                            c.added_line
+                        },
+                        c.ui.success,
+                    )
                 } else {
-                    (if selected { c.diff_sel } else { c.diff }, c.change_bar)
+                    (
+                        if selected {
+                            c.changed_line_current
+                        } else {
+                            c.changed_line
+                        },
+                        c.change_marker,
+                    )
                 };
                 // Only the current or pointed-at difference is drawn at full strength.
                 let (fill, edge) = if selected {
@@ -13203,7 +13395,7 @@ impl TextView {
                             rect.shrink(3.0),
                             icon,
                             if r.hovered() {
-                                c.ui.on_accent
+                                c.ui.accent_text
                             } else {
                                 c.ui.text
                             },
@@ -13432,9 +13624,9 @@ impl TextView {
                         } else if sel {
                             c.ui.accent
                         } else if self.is_open_conflict(i) {
-                            c.conflict_bar
+                            c.conflict_marker
                         } else {
-                            c.change_bar
+                            c.change_marker
                         })
                     });
                     let (start, end) = self.block_span(i);
@@ -13466,8 +13658,8 @@ impl TextView {
                 &marks,
                 self.scroll,
                 visible,
-                c.location_bg,
-                c.viewport,
+                c.overview_background,
+                c.overview_viewport,
             ) {
                 self.scroll = (target - visible / 2.0).clamp(0.0, max_scroll);
             }
@@ -15416,6 +15608,16 @@ mod tests {
         let re = find_regex("none", true, false, false).unwrap();
         assert_eq!(replace_all(&mut lines, &re, "$1", false), 1);
         assert_eq!(lines[1], "$1");
+
+        // A pattern that matches nothing everywhere replaces only the text it matches, as
+        // the find shows only those; one that matches nothing in one place replaces there.
+        let mut lines = vec!["abxxc".to_string(), "none".into()];
+        let re = find_regex("x*", true, false, true).unwrap();
+        assert_eq!(replace_all(&mut lines, &re, "Y", true), 1);
+        assert_eq!(lines, ["abYc", "none"]);
+        let re = find_regex("^", true, false, true).unwrap();
+        assert_eq!(replace_all(&mut lines, &re, "> ", true), 2);
+        assert_eq!(lines, ["> abYc", "> none"]);
     }
     use std::time::Duration;
 
@@ -17258,6 +17460,149 @@ mod tests {
     }
 
     #[test]
+    fn find_again_keeps_the_query_that_selected_the_match() {
+        let mut v = two_way(
+            "foo12 FOO7
+",
+            "foo12 FOO7
+",
+        );
+        // A pattern, and a query that differs in case from what it finds.
+        for (regex, query, found) in [(true, r"foo\d+", "foo12"), (false, "foo", "FOO")] {
+            v.find.regex = regex;
+            v.find.query = query.into();
+            v.find_next(true);
+            assert_eq!(v.caret_text().as_deref(), Some(found));
+            v.open_find();
+            assert_eq!(v.find.query, query);
+        }
+        // Text selected by hand that is no match is taken.
+        v.place_caret(0, (0, 3), false);
+        v.place_caret(0, (0, 7), true);
+        v.open_find();
+        assert_eq!(v.find.query, "12 F");
+    }
+
+    #[test]
+    fn a_match_find_selected_is_not_changed_by_a_stray_key() {
+        let ctx = egui::Context::default();
+        let text = "alpha beta
+beta
+";
+        let mut v = two_way(text, text);
+        frame(&mut v, &ctx, vec![]);
+        v.find.query = "beta".into();
+        v.find_next(true);
+        let found = v.caret();
+        for event in [
+            egui::Event::Text("Z".into()),
+            egui::Event::Paste("Z".into()),
+            egui::Event::Cut,
+            key(Key::Delete, Modifiers::NONE),
+            key(Key::Backspace, Modifiers::NONE),
+            key(Key::Enter, Modifiers::NONE),
+        ] {
+            frame(&mut v, &ctx, vec![event]);
+            assert_eq!(lines(&v, 0), ["alpha beta", "beta"]);
+            assert_eq!(v.caret(), found);
+        }
+        // Escape goes back to the rows at once, and forgets the match.
+        frame(&mut v, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(v.caret().is_none());
+        assert!(v.found_match.is_none());
+        // Once the caret is moved off it, the text edits as ever.
+        v.find_next(true);
+        frame(&mut v, &ctx, vec![key(Key::ArrowRight, Modifiers::NONE)]);
+        frame(&mut v, &ctx, vec![egui::Event::Text("!".into())]);
+        assert_ne!(lines(&v, 0), ["alpha beta", "beta"]);
+        // An edit forgets it too: the caret back on the same place is the text's.
+        assert!(v.found_match.is_none());
+        // Tab takes the keyboard out of the text from a match, instead of indenting over it.
+        let mut v = two_way(text, text);
+        frame(&mut v, &ctx, vec![]);
+        v.find_next(true);
+        let found = v.caret();
+        frame(&mut v, &ctx, vec![key(Key::Tab, Modifiers::NONE)]);
+        assert_eq!(lines(&v, 0), ["alpha beta", "beta"]);
+        assert_eq!(v.caret(), found);
+    }
+
+    #[test]
+    fn replace_takes_a_match_of_the_line_wherever_the_caret_is() {
+        let mut v = two_way(
+            "foo bar foo
+",
+            "foo bar foo
+",
+        );
+        v.find.query = "foo".into();
+        v.find.replace = "X".into();
+        v.place_caret(0, (0, 11), false);
+        v.replace_next();
+        assert_eq!(lines(&v, 0), ["X bar foo"]);
+    }
+
+    #[test]
+    fn a_pattern_that_matches_nothing_everywhere_finds_nothing() {
+        // Blank lines too, where `x*` matches nothing just once.
+        let text = "ab\n\ncd\n";
+        let mut v = two_way(text, text);
+        v.find.regex = true;
+        for query in ["x*", "z?", r"\B"] {
+            v.find.query = query.into();
+            v.find_next(true);
+            assert!(v.caret().is_none(), "{query}");
+            assert!(!v.status.is_empty(), "{query}");
+            v.status.clear();
+        }
+        // With Whole word, `x*` finds nothing either, not the bounds of the words.
+        v.find.whole_word = true;
+        v.find.query = "x*".into();
+        v.find_next(true);
+        assert!(v.caret().is_none());
+        v.find.whole_word = false;
+        // A blank line is found as one, and the end of a line.
+        v.find.query = "^$".into();
+        v.find_next(true);
+        assert_eq!(v.caret().map(|c| c.range()), Some(((1, 0), (1, 0))));
+        for everywhere in ["x*", r"\b(?:x*)\b", r"\b"] {
+            let re = Regex::new(everywhere).unwrap();
+            assert!(matches_empty_everywhere(&re), "{everywhere}");
+        }
+        for one_place in ["$", "^", "^$", ".*", r"\b(?:$)\b"] {
+            assert!(
+                !matches_empty_everywhere(&Regex::new(one_place).unwrap()),
+                "{one_place}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_query_taken_from_the_files_follows_the_regex_switch() {
+        let mut v = two_way(
+            "a.b
+", "a.b
+",
+        );
+        v.find.regex = true;
+        v.place_caret(0, (0, 0), false);
+        v.place_caret(0, (0, 3), true);
+        v.open_find();
+        assert_eq!(v.find.query, r"a\.b");
+        v.find.regex = false;
+        v.find.retake_query();
+        assert_eq!(v.find.query, "a.b");
+        v.find.regex = true;
+        v.find.retake_query();
+        assert_eq!(v.find.query, r"a\.b");
+        // A query typed since is left alone.
+        v.find.query = "x.y".into();
+        v.find.regex = false;
+        v.find.retake_query();
+        assert_eq!(v.find.query, "x.y");
+    }
+
+    #[test]
     fn find_next_selects_each_match_in_turn() {
         let ctx = egui::Context::default();
         let mut v = two_way("ab ab\nx\nab\n", "ab ab\nx\nab\n");
@@ -17351,7 +17696,7 @@ mod tests {
                     continue;
                 };
                 for s in &t.galley.job.sections {
-                    if s.format.background == colors.same_text {
+                    if s.format.background == colors.text_occurrence {
                         let range = s.byte_range.start.0..s.byte_range.end.0;
                         found.push(t.galley.job.text[range].to_string());
                     }
@@ -17390,6 +17735,84 @@ mod tests {
     }
 
     #[test]
+    fn the_match_find_is_on_shows_the_selection_not_the_matches_color() {
+        let ctx = egui::Context::default();
+        let text = "beta
+beta
+";
+        let mut v = two_way(text, text);
+        let colors = theme::colors(false);
+        v.find.open = true;
+        v.find.query = "beta".into();
+        v.find_next(true);
+        assert_eq!(
+            v.caret().map(|c| (c.pane, c.range())),
+            Some((0, ((0, 0), (0, 4))))
+        );
+        let out = frame(&mut v, &ctx, vec![]);
+        // Rows drawn top to bottom, left pane first: which ones are drawn as matches.
+        let mut hits = Vec::new();
+        for shape in &out.shapes {
+            let egui::Shape::Text(t) = &shape.shape else {
+                continue;
+            };
+            if t.galley.job.text == "beta" {
+                let hit = t
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .any(|s| s.format.background == colors.search_match);
+                hits.push((t.pos.x, t.pos.y, hit));
+            }
+        }
+        // Not the find field's "beta", above the files.
+        let first_row = hits
+            .iter()
+            .filter(|h| h.2)
+            .map(|h| h.1)
+            .fold(f32::MAX, f32::min);
+        hits.retain(|h| h.1 > first_row - 30.0);
+        hits.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        // The left pane's first row is the selected match; every other one is a match.
+        assert_eq!(hits.len(), 4, "{hits:?}");
+        assert!(!hits[0].2, "{hits:?}");
+        assert!(hits[1..].iter().all(|h| h.2), "{hits:?}");
+    }
+
+    #[test]
+    fn a_caret_in_chinese_text_points_out_nothing_but_a_selection_does() {
+        let ctx = egui::Context::default();
+        let text = "測試資料 測試
+";
+        let mut v = two_way(text, text);
+        let colors = theme::colors(false);
+        let marked = |v: &mut TextView| -> Vec<String> {
+            let out = frame(v, &ctx, vec![]);
+            let mut found = Vec::new();
+            for shape in &out.shapes {
+                let egui::Shape::Text(t) = &shape.shape else {
+                    continue;
+                };
+                for s in &t.galley.job.sections {
+                    if s.format.background == colors.text_occurrence {
+                        let range = s.byte_range.start.0..s.byte_range.end.0;
+                        found.push(t.galley.job.text[range].to_string());
+                    }
+                }
+            }
+            found
+        };
+        // A click in the text: one character is no word to point out.
+        v.place_caret(0, (0, 3), false);
+        assert_eq!(marked(&mut v), Vec::<String>::new());
+        // What is selected is pointed out, here in the other places it stands.
+        v.place_caret(0, (0, 0), false);
+        v.place_caret(0, (0, 6), true);
+        assert_eq!(marked(&mut v), ["測試"; 3]);
+    }
+
+    #[test]
     fn each_stretch_of_a_line_finds_the_first_range_it_starts_in() {
         let cuts = [0, 2, 3, 5, 8, 9];
         // Unsorted, overlapping, empty and past the end, as `any` over all of them would see.
@@ -17414,16 +17837,16 @@ mod tests {
                 None,
                 &[],
                 &[],
-                (&ranges, colors.same_text),
+                (&ranges, colors.text_occurrence),
                 Color32::TRANSPARENT,
-                colors.find_hit,
+                colors.search_match,
                 colors.text,
                 &FontId::monospace(12.0),
                 4,
                 false,
             );
             assert_eq!(job.sections.len(), 8000);
-            assert_eq!(job.sections[7998].format.background, colors.same_text);
+            assert_eq!(job.sections[7998].format.background, colors.text_occurrence);
             assert_eq!(job.sections[7999].format.background, Color32::TRANSPARENT);
         }
         // Searching all ranges at every cut took tens of seconds here in a debug build.
@@ -17437,10 +17860,10 @@ mod tests {
         let mut v = two_way("alpha beta\ngamma\n", "alpha beta\ngamma\n");
         frame(&mut v, &ctx, vec![]);
         let mut colors = theme::colors(false);
-        colors.selection = Color32::from_rgb(0x80, 0xA0, 0x40);
+        colors.text_selection = Color32::from_rgb(0x80, 0xA0, 0x40);
         // The rectangles filled in the color, at the strength selections are drawn with.
         let filled = |v: &mut TextView, amount: f32| {
-            let want = colors.selection.gamma_multiply(amount);
+            let want = colors.text_selection.gamma_multiply(amount);
             let cfg = Config::default();
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 500.0))),

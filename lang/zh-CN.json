@@ -1099,6 +1099,7 @@
   "theme.section_diff": "比较视图",
   "theme.section_syntax": "语法",
   "theme.search": "筛选颜色",
+  "theme.search_found": "{section}：找到 {count} 个",
   "theme.import": "导入...",
   "theme.export": "导出...",
   "theme.reset_all": "全部重置",

@@ -13,6 +13,7 @@ use crate::core::rules::{self, RuleDraft};
 use crate::core::text::{self, FileKind, TextDoc};
 use crate::i18n::{tr, trf};
 use crate::ui::commands::Cmd;
+use crate::ui::file_dialog::Ask;
 use crate::ui::sync_dialog::SyncDialog;
 use crate::ui::text_view::TextView;
 use crate::ui::theme::{self, Colors};
@@ -2608,7 +2609,7 @@ impl FolderView {
         }
         if let Some(dest) = rfd::FileDialog::new()
             .set_title(tr("cmd.copy_to_folder"))
-            .pick_folder()
+            .ask_folder()
         {
             self.copy_to_folder(side, &dest);
         }
@@ -2826,7 +2827,7 @@ impl FolderView {
             ));
             let list = |ui: &mut Ui, items: Vec<usize>| {
                 egui::Frame::new()
-                    .fill(pal.surface_alt)
+                    .fill(pal.background_alt)
                     .corner_radius(theme::radius::MD)
                     .inner_margin(Margin::same(theme::space::CONTROL))
                     .show(ui, |ui| {
@@ -2903,7 +2904,11 @@ impl FolderView {
         let (mut keep, mut run) = (true, false);
         widgets::modal(ui.ctx(), self.id.with("select_pattern")).show(ui.ctx(), |ui| {
             ui.set_min_width(380.0);
-            let keys = widgets::DialogKeys::begin(ui);
+            // A menu over it, such as its field's, has the keys while it is open. (This
+            // dialog is itself the modal one, so unlike the Go to dialogs it does not ask.)
+            let covered = egui::Popup::is_any_open(ui.ctx());
+            let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
+            let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
             widgets::dialog_heading(ui, tr("cmd.select_pattern"));
             ui.label(tr("hint.select_pattern"));
             let r = ui.add(
@@ -2911,17 +2916,20 @@ impl FolderView {
                     .hint_text("*.c; *.h")
                     .desired_width(f32::INFINITY),
             );
-            if !keys.moved() && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 run = true;
             }
             widgets::dialog_footer(ui, |ui| {
                 let ok = widgets::primary_button(ui, tr("btn.ok"));
                 let cancel = widgets::secondary_button(ui, tr("btn.cancel"));
                 run |= ok.clicked();
-                if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                // Escape closes the menu over it first, not the dialog too.
+                if cancel.clicked() || (!covered && ui.input(|i| i.key_pressed(Key::Escape))) {
                     keep = false;
                 }
-                keys.end(ui.ctx(), &[&r, &ok, &cancel]);
+                if let Some(keys) = keys {
+                    keys.end(ui.ctx(), &[&r, &ok, &cancel]);
+                }
             });
         });
         if run {
@@ -3871,7 +3879,7 @@ impl FolderView {
         }
         let pal = widgets::pal(ui);
         let paths = egui::Frame::new()
-            .fill(pal.surface)
+            .fill(pal.background)
             .inner_margin(Margin::symmetric(theme::space::CONTROL, theme::space::SM))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -4258,7 +4266,7 @@ impl FolderView {
                 if widgets::bar_secondary_button(ui, tr("workspace.export")).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .set_file_name("review-summary.json")
-                        .save_file()
+                        .ask_save()
                     {
                         if let Err(e) = analysis::report(&summary, &path, &self.roots) {
                             self.status = e.to_string();
@@ -4268,7 +4276,7 @@ impl FolderView {
                 if widgets::bar_secondary_button(ui, tr("workspace.update_inputs")).clicked() {
                     let mut roots = Vec::new();
                     for _ in 0..self.n() {
-                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                        if let Some(path) = rfd::FileDialog::new().ask_folder() {
                             roots.push(path);
                         } else {
                             break;
@@ -4740,7 +4748,7 @@ impl FolderView {
                         ui.painter().rect_filled(
                             ui.max_rect().expand2(vec2(4.0, 3.0)),
                             0.0,
-                            pal.surface_alt,
+                            pal.background_alt,
                         );
                         let r = ui.max_rect().expand2(vec2(4.0, 3.0));
                         ui.painter().hline(
@@ -4783,7 +4791,7 @@ impl FolderView {
                     row.set_selected(selected.contains(&idx));
                     // Only errors tint the whole row; other differences mark its edge, so a
                     // list where most rows differ stays readable.
-                    let bg = (it.status == CmpStatus::Error).then_some(c.folder_error);
+                    let bg = (it.status == CmpStatus::Error).then_some(c.folder_error_row);
                     let paint_bg = |ui: &mut Ui| {
                         if let Some(bg) = bg {
                             if !selected.contains(&idx) {
@@ -4822,7 +4830,7 @@ impl FolderView {
                             }
                         }
                         let (icon, icon_color) = if it.is_dir {
-                            (Icon::Folder, pal.folder)
+                            (Icon::Folder, pal.folder_icon)
                         } else {
                             (Icon::File, pal.text_dim)
                         };
@@ -5162,7 +5170,7 @@ impl FolderView {
                 ui.label(msg);
                 ui.add_space(4.0);
                 egui::Frame::new()
-                    .fill(pal.surface_alt)
+                    .fill(pal.background_alt)
                     .corner_radius(theme::radius::MD)
                     .inner_margin(Margin::same(theme::space::CONTROL))
                     .show(ui, |ui| {
