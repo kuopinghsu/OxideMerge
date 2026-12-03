@@ -1870,7 +1870,8 @@ pub fn repack(path: &Path, dir: &Path) -> Result<bool> {
     let Some(tmp) = staged else {
         return Ok(false);
     };
-    // With the archive's owner and group, where this user may give them.
+    // With the archive's extended attributes, owner and group, where this user may give them.
+    fsutil::copy_linux_xattrs(&target, tmp.as_file(), fsutil::Xattrs::All);
     crate::core::fsutil::take_place_of(tmp.as_file(), &md)?;
     tmp.as_file().sync_all()?;
     // Writing it can take a while: checked again just before it takes the archive's place.

@@ -7,6 +7,239 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static BACKUP: AtomicBool = AtomicBool::new(false);
 
+/// Which extended attributes [`copy_linux_xattrs`] gives a file.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Xattrs {
+    /// All of them: the file takes the place of the same file, with new contents.
+    All,
+    /// Who may use it, as the owner and group are: the security label of the file (SELinux,
+    /// Smack) and the POSIX access lists. Not a label a program runs with (Smack's exec and
+    /// mmap ones), which, like running as its owner, is not handed to other contents. For a
+    /// copy that replaces another file.
+    Access,
+}
+
+/// Gives `to` the extended attributes of the file `from` names, which replacing a file by
+/// renaming another over it leaves behind: its SELinux label, its POSIX access lists, and
+/// those of the user. Never those that hold for its contents alone (its capabilities, its IMA
+/// and EVM signatures), which new contents would not match. Done before its owner and
+/// permissions are set, and with `to` writable by this user, as attributes of the user's own
+/// need. Tells whether `to` was given an access list, whose mask its group permissions then
+/// are. Nothing elsewhere, nor where the file system or this user may not set one.
+pub(crate) fn copy_linux_xattrs(from: &Path, to: &std::fs::File, which: Xattrs) -> bool {
+    LinuxXattrs::read(from, which).give_to(to)
+}
+
+/// [`copy_linux_xattrs`] from the open file `from`, which is read even should its name now
+/// lead elsewhere.
+pub(crate) fn copy_linux_xattrs_of(
+    from: &std::fs::File,
+    to: &std::fs::File,
+    which: Xattrs,
+) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    return LinuxXattrs(linux_xattrs::read(linux_xattrs::Source::File(from), which)).give_to(to);
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (from, to, which);
+        false
+    }
+}
+
+/// Extended attributes read from a file or folder, to give it back later: names and values,
+/// the access lists last, as setting one can take away the permission to set the others.
+/// Empty on other systems.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+pub(crate) struct LinuxXattrs(Vec<(std::ffi::CString, Vec<u8>)>);
+
+impl LinuxXattrs {
+    /// Those of `path` itself, not of what a link there leads to.
+    pub(crate) fn read(path: &Path, which: Xattrs) -> Self {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        return LinuxXattrs(linux_xattrs::read(linux_xattrs::Source::Path(path), which));
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = (path, which);
+            LinuxXattrs::default()
+        }
+    }
+
+    /// Sets them on `to`; whether it was given an access list.
+    pub(crate) fn give_to(&self, to: &std::fs::File) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        return linux_xattrs::write(&self.0, linux_xattrs::Target::File(to));
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = to;
+            false
+        }
+    }
+
+    /// Sets them on `path` itself, a folder say, which is not opened.
+    pub(crate) fn give_to_path(&self, path: &Path) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        linux_xattrs::write(&self.0, linux_xattrs::Target::Path(path));
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = path;
+    }
+}
+
+/// Takes the POSIX access list off `file`, which then allows what its permissions do.
+pub(crate) fn drop_linux_acl(file: &std::fs::File) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: `file` is open, and the name is a nul-terminated string.
+        unsafe { libc::fremovexattr(file.as_raw_fd(), c"system.posix_acl_access".as_ptr()) };
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = file;
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod linux_xattrs {
+    use super::Xattrs;
+    use std::ffi::{CStr, CString};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    /// Where the attributes are read.
+    pub(super) enum Source<'a> {
+        /// A name, not followed should it be a link.
+        Path(&'a Path),
+        File(&'a std::fs::File),
+    }
+
+    /// Where the attributes are set.
+    pub(super) enum Target<'a> {
+        /// A name, not followed should it be a link.
+        Path(&'a Path),
+        File(&'a std::fs::File),
+    }
+
+    /// What `read` fills in, asked for its size first: `None` where it fails, also when it
+    /// keeps growing meanwhile.
+    fn sized(read: impl Fn(*mut libc::c_void, usize) -> isize) -> Option<Vec<u8>> {
+        for _ in 0..4 {
+            let n = read(std::ptr::null_mut(), 0);
+            if n < 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; n as usize];
+            let got = read(buf.as_mut_ptr().cast(), buf.len());
+            if got >= 0 {
+                buf.truncate(got as usize);
+                return Some(buf);
+            }
+            if std::io::Error::last_os_error().raw_os_error() != Some(libc::ERANGE) {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Attributes that hold for a file's contents, which new contents would not match.
+    const OF_CONTENTS: [&[u8]; 3] = [b"security.capability", b"security.ima", b"security.evm"];
+
+    /// The labels of a file itself, which say who may use it.
+    const LABELS: [&[u8]; 2] = [b"security.selinux", b"security.SMACK64"];
+
+    pub(super) const ACCESS_ACL: &[u8] = b"system.posix_acl_access";
+
+    pub(super) fn wanted(name: &[u8], which: Xattrs) -> bool {
+        !OF_CONTENTS.contains(&name)
+            && (which == Xattrs::All
+                || LABELS.contains(&name)
+                || name.starts_with(b"system.posix_acl_"))
+    }
+
+    /// The attributes of `from` that `which` names, the access lists last.
+    pub(super) fn read(from: Source, which: Xattrs) -> Vec<(CString, Vec<u8>)> {
+        let path = match from {
+            Source::Path(p) => match CString::new(p.as_os_str().as_bytes()) {
+                Ok(c) => Some(c),
+                Err(_) => return Vec::new(),
+            },
+            Source::File(_) => None,
+        };
+        // The buffers given, when not null, hold `len` bytes; a name is not followed should it
+        // be a link.
+        let list = |buf: *mut libc::c_void, len: usize| match (&from, &path) {
+            // SAFETY: the descriptor is open while `from` is borrowed.
+            (Source::File(f), _) => unsafe { libc::flistxattr(f.as_raw_fd(), buf.cast(), len) },
+            // SAFETY: `p` is a nul-terminated string.
+            (_, Some(p)) => unsafe { libc::llistxattr(p.as_ptr(), buf.cast(), len) },
+            _ => -1,
+        };
+        let get = |name: &CStr, buf: *mut libc::c_void, len: usize| match (&from, &path) {
+            // SAFETY: the descriptor is open while `from` is borrowed; `name` ends in a nul.
+            (Source::File(f), _) => unsafe {
+                libc::fgetxattr(f.as_raw_fd(), name.as_ptr(), buf, len)
+            },
+            // SAFETY: `p` and `name` are nul-terminated strings.
+            (_, Some(p)) => unsafe { libc::lgetxattr(p.as_ptr(), name.as_ptr(), buf, len) },
+            _ => -1,
+        };
+        let Some(names) = sized(list) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(CString, Vec<u8>)> = names
+            .split(|&b| b == 0)
+            .filter(|n| !n.is_empty() && wanted(n, which))
+            .filter_map(|n| {
+                let name = CString::new(n).ok()?;
+                let value = sized(|buf, len| get(&name, buf, len))?;
+                Some((name, value))
+            })
+            .collect();
+        found.sort_by_key(|(name, _)| name.as_bytes().starts_with(b"system.posix_acl_"));
+        found
+    }
+
+    /// Sets `attrs` on `to`; whether it was given an access list.
+    pub(super) fn write(attrs: &[(CString, Vec<u8>)], to: Target) -> bool {
+        let path = match to {
+            Target::Path(p) => match CString::new(p.as_os_str().as_bytes()) {
+                Ok(c) => Some(c),
+                Err(_) => return false,
+            },
+            Target::File(_) => None,
+        };
+        let mut acl = false;
+        for (name, value) in attrs {
+            let set = match (&to, &path) {
+                // SAFETY: the descriptor is open while `to` is borrowed, `name` ends in a nul,
+                // and `value` holds the bytes given.
+                (Target::File(f), _) => unsafe {
+                    libc::fsetxattr(
+                        f.as_raw_fd(),
+                        name.as_ptr(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                        0,
+                    )
+                },
+                // SAFETY: `p` and `name` are nul-terminated strings, and `value` holds the
+                // bytes given.
+                (_, Some(p)) => unsafe {
+                    libc::lsetxattr(
+                        p.as_ptr(),
+                        name.as_ptr(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                        0,
+                    )
+                },
+                _ => -1,
+            };
+            acl |= set == 0 && name.as_bytes() == ACCESS_ACL;
+        }
+        acl
+    }
+}
+
 /// Gives `to` the extended attributes of `from`, as copying a file in Finder does: its Finder
 /// tags and info, resource fork and the like, which a copy of the contents alone leaves behind.
 /// Done after `to` is written and its time set. Nothing elsewhere, nor where the file system
@@ -394,7 +627,9 @@ fn is_special(path: &Path) -> bool {
 
 /// Writes `bytes` to a temporary file next to `path` and renames it over `path`, so a crash or
 /// a full disk leaves either the old or the new contents. A symbolic link is followed, and the
-/// file keeps its permissions.
+/// file keeps its permissions. A file with other hard links is parted from them, which keep
+/// the old contents: written in place, it would rewrite the copies that backups made with hard
+/// links (rsnapshot, `cp -al`) and package stores (pnpm) share, and a crash would tear it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     write_atomic_with(path, bytes, BACKUP.load(Ordering::Relaxed))
 }
@@ -469,11 +704,13 @@ fn write_staged(
         .tempfile_in(dir)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    // The file replaced keeps its owner and group where this user may give them (root, or a
-    // group the user is in); first, as a change of owner clears the set-ID bits.
+    // The file replaced keeps its extended attributes, then its owner and group where this
+    // user may give them (root, or a group the user is in); first, as a change of owner clears
+    // the set-ID bits.
     #[cfg(unix)]
     let perm = old.map(|md| {
         use std::os::unix::fs::PermissionsExt;
+        copy_linux_xattrs(target, tmp.as_file(), Xattrs::All);
         let (owner, group) = keep_owner(tmp.as_file(), md);
         std::fs::Permissions::from_mode(kept_mode(md.permissions().mode(), owner, group))
     });
@@ -577,10 +814,15 @@ pub(crate) fn take_place_of(tmp: &std::fs::File, old: &std::fs::Metadata) -> std
 /// describes where this user may give them (with none, it keeps those it was made with), then
 /// the permissions of `from` as `cp` copies them: without running as an owner or a group of
 /// `from` that the copy does not have.
+///
+/// With `acl`, `tmp` has the access list of the file `owner` describes, whose group
+/// permissions are its mask: those are kept, as the source's would narrow or widen what the
+/// list grants.
 pub(crate) fn give_copy_access(
     tmp: &std::fs::File,
     from: &std::fs::Metadata,
     owner: Option<&std::fs::Metadata>,
+    acl: bool,
 ) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -589,18 +831,27 @@ pub(crate) fn give_copy_access(
             keep_owner(tmp, owner);
         }
         let now = tmp.metadata()?;
-        let mode = set_id_kept(
+        let mut mode = set_id_kept(
             from.mode(),
             now.uid() == from.uid(),
             now.gid() == from.gid(),
         );
+        if let (true, Some(owner)) = (acl, owner) {
+            mode = with_mask_of(mode, owner.mode());
+        }
         tmp.set_permissions(std::fs::Permissions::from_mode(mode))
     }
     #[cfg(not(unix))]
     {
-        let _ = owner;
+        let _ = (owner, acl);
         tmp.set_permissions(from.permissions())
     }
+}
+
+/// `mode` with the group permissions of `of`: the mask of the access list a file kept.
+#[cfg(unix)]
+fn with_mask_of(mode: u32, of: u32) -> u32 {
+    (mode & !0o070) | (of & 0o070)
 }
 
 /// Who a file or folder belongs to and what it allows, to give it back later.
@@ -698,12 +949,32 @@ pub(crate) fn make_writable(path: &Path) -> bool {
     std::fs::set_permissions(path, perm).is_ok()
 }
 
+/// Lets the owner of the file `path` write it, as setting its time or its user attributes
+/// needs: on Unix whenever the owner may not, whoever else may; elsewhere as
+/// [`make_writable`]. Its permissions are put back after.
+pub(crate) fn writable_for_owner(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(md) = std::fs::symlink_metadata(path) else {
+            return;
+        };
+        let mode = md.permissions().mode();
+        if md.is_file() && mode & 0o200 == 0 {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o200));
+        }
+    }
+    #[cfg(not(unix))]
+    make_writable(path);
+}
+
 /// Copies the file `from` over `to` as [`write_atomic`] writes, so a crash or a full disk
 /// leaves `to` whole. `to` gets the permissions and modification time of `from`, as `cp`
-/// copies: a file replaced keeps its owner and group where this user may give them, a new one
-/// has the folder's, and running as the owner or group of `from` is dropped where the copy
-/// has another. With `backup`, the file it replaces is kept as `<name>.bak`. `to` itself is
-/// replaced, not a file a symbolic link there points to.
+/// copies: a file replaced keeps its owner and group where this user may give them, and its
+/// security label and access lists; a new one has the group new files get there (this user's,
+/// or the folder's where it is set-group-ID, and on macOS); and running as the owner or group
+/// of `from` is dropped where the copy has another. With `backup`, the file it replaces is
+/// kept as `<name>.bak`. `to` itself is replaced, not a file a symbolic link there points to.
 pub fn copy_atomic(from: &Path, to: &Path, backup: bool) -> Result<()> {
     let copying = || format!("copy {} -> {}", from.display(), to.display());
     if backs_up(to, backup) && to.is_file() {
@@ -727,13 +998,15 @@ pub fn copy_atomic(from: &Path, to: &Path, backup: bool) -> Result<()> {
     }
     copy_mac_metadata(&src, tmp.as_file());
     // `to` itself is replaced, so a file there keeps its owner and group where this user may
-    // give them; a new one has the folder's. The copy does not run as an owner or a group
-    // other than `from`'s. Set before the rename: after it, the name could lead elsewhere.
+    // give them, and who may use it; a new one has the group new files get there. The copy
+    // does not run as an owner or a group other than `from`'s. Set before the rename: after
+    // it, the name could lead elsewhere.
     #[cfg(unix)]
     {
         let old = std::fs::symlink_metadata(to).ok().filter(|m| m.is_file());
+        let acl = old.is_some() && copy_linux_xattrs(to, tmp.as_file(), Xattrs::Access);
         // Some drives, such as FAT ones, refuse to change them; the copy is made all the same.
-        let _ = give_copy_access(tmp.as_file(), &md, old.as_ref());
+        let _ = give_copy_access(tmp.as_file(), &md, old.as_ref(), acl);
     }
     tmp.as_file().sync_all().with_context(copying)?;
     // Windows can neither remove a read-only temporary file nor rename over a read-only
@@ -813,7 +1086,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::metadata(&file).unwrap().gid(), other);
     }
 
-    /// A copy that replaces a file keeps that file's group; a new one has the folder's, not
+    /// A copy that replaces a file keeps that file's group; a new one has this user's, not
     /// the group of the file it is copied from, and does not run as that group.
     #[cfg(unix)]
     #[test]
@@ -861,6 +1134,153 @@ pub(crate) mod tests {
         groups.into_iter().find(|&g| g != mine)
     }
 
+    /// Saving a file with another name leaves the other one as it was, as a backup made with
+    /// hard links needs.
+    #[cfg(unix)]
+    #[test]
+    fn saving_leaves_other_hard_links_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
+        std::fs::write(&a, b"old\n").unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+        write_atomic_with(&a, b"new\n", false).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), b"new\n");
+        assert_eq!(std::fs::read(&b).unwrap(), b"old\n");
+        assert_eq!(std::fs::metadata(&b).unwrap().nlink(), 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn set_xattr(path: &Path, name: &str, value: &[u8]) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let p = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let n = std::ffi::CString::new(name).unwrap();
+        // SAFETY: both strings end in a nul, and `value` holds the bytes given.
+        unsafe {
+            libc::setxattr(
+                p.as_ptr(),
+                n.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            ) == 0
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn get_xattr(path: &Path, name: &str) -> Option<Vec<u8>> {
+        use std::os::unix::ffi::OsStrExt;
+        let p = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let n = std::ffi::CString::new(name).unwrap();
+        let mut buf = vec![0u8; 256];
+        // SAFETY: both strings end in a nul, and `buf` holds the bytes given.
+        let got =
+            unsafe { libc::getxattr(p.as_ptr(), n.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+        (got >= 0).then(|| {
+            buf.truncate(got as usize);
+            buf
+        })
+    }
+
+    /// A POSIX access list as the kernel stores it in `system.posix_acl_access`: a version,
+    /// then each entry's tag, permissions and id.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn raw_acl(entries: &[(u16, u16, u32)]) -> Vec<u8> {
+        let mut out = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in entries {
+            out.extend(tag.to_le_bytes());
+            out.extend(perm.to_le_bytes());
+            out.extend(id.to_le_bytes());
+        }
+        out
+    }
+
+    /// An access list granting the user with id 4242 reading and writing, as `setfacl -m
+    /// u:4242:rw` on a file of mode 0664 leaves it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn acl_for_4242() -> Vec<u8> {
+        const ANY: u32 = u32::MAX;
+        raw_acl(&[
+            (0x01, 6, ANY),
+            (0x02, 6, 4242),
+            (0x04, 4, ANY),
+            (0x10, 6, ANY),
+            (0x20, 4, ANY),
+        ])
+    }
+
+    /// A copy over a file with an access list keeps the list and its mask, not the group
+    /// permissions of the file copied, which would take writing away from the user it names.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_copy_keeps_the_access_list_and_its_mask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from.txt"), dir.path().join("to.txt"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        if !set_xattr(&to, "system.posix_acl_access", &acl_for_4242()) {
+            eprintln!("skipped: this file system takes no access lists");
+            return;
+        }
+        copy_atomic(&from, &to, false).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert_eq!(
+            get_xattr(&to, "system.posix_acl_access").as_deref(),
+            Some(&acl_for_4242()[..])
+        );
+        let mode = std::fs::metadata(&to).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o664);
+    }
+
+    /// Saving keeps a file's extended attributes; a copy over it keeps only who may use it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn saving_keeps_extended_attributes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tagged.txt");
+        std::fs::write(&file, b"old").unwrap();
+        if !set_xattr(&file, "user.oxidemerge.test", b"kept") {
+            eprintln!("skipped: this file system takes no user attributes");
+            return;
+        }
+        write_atomic_with(&file, b"new", false).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert_eq!(get_xattr(&file, "user.oxidemerge.test").unwrap(), b"kept");
+
+        let from = dir.path().join("from.txt");
+        std::fs::write(&from, b"copied").unwrap();
+        copy_atomic(&from, &file, false).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"copied");
+        assert_eq!(get_xattr(&file, "user.oxidemerge.test"), None);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn copies_take_only_the_attributes_of_who_may_use_them() {
+        use linux_xattrs::wanted;
+        for name in [
+            "security.selinux",
+            "security.SMACK64",
+            "system.posix_acl_access",
+        ] {
+            assert!(wanted(name.as_bytes(), Xattrs::Access), "{name}");
+            assert!(wanted(name.as_bytes(), Xattrs::All), "{name}");
+        }
+        // Labels a program runs with go only with the same file.
+        for name in ["security.SMACK64EXEC", "security.SMACK64MMAP"] {
+            assert!(!wanted(name.as_bytes(), Xattrs::Access), "{name}");
+            assert!(wanted(name.as_bytes(), Xattrs::All), "{name}");
+        }
+        assert!(!wanted(b"user.xdg.origin.url", Xattrs::Access));
+        assert!(wanted(b"user.xdg.origin.url", Xattrs::All));
+        for name in ["security.capability", "security.ima", "security.evm"] {
+            assert!(!wanted(name.as_bytes(), Xattrs::All), "{name}");
+            assert!(!wanted(name.as_bytes(), Xattrs::Access), "{name}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn bits_for_an_owner_or_group_not_kept_are_dropped() {
@@ -893,6 +1313,13 @@ pub(crate) mod tests {
         wide.restore(&target).unwrap();
         let mode = std::fs::metadata(&target).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o777);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_access_list_keeps_its_mask() {
+        assert_eq!(with_mask_of(0o4644, 0o0664), 0o4664);
+        assert_eq!(with_mask_of(0o0775, 0o0640), 0o0745);
     }
 
     #[cfg(unix)]

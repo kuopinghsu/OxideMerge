@@ -1482,9 +1482,10 @@ impl Journal {
             let _ = tmp.as_file().set_modified(t);
         }
         fsutil::copy_mac_metadata(&src, tmp.as_file());
-        // With the owner and group of the file kept, where this user may give them, so that
-        // undoing gives them back.
-        let _ = fsutil::give_copy_access(tmp.as_file(), &md, Some(&md));
+        // With the extended attributes, owner and group of the file kept, where this user may
+        // give them, so that undoing gives them back.
+        fsutil::copy_linux_xattrs_of(&src, tmp.as_file(), fsutil::Xattrs::All);
+        let _ = fsutil::give_copy_access(tmp.as_file(), &md, Some(&md), false);
         tmp.as_file().sync_all()?;
         tmp.persist(fsutil::long_path(&to)).map_err(|e| e.error)?;
         sync_dir(&files)?;
@@ -1541,7 +1542,7 @@ enum Place {
 /// them.
 #[derive(Clone, Copy)]
 enum Owner {
-    /// The file it replaces; a new one has its folder's.
+    /// The file it replaces; a new one has the group new files get in its folder.
     Replaced,
     /// The file it is copied from: a backup made with the owner of the file it kept.
     Source,
@@ -1582,15 +1583,22 @@ fn publish(
     // Given before the rename: after it, the name could lead elsewhere.
     #[cfg(unix)]
     {
-        let replaced = match (owner, &place) {
-            (Owner::Source, _) => Some(md.clone()),
-            (Owner::Replaced, Place::Over(_)) => {
-                std::fs::symlink_metadata(to).ok().filter(|m| m.is_file())
+        let (replaced, acl) = match (owner, &place) {
+            (Owner::Source, _) => {
+                // A backup, with all the attributes of the file it kept, its mode among them.
+                fsutil::copy_linux_xattrs_of(&src, tmp.as_file(), fsutil::Xattrs::All);
+                (Some(md.clone()), false)
             }
-            (Owner::Replaced, Place::New) => None,
+            (Owner::Replaced, Place::Over(_)) => {
+                let old = std::fs::symlink_metadata(to).ok().filter(|m| m.is_file());
+                let acl = old.is_some()
+                    && fsutil::copy_linux_xattrs(to, tmp.as_file(), fsutil::Xattrs::Access);
+                (old, acl)
+            }
+            (Owner::Replaced, Place::New) => (None, false),
         };
         // Some drives, such as FAT ones, refuse to change them; the copy is made all the same.
-        let _ = fsutil::give_copy_access(tmp.as_file(), &md, replaced.as_ref());
+        let _ = fsutil::give_copy_access(tmp.as_file(), &md, replaced.as_ref(), acl);
     }
     #[cfg(not(unix))]
     let _ = owner;
@@ -3764,7 +3772,7 @@ mod tests {
         assert!(acl.contains("allow") && acl.contains("read"), "{acl:?}");
     }
 
-    /// A file synchronized over another keeps that one's group, a new one has its folder's
+    /// A file synchronized over another keeps that one's group, a new one has this user's
     /// and does not run as a group it lacks, and undoing gives a file back its group.
     #[cfg(unix)]
     #[test]

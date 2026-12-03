@@ -394,7 +394,7 @@ pub(crate) fn escapes(root: &Path, rel: &str, target: &Path) -> bool {
 /// What a path held before the merge changed it, to put back if the merge does not finish.
 enum Before {
     Missing,
-    Dir(fsutil::Access),
+    Dir(fsutil::Access, fsutil::LinuxXattrs),
     File {
         copy: PathBuf,
         access: fsutil::Access,
@@ -463,11 +463,21 @@ impl Journal {
         let before = match std::fs::symlink_metadata(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Before::Missing,
             Err(e) => return Err(e),
-            Ok(m) if m.is_dir() => Before::Dir(fsutil::Access::of(&m)),
+            Ok(m) if m.is_dir() => Before::Dir(
+                fsutil::Access::of(&m),
+                fsutil::LinuxXattrs::read(path, fsutil::Xattrs::All),
+            ),
             Ok(m) if m.is_file() => {
                 let copy = self.next_copy(path)?;
                 std::fs::copy(path, &copy)?;
-                fsutil::make_writable(&copy);
+                // With its extended attributes, which a copy of the contents leaves behind.
+                // Those of the user need it writable, and an access list given last may make
+                // it read-only again.
+                fsutil::writable_for_owner(&copy);
+                if let Ok(kept) = std::fs::File::open(&copy) {
+                    fsutil::copy_linux_xattrs(path, &kept, fsutil::Xattrs::All);
+                }
+                fsutil::writable_for_owner(&copy);
                 Before::File {
                     copy,
                     access: fsutil::Access::of(&m),
@@ -609,9 +619,11 @@ fn restore(path: &Path, before: Before) -> std::io::Result<()> {
                 std::fs::remove_file(path)
             }
         },
-        Before::Dir(access) => match now {
+        Before::Dir(access, xattrs) => match now {
             None => {
                 std::fs::create_dir(path)?;
+                // Its default access list and labels too, before its owner and permissions.
+                xattrs.give_to_path(path);
                 access.restore(path)
             }
             Some(m) if m.is_dir() => Ok(()),
@@ -628,14 +640,26 @@ fn restore(path: &Path, before: Before) -> std::io::Result<()> {
             // Moved back when nothing is there, so it is the same file with its links and
             // extended attributes; otherwise replaced in one step, so a failure leaves the
             // file as the merge left it.
-            if now.is_some() || std::fs::rename(&copy, path).is_err() {
+            let copied = now.is_some() || std::fs::rename(&copy, path).is_err();
+            if copied {
                 fsutil::copy_atomic(&copy, path, false).map_err(std::io::Error::other)?;
+                // Writable for its time and attributes; its permissions are put back last.
+                fsutil::writable_for_owner(path);
             }
             if let Some(t) = modified {
                 std::fs::File::options()
                     .write(true)
                     .open(path)?
                     .set_modified(t)?;
+            }
+            if copied {
+                // The copy has those of the file the merge wrote: the kept ones go back, and
+                // an access list the kept file did not have goes.
+                if let Ok(file) = std::fs::File::open(path) {
+                    if !fsutil::copy_linux_xattrs(&copy, &file, fsutil::Xattrs::All) {
+                        fsutil::drop_linux_acl(&file);
+                    }
+                }
             }
             access.restore(path)
         }
@@ -1638,6 +1662,85 @@ mod tests {
         assert!(journal.roll_back().is_empty());
         let mode = std::fs::metadata(&gone).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// A file put back over the one the merge wrote, or where it is gone, has its extended
+    /// attributes again, a read-only one too; so does a folder put back.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn what_is_put_back_has_its_extended_attributes_again() {
+        use crate::core::fsutil::tests::{get_xattr, set_xattr};
+        use std::os::unix::fs::PermissionsExt;
+        let name = "user.oxidemerge.test";
+        for (mode, merged) in [
+            (0o644, true),
+            (0o444, true),
+            (0o444, false),
+            (0o464, true),
+            (0o464, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("tagged.txt");
+            std::fs::write(&file, "old\n").unwrap();
+            if !set_xattr(&file, name, b"kept") {
+                eprintln!("skipped: this file system takes no user attributes");
+                return;
+            }
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            let mut journal = Journal::new(dir.path());
+            journal.remember(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            if merged {
+                std::fs::write(&file, "merged\n").unwrap();
+            }
+            assert!(journal.roll_back().is_empty());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "old\n");
+            assert_eq!(
+                get_xattr(&file, name).unwrap(),
+                b"kept",
+                "{mode:o} {merged}"
+            );
+            let now = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(now & 0o777, mode);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        if !set_xattr(&folder, name, b"kept") {
+            eprintln!("skipped: this file system takes no user attributes");
+            return;
+        }
+        let mut journal = Journal::new(dir.path());
+        journal.remember(&folder).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+        assert!(journal.roll_back().is_empty());
+        assert_eq!(get_xattr(&folder, name).unwrap(), b"kept");
+    }
+
+    /// A file put back over one the merge wrote with an access list has none, as before.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_file_put_back_loses_an_access_list_it_did_not_have() {
+        use crate::core::fsutil::tests::{acl_for_4242, get_xattr, set_xattr};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plain.txt");
+        std::fs::write(&file, "old\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let mut journal = Journal::new(dir.path());
+        journal.remember(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, "merged\n").unwrap();
+        if !set_xattr(&file, "system.posix_acl_access", &acl_for_4242()) {
+            eprintln!("skipped: this file system takes no access lists");
+            return;
+        }
+        assert!(journal.roll_back().is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old\n");
+        assert_eq!(get_xattr(&file, "system.posix_acl_access"), None);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
     }
 
     /// A file put back has its group again, here one of the user's other groups.
