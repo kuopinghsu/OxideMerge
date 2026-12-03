@@ -129,9 +129,14 @@ mod linux_xattrs {
             }
             let mut buf = vec![0u8; n as usize];
             let got = read(buf.as_mut_ptr().cast(), buf.len());
-            if got >= 0 {
+            // A size of zero asks for the size again: a value grown from nothing meanwhile is
+            // told by its size, not read, so it is asked for once more.
+            if got >= 0 && got as usize <= buf.len() {
                 buf.truncate(got as usize);
                 return Some(buf);
+            }
+            if got >= 0 {
+                continue;
             }
             if std::io::Error::last_os_error().raw_os_error() != Some(libc::ERANGE) {
                 return None;
