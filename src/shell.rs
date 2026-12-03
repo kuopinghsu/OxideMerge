@@ -399,7 +399,7 @@ fn write_executable(path: &Path, text: &str) -> std::io::Result<()> {
 mod imp {
     use super::{sh_quote, Selection, ENTRIES};
     use crate::i18n::tr;
-    use anyhow::{Context, Result};
+    use anyhow::{bail, Context, Result};
     use std::path::{Path, PathBuf};
 
     fn services_dir() -> Option<PathBuf> {
@@ -426,7 +426,20 @@ mod imp {
         Ok(())
     }
 
+    /// Gatekeeper runs an app opened where it was downloaded to from a random read-only copy
+    /// (App Translocation), which is gone once it quits.
+    fn translocated(exe: &Path) -> bool {
+        exe.components()
+            .any(|c| c.as_os_str() == "AppTranslocation")
+    }
+
     pub(super) fn register_in(dir: &Path, exe: &Path) -> Result<()> {
+        if translocated(exe) {
+            bail!(
+                "OxideMerge is running from a temporary copy macOS made of it; move \
+                 OxideMerge.app to the Applications folder, open it from there and try again"
+            );
+        }
         unregister_in(dir);
         for (i, (name, label, option, all)) in ENTRIES.iter().enumerate() {
             let contents = bundle(dir, name).join("Contents");
@@ -703,6 +716,12 @@ mod imp {
         data.join("kio/servicemenus/oxidemerge.desktop")
     }
 
+    /// The icon the entries name, in the user's icon theme: an AppImage or a program built
+    /// with `cargo install` puts none in the system's.
+    fn icon(data: &Path) -> PathBuf {
+        data.join("icons/hicolor/256x256/apps/oxidemerge.png")
+    }
+
     /// Quotes an argument of an `Exec` key, for desktop entries and Nemo actions alike. The key
     /// file's own escapes are undone before the quotes are read, so each backslash of the
     /// quoting is itself written as two, and a line break is written as an escape that keeps
@@ -738,10 +757,11 @@ mod imp {
         appdir: Option<std::ffi::OsString>,
         exe: PathBuf,
     ) -> PathBuf {
+        // The running program's path has its links resolved, so the folder's are too.
         let inside = appdir
             .map(PathBuf::from)
             .filter(|d| d.is_absolute())
-            .is_some_and(|d| exe.starts_with(d));
+            .is_some_and(|d| exe.starts_with(std::fs::canonicalize(&d).unwrap_or(d)));
         match appimage.map(PathBuf::from) {
             Some(p) if inside && p.is_absolute() && p.is_file() => p,
             _ => exe,
@@ -765,6 +785,11 @@ mod imp {
     pub(super) fn register_in(data: &Path, exe: &Path, managers: &[Manager]) -> Result<()> {
         unregister_in(data);
         let exe = exe.display().to_string();
+        let icon = icon(data);
+        if !icon.exists() {
+            std::fs::create_dir_all(icon.parent().unwrap())?;
+            std::fs::write(&icon, crate::ui::widgets::LOGO_PNG)?;
+        }
         for m in managers {
             match m {
                 Manager::Nautilus => {
@@ -813,12 +838,17 @@ mod imp {
         Ok(())
     }
 
-    fn unregister_in(data: &Path) {
+    pub(super) fn unregister_in(data: &Path) {
         let _ = std::fs::remove_dir_all(nautilus_dir(data));
         for i in 0..ENTRIES.len() {
             let _ = std::fs::remove_file(nemo_action(data, i));
         }
         let _ = std::fs::remove_file(dolphin_menu(data));
+        // Only the icon registering put there, not one the user chose.
+        let icon = icon(data);
+        if std::fs::read(&icon).is_ok_and(|b| b == crate::ui::widgets::LOGO_PNG) {
+            let _ = std::fs::remove_file(icon);
+        }
     }
 
     pub fn unregister() -> Result<()> {
@@ -909,6 +939,22 @@ mod tests {
             .exists());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refuses_a_translocated_app() {
+        let dir = tempfile::tempdir().unwrap();
+        imp::register_in(dir.path(), Path::new("/Apps/oxidemerge")).unwrap();
+        let exe = Path::new(
+            "/private/var/folders/x/T/AppTranslocation/1234/d/OxideMerge.app/Contents/MacOS/oxidemerge",
+        );
+        assert!(imp::register_in(dir.path(), exe).is_err());
+        // The entries already there are left alone.
+        assert!(dir
+            .path()
+            .join("OxideMerge - Compare.workflow/Contents/document.wflow")
+            .exists());
+    }
+
     #[cfg(all(not(windows), not(target_os = "macos")))]
     #[test]
     fn writes_linux_file_manager_entries() {
@@ -928,6 +974,32 @@ mod tests {
         );
         let kde = std::fs::read_to_string(d.join("kio/servicemenus/oxidemerge.desktop")).unwrap();
         assert!(kde.contains("Actions=om0;om1;om2;") && kde.contains("--compare-selected %F"));
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[test]
+    fn installs_the_icon_the_entries_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let icon = dir.path().join("icons/hicolor/256x256/apps/oxidemerge.png");
+        imp::register_in(
+            dir.path(),
+            Path::new("/opt/om/oxidemerge"),
+            &[imp::Manager::Nemo],
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&icon).unwrap(), crate::ui::widgets::LOGO_PNG);
+        imp::unregister_in(dir.path());
+        assert!(!icon.exists());
+        // One the user put there stays.
+        std::fs::write(&icon, b"mine").unwrap();
+        imp::register_in(
+            dir.path(),
+            Path::new("/opt/om/oxidemerge"),
+            &[imp::Manager::Nemo],
+        )
+        .unwrap();
+        imp::unregister_in(dir.path());
+        assert_eq!(std::fs::read(&icon).unwrap(), b"mine");
     }
 
     #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -972,6 +1044,20 @@ mod tests {
         assert_eq!(
             imp::program(Some("rel.AppImage".into()), mount(), inside.clone()),
             inside
+        );
+        // A mount folder reached through a link.
+        let real = tempfile::tempdir().unwrap();
+        let link = tempfile::tempdir().unwrap();
+        let linked = link.path().join("mount");
+        std::os::unix::fs::symlink(real.path(), &linked).unwrap();
+        let exe = real
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("usr/bin/oxidemerge");
+        assert_eq!(
+            imp::program(image(), Some(linked.into_os_string()), exe),
+            file.path().to_path_buf()
         );
     }
 

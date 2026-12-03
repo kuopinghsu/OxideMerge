@@ -2474,6 +2474,7 @@ fn acl_left_out(target: &Path, ino: Option<u64>) -> bool {
     if Stamp::at(target).map(|s| s.2) == Some(ino) {
         return false;
     }
+    // Its contents were read to tell it is back, so it can be opened.
     match std::fs::File::open(target) {
         Ok(file) => !fsutil::mac_acl(&file).is_some_and(|acl| fsutil::acl_has_own_entries(&acl)),
         Err(_) => false,
