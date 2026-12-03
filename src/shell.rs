@@ -783,13 +783,8 @@ mod imp {
     }
 
     pub(super) fn register_in(data: &Path, exe: &Path, managers: &[Manager]) -> Result<()> {
-        unregister_in(data);
+        remove_entries(data);
         let exe = exe.display().to_string();
-        let icon = icon(data);
-        if !icon.exists() {
-            std::fs::create_dir_all(icon.parent().unwrap())?;
-            std::fs::write(&icon, crate::ui::widgets::LOGO_PNG)?;
-        }
         for m in managers {
             match m {
                 Manager::Nautilus => {
@@ -835,19 +830,94 @@ mod imp {
                 }
             }
         }
+        // Only for looks: the entries work without it.
+        let _ = install_icon(data);
         Ok(())
     }
 
-    pub(super) fn unregister_in(data: &Path) {
+    fn remove_entries(data: &Path) {
         let _ = std::fs::remove_dir_all(nautilus_dir(data));
         for i in 0..ENTRIES.len() {
             let _ = std::fs::remove_file(nemo_action(data, i));
         }
         let _ = std::fs::remove_file(dolphin_menu(data));
-        // Only the icon registering put there, not one the user chose.
+    }
+
+    pub(super) fn unregister_in(data: &Path) {
+        remove_entries(data);
+        remove_icon(data);
+    }
+
+    /// Where registering notes the digest of the icon it wrote, so that it replaces and
+    /// removes that icon alone: not one the user put there, nor a copy of the same logo that
+    /// something else installed.
+    fn icon_mark(data: &Path) -> PathBuf {
+        data.join("oxidemerge/shell-icon.sha256")
+    }
+
+    fn digest(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        format!("{:x}", sha2::Sha256::digest(bytes))
+    }
+
+    /// Whether the icon is the one registering wrote, or is gone since.
+    fn icon_is_ours(data: &Path) -> bool {
+        let Ok(mark) = std::fs::read_to_string(icon_mark(data)) else {
+            return false;
+        };
+        match std::fs::read(icon(data)) {
+            Ok(bytes) => digest(&bytes) == mark.trim(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    /// Puts this version's logo in place, unless an icon registering did not write is there.
+    fn install_icon(data: &Path) -> std::io::Result<()> {
         let icon = icon(data);
-        if std::fs::read(&icon).is_ok_and(|b| b == crate::ui::widgets::LOGO_PNG) {
-            let _ = std::fs::remove_file(icon);
+        let logo = crate::ui::widgets::LOGO_PNG;
+        if icon.exists() && !icon_is_ours(data) {
+            return Ok(());
+        }
+        if std::fs::read(&icon).is_ok_and(|b| b == logo) {
+            return Ok(());
+        }
+        std::fs::create_dir_all(icon.parent().unwrap())?;
+        std::fs::write(&icon, logo)?;
+        let mark = icon_mark(data);
+        let marked = std::fs::create_dir_all(mark.parent().unwrap())
+            .and_then(|()| std::fs::write(&mark, digest(logo)));
+        if let Err(e) = marked {
+            // Unmarked, it would never be replaced nor removed.
+            let _ = std::fs::remove_file(&icon);
+            return Err(e);
+        }
+        refresh_icon_cache(data);
+        Ok(())
+    }
+
+    fn remove_icon(data: &Path) {
+        if icon_is_ours(data) && std::fs::remove_file(icon(data)).is_ok() {
+            refresh_icon_cache(data);
+        }
+        let mark = icon_mark(data);
+        let _ = std::fs::remove_file(&mark);
+        if let Some(dir) = mark.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+
+    /// GTK reads a theme folder's icons from its cache when it has one, so that is brought up
+    /// to date; without a cache it reads the folder itself.
+    fn refresh_icon_cache(data: &Path) {
+        let theme = data.join("icons/hicolor");
+        if theme.join("icon-theme.cache").is_file() {
+            let _ = std::process::Command::new("gtk-update-icon-cache")
+                .args(["-f", "-t", "-q"])
+                .arg(&theme)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
         }
     }
 
@@ -980,26 +1050,44 @@ mod tests {
     #[test]
     fn installs_the_icon_the_entries_name() {
         let dir = tempfile::tempdir().unwrap();
-        let icon = dir.path().join("icons/hicolor/256x256/apps/oxidemerge.png");
-        imp::register_in(
-            dir.path(),
-            Path::new("/opt/om/oxidemerge"),
-            &[imp::Manager::Nemo],
+        let d = dir.path();
+        let icon = d.join("icons/hicolor/256x256/apps/oxidemerge.png");
+        let logo = crate::ui::widgets::LOGO_PNG;
+        let register =
+            || imp::register_in(d, Path::new("/opt/om/oxidemerge"), &[imp::Manager::Nemo]).unwrap();
+        register();
+        assert_eq!(std::fs::read(&icon).unwrap(), logo);
+        imp::unregister_in(d);
+        assert!(!icon.exists() && !d.join("oxidemerge").exists());
+
+        // An earlier version's logo, which it wrote, is replaced and then removed.
+        register();
+        std::fs::write(&icon, b"old logo").unwrap();
+        std::fs::write(
+            d.join("oxidemerge/shell-icon.sha256"),
+            format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"old logo")),
         )
         .unwrap();
-        assert_eq!(std::fs::read(&icon).unwrap(), crate::ui::widgets::LOGO_PNG);
-        imp::unregister_in(dir.path());
+        register();
+        assert_eq!(std::fs::read(&icon).unwrap(), logo);
+        imp::unregister_in(d);
         assert!(!icon.exists());
-        // One the user put there stays.
-        std::fs::write(&icon, b"mine").unwrap();
-        imp::register_in(
-            dir.path(),
-            Path::new("/opt/om/oxidemerge"),
-            &[imp::Manager::Nemo],
-        )
-        .unwrap();
-        imp::unregister_in(dir.path());
-        assert_eq!(std::fs::read(&icon).unwrap(), b"mine");
+
+        // One the user put there stays, even when it is the same logo.
+        for theirs in [&b"mine"[..], logo] {
+            std::fs::write(&icon, theirs).unwrap();
+            register();
+            imp::unregister_in(d);
+            assert_eq!(std::fs::read(&icon).unwrap(), theirs);
+        }
+        std::fs::remove_file(&icon).unwrap();
+
+        // An icon that cannot be written leaves the entries in place.
+        std::fs::create_dir_all(d.join("icons")).unwrap();
+        std::fs::write(d.join("icons/hicolor"), b"not a folder").unwrap();
+        register();
+        assert!(d.join("nemo/actions/oxidemerge-0.nemo_action").exists());
+        assert!(!d.join("oxidemerge/shell-icon.sha256").exists());
     }
 
     #[cfg(all(not(windows), not(target_os = "macos")))]
