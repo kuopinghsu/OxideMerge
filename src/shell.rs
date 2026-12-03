@@ -703,17 +703,49 @@ mod imp {
         data.join("kio/servicemenus/oxidemerge.desktop")
     }
 
-    /// Quotes an argument of a desktop entry's `Exec` key.
+    /// Quotes an argument of an `Exec` key, for desktop entries and Nemo actions alike. The key
+    /// file's own escapes are undone before the quotes are read, so each backslash of the
+    /// quoting is itself written as two, and a line break is written as an escape that keeps
+    /// the key on one line. Both take `%` as the start of a field code, written `%%` for itself.
     fn exec_quote(s: &str) -> String {
         let mut out = String::from("\"");
         for c in s.chars() {
-            if matches!(c, '"' | '`' | '$' | '\\') {
-                out.push('\\');
+            match c {
+                '"' | '`' | '$' => out.push_str(r"\\"),
+                '\\' => out.push_str(r"\\\"),
+                '%' => out.push('%'),
+                '\n' => {
+                    out.push_str(r"\n");
+                    continue;
+                }
+                '\r' => {
+                    out.push_str(r"\r");
+                    continue;
+                }
+                _ => {}
             }
             out.push(c);
         }
         out.push('"');
         out
+    }
+
+    /// The program the entries start: the AppImage itself when run from one, as the folder it
+    /// runs from (`appdir`) is mounted only while it runs. `APPIMAGE` alone is no sign of that:
+    /// a program started from another AppImage inherits that one's.
+    pub(super) fn program(
+        appimage: Option<std::ffi::OsString>,
+        appdir: Option<std::ffi::OsString>,
+        exe: PathBuf,
+    ) -> PathBuf {
+        let inside = appdir
+            .map(PathBuf::from)
+            .filter(|d| d.is_absolute())
+            .is_some_and(|d| exe.starts_with(d));
+        match appimage.map(PathBuf::from) {
+            Some(p) if inside && p.is_absolute() && p.is_file() => p,
+            _ => exe,
+        }
     }
 
     pub fn register() -> Result<()> {
@@ -722,7 +754,12 @@ mod imp {
             bail!("no supported file manager (Nautilus, Nemo or Dolphin) was found");
         }
         let data = data_dir().context("HOME is not set")?;
-        register_in(&data, &std::env::current_exe()?, &managers)
+        let exe = program(
+            std::env::var_os("APPIMAGE"),
+            std::env::var_os("APPDIR"),
+            std::env::current_exe()?,
+        );
+        register_in(&data, &exe, &managers)
     }
 
     pub(super) fn register_in(data: &Path, exe: &Path, managers: &[Manager]) -> Result<()> {
@@ -891,6 +928,51 @@ mod tests {
         );
         let kde = std::fs::read_to_string(d.join("kio/servicemenus/oxidemerge.desktop")).unwrap();
         assert!(kde.contains("Actions=om0;om1;om2;") && kde.contains("--compare-selected %F"));
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[test]
+    fn exec_keys_quote_odd_program_paths() {
+        use imp::Manager;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = Path::new("/opt/a%Pb/$x\"q\\y/new\nline/oxidemerge");
+        imp::register_in(dir.path(), exe, &[Manager::Nemo, Manager::Dolphin]).unwrap();
+        let d = dir.path();
+        let quoted =
+            r#"Exec="/opt/a%%Pb/\\$x\\"q\\\\y/new\nline/oxidemerge" --compare-selected %F"#;
+        let nemo =
+            std::fs::read_to_string(d.join("nemo/actions/oxidemerge-0.nemo_action")).unwrap();
+        assert!(nemo.contains(&format!("{quoted}\n")), "{nemo}");
+        let kde = std::fs::read_to_string(d.join("kio/servicemenus/oxidemerge.desktop")).unwrap();
+        assert!(kde.contains(&format!("{quoted}\n")), "{kde}");
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[test]
+    fn entries_start_the_appimage_rather_than_its_mount() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let image = || Some(file.path().as_os_str().to_owned());
+        let mount = || Some(std::ffi::OsString::from("/tmp/.mount_abc"));
+        let inside = PathBuf::from("/tmp/.mount_abc/usr/bin/oxidemerge");
+        let native = PathBuf::from("/usr/bin/oxidemerge");
+        // Run from its own AppImage.
+        assert_eq!(
+            imp::program(image(), mount(), inside.clone()),
+            file.path().to_path_buf()
+        );
+        // Started from another AppImage, whose variables it inherits.
+        assert_eq!(imp::program(image(), mount(), native.clone()), native);
+        assert_eq!(imp::program(image(), None, native.clone()), native);
+        assert_eq!(imp::program(None, None, native.clone()), native);
+        // An AppImage that is not there, or not named in full.
+        assert_eq!(
+            imp::program(Some("/no/such.AppImage".into()), mount(), inside.clone()),
+            inside
+        );
+        assert_eq!(
+            imp::program(Some("rel.AppImage".into()), mount(), inside.clone()),
+            inside
+        );
     }
 
     #[test]
