@@ -1405,9 +1405,34 @@ struct Entry {
 /// An append-only record, flushed to disk before each change it describes. Its file stays
 /// locked while the synchronization runs or is undone, so another window does not take it
 /// for one that did not finish.
+/// A journal file this program holds the lock of, let go of when it is dropped. Closing the
+/// file alone is not enough: a program being started at that moment holds a copy of every
+/// open file until it runs, and with it the lock, so a window listing the journals then would
+/// find this one in use. Letting the lock go explicitly frees it for those copies too.
+struct Locked(std::fs::File);
+
+impl std::ops::Deref for Locked {
+    type Target = std::fs::File;
+    fn deref(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Locked {
+    fn deref_mut(&mut self) -> &mut std::fs::File {
+        &mut self.0
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 struct Journal {
     dir: PathBuf,
-    file: std::fs::File,
+    file: Locked,
     header: Header,
     entries: Vec<Entry>,
 }
@@ -1442,7 +1467,7 @@ impl Journal {
         sync_dir(root)?;
         Ok(Journal {
             dir,
-            file,
+            file: Locked(file),
             header,
             entries: Vec::new(),
         })
@@ -2496,7 +2521,7 @@ fn remove_temporaries(folders: &std::collections::BTreeSet<PathBuf>, prefix: &st
 }
 
 /// Removes the journal once everything is put back, else keeps it with its copies.
-fn settle(dir: &Path, file: std::fs::File, out: &mut RollbackOutcome) {
+fn settle(dir: &Path, file: Locked, out: &mut RollbackOutcome) {
     if out.failed.is_empty() {
         let _ = remove_journal(dir, file);
         out.journal = None;
@@ -2507,7 +2532,7 @@ fn settle(dir: &Path, file: std::fs::File, out: &mut RollbackOutcome) {
 
 /// Removes the journal in `dir` whose locked file is `file`: its header first, so another
 /// window never offers it for recovery once the lock is let go.
-fn remove_journal(dir: &Path, file: std::fs::File) -> std::io::Result<()> {
+fn remove_journal(dir: &Path, file: Locked) -> std::io::Result<()> {
     std::fs::remove_file(dir.join(HEADER_FILE))?;
     drop(file);
     std::fs::remove_dir_all(dir)
@@ -2737,13 +2762,13 @@ fn journals(journal_root: &Path) -> Vec<Header> {
 }
 
 /// Opens and locks the journal file of `dir`; `None` while a synchronization uses it.
-fn claim(dir: &Path) -> std::io::Result<Option<std::fs::File>> {
+fn claim(dir: &Path) -> std::io::Result<Option<Locked>> {
     claim_all(&[dir]).pop().unwrap_or(Ok(None))
 }
 
 /// [`claim`]s the journal files of `dirs` together, so the tries for those in use take no
 /// longer than for one.
-fn claim_all(dirs: &[&Path]) -> Vec<std::io::Result<Option<std::fs::File>>> {
+fn claim_all(dirs: &[&Path]) -> Vec<std::io::Result<Option<Locked>>> {
     let open = |dir: &Path| {
         std::fs::OpenOptions::new()
             .read(true)
@@ -2778,7 +2803,7 @@ fn claim_all(dirs: &[&Path]) -> Vec<std::io::Result<Option<std::fs::File>>> {
     }
     files
         .into_iter()
-        .map(|f| f.map(|(file, locked)| locked.then_some(file)))
+        .map(|f| f.map(|(file, locked)| locked.then_some(Locked(file))))
         .collect()
 }
 
