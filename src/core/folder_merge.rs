@@ -394,10 +394,10 @@ pub(crate) fn escapes(root: &Path, rel: &str, target: &Path) -> bool {
 /// What a path held before the merge changed it, to put back if the merge does not finish.
 enum Before {
     Missing,
-    Dir(std::fs::Permissions),
+    Dir(fsutil::Access),
     File {
         copy: PathBuf,
-        permissions: std::fs::Permissions,
+        access: fsutil::Access,
         modified: Option<SystemTime>,
     },
 }
@@ -463,14 +463,14 @@ impl Journal {
         let before = match std::fs::symlink_metadata(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Before::Missing,
             Err(e) => return Err(e),
-            Ok(m) if m.is_dir() => Before::Dir(m.permissions()),
+            Ok(m) if m.is_dir() => Before::Dir(fsutil::Access::of(&m)),
             Ok(m) if m.is_file() => {
                 let copy = self.next_copy(path)?;
                 std::fs::copy(path, &copy)?;
                 fsutil::make_writable(&copy);
                 Before::File {
                     copy,
-                    permissions: m.permissions(),
+                    access: fsutil::Access::of(&m),
                     modified: m.modified().ok(),
                 }
             }
@@ -494,7 +494,7 @@ impl Journal {
                     path.to_path_buf(),
                     Before::File {
                         copy,
-                        permissions: m.permissions(),
+                        access: fsutil::Access::of(&m),
                         modified: m.modified().ok(),
                     },
                 ));
@@ -609,17 +609,17 @@ fn restore(path: &Path, before: Before) -> std::io::Result<()> {
                 std::fs::remove_file(path)
             }
         },
-        Before::Dir(permissions) => match now {
+        Before::Dir(access) => match now {
             None => {
                 std::fs::create_dir(path)?;
-                std::fs::set_permissions(path, permissions)
+                access.restore(path)
             }
             Some(m) if m.is_dir() => Ok(()),
             Some(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
         },
         Before::File {
             copy,
-            permissions,
+            access,
             modified,
         } => {
             if now.as_ref().is_some_and(|m| m.is_dir()) {
@@ -637,7 +637,7 @@ fn restore(path: &Path, before: Before) -> std::io::Result<()> {
                     .open(path)?
                     .set_modified(t)?;
             }
-            std::fs::set_permissions(path, permissions)
+            access.restore(path)
         }
     }
 }
@@ -1638,6 +1638,31 @@ mod tests {
         assert!(journal.roll_back().is_empty());
         let mode = std::fs::metadata(&gone).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// A file put back has its group again, here one of the user's other groups.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_put_back_has_its_group_again() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shared.txt");
+        std::fs::write(&file, "old\n").unwrap();
+        let mine = std::fs::metadata(&file).unwrap().gid();
+        let Some(other) = crate::core::fsutil::tests::other_group(mine) else {
+            eprintln!("skipped: this user is in no group but the file's");
+            return;
+        };
+        std::os::unix::fs::chown(&file, None, Some(other)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o2640)).unwrap();
+        let mut journal = Journal::new(dir.path());
+        journal.remember(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(journal.roll_back().is_empty());
+        let md = std::fs::metadata(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old\n");
+        assert_eq!(md.gid(), other);
+        assert_eq!(md.permissions().mode() & 0o7777, 0o2640);
     }
 
     #[test]

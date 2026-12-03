@@ -1870,7 +1870,8 @@ pub fn repack(path: &Path, dir: &Path) -> Result<bool> {
     let Some(tmp) = staged else {
         return Ok(false);
     };
-    tmp.as_file().set_permissions(md.permissions())?;
+    // With the archive's owner and group, where this user may give them.
+    crate::core::fsutil::take_place_of(tmp.as_file(), &md)?;
     tmp.as_file().sync_all()?;
     // Writing it can take a while: checked again just before it takes the archive's place.
     if then.is_some() && stamp(&target) != then {
@@ -2679,6 +2680,34 @@ mod tests {
     /// Entries left alone keep their order, times, compression and bytes, so an EPUB's
     /// `mimetype` stays first and stored; an edited entry keeps its place and method; and an
     /// archive whose contents did not change is not written at all.
+    /// The archive written back keeps its group and permissions, here one of the user's
+    /// other groups where there is one.
+    #[cfg(unix)]
+    #[test]
+    fn repack_keeps_the_group_of_the_archive() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use zip::write::SimpleFileOptions;
+        let work = tempfile::tempdir().unwrap();
+        let path = work.path().join("shared.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        w.start_file("a.txt", SimpleFileOptions::default()).unwrap();
+        w.write_all(b"old").unwrap();
+        w.finish().unwrap();
+        let mine = std::fs::metadata(&path).unwrap().gid();
+        let Some(other) = crate::core::fsutil::tests::other_group(mine) else {
+            eprintln!("skipped: this user is in no group but the file's");
+            return;
+        };
+        std::os::unix::fs::chown(&path, None, Some(other)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).unwrap();
+        let extracted = extract_to_temp(&path).unwrap();
+        std::fs::write(extracted.path().join("a.txt"), "new").unwrap();
+        assert!(repack(&path, extracted.path()).unwrap());
+        let md = std::fs::metadata(&path).unwrap();
+        assert_eq!(md.gid(), other);
+        assert_eq!(md.permissions().mode() & 0o7777, 0o660);
+    }
+
     #[test]
     fn repack_keeps_untouched_zip_entries_as_they_were() {
         use zip::{write::SimpleFileOptions, CompressionMethod, DateTime};

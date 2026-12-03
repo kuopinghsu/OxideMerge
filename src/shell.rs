@@ -699,11 +699,15 @@ mod imp {
         installed_on(&std::env::var_os("PATH").unwrap_or_default())
     }
 
-    /// The file managers with a program on `path`: a file that can be run, as the shell finds.
+    /// The file managers with a program on `path`: a file this user may run, as the shell finds.
     pub(super) fn installed_on(path: &std::ffi::OsStr) -> Vec<Manager> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::ffi::OsStrExt;
         let runnable = |p: PathBuf| {
-            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            std::fs::metadata(&p).is_ok_and(|m| m.is_file())
+                && std::ffi::CString::new(p.as_os_str().as_bytes()).is_ok_and(|c| {
+                    // SAFETY: `c` is a string ending in a nul, alive for the call.
+                    unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
+                })
         };
         MANAGERS
             .iter()

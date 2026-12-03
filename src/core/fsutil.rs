@@ -469,15 +469,18 @@ fn write_staged(
         .tempfile_in(dir)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    let perm = old.map(std::fs::Metadata::permissions);
-    // Windows can neither remove a read-only temporary file nor rename over a read-only file,
-    // so there a read-only file is made writable for the rename and read-only again after it.
     // The file replaced keeps its owner and group where this user may give them (root, or a
     // group the user is in); first, as a change of owner clears the set-ID bits.
     #[cfg(unix)]
-    if let Some(md) = old {
-        keep_owner(tmp.as_file(), md);
-    }
+    let perm = old.map(|md| {
+        use std::os::unix::fs::PermissionsExt;
+        let (owner, group) = keep_owner(tmp.as_file(), md);
+        std::fs::Permissions::from_mode(kept_mode(md.permissions().mode(), owner, group))
+    });
+    #[cfg(not(unix))]
+    let perm = old.map(std::fs::Metadata::permissions);
+    // Windows can neither remove a read-only temporary file nor rename over a read-only file,
+    // so there a read-only file is made writable for the rename and read-only again after it.
     let unlocked = if cfg!(unix) {
         if let Some(p) = &perm {
             let _ = tmp.as_file().set_permissions(p.clone());
@@ -496,18 +499,151 @@ fn write_staged(
 }
 
 /// Gives `file` the owner and group in `md`, or the group alone where only that is allowed.
+/// Tells whether it has that owner, and that group, after.
 #[cfg(unix)]
-fn keep_owner(file: &std::fs::File, md: &std::fs::Metadata) {
+fn keep_owner(file: &std::fs::File, md: &std::fs::Metadata) -> (bool, bool) {
     use std::os::unix::fs::MetadataExt;
-    let now = match file.metadata() {
-        Ok(m) => m,
-        Err(_) => return,
+    let Ok(now) = file.metadata() else {
+        return (false, false);
     };
-    if (now.uid(), now.gid()) == (md.uid(), md.gid()) {
-        return;
+    give_owner((now.uid(), now.gid()), (md.uid(), md.gid()), |u, g| {
+        std::os::unix::fs::fchown(file, u, g)
+    })
+}
+
+/// Changes the owner and group `now` to `want` with `chown`, or the group alone where only
+/// that is allowed. Tells whether the owner, and the group, are the ones wanted after.
+#[cfg(unix)]
+fn give_owner(
+    now: (u32, u32),
+    want: (u32, u32),
+    chown: impl Fn(Option<u32>, Option<u32>) -> std::io::Result<()>,
+) -> (bool, bool) {
+    let owner = now.0 == want.0;
+    let group = now.1 == want.1;
+    if owner && group {
+        return (true, true);
     }
-    if std::os::unix::fs::fchown(file, Some(md.uid()), Some(md.gid())).is_err() {
-        let _ = std::os::unix::fs::fchown(file, None, Some(md.gid()));
+    if chown(Some(want.0), Some(want.1)).is_ok() {
+        return (true, true);
+    }
+    let group = group || chown(None, Some(want.1)).is_ok();
+    (owner, group)
+}
+
+/// The mode a file takes from the one it replaces. Running as an owner or a group it could
+/// not keep is not handed to the one it has instead, and the group it has instead gets what
+/// everyone else gets: its members are held to the group's permissions alone, so with none
+/// they would be shut out of a file all others may read.
+#[cfg(unix)]
+fn kept_mode(mode: u32, owner: bool, group: bool) -> u32 {
+    let mode = set_id_kept(mode, owner, group);
+    if group {
+        mode
+    } else {
+        (mode & !0o070) | ((mode & 0o007) << 3)
+    }
+}
+
+/// `mode` without running as an owner or a group the file does not have, as `cp` copies.
+#[cfg(unix)]
+fn set_id_kept(mode: u32, owner: bool, group: bool) -> u32 {
+    let mut mode = mode;
+    if !owner {
+        mode &= !0o4000;
+    }
+    if !group {
+        mode &= !0o2000;
+    }
+    mode
+}
+
+/// Gives `tmp`, about to take the place of the file `old` describes, that file's owner and
+/// group where this user may give them, then its permissions, less any meant for an owner or
+/// a group it could not keep. Set on the open file, as a name could lead elsewhere.
+pub(crate) fn take_place_of(tmp: &std::fs::File, old: &std::fs::Metadata) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let (owner, group) = keep_owner(tmp, old);
+        let mode = kept_mode(old.permissions().mode(), owner, group);
+        tmp.set_permissions(std::fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    tmp.set_permissions(old.permissions())
+}
+
+/// Gives `tmp`, a copy of the file `from` describes, the owner and group of the file `owner`
+/// describes where this user may give them (with none, it keeps those it was made with), then
+/// the permissions of `from` as `cp` copies them: without running as an owner or a group of
+/// `from` that the copy does not have.
+pub(crate) fn give_copy_access(
+    tmp: &std::fs::File,
+    from: &std::fs::Metadata,
+    owner: Option<&std::fs::Metadata>,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if let Some(owner) = owner {
+            keep_owner(tmp, owner);
+        }
+        let now = tmp.metadata()?;
+        let mode = set_id_kept(
+            from.mode(),
+            now.uid() == from.uid(),
+            now.gid() == from.gid(),
+        );
+        tmp.set_permissions(std::fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = owner;
+        tmp.set_permissions(from.permissions())
+    }
+}
+
+/// Who a file or folder belongs to and what it allows, to give it back later.
+#[derive(Clone, Debug)]
+pub struct Access {
+    permissions: std::fs::Permissions,
+    #[cfg(unix)]
+    owner: (u32, u32),
+}
+
+impl Access {
+    pub fn of(md: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Access {
+            permissions: md.permissions(),
+            #[cfg(unix)]
+            owner: (md.uid(), md.gid()),
+        }
+    }
+
+    /// Gives `path` this owner and group where this user may, and these permissions, less
+    /// any meant for an owner or group it could not give. Only a file or folder is given
+    /// them: a link put in its place is left alone, as setting permissions would follow it.
+    pub fn restore(&self, path: &Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let now = std::fs::symlink_metadata(path)?;
+            if now.file_type().is_symlink() {
+                return Err(std::io::Error::other(format!(
+                    "{} was replaced by a link",
+                    path.display()
+                )));
+            }
+            let (owner, group) = give_owner((now.uid(), now.gid()), self.owner, |u, g| {
+                std::os::unix::fs::lchown(path, u, g)
+            });
+            let mode = kept_mode(self.permissions.mode(), owner, group);
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        }
+        #[cfg(not(unix))]
+        std::fs::set_permissions(path, self.permissions.clone())
     }
 }
 
@@ -563,9 +699,11 @@ pub(crate) fn make_writable(path: &Path) -> bool {
 }
 
 /// Copies the file `from` over `to` as [`write_atomic`] writes, so a crash or a full disk
-/// leaves `to` whole. `to` gets the permissions and modification time of `from`; with
-/// `backup`, the file it replaces is kept as `<name>.bak`. `to` itself is replaced, not a file a
-/// symbolic link there points to.
+/// leaves `to` whole. `to` gets the permissions and modification time of `from`, as `cp`
+/// copies: a file replaced keeps its owner and group where this user may give them, a new one
+/// has the folder's, and running as the owner or group of `from` is dropped where the copy
+/// has another. With `backup`, the file it replaces is kept as `<name>.bak`. `to` itself is
+/// replaced, not a file a symbolic link there points to.
 pub fn copy_atomic(from: &Path, to: &Path, backup: bool) -> Result<()> {
     let copying = || format!("copy {} -> {}", from.display(), to.display());
     if backs_up(to, backup) && to.is_file() {
@@ -578,7 +716,7 @@ pub fn copy_atomic(from: &Path, to: &Path, backup: bool) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(copying)?;
     let mut src = std::fs::File::open(from).with_context(copying)?;
     let md = src.metadata().with_context(copying)?;
-    let (perm, modified) = (md.permissions(), md.modified().ok());
+    let modified = md.modified().ok();
     let mut tmp = tempfile::Builder::new()
         .prefix(".oxidemerge-")
         .tempfile_in(dir)
@@ -588,23 +726,39 @@ pub fn copy_atomic(from: &Path, to: &Path, backup: bool) -> Result<()> {
         let _ = tmp.as_file().set_modified(t);
     }
     copy_mac_metadata(&src, tmp.as_file());
-    tmp.as_file().sync_all().with_context(copying)?;
-    // Set once in place: a read-only temporary file could not be removed on Windows, which
-    // can't rename over a read-only file either, so that is made writable for the rename.
-    let old = std::fs::symlink_metadata(to).map(|m| m.permissions());
-    let unlocked = cfg!(windows) && make_writable(to);
-    match persist(tmp, to) {
-        Ok(()) => {
-            let _ = std::fs::set_permissions(to, perm);
-            Ok(())
-        }
-        Err(e) => {
-            if let (true, Ok(p)) = (unlocked, old) {
-                let _ = std::fs::set_permissions(to, p);
-            }
-            Err(e).with_context(copying)
-        }
+    // `to` itself is replaced, so a file there keeps its owner and group where this user may
+    // give them; a new one has the folder's. The copy does not run as an owner or a group
+    // other than `from`'s. Set before the rename: after it, the name could lead elsewhere.
+    #[cfg(unix)]
+    {
+        let old = std::fs::symlink_metadata(to).ok().filter(|m| m.is_file());
+        // Some drives, such as FAT ones, refuse to change them; the copy is made all the same.
+        let _ = give_copy_access(tmp.as_file(), &md, old.as_ref());
     }
+    tmp.as_file().sync_all().with_context(copying)?;
+    // Windows can neither remove a read-only temporary file nor rename over a read-only
+    // file, so there the permissions are set after the rename, with a read-only file made
+    // writable for it.
+    #[cfg(not(unix))]
+    let placed = {
+        let old = std::fs::symlink_metadata(to).map(|m| m.permissions());
+        let unlocked = make_writable(to);
+        match persist(tmp, to) {
+            Ok(()) => {
+                let _ = std::fs::set_permissions(to, md.permissions());
+                Ok(())
+            }
+            Err(e) => {
+                if let (true, Ok(p)) = (unlocked, old) {
+                    let _ = std::fs::set_permissions(to, p);
+                }
+                Err(e)
+            }
+        }
+    };
+    #[cfg(unix)]
+    let placed = persist(tmp, to);
+    placed.with_context(copying)
 }
 
 /// Deletes a file, or with backups on, renames it to `<name>.bak`.
@@ -635,7 +789,7 @@ pub fn remove_empty_dirs(dir: &Path, root: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Saving a file keeps its group, here one of the user's other groups where there is one.
@@ -647,6 +801,55 @@ mod tests {
         let file = dir.path().join("shared.txt");
         std::fs::write(&file, b"old").unwrap();
         let mine = std::fs::metadata(&file).unwrap().gid();
+        let Some(other) = other_group(mine) else {
+            eprintln!("skipped: this user is in no group but the file's");
+            return;
+        };
+        let f = std::fs::File::open(&file).unwrap();
+        std::os::unix::fs::fchown(&f, None, Some(other)).unwrap();
+        drop(f);
+        write_atomic_with(&file, b"new", false).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&file).unwrap().gid(), other);
+    }
+
+    /// A copy that replaces a file keeps that file's group; a new one has the folder's, not
+    /// the group of the file it is copied from, and does not run as that group.
+    #[cfg(unix)]
+    #[test]
+    fn copies_keep_the_group_of_where_they_go() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from.txt");
+        std::fs::write(&from, b"new").unwrap();
+        let mine = std::fs::metadata(&from).unwrap().gid();
+        let Some(other) = other_group(mine) else {
+            eprintln!("skipped: this user is in no group but the file's");
+            return;
+        };
+        let replaced = dir.path().join("replaced.txt");
+        std::fs::write(&replaced, b"old").unwrap();
+        std::os::unix::fs::chown(&replaced, None, Some(other)).unwrap();
+        copy_atomic(&from, &replaced, false).unwrap();
+        assert_eq!(std::fs::read(&replaced).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&replaced).unwrap().gid(), other);
+
+        std::os::unix::fs::chown(&from, None, Some(other)).unwrap();
+        std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o2775)).unwrap();
+        let added = dir.path().join("added.txt");
+        copy_atomic(&from, &added, false).unwrap();
+        let md = std::fs::metadata(&added).unwrap();
+        assert_eq!(md.gid(), mine);
+        assert_eq!(md.permissions().mode() & 0o7777, 0o0775);
+    }
+
+    /// One of this user's groups other than `mine`, or for root any other.
+    #[cfg(unix)]
+    pub(crate) fn other_group(mine: u32) -> Option<u32> {
+        // SAFETY: `geteuid` takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            return Some(mine ^ 1);
+        }
         // SAFETY: the first call only counts the groups, the second fills in at most that many.
         let groups = unsafe {
             let n = libc::getgroups(0, std::ptr::null_mut());
@@ -655,13 +858,50 @@ mod tests {
             list.truncate(n.max(0) as usize);
             list
         };
-        let other = groups.into_iter().find(|&g| g != mine).unwrap_or(mine);
-        let f = std::fs::File::open(&file).unwrap();
-        std::os::unix::fs::fchown(&f, None, Some(other)).unwrap();
-        drop(f);
-        write_atomic_with(&file, b"new", false).unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), b"new");
-        assert_eq!(std::fs::metadata(&file).unwrap().gid(), other);
+        groups.into_iter().find(|&g| g != mine)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bits_for_an_owner_or_group_not_kept_are_dropped() {
+        assert_eq!(kept_mode(0o6754, true, true), 0o6754);
+        assert_eq!(kept_mode(0o6754, false, true), 0o2754);
+        assert_eq!(kept_mode(0o6754, true, false), 0o4744);
+        assert_eq!(kept_mode(0o6754, false, false), 0o0744);
+        assert_eq!(kept_mode(0o0660, true, false), 0o0600);
+    }
+
+    /// Permissions put back on a path a link has taken are not put on what it leads to.
+    #[cfg(unix)]
+    #[test]
+    fn restoring_leaves_a_link_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"x").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let access = Access::of(&std::fs::metadata(&target).unwrap());
+        let wide = Access {
+            permissions: std::fs::Permissions::from_mode(0o777),
+            ..access
+        };
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(wide.restore(&link).is_err());
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o600);
+        wide.restore(&target).unwrap();
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o777);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copies_drop_only_the_set_id_bits_they_cannot_keep() {
+        assert_eq!(set_id_kept(0o6775, true, true), 0o6775);
+        assert_eq!(set_id_kept(0o6775, false, true), 0o2775);
+        assert_eq!(set_id_kept(0o6775, true, false), 0o4775);
+        assert_eq!(set_id_kept(0o6775, false, false), 0o0775);
     }
 
     #[test]

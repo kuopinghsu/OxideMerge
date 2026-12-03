@@ -1482,7 +1482,9 @@ impl Journal {
             let _ = tmp.as_file().set_modified(t);
         }
         fsutil::copy_mac_metadata(&src, tmp.as_file());
-        let _ = tmp.as_file().set_permissions(md.permissions());
+        // With the owner and group of the file kept, where this user may give them, so that
+        // undoing gives them back.
+        let _ = fsutil::give_copy_access(tmp.as_file(), &md, Some(&md));
         tmp.as_file().sync_all()?;
         tmp.persist(fsutil::long_path(&to)).map_err(|e| e.error)?;
         sync_dir(&files)?;
@@ -1535,13 +1537,26 @@ enum Place {
     Over(Option<Stamp>),
 }
 
+/// Whose owner and group a file [`publish`] puts in place takes, where this user may give
+/// them.
+#[derive(Clone, Copy)]
+enum Owner {
+    /// The file it replaces; a new one has its folder's.
+    Replaced,
+    /// The file it is copied from: a backup made with the owner of the file it kept.
+    Source,
+}
+
 /// Copies `from` to a temporary file beside `to` named with `prefix`, checks it against
-/// `expected` and renames it into place. `to` gets the time and permissions of `from`.
+/// `expected` and renames it into place. `to` gets the time and permissions of `from`, as
+/// `cp` copies them, and the owner and group `owner` names.
+#[allow(clippy::too_many_arguments)]
 fn publish(
     from: &Path,
     to: &Path,
     expected: &str,
     place: Place,
+    owner: Owner,
     prefix: &str,
     staged: &dyn Fn() -> std::io::Result<()>,
     stop: &AtomicBool,
@@ -1564,6 +1579,21 @@ fn publish(
         let _ = tmp.as_file().set_modified(t);
     }
     fsutil::copy_mac_metadata(&src, tmp.as_file());
+    // Given before the rename: after it, the name could lead elsewhere.
+    #[cfg(unix)]
+    {
+        let replaced = match (owner, &place) {
+            (Owner::Source, _) => Some(md.clone()),
+            (Owner::Replaced, Place::Over(_)) => {
+                std::fs::symlink_metadata(to).ok().filter(|m| m.is_file())
+            }
+            (Owner::Replaced, Place::New) => None,
+        };
+        // Some drives, such as FAT ones, refuse to change them; the copy is made all the same.
+        let _ = fsutil::give_copy_access(tmp.as_file(), &md, replaced.as_ref());
+    }
+    #[cfg(not(unix))]
+    let _ = owner;
     tmp.as_file().sync_all()?;
     if let Err(e) = staged() {
         // A crash leaves the temporary file behind, as the program ending would.
@@ -1591,6 +1621,9 @@ fn publish(
             }
         }
     }
+    // Windows can neither remove a read-only temporary file nor rename over a read-only file,
+    // so there the permissions are set after the rename.
+    #[cfg(not(unix))]
     let _ = std::fs::set_permissions(to, md.permissions());
     // Some network file systems cannot flush a folder; the journal still has the backup.
     let _ = sync_dir(dir);
@@ -2203,7 +2236,16 @@ fn step(
             }
             journal.record(entry(Before::Missing, Some(expected.clone())))?;
             recorded()?;
-            publish(sp, dp, &expected, Place::New, &prefix, &staged, stop)
+            publish(
+                sp,
+                dp,
+                &expected,
+                Place::New,
+                Owner::Replaced,
+                &prefix,
+                &staged,
+                stop,
+            )
         }
         Action::Replace => {
             let expected = o.source.sha256.clone().unwrap_or_default();
@@ -2216,6 +2258,7 @@ fn step(
                 dp,
                 &expected,
                 Place::Over(Some(stamp)),
+                Owner::Replaced,
                 &prefix,
                 &staged,
                 stop,
@@ -2595,6 +2638,7 @@ fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<b
                 target,
                 sha256,
                 place,
+                Owner::Source,
                 prefix,
                 &|| Ok(()),
                 &NEVER,
@@ -3718,6 +3762,56 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&right).unwrap(), "old\n");
         let acl = fsutil::mac_acl(&std::fs::File::open(&right).unwrap()).unwrap_or_default();
         assert!(acl.contains("allow") && acl.contains("read"), "{acl:?}");
+    }
+
+    /// A file synchronized over another keeps that one's group, a new one has its folder's
+    /// and does not run as a group it lacks, and undoing gives a file back its group.
+    #[cfg(unix)]
+    #[test]
+    fn synchronized_files_keep_the_group_of_where_they_go() {
+        use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let gid = |p: &Path| std::fs::metadata(p).unwrap().gid();
+        let set = |p: &Path, group: u32, mode: u32| {
+            chown(p, None, Some(group)).unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let f = folders();
+        write(&f.roots[0], "x.txt", "new\n");
+        write(&f.roots[1], "x.txt", "old\n");
+        write(&f.roots[0], "added.txt", "a\n");
+        let (left, right) = (f.roots[0].join("x.txt"), f.roots[1].join("x.txt"));
+        let mine = gid(&right);
+        let Some(other) = fsutil::tests::other_group(mine) else {
+            eprintln!("skipped: this user is in no group but the file's");
+            return;
+        };
+        set(&right, other, 0o640);
+        set(&left, mine, 0o644);
+        set(&f.roots[0].join("added.txt"), other, 0o2755);
+        let plan = make(&f, MIRROR);
+        let outcome = run(&f, &plan, &|_, _| Fault::None);
+        assert!(matches!(outcome, SyncOutcome::Applied { .. }));
+        assert_eq!(std::fs::read_to_string(&right).unwrap(), "new\n");
+        assert_eq!((gid(&right), mode(&right)), (other, 0o644));
+        let added = f.roots[1].join("added.txt");
+        assert_eq!((gid(&added), mode(&added)), (mine, 0o755));
+
+        // Stopped after the file was replaced: undoing gives it back as it was.
+        write(&f.roots[0], "x.txt", "newer\n");
+        write(&f.roots[0], "z.txt", "z\n");
+        set(&right, other, 0o2640);
+        let plan = make(&f, MIRROR);
+        let (stop, done) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let outcome = apply_with(&plan, &f.roots, &f.journal, &stop, &done, &|p, path| {
+            if p == Point::Written && path == "x.txt" {
+                stop.store(true, Ordering::Relaxed);
+            }
+            Fault::None
+        });
+        assert!(matches!(outcome, SyncOutcome::Stopped { .. }));
+        assert_eq!(std::fs::read_to_string(&right).unwrap(), "new\n");
+        assert_eq!((gid(&right), mode(&right)), (other, 0o2640));
     }
 
     /// The journal entry of `path`, whose contents before were `text`, with `acl` and the
