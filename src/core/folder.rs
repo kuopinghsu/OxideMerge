@@ -332,11 +332,11 @@ impl NameFold {
 
 /// How names are matched in each folder of a compare of `roots`, as the scan matched them:
 /// as the roots' volumes do, and in a folder on another volume (one mounted inside a root) as
-/// that one does.
+/// that one does. Worked out as the scan does, folder by folder: a folder inherits how its
+/// parent matches names unless, on some side, it is on another volume than that parent.
 pub(crate) struct Folds<'a> {
     roots: &'a [PathBuf],
     root: NameFold,
-    devices: Vec<Option<u64>>,
     found: std::cell::RefCell<std::collections::HashMap<String, NameFold>>,
 }
 
@@ -345,7 +345,6 @@ impl<'a> Folds<'a> {
         Folds {
             roots,
             root: NameFold::of(roots),
-            devices: roots.iter().map(|r| device(r)).collect(),
             found: Default::default(),
         }
     }
@@ -358,22 +357,26 @@ impl<'a> Folds<'a> {
         if let Some(&fold) = self.found.borrow().get(rel_dir) {
             return fold;
         }
-        // The folder on each side that has it, beside that side's root volume.
-        let sides: Vec<(PathBuf, Option<u64>)> = self
-            .roots
-            .iter()
-            .zip(&self.devices)
-            .map(|(r, &root)| (side_path(r, rel_dir), root))
-            .filter(|(p, _)| p.is_dir())
-            .collect();
-        let mounted = sides
-            .iter()
-            .any(|(p, root)| device(p).is_some_and(|d| *root != Some(d)));
-        let paths: Vec<PathBuf> = sides.into_iter().map(|(p, _)| p).collect();
+        let parent = rel_dir.rsplit_once('/').map_or("", |(p, _)| p);
+        let inherited = self.of_folder(parent);
+        // The folder on each side that has it, and whether it is on another volume there
+        // than its parent: one mounted inside it, which may match names otherwise.
+        let mut mounted = false;
+        let mut paths = Vec::new();
+        for root in self.roots {
+            let path = side_path(root, rel_dir);
+            if !path.is_dir() {
+                continue;
+            }
+            if let Some(d) = device(&path) {
+                mounted |= device(&side_path(root, parent)) != Some(d);
+            }
+            paths.push(path);
+        }
         let fold = if mounted {
             NameFold::of(&paths)
         } else {
-            self.root
+            inherited
         };
         self.found.borrow_mut().insert(rel_dir.to_string(), fold);
         fold
@@ -1201,6 +1204,12 @@ pub fn copy_recursive(from: &Path, to: &Path) -> Result<()> {
 /// [`copy_recursive`], copying of a folder only what `filter` keeps, at paths relative to the
 /// compared root, of which `from` is at `rel`: what a comparison with that filter shows of it.
 pub fn copy_filtered(from: &Path, to: &Path, filter: &FileFilter, rel: &str) -> Result<()> {
+    // Chosen names matched as the folder copied matches them, as its compare did: on a
+    // case-sensitive volume `a.txt` is not the `A.txt` chosen.
+    if from.is_dir() {
+        let filter = filter.with_name_fold(NameFold::of(&[from.to_path_buf()]));
+        return copy_kept(from, to, Some((&filter, rel)));
+    }
     copy_kept(from, to, Some((filter, rel)))
 }
 

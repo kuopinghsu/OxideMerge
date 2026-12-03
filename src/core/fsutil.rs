@@ -115,7 +115,13 @@ fn finds_respelt(dir: &Path, respell: impl Fn(&str) -> Option<String>) -> Option
         let (path, alias) = (entry.path(), dir.join(other));
         match std::fs::symlink_metadata(&alias) {
             // Not found, or found as an entry of its own: the names are told apart.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
+            // Unless the entry itself is gone meanwhile, which tells nothing.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(&path).is_ok() {
+                    return Some(false);
+                }
+                continue;
+            }
             Ok(md) if md.file_type().is_symlink() => return Some(false),
             // Not looked up (a name too long in the other spelling, say): tells nothing.
             Err(_) => continue,

@@ -2553,6 +2553,11 @@ fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<b
             acl,
         } => {
             if now.sha256.as_ref() == Some(sha256) {
+                // Back already, maybe by an undo cut short before its access control list
+                // was: that is put back too, as it was (a list it has already, left so).
+                if let Some(acl) = acl {
+                    let _ = fsutil::set_mac_acl(target, acl);
+                }
                 return Ok(false);
             }
             let place = match now.kind {
