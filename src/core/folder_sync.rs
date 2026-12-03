@@ -1402,9 +1402,6 @@ struct Entry {
     written: Option<String>,
 }
 
-/// An append-only record, flushed to disk before each change it describes. Its file stays
-/// locked while the synchronization runs or is undone, so another window does not take it
-/// for one that did not finish.
 /// A journal file this program holds the lock of, let go of when it is dropped. Closing the
 /// file alone is not enough: a program being started at that moment holds a copy of every
 /// open file until it runs, and with it the lock, so a window listing the journals then would
@@ -1430,6 +1427,9 @@ impl Drop for Locked {
     }
 }
 
+/// An append-only record, flushed to disk before each change it describes. Its file stays
+/// locked while the synchronization runs or is undone, so another window does not take it
+/// for one that did not finish.
 struct Journal {
     dir: PathBuf,
     file: Locked,
@@ -1458,6 +1458,7 @@ impl Journal {
             .append(true)
             .open(dir.join(JOURNAL_FILE))?;
         file.lock()?;
+        let file = Locked(file);
         // Written last: a journal without its header is not offered for recovery.
         let json = serde_json::to_vec(&header).map_err(std::io::Error::other)?;
         let mut h = std::fs::File::create(dir.join(HEADER_FILE))?;
@@ -1467,7 +1468,7 @@ impl Journal {
         sync_dir(root)?;
         Ok(Journal {
             dir,
-            file: Locked(file),
+            file,
             header,
             entries: Vec::new(),
         })
