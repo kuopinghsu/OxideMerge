@@ -4837,20 +4837,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(JOURNAL_FILE), b"").unwrap();
         let held = claim(dir.path()).unwrap().expect("the journal is free");
-        let started = std::thread::spawn(|| {
+        // The child tells through a pipe that it has been made, so the journal is let go of
+        // only while it holds the copies.
+        let mut fds = [0; 2];
+        // SAFETY: `fds` holds the two descriptors `pipe` fills in.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let (made, tell) = (fds[0], fds[1]);
+        for fd in fds {
+            // SAFETY: `fd` is open; other programs started meanwhile need not have it.
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+        let started = std::thread::spawn(move || {
             let mut command = std::process::Command::new("true");
-            // SAFETY: the child only sleeps, which is async-signal-safe, holding the copies
-            // of this process's files it was made with until it runs `true`.
+            // SAFETY: the child only writes to a pipe and sleeps, both async-signal-safe,
+            // holding the copies of this process's files it was made with until it runs
+            // `true`.
             unsafe {
-                command.pre_exec(|| {
+                command.pre_exec(move || {
+                    libc::write(tell, b"x".as_ptr().cast(), 1);
                     libc::usleep(600_000);
                     Ok(())
                 });
             }
-            command.status()
+            let child = command.spawn();
+            // SAFETY: `tell` is open, and the child has its own copy.
+            unsafe { libc::close(tell) };
+            child?.wait()
         });
-        // The child has been made, and sleeps.
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let mut byte = 0u8;
+        // SAFETY: `made` is open, and `byte` holds the one byte asked for.
+        let got = unsafe { libc::read(made, (&raw mut byte).cast(), 1) };
+        // SAFETY: `made` is open and not used again.
+        unsafe { libc::close(made) };
+        assert_eq!(got, 1, "the child was not made");
         drop(held);
         let again = claim(dir.path()).unwrap();
         assert!(
