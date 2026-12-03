@@ -7227,23 +7227,23 @@ fn ready_made_and_folder_themes_are_listed_and_load_with_their_colors_counted() 
     std::fs::remove_file(&file).unwrap();
     assert!(gui.shows("Gui Test Dusk"));
     for name in [
+        "Breeze",
         "Catppuccin Mocha",
         "Dracula",
+        "Eldritch Cthulhu",
         "GitHub",
-        "Gruvbox",
-        "Nord",
-        "One",
+        "Paper",
         "Solarized",
         "Tokyo Night",
     ] {
         assert!(gui.shows(name), "{name} is not listed");
     }
-    gui.click("Nord");
+    gui.click("Dracula");
     gui.settle();
     let d = gui.app.options_dlg.as_ref().unwrap();
-    assert_eq!(d.cfg.light_colors.name, "Nord");
-    assert_eq!(d.cfg.dark_colors.name, "Nord");
-    assert!(gui.shows_text(&trf("theme.loaded_preset", &[("name", "Nord".into())])));
+    assert_eq!(d.cfg.light_colors.name, "Dracula");
+    assert_eq!(d.cfg.dark_colors.name, "Dracula");
+    assert!(gui.shows_text(&trf("theme.loaded_preset", &[("name", "Dracula".into())])));
     // Each section says how many colors the theme sets.
     let set = gui
         .app

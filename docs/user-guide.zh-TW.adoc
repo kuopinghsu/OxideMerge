@@ -4498,8 +4498,9 @@ image::theme-editor.png[主題編輯器，顯示範例比較與介面顏色]
 已變更的顏色會以粗體顯示，名稱後面並有一個圓點；每組的分頁會標示已設定的顏色數量，例如「介面 · 3」。顏色右側的重設按鈕會還原它的內建值，「全部重設」則會還原淺色與深色兩種外觀的所有內建顏色。
 在篩選欄位中輸入文字，即可依名稱尋找顏色；沒有符合的顏色時會顯示提示。視窗太矮而無法完整顯示編輯器時，可以捲動編輯器。為主題設定「名稱」，匯出時會使用這個名稱；淺色與深色外觀共用同一個名稱。
 
-「主題」會列出按一下即可載入的主題。先是 OxideMerge 內建的「Blue & Orange」、「Teal & Rose」及八個熱門編輯器主題：「Catppuccin Mocha」、
-「Dracula」、「GitHub」、「Gruvbox」、「Nord」、「One」、「Solarized」與「Tokyo Night」（來源請參閱「主題檔」），接著是主題資料夾中的主題檔（請參閱「主題資料夾」）。
+「主題」會列出按一下即可載入的主題。先是 OxideMerge 內建的主題：色盲友善的「Blue & Orange」與「Teal & Rose」，以及八個風格各異的主題
+「Breeze」（KDE Plasma）、「Catppuccin Mocha」、「Dracula」、「Eldritch Cthulhu」（色彩最鮮豔，霓虹綠與粉紅）、「GitHub」、「Paper」（為 OxideMerge 製作）、
+「Solarized」與「Tokyo Night」（來源請參閱「主題檔」；其中其他的主題檔可以匯入），接著是主題資料夾中的主題檔（請參閱「主題資料夾」）。
 每個主題旁會顯示它在目前編輯外觀中的一排顏色（背景、文字、強調色、刪除行與新增行），已載入的主題會被標示出來。
 載入主題會設定它所含的外觀，與「匯入...」相同；可以直接使用，也可以進一步編輯。載入後也會關閉
 「使用 KDE Plasma 色彩配置」，讓主題能顯示出來。
@@ -4557,7 +4558,8 @@ OxideMerge 原始碼儲存庫的 `assets/themes` 資料夾中有 26 個主題檔
 每個檔案都同時包含淺色與深色外觀，因此匯入一個檔案就會同時設定兩者：
 
 * 為 OxideMerge 製作的主題：「Paper」（暖色、復古棕）、「Slate」（中性灰）、「Ocean」（薄荷綠與深藍）
-  與「Lavender」（薰衣草紫與石墨灰）。它們的文字在每種行顏色上的對比都至少為 4.5:1。
+  與「Lavender」（薰衣草紫與石墨灰）。它們的文字在每種行顏色上的對比都至少為 4.5:1。「Paper」也會以
+  其暖色調色盤中的墨色為程式碼上色。
 * 兩個色盲友善主題，對比要求相同：「Blue & Orange」（`colorblind-blue-orange.json`）適用於紅綠色盲，
   以藍色顯示新增的行、以橘色顯示移除的行，配色參考 Okabe–Ito 色盤；「Teal & Rose」
   （`colorblind-teal-rose.json`）適用於藍黃色盲，改用青綠色與玫瑰色。兩者的各類行在明暗上也有差異，
@@ -4567,12 +4569,17 @@ OxideMerge 原始碼儲存庫的 `assets/themes` 資料夾中有 26 個主題檔
   它們也會像原版一樣為程式碼上色。
 * 由 SourceGit 主題集轉換而來、同時有淺色與深色版本的主題，例如 Nord、Solarized、Catppuccin 與
   Tokyo Night。Catppuccin 與 Eldritch 的深色主題各自搭配同系列的淺色主題。SourceGit 主題沒有語法顏色：Catppuccin
-  Mocha、Nord、Solarized 與 Tokyo Night 另外加上取自各主題調色盤的語法顏色。
+  Mocha、Eldritch Cthulhu、Nord、Solarized 與 Tokyo Night 另外加上取自各主題調色盤的語法顏色。
 * 由 KDE Plasma 色彩配置轉換而來的主題：「Breeze」、「Breeze Classic」、「Oxygen」、「Oxygen Cold」
-  與「Zion」。
+  與「Zion」。「Breeze」也會以 Kate 的 Breeze Light 與 Breeze Dark 顏色為程式碼上色。
 
 轉換而來的主題保留原作者的外觀；若差異行顏色上的文字不易閱讀，則將該顏色調亮或調暗。
 資料夾中的 `README.md` 列出各主題的來源與授權。
+
+下圖是同一資料夾中的 `themes.png`，依各主題檔的設定並排顯示每個主題淺色與深色外觀的顏色：背景、文字、
+強調色、各類行與搜尋結果的顏色。★ 標示 OxideMerge 內建的現成主題，排在最前面。
+
+image::../../../assets/themes/themes.png[每個主題檔淺色與深色外觀的背景、文字、強調色、各類行與搜尋結果顏色]
 
 ==== 主題資料夾
 

@@ -136,7 +136,7 @@ OxideMerge 是免費且開放原始碼的檔案與資料夾比較及合併工具
 ### 介面與整合
 
 - 提供淺色與深色主題，以及高對比、減少動態效果與緊湊版面等設定。
-- 主題編輯器：變更淺色與深色主題的介面、差異與語法顏色、即時預覽，並將淺色與深色外觀一起匯出或匯入到同一個 JSON 主題檔，並提供給編輯器使用的 [JSON Schema](docs/theme.schema.json)。編輯器內建兩個色盲友善主題，以及八個熱門主題（Catppuccin Mocha、Dracula、GitHub、Gruvbox、Nord、One、Solarized、Tokyo Night），也會列出設定資料夾 `themes` 中的主題檔，按一下即可載入。[`assets/themes`](assets/themes) 中有 26 個同時包含淺色與深色的現成主題，包括熱門編輯器主題、兩個色盲友善主題，以及由 SourceGit 與 KDE Plasma 轉換而來的主題。也可以匯入 SourceGit 主題，並在 KDE Plasma 上讓顏色跟隨 Plasma 色彩配置。
+- 主題編輯器：變更淺色與深色主題的介面、差異與語法顏色、即時預覽，並將淺色與深色外觀一起匯出或匯入到同一個 JSON 主題檔，並提供給編輯器使用的 [JSON Schema](docs/theme.schema.json)。編輯器內建兩個色盲友善主題，以及八個風格各異的主題（Breeze、Catppuccin Mocha、Dracula、Eldritch Cthulhu、GitHub、Paper、Solarized、Tokyo Night），也會列出設定資料夾 `themes` 中的主題檔，按一下即可載入。[`assets/themes`](assets/themes) 中有 26 個同時包含淺色與深色的現成主題，包括熱門編輯器主題、兩個色盲友善主題，以及由 SourceGit 與 KDE Plasma 轉換而來的主題。也可以匯入 SourceGit 主題，並在 KDE Plasma 上讓顏色跟隨 Plasma 色彩配置。
 - 命令搜尋：在 macOS 按 ⌘K，在 Windows 與 Linux 按 Ctrl+K。
 - 內建 11 種語言：英文、繁體中文、簡體中文、日文、韓文、德文、法文、西班牙文、俄文、巴西葡萄牙文與義大利文。您也可以透過語言檔加入其他語言。
 - 可搭配 Git 使用，也可以從命令列或檔案管理員啟動比較。

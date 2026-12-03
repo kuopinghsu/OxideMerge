@@ -907,15 +907,18 @@ pub(crate) const PRESETS: [(&str, &str); 10] = [
         "Teal & Rose (blue-yellow safe)",
         include_str!("../../assets/themes/colorblind-teal-rose.json"),
     ),
+    ("Breeze", include_str!("../../assets/themes/breeze.json")),
     (
         "Catppuccin Mocha",
         include_str!("../../assets/themes/catppuccin-mocha.json"),
     ),
     ("Dracula", include_str!("../../assets/themes/dracula.json")),
+    (
+        "Eldritch Cthulhu",
+        include_str!("../../assets/themes/eldritch-cthulhu.json"),
+    ),
     ("GitHub", include_str!("../../assets/themes/github.json")),
-    ("Gruvbox", include_str!("../../assets/themes/gruvbox.json")),
-    ("Nord", include_str!("../../assets/themes/nord.json")),
-    ("One", include_str!("../../assets/themes/one.json")),
+    ("Paper", include_str!("../../assets/themes/paper.json")),
     (
         "Solarized",
         include_str!("../../assets/themes/solarized.json"),
@@ -1372,20 +1375,20 @@ mod tests {
     fn a_theme_of_one_appearance_names_both_and_the_loaded_entry_alone_is_marked() {
         let mut cfg = Config::default();
         let mut editor = ThemeEditor::new(&cfg);
-        let nord = PRESETS.iter().position(|(n, _)| *n == "Nord").unwrap();
-        editor.load_preset(&mut cfg, nord);
-        assert_eq!(editor.mark(&cfg), Some(Loaded::Preset(nord)));
+        let dracula = PRESETS.iter().position(|(n, _)| *n == "Dracula").unwrap();
+        editor.load_preset(&mut cfg, dracula);
+        assert_eq!(editor.mark(&cfg), Some(Loaded::Preset(dracula)));
         // A file of the folder with the same name is not marked with it.
         let copy = theme_folder::Entry {
-            file: "nord-copy.json".into(),
-            theme: theme_file::import(PRESETS[nord].1).unwrap(),
+            file: "dracula-copy.json".into(),
+            theme: theme_file::import(PRESETS[dracula].1).unwrap(),
         };
         editor.folder = vec![copy];
-        assert_eq!(editor.mark(&cfg), Some(Loaded::Preset(nord)));
+        assert_eq!(editor.mark(&cfg), Some(Loaded::Preset(dracula)));
         editor.load_file(&mut cfg, 0);
         assert_eq!(
             editor.mark(&cfg),
-            Some(Loaded::File("nord-copy.json".into()))
+            Some(Loaded::File("dracula-copy.json".into()))
         );
         // Changed since, it is no longer the theme loaded.
         cfg.light_colors

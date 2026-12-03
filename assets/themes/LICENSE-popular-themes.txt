@@ -1,16 +1,21 @@
 The palettes of dracula.json, github.json, gruvbox.json and one.json, and the syntax colors of
-catppuccin-mocha.json, nord.json, solarized.json and tokyo-night.json, come from these works, each
-under the MIT License below:
+breeze.json, catppuccin-mocha.json, eldritch-cthulhu.json, nord.json, solarized.json and
+tokyo-night.json, come from these works, each under the MIT License below:
 
 - dracula.json: Dracula (https://draculatheme.com), Copyright (c) 2016 Dracula Theme
 - github.json: primer/github-vscode-theme, Copyright (c) 2020 Primer
 - gruvbox.json: morhetz/gruvbox, Copyright (c) Pavel Pertsev (morhetz), under the MIT/X11 License
 - one.json: Atom's one-light-syntax and one-dark-syntax, Copyright (c) 2011-2022 GitHub Inc.
 - catppuccin-mocha.json: Catppuccin (https://catppuccin.com), Copyright (c) 2021 Catppuccin
+- eldritch-cthulhu.json: Eldritch (https://github.com/eldritch-theme), Copyright (c) the Eldritch
+  theme authors
 - nord.json: Nord (https://www.nordtheme.com), Copyright (c) 2016-present Sven Greb
 - solarized.json: Solarized (https://ethanschoonover.com/solarized), Copyright (c) 2011 Ethan
   Schoonover
 - tokyo-night.json: enkia/tokyo-night-vscode-theme, Copyright (c) 2018-present Enkia
+- breeze.json (syntax colors): the Breeze Light and Breeze Dark themes of KDE KSyntaxHighlighting
+  (https://invent.kde.org/frameworks/syntax-highlighting), Copyright (c) the KSyntaxHighlighting
+  authors
 
 MIT License
 
@@ -28,3 +33,9 @@ NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPO
 NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
 OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The interface and diff colors of breeze.json are converted from the BreezeLight and BreezeDark color
+schemes of KDE Breeze (https://invent.kde.org/plasma/breeze), by Andrew Lake, Marco Martin, Nate
+Graham, Noah Davis, Neal Gompa, David Redondo and Thomas Duckworth, under the GNU Library General
+Public License, version 2 or (at your option) any later version (LGPL-2.0-or-later). Their source
+is at that address. The copy of breeze.json built into OxideMerge comes under the same terms.

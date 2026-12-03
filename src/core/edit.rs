@@ -402,6 +402,21 @@ pub fn whole_word_matches(line: &str, word: &str) -> Vec<Range<usize>> {
     if !is_word_span(word) || !line.contains(word) {
         return Vec::new();
     }
+    // In ASCII, the word spans are the runs of letters, digits and `_`, so a word of those
+    // stands whole where neither byte beside it is one: found without segmenting the line,
+    // which is drawn many times a second.
+    let wordy = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    if line.is_ascii() && word.bytes().all(wordy) {
+        let bytes = line.as_bytes();
+        return line
+            .match_indices(word)
+            .map(|(a, _)| a..a + word.len())
+            .filter(|r| {
+                !(r.start > 0 && wordy(bytes[r.start - 1])
+                    || bytes.get(r.end).is_some_and(|&b| wordy(b)))
+            })
+            .collect();
+    }
     word_spans(line)
         .filter(|&(a, b, _)| &line[a..b] == word)
         .map(|(a, b, _)| a..b)
@@ -471,6 +486,35 @@ mod tests {
         assert_eq!(identifier_at("", 0), None);
         assert_eq!(whole_word_matches(line, "len"), [2..5, 14..17]);
         assert!(whole_word_matches(line, "(").is_empty());
+    }
+
+    /// The quick way through ASCII lines finds the words the word spans do.
+    #[test]
+    fn whole_words_in_ascii_are_those_of_the_word_spans() {
+        let by_spans = |line: &str, word: &str| -> Vec<Range<usize>> {
+            word_spans(line)
+                .filter(|&(a, b, _)| &line[a..b] == word)
+                .map(|(a, b, _)| a..b)
+                .collect()
+        };
+        let lines = [
+            "x.len(len2) + len",
+            "len_len len lenlen _len len_ 1len len1 len",
+            "it's len's 3.14 len.len len'len \"len\" len\tlen\u{1}len",
+            "lenlenlen len  len--len::len,len;len",
+            "a1 a_1 1a 11 a a1a",
+        ];
+        for line in lines {
+            for word in [
+                "len", "a1", "a_1", "1a", "11", "a", "len_", "_len", "s", "14",
+            ] {
+                assert_eq!(
+                    whole_word_matches(line, word),
+                    by_spans(line, word),
+                    "{word} in {line}"
+                );
+            }
+        }
     }
 
     #[test]

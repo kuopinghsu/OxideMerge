@@ -255,11 +255,14 @@ fn matches_empty_everywhere(re: &Regex) -> bool {
 
 /// The matches of `re` in `line` that find goes to: without the empty ones when `re`
 /// [`matches_empty_everywhere`].
-fn line_matches(re: &Regex, line: &str, empty_everywhere: bool) -> Vec<Range<usize>> {
+fn line_matches<'a>(
+    re: &'a Regex,
+    line: &'a str,
+    empty_everywhere: bool,
+) -> impl Iterator<Item = Range<usize>> + 'a {
     re.find_iter(line)
         .map(|m| m.range())
-        .filter(|m| !(empty_everywhere && m.is_empty()))
-        .collect()
+        .filter(move |m| !(empty_everywhere && m.is_empty()))
 }
 
 /// The text that stands out wherever it is in the files: what is selected with the text
@@ -282,6 +285,30 @@ impl SameText {
         }
     }
 }
+
+/// What a [`HighlightCache`] holds the highlights of: the find (when its matches are shown)
+/// and the text pointed out, as whole word or not.
+type HighlightKey = (Option<FindKey>, Option<(String, bool)>);
+
+/// The find matches and the places of the same text found in the lines drawn, by (pane,
+/// line), each with the text it was found in, so that a line drawn frame after frame is
+/// searched only when it, the find or the text pointed out changes.
+#[derive(Default)]
+struct HighlightCache {
+    key: Option<HighlightKey>,
+    lines: HashMap<(usize, usize), CachedHighlights>,
+}
+
+struct CachedHighlights {
+    /// The part of the line drawn ([`clip_line`]), and [`rest_hash`] of the rest.
+    text: String,
+    rest: u64,
+    hits: Vec<Range<usize>>,
+    same: Vec<Range<usize>>,
+}
+
+/// Lines kept in a [`HighlightCache`]: many screens' worth, so scrolling back finds them.
+const HIGHLIGHT_CACHE_LINES: usize = 1024;
 
 /// A line being typed in its own editor in one pane (see [`TextView::begin_edit`]).
 struct EditState {
@@ -492,34 +519,49 @@ pub fn find_regex(
 /// Replaces every match of `re` in `lines`; `$1`-style groups are expanded only for regex
 /// searches. Returns how many matches were replaced. Like the find, a pattern that matches
 /// nothing everywhere, such as `x*`, replaces only where it matches some text.
+#[cfg(test)]
 pub fn replace_all(lines: &mut [String], re: &Regex, with: &str, expand: bool) -> usize {
-    let empty_everywhere = matches_empty_everywhere(re);
-    let mut n = 0;
-    for line in lines.iter_mut() {
-        let mut out = String::new();
-        let mut last = 0;
-        let before = n;
-        for caps in re.captures_iter(line) {
-            let m = caps.get(0).expect("a match has its whole text");
-            if empty_everywhere && m.is_empty() {
-                continue;
-            }
-            out.push_str(&line[last..m.start()]);
-            if expand {
-                caps.expand(with, &mut out);
-            } else {
-                out.push_str(with);
-            }
-            last = m.end();
-            n += 1;
-        }
-        if n == before {
-            continue;
-        }
-        out.push_str(&line[last..]);
-        *line = out;
+    let (n, changed) = replaced_lines(lines, re, with, expand);
+    for (l, text) in changed {
+        lines[l] = text;
     }
     n
+}
+
+/// What *Replace All* ([`TextView::replace_everywhere`]) makes of `lines`: how many matches it replaces, and each line it
+/// changes (its index and new text), leaving `lines` as they are.
+fn replaced_lines(
+    lines: &[String],
+    re: &Regex,
+    with: &str,
+    expand: bool,
+) -> (usize, Vec<(usize, String)>) {
+    let empty_everywhere = matches_empty_everywhere(re);
+    let mut n = 0;
+    let mut changed = Vec::new();
+    for (l, line) in lines.iter().enumerate() {
+        let mut out = String::new();
+        let mut last = 0;
+        let mut here = 0;
+        // Groups are looked for only in the matches, and only when they are expanded: that
+        // takes the regex engine several times longer than finding the matches.
+        for m in line_matches(re, line, empty_everywhere) {
+            out.push_str(&line[last..m.start]);
+            match expand.then(|| re.captures_at(line, m.start)).flatten() {
+                Some(caps) => caps.expand(with, &mut out),
+                None => out.push_str(with),
+            }
+            last = m.end;
+            here += 1;
+        }
+        if here == 0 {
+            continue;
+        }
+        n += here;
+        out.push_str(&line[last..]);
+        changed.push((l, out));
+    }
+    (n, changed)
 }
 
 struct Snapshot {
@@ -1275,6 +1317,17 @@ fn is_wide(c: char) -> bool {
         | 0x20000..=0x3FFFD)
 }
 
+/// A hash of the part of a very long line past what [`clip_line`] draws, which a
+/// [`HighlightCache`] keeps in place of the text; 0 for a line drawn whole.
+fn rest_hash(rest: &str) -> u64 {
+    use std::hash::BuildHasher;
+    if rest.is_empty() {
+        return 0;
+    }
+    std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default()
+        .hash_one(rest)
+}
+
 /// Very long lines are cut before layout to keep painting fast.
 fn clip_line(text: &str) -> &str {
     if text.len() <= 8000 {
@@ -1935,6 +1988,9 @@ pub struct TextView {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     inline_cache: HashMap<usize, [Vec<Range<usize>>; 3]>,
+    /// The find matches and the places of the same text in the lines drawn (see
+    /// [`TextView::highlights`]).
+    highlight_cache: std::cell::RefCell<HighlightCache>,
     /// Rows asked for in this frame (at most a quarter of [`INLINE_CACHE_ROWS`]): kept when the
     /// cache makes room, so that two places drawn in one frame do not push each other out.
     inline_frame: HashSet<usize>,
@@ -2093,6 +2149,7 @@ impl TextView {
             undo: Vec::new(),
             redo: Vec::new(),
             inline_cache: HashMap::new(),
+            highlight_cache: Default::default(),
             inline_frame: HashSet::new(),
             edit: None,
             col_sel: None,
@@ -6369,18 +6426,19 @@ impl TextView {
             let Some(l) = self.diff.rows[r].line(pane) else {
                 continue;
             };
-            let mut matches = line_matches(&re, &self.panes[pane].doc.lines[l], everywhere)
-                .into_iter()
-                .filter(|m| match from.filter(|_| k == 0) {
+            let found = {
+                let mut matches = line_matches(&re, &self.panes[pane].doc.lines[l], everywhere);
+                match (forward, from.filter(|_| k == 0)) {
                     // An empty match at the caret is the one it is on.
-                    Some((_, at)) if forward => m.start > at || (m.start == at && !m.is_empty()),
-                    Some((_, at)) => m.end <= at && m.start < at,
-                    None => true,
-                });
-            let found = if forward {
-                matches.next()
-            } else {
-                matches.next_back()
+                    (true, Some((_, at))) => {
+                        matches.find(|m| m.start > at || (m.start == at && !m.is_empty()))
+                    }
+                    (false, Some((_, at))) => {
+                        matches.take_while(|m| m.end <= at && m.start < at).last()
+                    }
+                    (true, None) => matches.next(),
+                    (false, None) => matches.last(),
+                }
             };
             if let Some(m) = found {
                 if self.side_by_side_text() {
@@ -6425,16 +6483,23 @@ impl TextView {
         let found = line.and_then(|l| {
             let text = &self.panes[pane].doc.lines[l];
             let at = origin.map_or(0, |(a, _)| a.1);
-            let matches = line_matches(&re, text, matches_empty_everywhere(&re));
+            let mut matches = line_matches(&re, text, matches_empty_everywhere(&re));
+            let first = matches.next()?;
+            let Some(origin) = origin else {
+                return Some((l, first));
+            };
             // The selected match, or else the first from the caret, or else the line's first,
             // so that a press always replaces one on the line when it has one.
-            let m = matches
-                .iter()
-                .find(|m| origin == Some(self.match_span(pane, l, m)))
-                .or_else(|| matches.iter().find(|m| m.start >= at))
-                .or_else(|| matches.first())?
-                .clone();
-            Some((l, m))
+            let mut from_caret = None;
+            for m in std::iter::once(first.clone()).chain(matches) {
+                if origin == self.match_span(pane, l, &m) {
+                    return Some((l, m));
+                }
+                if m.start >= at && from_caret.is_none() {
+                    from_caret = Some(m);
+                }
+            }
+            Some((l, from_caret.unwrap_or(first)))
         });
         if let Some((l, m)) = found {
             if !self.writable(pane) {
@@ -6471,14 +6536,21 @@ impl TextView {
         if !self.writable(pane) {
             return;
         }
-        let mut lines = self.panes[pane].doc.lines.clone();
-        let n = replace_all(&mut lines, &re, &self.find.replace, self.find.regex);
+        let (n, changed) = replaced_lines(
+            &self.panes[pane].doc.lines,
+            &re,
+            &self.find.replace,
+            self.find.regex,
+        );
         if n == 0 {
             self.status = trf("msg.not_found", &[("text", self.find.query.clone())]);
             return;
         }
         self.push_undo();
-        self.panes[pane].doc.lines = lines;
+        let lines = &mut self.panes[pane].doc.lines;
+        for (l, text) in changed {
+            lines[l] = text;
+        }
         self.mark_changed(&[pane]);
         self.bulk_edit = Some(trf("msg.replaced", &[("n", n.to_string())]));
     }
@@ -6954,17 +7026,92 @@ impl TextView {
     }
 
     fn find_hits(&self, line: &str) -> Vec<Range<usize>> {
-        if !self.find.open {
+        let Some(re) = self.shown_find() else {
             return Vec::new();
+        };
+        // Of a very long line, only the start is drawn: the search stops at its end, and a
+        // match that runs over it is cut there. The line is searched whole, as `$` or `\b`
+        // match where it ends.
+        let drawn = clip_line(line).len();
+        re.find_iter(line)
+            .take_while(|m| m.start() < drawn)
+            .filter(|m| !m.is_empty())
+            .map(|m| m.start()..m.end().min(drawn))
+            .collect()
+    }
+
+    /// The compiled find whose matches are highlighted: while the find bar is open, with a
+    /// valid query.
+    fn shown_find(&self) -> Option<&Regex> {
+        if !self.find.open {
+            return None;
         }
         match self.find_re.as_deref() {
-            Some((key, Ok(re))) if *key == self.find.key() => re
-                .find_iter(line)
-                .filter(|m| !m.is_empty())
-                .map(|m| m.range())
-                .collect(),
-            _ => Vec::new(),
+            Some((key, Ok(re))) if *key == self.find.key() => Some(re),
+            _ => None,
         }
+    }
+
+    /// The find matches ([`Self::find_hits`]) and the places of `same` in `line`, line `l` of
+    /// pane `pane`, kept from the frame before while the line, the find and `same` are as they
+    /// were.
+    fn highlights(
+        &self,
+        pane: usize,
+        l: usize,
+        line: &str,
+        same: Option<&SameText>,
+    ) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+        // Compared in place, as this is asked for every line drawn.
+        let find = self.shown_find().map(|_| &self.find);
+        if find.is_none() && same.is_none() {
+            return (Vec::new(), Vec::new());
+        }
+        let mut cache = self.highlight_cache.borrow_mut();
+        let kept = cache.key.as_ref().is_some_and(|(k, s)| {
+            k.as_ref().map(|k| (k.0.as_str(), k.1, k.2, k.3))
+                == find.map(|f| (f.query.as_str(), f.match_case, f.whole_word, f.regex))
+                && s.as_ref().map(|(t, w)| (t.as_str(), *w))
+                    == same.map(|s| (s.text.as_str(), s.whole_word))
+        });
+        if !kept {
+            cache.key = Some((
+                find.map(FindState::key),
+                same.map(|s| (s.text.clone(), s.whole_word)),
+            ));
+            cache.lines.clear();
+        }
+        // A very long line keeps only the start that is drawn, and, while find matches are
+        // shown (`$` or a match over the cut reads past it), a hash of the rest: the same
+        // text is looked for in the start alone.
+        let drawn = clip_line(line);
+        let rest = if find.is_some() {
+            rest_hash(&line[drawn.len()..])
+        } else {
+            0
+        };
+        if let Some(c) = cache
+            .lines
+            .get(&(pane, l))
+            .filter(|c| c.text == drawn && c.rest == rest)
+        {
+            return (c.hits.clone(), c.same.clone());
+        }
+        let hits = self.find_hits(line);
+        let same = same.map_or_else(Vec::new, |s| s.ranges(line));
+        if cache.lines.len() >= HIGHLIGHT_CACHE_LINES {
+            cache.lines.clear();
+        }
+        cache.lines.insert(
+            (pane, l),
+            CachedHighlights {
+                text: drawn.to_string(),
+                rest,
+                hits: hits.clone(),
+                same: same.clone(),
+            },
+        );
+        (hits, same)
     }
 
     /// The toolbars: how the files are shown, on a row of its own when there is a choice, and
@@ -13003,8 +13150,7 @@ impl TextView {
                         .get(&r)
                         .map(|v| v[p].as_slice())
                         .unwrap_or(&[]);
-                    let mut hits = self.find_hits(line);
-                    let mut same = same_text.as_ref().map_or_else(Vec::new, |s| s.ranges(line));
+                    let (mut hits, mut same) = self.highlights(p, l, line, same_text.as_ref());
                     // Selections show as selections, under no highlight of their own: the
                     // match find is on stands out from the other matches.
                     let selected = |m: &Range<usize>| {
@@ -13083,7 +13229,11 @@ impl TextView {
                             tp.rect_filled(rect, 0.0, c.text_selection.gamma_multiply(0.8));
                             if Some(*k) == caret
                                 && a.0 == b.0
-                                && self.find_hits(line).contains(&(a.1..b.1))
+                                && self
+                                    .highlights(p, l, line, same_text.as_ref())
+                                    .0
+                                    // A match over the end of what is drawn is cut there.
+                                    .contains(&(a.1..b.1.min(clip_line(line).len())))
                             {
                                 current_match = Some(rect);
                             }
@@ -15647,6 +15797,61 @@ mod tests {
 
     fn lines(v: &TextView, p: usize) -> Vec<&str> {
         v.panes[p].doc.lines.iter().map(String::as_str).collect()
+    }
+
+    /// The highlights kept from frame to frame follow the line, the find and the text
+    /// pointed out as they change.
+    #[test]
+    fn kept_highlights_follow_the_line_the_find_and_the_same_text() {
+        let mut v = two_way("ab ab\n", "ab\n");
+        let word = |t: &str| SameText {
+            text: t.into(),
+            whole_word: true,
+        };
+        let at = |v: &mut TextView| {
+            v.matcher();
+            let line = v.panes[0].doc.lines[0].clone();
+            v.highlights(0, 0, &line, Some(&word("ab")))
+        };
+        assert_eq!(at(&mut v), (vec![], vec![0..2, 3..5]));
+        v.find.open = true;
+        v.find.query = "b".into();
+        assert_eq!(at(&mut v), (vec![1..2, 4..5], vec![0..2, 3..5]));
+        v.find.query = "a".into();
+        assert_eq!(at(&mut v), (vec![0..1, 3..4], vec![0..2, 3..5]));
+        v.panes[0].doc.lines[0] = "xab".into();
+        let (hits, same) = at(&mut v);
+        assert_eq!(
+            (hits.len(), hits.first(), same.len()),
+            (1, Some(&(1..2)), 0)
+        );
+        let line = v.panes[0].doc.lines[0].clone();
+        let same = v.highlights(0, 0, &line, Some(&word("xab"))).1;
+        assert_eq!((same.len(), same.first()), (1, Some(&(0..3))));
+        assert!(v.highlights(0, 0, &line, None).1.is_empty());
+        v.find.open = false;
+        assert!(v.highlights(0, 0, &line, None).0.is_empty());
+
+        // On a line too long to draw whole, a match over the cut is cut there, and one past
+        // it is left out.
+        let long = format!("{}word {}word", "x".repeat(7998), "y".repeat(100));
+        v.panes[0].doc.lines[0] = long.clone();
+        v.find.open = true;
+        v.find.query = "word".into();
+        v.matcher();
+        let drawn = clip_line(&long).len();
+        let hits = v.highlights(0, 0, &long, None).0;
+        assert_eq!((hits.len(), hits.first()), (1, Some(&(7998..drawn))));
+
+        // `$` matches where the whole line ends, and a change past the cut is seen.
+        v.find.query = "a+$".into();
+        v.find.regex = true;
+        v.matcher();
+        let long = format!("{}b", "a".repeat(20_000));
+        assert!(v.highlights(0, 0, &long, None).0.is_empty());
+        let long = "a".repeat(20_001);
+        let drawn = clip_line(&long).len();
+        assert_eq!(v.highlights(0, 0, &long, None).0, vec![0..drawn]);
     }
 
     #[test]

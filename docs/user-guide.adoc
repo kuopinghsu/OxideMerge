@@ -5179,8 +5179,11 @@ scrolls when the window is too short to show it all. Give the theme a *Name* to 
 it; the light and dark appearances share it.
 
 *Themes* lists the themes you can load with a click. First the ready-made ones built into
-OxideMerge, *Blue & Orange* and *Teal & Rose*, plus eight popular editor themes: *Catppuccin Mocha*, *Dracula*, *GitHub*, *Gruvbox*, *Nord*,
-*One*, *Solarized* and *Tokyo Night* (see _Theme files_ for their sources). Then the theme files of the themes folder (see _Themes folder_). Each is
+OxideMerge: *Blue & Orange* and *Teal & Rose*, the color-blind friendly ones, and eight themes of
+distinct styles, *Breeze* (KDE Plasma's), *Catppuccin Mocha*, *Dracula*, *Eldritch Cthulhu* (the
+most colorful, neon green and pink), *GitHub*, *Paper* (made for OxideMerge), *Solarized* and
+*Tokyo Night* (see _Theme files_ for their sources; the
+other theme files there can be imported). Then the theme files of the themes folder (see _Themes folder_). Each is
 listed with a strip of its colors in the appearance you edit (background, text, accent, removed
 and added lines), and the one loaded is marked. Loading a theme sets the appearances it has, as
 *Import...* does; use it as it is, or edit it further. It also turns off *Use the KDE Plasma
@@ -5252,7 +5255,7 @@ current folder. Each holds a light and a dark appearance, so importing one sets 
 
 * Themes made for OxideMerge: *Paper* (warm, sepia), *Slate* (neutral grey), *Ocean* (mint and deep
   blue) and *Lavender* (lavender and graphite). Their text keeps a contrast of at least 4.5:1 on
-  every line color.
+  every line color. *Paper* also colors highlighted code, in inks of its warm palette.
 * Two color-blind friendly themes, with the same contrast: *Blue & Orange*
   (`colorblind-blue-orange.json`), for red-green color blindness, shows added lines in blue and
   removed lines in orange, after the Okabe–Ito palette; *Teal & Rose* (`colorblind-teal-rose.json`),
@@ -5265,13 +5268,21 @@ current folder. Each holds a light and a dark appearance, so importing one sets 
 * Themes converted from the SourceGit theme collection that have a light and a dark version, such
   as Nord, Solarized, Catppuccin and Tokyo Night. The Catppuccin and Eldritch dark themes each come
   with the light theme of their family. SourceGit themes have no syntax colors: Catppuccin
-  Mocha, Nord, Solarized and Tokyo Night have their own, from each theme's palette.
+  Mocha, Eldritch Cthulhu, Nord, Solarized and Tokyo Night have their own, from each theme's
+  palette.
 * Themes converted from the KDE Plasma color schemes: *Breeze*, *Breeze Classic*, *Oxygen*,
-  *Oxygen Cold* and *Zion*.
+  *Oxygen Cold* and *Zion*. *Breeze* also colors highlighted code, with the colors of Kate's
+  Breeze Light and Breeze Dark.
 
 The converted themes keep their authors' look; where text on a diff line color was hard to read,
 that color was made lighter or darker. The `README.md` in the folder lists the sources and their
 licenses.
+
+The picture below, `themes.png` in the same folder, shows the colors of every theme as its file
+sets them, light and dark side by side: the background, text, accent, line and search colors.
+★ marks the ready-made ones built into OxideMerge, listed first.
+
+image::../../../assets/themes/themes.png[The background, text, accent, line and search colors of every theme file, light and dark]
 
 ==== Themes folder
 

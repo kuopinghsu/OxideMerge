@@ -11,10 +11,16 @@ The release packages carry these files: in a `themes` folder beside the program 
 `--appimage-extract 'usr/share/oxidemerge/themes/*'`: they land in
 `squashfs-root/usr/share/oxidemerge/themes` in the current folder.
 
-`catppuccin-mocha.json`, `dracula.json`, `github.json`, `gruvbox.json`, `nord.json`,
-`one.json`, `solarized.json`, `tokyo-night.json`, `colorblind-blue-orange.json` and
-`colorblind-teal-rose.json` are also built into OxideMerge, under **Themes** in the theme editor; the notices below
-apply to those copies too.
+Ten of them are also built into OxideMerge, under **Themes** in the theme editor: the two
+color-blind friendly ones, `colorblind-blue-orange.json` and `colorblind-teal-rose.json`, and
+eight of distinct styles, `breeze.json`, `catppuccin-mocha.json`, `dracula.json`,
+`eldritch-cthulhu.json`, `github.json`, `paper.json`, `solarized.json` and `tokyo-night.json`. The notices below apply to
+those copies too.
+
+![The background, text, accent, line and search colors of every theme, light and dark](themes.png)
+
+`themes.png` shows the colors of every theme here as its file sets them, before the color-blind
+and high-contrast options. ★ marks those built into OxideMerge, listed first.
 
 ## Popular editor themes
 
@@ -45,6 +51,9 @@ contrast, like the built-in themes, and 4.5:1 on every diff line color.
 | `ocean.json` | Mint | Deep Ocean |
 | `lavender.json` | Lavender | Graphite (with a lavender accent) |
 
+`paper.json`, built into OxideMerge, also has syntax colors made for it: inks of its warm palette,
+each reading at 3:1 or more on the code background and on the diff line colors.
+
 ## Color-blind friendly themes
 
 Made for OxideMerge for people who tell some colors apart poorly. They keep the same text contrast
@@ -67,11 +76,11 @@ without a counterpart of the other appearance are not included. Missing colors w
 from the others, and diff line colors were made lighter or darker where text on them was hard to
 read. Otherwise the themes look as their authors made them.
 
-SourceGit themes have no syntax colors. Those of `catppuccin-mocha.json`, `nord.json`,
-`solarized.json` and `tokyo-night.json`, built into OxideMerge, were added from each theme's
-published palette: Catppuccin's style guide (Latte and Mocha), Nord's, Solarized's and Tokyo
-Night's (Light and Night). Nord has no light version, so its light appearance uses darker shades
-of the same hues. Colors that read at less than 3:1 on the code background or a diff line color
+SourceGit themes have no syntax colors. Those of `catppuccin-mocha.json`,
+`eldritch-cthulhu.json`, `nord.json`, `solarized.json` and `tokyo-night.json` were added from each
+theme's published palette: Catppuccin's style guide (Latte and Mocha), Eldritch's, Nord's,
+Solarized's and Tokyo Night's (Light and Night). Eldritch's and Nord's palettes are dark only, so
+their light appearances use darker shades of the same hues. Colors that read at less than 3:1 on the code background or a diff line color
 were made darker or lighter, keeping their hue. Their notices are in `LICENSE-popular-themes.txt`.
 
 | File | Light, from | Dark, from |
@@ -108,3 +117,11 @@ Oxygen project is distributed under the GPL (GPL-2.0-or-later and related licens
 | `oxygen.json` | `Oxygen.colors` | `OxygenDark.colors` |
 | `oxygen-cold.json` | `OxygenCold.colors` | `OxygenDark.colors` |
 | `zion.json` | `Zion.colors` | `ZionReversed.colors` |
+
+`breeze.json`, built into OxideMerge, also has syntax colors, from the Breeze Light and Breeze Dark
+themes of KDE KSyntaxHighlighting, the colors Kate and KWrite use (MIT, see
+`LICENSE-popular-themes.txt`). Those themes show keywords in bold in the text's color; OxideMerge
+draws no bold, so keywords take Breeze's blue in the light appearance and Kate's control-flow
+yellow in the dark. Colors that read at less than 3:1 on the code background or a diff line color
+were made darker or lighter, keeping their hue. As built into OxideMerge, `breeze.json` comes
+under the LGPL notice in `LICENSE-popular-themes.txt`.

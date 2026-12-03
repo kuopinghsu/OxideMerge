@@ -440,7 +440,28 @@ pub fn colors(dark: bool) -> Colors {
 }
 
 pub fn colors_for(dark: bool, look: Look) -> Colors {
-    with_custom(dark, |t| colors_with(dark, look, t))
+    with_custom(dark, |t| cached_colors(dark, look, t))
+}
+
+/// [`colors_with`], kept for the last look and theme of each appearance on this thread: the
+/// colors are asked for several times a frame, and making a selection and a highlight for a
+/// theme takes microseconds each time.
+fn cached_colors(dark: bool, look: Look, custom: &Overrides) -> Colors {
+    type Last = [Option<(Look, Overrides, Colors)>; 2];
+    thread_local! {
+        static LAST: std::cell::RefCell<Last> = const { std::cell::RefCell::new([None, None]) };
+    }
+    LAST.with_borrow_mut(|last| {
+        let slot = &mut last[dark as usize];
+        match slot {
+            Some((l, o, c)) if *l == look && o == custom => *c,
+            _ => {
+                let c = colors_with(dark, look, custom);
+                *slot = Some((look, *custom, c));
+                c
+            }
+        }
+    })
 }
 
 /// The compare-view colors: built-in, then custom, then those of the accessibility choices.

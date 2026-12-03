@@ -37,22 +37,29 @@ release on GitHub uses its section of this file as the release notes.
   restart. PDF reports embed the same fonts where their licences allow.
 - Thanks to [midvok](https://github.com/midvok) for recommending the system and custom fonts in
   [issue #2](https://github.com/kuopinghsu/OxideMerge/issues/2).
-- *Themes* in the theme editor loads one of eight popular themes built into OxideMerge,
-  Catppuccin Mocha, Dracula, GitHub, Gruvbox, Nord, One, Solarized and Tokyo Night, with both their light and dark colors, or a
+- *Themes* in the theme editor loads one of the ten themes built into OxideMerge, with both their
+  light and dark colors: the two color-blind safe ones, Blue & Orange (red-green safe) and Teal &
+  Rose (blue-yellow safe), and eight of distinct styles, Breeze (KDE Plasma's), Catppuccin Mocha,
+  Dracula, Eldritch Cthulhu (the most colorful), GitHub, Paper (made for OxideMerge), Solarized
+  and Tokyo Night. Or it loads a
   theme file of the `themes` folder in the settings folder, where themes are exported first. Each
   is listed with a strip of its colors, and *Themes folder* opens the folder. Color-blind friendly colors and high contrast still
   apply on top of the theme colors. Requested in issue #1.
 - 26 theme files in `assets/themes`, each with a light and a dark appearance: four popular editor
   themes (Dracula, GitHub, Gruvbox and Atom's One), with their syntax colors; four made for
-  OxideMerge (Paper, Slate, Ocean and Lavender); two color-blind friendly ones, Blue & Orange for
+  OxideMerge (Paper, Slate, Ocean and Lavender), Paper with syntax colors in inks of its
+  palette; two color-blind friendly ones, Blue & Orange for
   red-green and Teal & Rose for blue-yellow color blindness, checked under simulated color
   blindness; 11 converted from `sourcegit-org/sourcegit-theme` (MIT), with syntax colors from
-  their own palettes added to Catppuccin Mocha, Nord, Solarized and Tokyo Night; and five from the KDE
+  their own palettes added to Catppuccin Mocha, Eldritch Cthulhu, Nord, Solarized and Tokyo Night; and five from the KDE
   Plasma color schemes (Breeze, Breeze Classic, Oxygen, Oxygen Cold and Zion), with readability
-  fixes to some diff colors. `assets/themes/README.md` credits the sources. The release packages
+  fixes to some diff colors, Breeze with the syntax colors of Kate's Breeze themes.
+  `assets/themes/README.md` credits the sources, and its `themes.png` shows the colors of
+  every theme, as does the user guide under *Theme files*. The release packages
   carry them, in a `themes` folder beside the program (the Windows .zip and Linux .tar.gz), the
   `Themes` folder of the macOS disk image, and `usr/share/oxidemerge/themes` in the AppImage
-  (taken out with `--appimage-extract 'usr/share/oxidemerge/themes/*'`).
+  (taken out with `--appimage-extract 'usr/share/oxidemerge/themes/*'`). The .zip and .tar.gz
+  that `make dist` builds carry the `themes` folder too.
 - The theme editor imports SourceGit theme files, such as those of `sourcegit-org/sourcegit-theme`,
   into the light or dark appearance their window color calls for.
 - *Use the KDE Plasma color scheme* (Options → General, on Linux or where `kdeglobals` exists)

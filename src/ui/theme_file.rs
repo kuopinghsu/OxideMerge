@@ -997,7 +997,15 @@ mod tests {
     #[test]
     fn shipped_themes_import_and_keep_their_text_readable() {
         // The SourceGit themes given syntax colors of their own palettes (see the README).
-        const SYNTAX_ADDED: [&str; 4] = ["catppuccin-mocha", "nord", "solarized", "tokyo-night"];
+        const SYNTAX_ADDED: [&str; 7] = [
+            "breeze",
+            "catppuccin-mocha",
+            "eldritch-cthulhu",
+            "nord",
+            "paper",
+            "solarized",
+            "tokyo-night",
+        ];
         use crate::ui::theme::contrast_ratio;
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes");
         let mut files: Vec<_> = std::fs::read_dir(&dir)
