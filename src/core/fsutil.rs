@@ -31,6 +31,18 @@ pub(crate) fn copy_linux_xattrs(from: &Path, to: &std::fs::File, which: Xattrs) 
     LinuxXattrs::read(from, which).give_to(to)
 }
 
+/// Gives `to`, about to take the place of the file `from` names, the extended attributes that
+/// renaming it over that file would leave behind: on Linux all [`copy_linux_xattrs`] gives,
+/// on macOS its Finder tags and info, resource fork and the like. Tells whether `to` was
+/// given an access list.
+pub(crate) fn keep_xattrs(from: &Path, to: &std::fs::File) -> bool {
+    #[cfg(target_os = "macos")]
+    if let Ok(file) = std::fs::File::open(from) {
+        copy_mac_metadata(&file, to);
+    }
+    copy_linux_xattrs(from, to, Xattrs::All)
+}
+
 /// [`copy_linux_xattrs`] from the open file `from`, which is read even should its name now
 /// lead elsewhere.
 pub(crate) fn copy_linux_xattrs_of(
@@ -709,14 +721,13 @@ fn write_staged(
         .prefix(".oxidemerge-")
         .tempfile_in(dir)?;
     tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
     // The file replaced keeps its extended attributes, then its owner and group where this
     // user may give them (root, or a group the user is in); first, as a change of owner clears
     // the set-ID bits.
     #[cfg(unix)]
     let perm = old.map(|md| {
         use std::os::unix::fs::PermissionsExt;
-        copy_linux_xattrs(target, tmp.as_file(), Xattrs::All);
+        keep_xattrs(target, tmp.as_file());
         let (owner, group) = keep_owner(tmp.as_file(), md);
         std::fs::Permissions::from_mode(kept_mode(md.permissions().mode(), owner, group))
     });
@@ -724,14 +735,14 @@ fn write_staged(
     let perm = old.map(std::fs::Metadata::permissions);
     // Windows can neither remove a read-only temporary file nor rename over a read-only file,
     // so there a read-only file is made writable for the rename and read-only again after it.
-    let unlocked = if cfg!(unix) {
-        if let Some(p) = &perm {
-            let _ = tmp.as_file().set_permissions(p.clone());
-        }
-        false
-    } else {
-        perm.as_ref().is_some_and(|p| p.readonly()) && make_writable(target)
-    };
+    #[cfg(unix)]
+    if let Some(p) = &perm {
+        let _ = tmp.as_file().set_permissions(p.clone());
+    }
+    // On disk with all of the above before it takes the file's place.
+    tmp.as_file().sync_all()?;
+    let unlocked =
+        !cfg!(unix) && perm.as_ref().is_some_and(|p| p.readonly()) && make_writable(target);
     let written = persist(tmp, target);
     if unlocked {
         if let Some(p) = perm {
@@ -1285,6 +1296,45 @@ pub(crate) mod tests {
             assert!(!wanted(name.as_bytes(), Xattrs::All), "{name}");
             assert!(!wanted(name.as_bytes(), Xattrs::Access), "{name}");
         }
+    }
+
+    /// Saving a file on macOS keeps its extended attributes, such as Finder tags.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn saving_keeps_mac_extended_attributes() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tagged.txt");
+        std::fs::write(&file, b"old").unwrap();
+        let path = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+        let name = c"com.oxidemerge.test";
+        // SAFETY: both strings end in a nul, and the value holds the bytes given.
+        let set = unsafe {
+            libc::setxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                b"kept".as_ptr().cast(),
+                4,
+                0,
+                0,
+            )
+        };
+        assert_eq!(set, 0);
+        write_atomic_with(&file, b"new", false).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        let mut buf = [0u8; 16];
+        // SAFETY: both strings end in a nul, and `buf` holds the bytes given.
+        let got = unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                0,
+            )
+        };
+        assert_eq!(&buf[..got.max(0) as usize], b"kept");
     }
 
     #[cfg(unix)]

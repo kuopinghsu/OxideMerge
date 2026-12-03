@@ -1871,7 +1871,7 @@ pub fn repack(path: &Path, dir: &Path) -> Result<bool> {
         return Ok(false);
     };
     // With the archive's extended attributes, owner and group, where this user may give them.
-    fsutil::copy_linux_xattrs(&target, tmp.as_file(), fsutil::Xattrs::All);
+    fsutil::keep_xattrs(&target, tmp.as_file());
     crate::core::fsutil::take_place_of(tmp.as_file(), &md)?;
     tmp.as_file().sync_all()?;
     // Writing it can take a while: checked again just before it takes the archive's place.
