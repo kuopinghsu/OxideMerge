@@ -871,6 +871,19 @@ mod imp {
         }
     }
 
+    /// Writes `bytes` to `path` whole or not at all, making its folder: a part written would
+    /// not match its digest, so it would be neither replaced nor removed later.
+    fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+        std::fs::create_dir_all(dir)?;
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".oxidemerge-")
+            .tempfile_in(dir)?;
+        std::io::Write::write_all(&mut tmp, bytes)?;
+        tmp.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+
     /// Puts this version's logo in place, unless an icon registering did not write is there.
     fn install_icon(data: &Path) -> std::io::Result<()> {
         let icon = icon(data);
@@ -881,11 +894,9 @@ mod imp {
         if std::fs::read(&icon).is_ok_and(|b| b == logo) {
             return Ok(());
         }
-        std::fs::create_dir_all(icon.parent().unwrap())?;
-        std::fs::write(&icon, logo)?;
+        write_whole(&icon, logo)?;
         let mark = icon_mark(data);
-        let marked = std::fs::create_dir_all(mark.parent().unwrap())
-            .and_then(|()| std::fs::write(&mark, digest(logo)));
+        let marked = write_whole(&mark, digest(logo).as_bytes());
         if let Err(e) = marked {
             // Unmarked, it would never be replaced nor removed.
             let _ = std::fs::remove_file(&icon);
