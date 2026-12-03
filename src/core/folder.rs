@@ -1719,6 +1719,61 @@ mod tests {
         assert!(!folds.of_folder("x").case);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_inside_a_mounted_volume_matches_names_as_the_volume_does() {
+        let work = tempfile::tempdir().unwrap();
+        let (a, b) = (work.path().join("a"), work.path().join("b"));
+        let Some(_mounted) = Mounted::case_sensitive(&work.path().join("v.dmg"), &a.join("m"))
+        else {
+            eprintln!("hdiutil could not mount a volume; not tested");
+            return;
+        };
+        for root in [&a, &b] {
+            std::fs::create_dir_all(root.join("m/sub/deeper")).unwrap();
+            std::fs::create_dir_all(root.join("plain/sub")).unwrap();
+        }
+        let roots = vec![a, b];
+        let folds = Folds::new(&roots);
+        if !folds.of_folder("").case {
+            eprintln!("the roots are case-sensitive themselves; not tested");
+            return;
+        }
+        // Below the mount point, as the mounted volume does, however deep.
+        assert!(!folds.of_folder("m").case);
+        assert!(!folds.of_folder("m/sub").case);
+        assert!(!folds.of_folder("m/sub/deeper").case);
+        // Elsewhere, as the roots do.
+        assert_eq!(folds.of_folder("plain/sub"), folds.of_folder(""));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_filtered_copy_matches_chosen_names_as_the_folder_copied_does() {
+        let work = tempfile::tempdir().unwrap();
+        let vol = work.path().join("vol");
+        let Some(_mounted) = Mounted::case_sensitive(&work.path().join("v.dmg"), &vol) else {
+            eprintln!("hdiutil could not mount a volume; not tested");
+            return;
+        };
+        let (from, to) = (vol.join("src"), vol.join("dst"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("A.txt"), "upper").unwrap();
+        std::fs::write(from.join("a.txt"), "lower").unwrap();
+        let filter = FileFilter::Only(
+            Box::new(FileFilter::parse_mask("*.*")),
+            std::sync::Arc::new(crate::core::filter::Chosen::new(["src/A.txt".to_string()])),
+        );
+        copy_filtered(&from, &to, &filter, "src").unwrap();
+        let mut copied: Vec<String> = std::fs::read_dir(&to)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        copied.sort();
+        assert_eq!(copied, ["A.txt"]);
+        assert_eq!(std::fs::read_to_string(to.join("A.txt")).unwrap(), "upper");
+    }
+
     #[test]
     fn folder_compare() {
         let a = tempfile::tempdir().unwrap();

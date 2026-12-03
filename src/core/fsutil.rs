@@ -43,6 +43,19 @@ pub(crate) fn mac_acl(file: &std::fs::File) -> Option<String> {
     }
 }
 
+/// Whether the access control list `acl`, as [`mac_acl`] writes it, has entries set on the
+/// file itself, not only ones it inherits from its folder (`allow,inherited:…`).
+pub(crate) fn acl_has_own_entries(acl: &str) -> bool {
+    acl.lines()
+        .filter(|line| !line.starts_with("!#") && !line.trim().is_empty())
+        .any(|line| {
+            // `tag:uuid:name:id:allow[,flags]:permissions`
+            line.split(':')
+                .nth(4)
+                .is_some_and(|kind| !kind.split(',').any(|f| f == "inherited"))
+        })
+}
+
 /// Gives the file at `path` the access control list `acl`, as [`mac_acl`] wrote it.
 pub(crate) fn set_mac_acl(path: &Path, acl: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
@@ -602,6 +615,28 @@ pub fn remove_empty_dirs(dir: &Path, root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entry_gone_while_it_is_looked_at_tells_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Gone.txt"), "").unwrap();
+        // The entry goes before its other spelling is looked up.
+        let respell = |name: &str| {
+            std::fs::remove_file(dir.path().join(name)).unwrap();
+            Some("never-there".to_string())
+        };
+        assert_eq!(finds_respelt(dir.path(), respell), None);
+    }
+
+    #[test]
+    fn inherited_acl_entries_are_told_from_the_files_own() {
+        let inherited = "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow,inherited:read\n";
+        assert!(!acl_has_own_entries(inherited));
+        let own = "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000014:staff:20:allow:write\n";
+        assert!(acl_has_own_entries(own));
+        assert!(acl_has_own_entries(&format!("{inherited}{}", &own[8..])));
+        assert!(!acl_has_own_entries("!#acl 1\n"));
+    }
 
     #[test]
     fn ignores_case_tells_by_the_folders_entries() {

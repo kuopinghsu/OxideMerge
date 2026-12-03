@@ -1375,6 +1375,10 @@ enum Before {
         /// do not have it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         acl: Option<String>,
+        /// The file's inode on Unix, to tell it from one an undo has put there since.
+        /// Journals of earlier versions do not have it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ino: Option<u64>,
     },
     /// Nothing was there; the destination file `from` (relative to the folder) was moved
     /// there, through `via` beside it, a temporary name of its own.
@@ -1487,6 +1491,7 @@ impl Journal {
                 backup: name,
                 sha256,
                 acl: fsutil::mac_acl(&src),
+                ino: cfg!(unix).then_some(stamp.2),
             },
             stamp,
         ))
@@ -2457,6 +2462,24 @@ fn remove_journal(dir: &Path, file: std::fs::File) -> std::io::Result<()> {
     std::fs::remove_dir_all(dir)
 }
 
+/// Whether the file at `target`, with the contents it had before the synchronization, is
+/// back without its access control list: put there by an undo cut short before it put back
+/// the list. Not when it is the file the synchronization found (`ino`, the inode it had; it was
+/// never replaced), nor when its list has entries of its own since, which someone set; one a
+/// restored file has holds at most what it inherits from its folder.
+fn acl_left_out(target: &Path, ino: Option<u64>) -> bool {
+    let Some(ino) = ino else {
+        return false;
+    };
+    if Stamp::at(target).map(|s| s.2) == Some(ino) {
+        return false;
+    }
+    match std::fs::File::open(target) {
+        Ok(file) => !fsutil::mac_acl(&file).is_some_and(|acl| fsutil::acl_has_own_entries(&acl)),
+        Err(_) => false,
+    }
+}
+
 /// Puts back one path; whether it had to be changed.
 fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<bool> {
     let stamp = Stamp::at(target);
@@ -2551,12 +2574,13 @@ fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<b
             backup,
             sha256,
             acl,
+            ino,
         } => {
             if now.sha256.as_ref() == Some(sha256) {
-                // Back already, maybe by an undo cut short before its access control list
-                // was: that is put back too, as it was (a list it has already, left so).
                 if let Some(acl) = acl {
-                    let _ = fsutil::set_mac_acl(target, acl);
+                    if acl_left_out(target, *ino) {
+                        let _ = fsutil::set_mac_acl(target, acl);
+                    }
                 }
                 return Ok(false);
             }
@@ -3693,6 +3717,70 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&right).unwrap(), "old\n");
         let acl = fsutil::mac_acl(&std::fs::File::open(&right).unwrap()).unwrap_or_default();
         assert!(acl.contains("allow") && acl.contains("read"), "{acl:?}");
+    }
+
+    /// The journal entry of `path`, whose contents before were `text`, with `acl` and the
+    /// inode `ino`, as a synchronization that replaced it recorded it.
+    #[cfg(target_os = "macos")]
+    fn replaced(path: &str, text: &str, acl: &str, ino: u64) -> Entry {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("probe");
+        std::fs::write(&probe, text).unwrap();
+        Entry {
+            path: path.to_string(),
+            before: Before::File {
+                backup: "files/0".into(),
+                sha256: Precondition::read(&probe, true).sha256.unwrap(),
+                acl: Some(acl.to_string()),
+                ino: Some(ino),
+            },
+            written: None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn recovery_puts_back_an_acl_only_where_an_undo_left_it_out() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ino = |p: &Path| std::fs::metadata(p).unwrap().ino();
+        let acl_of = |p: &Path| fsutil::mac_acl(&std::fs::File::open(p).unwrap());
+        let chmod = |args: &[&str], p: &Path| {
+            std::process::Command::new("/bin/chmod")
+                .args(args)
+                .arg(p)
+                .status()
+                .unwrap();
+        };
+        let recorded =
+            "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n";
+
+        // Put back by an undo cut short: another file, with no list of its own.
+        let restored = dir.path().join("restored.txt");
+        std::fs::write(&restored, "old\n").unwrap();
+        let e = replaced("restored.txt", "old\n", recorded, ino(&restored) + 1);
+        assert!(!undo(dir.path(), &e, &restored, ".t").unwrap());
+        assert!(acl_of(&restored).is_some_and(|a| a.contains("everyone")));
+
+        // Never replaced: the file the synchronization found, left as it is.
+        let untouched = dir.path().join("untouched.txt");
+        std::fs::write(&untouched, "old\n").unwrap();
+        let e = replaced("untouched.txt", "old\n", recorded, ino(&untouched));
+        assert!(!undo(dir.path(), &e, &untouched, ".t").unwrap());
+        assert_eq!(acl_of(&untouched), None);
+
+        // Given a list of its own since: someone's, left as it is.
+        let changed = dir.path().join("changed.txt");
+        std::fs::write(&changed, "old\n").unwrap();
+        chmod(&["+a", "staff allow write"], &changed);
+        let e = replaced("changed.txt", "old\n", recorded, ino(&changed) + 1);
+        assert!(!undo(dir.path(), &e, &changed, ".t").unwrap());
+        let acl = acl_of(&changed).unwrap();
+        assert!(acl.contains("staff") && !acl.contains("everyone"), "{acl}");
+
+        for p in [&restored, &untouched, &changed] {
+            chmod(&["-N"], p);
+        }
     }
 
     #[test]
