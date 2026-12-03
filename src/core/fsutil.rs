@@ -15,7 +15,8 @@ pub(crate) enum Xattrs {
     /// Who may use it, as the owner and group are: the security label of the file (SELinux,
     /// Smack) and the POSIX access lists. Not a label a program runs with (Smack's exec and
     /// mmap ones), which, like running as its owner, is not handed to other contents. For a
-    /// copy that replaces another file.
+    /// copy that replaces another file. Asked for only on Unix.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Access,
 }
 
