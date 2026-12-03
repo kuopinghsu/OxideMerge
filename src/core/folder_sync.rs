@@ -1756,11 +1756,16 @@ fn check_space(plan: &SyncPlan, roots: &[PathBuf], journal_root: &Path) -> Resul
         .filter(|o| o.action == Action::Copy)
         .filter_map(|o| Some((o.renamed.as_deref()?, o)))
         .collect();
+    // The deletions by path, so each copy finds its own at once, however many renames.
+    let deletions: HashMap<&str, &SyncOperation> = plan
+        .operations
+        .iter()
+        .filter(|o| o.action == Action::Delete)
+        .map(|o| (o.path.as_str(), o))
+        .collect();
     let moved = |o: &SyncOperation| match (o.action, o.renamed.as_deref()) {
-        (Action::Copy, Some(old)) => plan
-            .operations
-            .iter()
-            .find(|p| p.action == Action::Delete && p.path == old)
+        (Action::Copy, Some(old)) => deletions
+            .get(old)
             .is_some_and(|old| moves(o, old, roots, s, d)),
         (Action::Delete, Some(_)) => renames
             .get(o.path.as_str())
@@ -2325,10 +2330,17 @@ fn step(
             let modified = nanos(md.modified().ok());
             journal.record(entry(Before::Dir { mode, modified }, None))?;
             recorded()?;
-            if std::fs::remove_dir(dp).is_err() {
-                kept.push(o.path.clone());
+            match std::fs::remove_dir(dp) {
+                Ok(()) => Ok(()),
+                // Still holding items the compare did not list, which a mirror leaves alone:
+                // the folder stays. Told by its entries, as systems name that error apart.
+                Err(_) if std::fs::read_dir(dp).is_ok_and(|mut d| d.next().is_some()) => {
+                    kept.push(o.path.clone());
+                    Ok(())
+                }
+                // Refused otherwise (permissions, in use): a failure like any other.
+                Err(e) => Err(e),
             }
-            Ok(())
         }
         Action::Skip | Action::Conflict => Ok(()),
     }
@@ -2654,6 +2666,16 @@ fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<b
             acl,
             ino,
         } => {
+            // Read from a file: only a copy of the kind `Journal::keep` makes, in the journal.
+            let numbered = backup
+                .strip_prefix("files/")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            if !numbered {
+                return Err(std::io::Error::other(trf(
+                    "folder_sync.err_outside",
+                    &[("path", backup.clone())],
+                )));
+            }
             if now.sha256.as_ref() == Some(sha256) {
                 if let Some(acl) = acl {
                     if acl_left_out(target, *ino) {
@@ -3846,6 +3868,36 @@ mod tests {
         assert!(matches!(outcome, SyncOutcome::Stopped { .. }));
         assert_eq!(std::fs::read_to_string(&right).unwrap(), "new\n");
         assert_eq!((gid(&right), mode(&right)), (other, 0o2640));
+    }
+
+    #[test]
+    fn undo_reads_back_only_from_copies_in_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("journal");
+        std::fs::create_dir_all(journal.join("files")).unwrap();
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, "secret\n").unwrap();
+        let sha256 = Precondition::read(&outside, true).sha256.unwrap();
+        let target = dir.path().join("target.txt");
+        for backup in [
+            "../outside.txt",
+            "files/../../outside.txt",
+            "files/",
+            "files/1a",
+        ] {
+            let e = Entry {
+                path: "target.txt".into(),
+                before: Before::File {
+                    backup: backup.into(),
+                    sha256: sha256.clone(),
+                    acl: None,
+                    ino: None,
+                },
+                written: None,
+            };
+            assert!(undo(&journal, &e, &target, ".t").is_err(), "{backup}");
+            assert!(!target.exists(), "{backup}");
+        }
     }
 
     /// The journal entry of `path`, whose contents before were `text`, with `acl` and the
