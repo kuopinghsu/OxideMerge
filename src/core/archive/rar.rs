@@ -204,7 +204,8 @@ fn entry_name(header: &HeaderData) -> PathBuf {
         let bytes: Vec<u8> = name
             .iter()
             .take_while(|&&c| c != 0)
-            .map(|&c| c as u8)
+            // `c_char` is signed on some processors and unsigned on others.
+            .map(|&c| u8::from_ne_bytes(c.to_ne_bytes()))
             .collect();
         std::ffi::OsStr::from_bytes(&bytes).into()
     }
@@ -227,7 +228,9 @@ fn link_name(buf: &[sys::WCHAR]) -> PathBuf {
         const MARK: u32 = 0xFFFE;
         const MAPPED: std::ops::Range<u32> = 0xE080..0xE100;
         let mut bytes = Vec::new();
-        for c in buf.iter().map(|&c| c as u32).take_while(|&c| c != 0) {
+        // `wchar_t` is signed on some processors and unsigned on others.
+        let wide = buf.iter().map(|&c| u32::from_ne_bytes(c.to_ne_bytes()));
+        for c in wide.take_while(|&c| c != 0) {
             if MAPPED.contains(&c) {
                 bytes.push((c - 0xE000) as u8);
             } else if c != MARK {

@@ -860,13 +860,20 @@ mod imp {
         format!("{:x}", sha2::Sha256::digest(bytes))
     }
 
-    /// Whether the icon is the one registering wrote, or is gone since.
+    /// Whether the icon is one registering wrote, or is gone since. The mark holds a digest a
+    /// line; while one icon is replaced by another, it holds both. Registering writes only
+    /// plain files, so a link there is the user's, even one that leads nowhere.
     fn icon_is_ours(data: &Path) -> bool {
         let Ok(mark) = std::fs::read_to_string(icon_mark(data)) else {
             return false;
         };
-        match std::fs::read(icon(data)) {
-            Ok(bytes) => digest(&bytes) == mark.trim(),
+        let icon = icon(data);
+        match std::fs::symlink_metadata(&icon) {
+            Ok(m) if !m.is_file() => false,
+            Ok(_) => std::fs::read(&icon).is_ok_and(|bytes| {
+                let d = digest(&bytes);
+                mark.lines().any(|l| l.trim() == d)
+            }),
             Err(e) => e.kind() == std::io::ErrorKind::NotFound,
         }
     }
@@ -888,20 +895,35 @@ mod imp {
     fn install_icon(data: &Path) -> std::io::Result<()> {
         let icon = icon(data);
         let logo = crate::ui::widgets::LOGO_PNG;
-        if icon.exists() && !icon_is_ours(data) {
+        if std::fs::symlink_metadata(&icon).is_ok() && !icon_is_ours(data) {
             return Ok(());
         }
-        if std::fs::read(&icon).is_ok_and(|b| b == logo) {
-            return Ok(());
-        }
-        write_whole(&icon, logo)?;
         let mark = icon_mark(data);
-        let marked = write_whole(&mark, digest(logo).as_bytes());
-        if let Err(e) = marked {
-            // Unmarked, it would never be replaced nor removed.
-            let _ = std::fs::remove_file(&icon);
+        let new = digest(logo);
+        let old = std::fs::read_to_string(&mark).unwrap_or_default();
+        if std::fs::read(&icon).is_ok_and(|b| b == logo) {
+            // A replacing that stopped short leaves the old digest in the mark too.
+            if old.trim() != new {
+                let _ = write_whole(&mark, format!("{new}\n").as_bytes());
+            }
+            return Ok(());
+        }
+        // Marked before it is written, for the icon there now as well as this one, so that
+        // whenever the writing stops, the icon left is known as ours.
+        write_whole(
+            &mark,
+            format!("{}\n{new}\n", old.trim()).trim_start().as_bytes(),
+        )?;
+        if let Err(e) = write_whole(&icon, logo) {
+            // The icon there is as it was, and so is its mark.
+            let _ = if old.is_empty() {
+                std::fs::remove_file(&mark)
+            } else {
+                write_whole(&mark, old.as_bytes())
+            };
             return Err(e);
         }
+        let _ = write_whole(&mark, format!("{new}\n").as_bytes());
         refresh_icon_cache(data);
         Ok(())
     }
@@ -1093,7 +1115,31 @@ mod tests {
         }
         std::fs::remove_file(&icon).unwrap();
 
+        // Stopped between marking and writing, or before the mark lost the old digest.
+        let mark = d.join("oxidemerge/shell-icon.sha256");
+        let old = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"old logo"));
+        let new = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(logo));
+        for left in [&b"old logo"[..], logo] {
+            std::fs::create_dir_all(icon.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
+            std::fs::write(&icon, left).unwrap();
+            std::fs::write(&mark, format!("{old}\n{new}\n")).unwrap();
+            register();
+            assert_eq!(std::fs::read(&icon).unwrap(), logo);
+            assert_eq!(std::fs::read_to_string(&mark).unwrap(), format!("{new}\n"));
+            imp::unregister_in(d);
+            assert!(!icon.exists());
+        }
+
+        // A link the user put there stays, even one that leads nowhere.
+        std::os::unix::fs::symlink(d.join("gone.png"), &icon).unwrap();
+        register();
+        imp::unregister_in(d);
+        assert!(std::fs::symlink_metadata(&icon).unwrap().is_symlink());
+        std::fs::remove_file(&icon).unwrap();
+
         // An icon that cannot be written leaves the entries in place.
+        std::fs::remove_dir_all(d.join("icons")).unwrap();
         std::fs::create_dir_all(d.join("icons")).unwrap();
         std::fs::write(d.join("icons/hicolor"), b"not a folder").unwrap();
         register();
