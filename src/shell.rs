@@ -939,8 +939,13 @@ mod imp {
     }
 
     fn remove_icon(data: &Path) {
-        if icon_is_ours(data) && std::fs::remove_file(icon(data)).is_ok() {
-            refresh_icon_cache(data);
+        if icon_is_ours(data) {
+            match std::fs::remove_file(icon(data)) {
+                Ok(()) => refresh_icon_cache(data),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                // Still there: its mark is kept, or it would never be removed nor replaced.
+                Err(_) => return,
+            }
         }
         let mark = icon_mark(data);
         let _ = std::fs::remove_file(&mark);
