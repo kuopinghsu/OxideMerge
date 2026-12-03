@@ -66,6 +66,9 @@ krilla = { version = "0.8", default-features = false, features = ["raster-images
 ureq = "3"
 url = "2.5.9"
 unicode-segmentation = "1"
+# Already built for `url`: names on macOS are matched in composed form (NFC), as APFS and HFS+
+# match them whatever form they were written in.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 tree-sitter = "0.27.1"
 tree-sitter-rust = "0.24.2"
 tree-sitter-python = "0.25.0"

@@ -7,6 +7,268 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static BACKUP: AtomicBool = AtomicBool::new(false);
 
+/// Gives `to` the extended attributes of `from`, as copying a file in Finder does: its Finder
+/// tags and info, resource fork and the like, which a copy of the contents alone leaves behind.
+/// Done after `to` is written and its time set. Nothing elsewhere, nor where the file system
+/// has no room for them. The access control list is not copied: one that denies deleting the
+/// file would keep the program from replacing, deleting or undoing the copy it made.
+pub(crate) fn copy_mac_metadata(from: &std::fs::File, to: &std::fs::File) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: both descriptors are open for as long as the borrowed files live; a null
+        // state is allowed.
+        unsafe {
+            libc::fcopyfile(
+                from.as_raw_fd(),
+                to.as_raw_fd(),
+                std::ptr::null_mut(),
+                libc::COPYFILE_XATTR,
+            );
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (from, to);
+}
+
+/// The access control list of `file` as text, for [`set_mac_acl`] to put back: `None` where it
+/// has none, and on other systems.
+pub(crate) fn mac_acl(file: &std::fs::File) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return mac::acl(file);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// Gives the file at `path` the access control list `acl`, as [`mac_acl`] wrote it.
+pub(crate) fn set_mac_acl(path: &Path, acl: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return mac::set_acl(path, acl);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, acl);
+        Ok(())
+    }
+}
+
+/// `s` in Unicode's composed form (NFC).
+pub(crate) fn compose(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.is_ascii() {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(s)
+}
+
+/// `s` in Unicode's decomposed form (NFD).
+fn decompose(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.is_ascii() {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(s)
+}
+
+/// Whether file systems usually ignore case here, so that `A.txt` and `a.txt` are one file:
+/// what [`ignores_case`] goes by when it cannot tell.
+const CASE_INSENSITIVE: bool = cfg!(windows) || cfg!(target_os = "macos");
+
+/// `name` in other case, for a name in ASCII with a letter. Other names are not used to tell:
+/// Unicode's full mappings (`ß` to `SS`) are not those file systems fold names by.
+fn other_case(name: &str) -> Option<String> {
+    if !name.is_ascii() {
+        return None;
+    }
+    let (upper, lower) = (name.to_ascii_uppercase(), name.to_ascii_lowercase());
+    if upper == lower {
+        None
+    } else if name == upper {
+        Some(lower)
+    } else {
+        Some(upper)
+    }
+}
+
+/// Whether the file system holding `dir` finds its entries under the other spelling
+/// `respell` gives their names: `None` when no entry tells. Links are passed over, and on
+/// Unix files with other names too, as either may be the same file under another name.
+fn finds_respelt(dir: &Path, respell: impl Fn(&str) -> Option<String>) -> Option<bool> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten().take(64) {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if !kind.is_dir() && entry.metadata().map_or(true, |m| m.nlink() > 1) {
+                continue;
+            }
+        }
+        let name = entry.file_name();
+        let Some(other) = name.to_str().and_then(&respell) else {
+            continue;
+        };
+        let (path, alias) = (entry.path(), dir.join(other));
+        match std::fs::symlink_metadata(&alias) {
+            // Not found, or found as an entry of its own: the names are told apart.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
+            Ok(md) if md.file_type().is_symlink() => return Some(false),
+            // Not looked up (a name too long in the other spelling, say): tells nothing.
+            Err(_) => continue,
+            Ok(_) => {}
+        }
+        if let Ok(same) = same_file::is_same_file(&path, &alias) {
+            return Some(same);
+        }
+    }
+    None
+}
+
+/// Whether the file system holding `dir` ignores case. On macOS the volume says so itself.
+/// Elsewhere, and where it cannot tell, a case-sensitive folder on Windows and a case-folding
+/// one on Linux are told by whether an entry of `dir` is found under its name in other case as
+/// the same file, or, with no entry to tell by, whether `dir` itself is found so in its parent
+/// (which may be another volume, when `dir` is where one is mounted).
+pub fn ignores_case(dir: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    if let Some(sensitive) = mac::case_sensitive(dir) {
+        return !sensitive;
+    }
+    if let Some(found) = finds_respelt(dir, other_case) {
+        return found;
+    }
+    let Some(other) = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(other_case)
+    else {
+        return CASE_INSENSITIVE;
+    };
+    same_file::is_same_file(dir, dir.with_file_name(other)).unwrap_or(false)
+}
+
+/// Whether the file system holding `dir` finds names whatever Unicode form they are written in,
+/// as APFS and HFS+ find `é` written as one character or as `e` and an accent. Other volumes
+/// (SMB shares, exFAT) are told by an entry of `dir` with such a name, and with none are taken
+/// to tell the forms apart, as matching them where they do not would look a file up under a
+/// name it does not have. Only macOS volumes are known to ignore the form.
+pub fn ignores_normalization(dir: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    if mac::file_system(dir).is_some_and(|t| t == "apfs" || t == "hfs") {
+        return true;
+    }
+    let other_form = |name: &str| {
+        let composed = compose(name);
+        if composed != name {
+            return Some(composed.into_owned());
+        }
+        let decomposed = decompose(name);
+        (decomposed != name).then(|| decomposed.into_owned())
+    };
+    finds_respelt(dir, other_form).unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    /// The POSIX.1e calls of the system library that read and write a file's access control
+    /// list, which `libc` does not declare.
+    #[allow(non_camel_case_types)]
+    type acl_t = *mut c_void;
+    extern "C" {
+        fn acl_get_fd(fd: c_int) -> acl_t;
+        fn acl_set_link_np(path: *const c_char, kind: c_int, acl: acl_t) -> c_int;
+        fn acl_to_text(acl: acl_t, len: *mut isize) -> *mut c_char;
+        fn acl_from_text(text: *const c_char) -> acl_t;
+        fn acl_free(obj: *mut c_void) -> c_int;
+    }
+
+    pub fn acl(file: &std::fs::File) -> Option<String> {
+        // SAFETY: the descriptor is open while `file` lives; what the calls return is freed
+        // once, with `acl_free`, after it is read.
+        unsafe {
+            let acl = acl_get_fd(file.as_raw_fd());
+            if acl.is_null() {
+                return None;
+            }
+            let text = acl_to_text(acl, std::ptr::null_mut());
+            let out =
+                (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy().into_owned());
+            if !text.is_null() {
+                acl_free(text.cast());
+            }
+            acl_free(acl);
+            out
+        }
+    }
+
+    /// `ACL_TYPE_EXTENDED` of `<sys/acl.h>`, the only kind macOS has.
+    const ACL_TYPE_EXTENDED: c_int = 0x100;
+
+    /// By path, so that a file its permissions keep from being read still gets its list; a
+    /// link put there meanwhile gets it itself, not what it points to.
+    pub fn set_acl(path: &Path, text: &str) -> std::io::Result<()> {
+        let text = CString::new(text).map_err(std::io::Error::other)?;
+        let path = c_path(path).ok_or_else(|| std::io::Error::other("path"))?;
+        // SAFETY: valid C strings; the list made is freed once.
+        unsafe {
+            let acl = acl_from_text(text.as_ptr());
+            if acl.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            let set = acl_set_link_np(path.as_ptr(), ACL_TYPE_EXTENDED, acl);
+            let error = std::io::Error::last_os_error();
+            acl_free(acl);
+            if set == 0 {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+    }
+
+    fn c_path(dir: &Path) -> Option<CString> {
+        CString::new(dir.as_os_str().as_bytes()).ok()
+    }
+
+    /// Whether the volume holding `dir` tells names apart by case, as it says itself.
+    pub fn case_sensitive(dir: &Path) -> Option<bool> {
+        let path = c_path(dir)?;
+        // SAFETY: a valid C string; pathconf only reads it.
+        match unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The kind of file system holding `dir`, as `mount` names it: `apfs`, `hfs`, `smbfs`.
+    pub fn file_system(dir: &Path) -> Option<String> {
+        let path = c_path(dir)?;
+        // SAFETY: `buf` is plain data that statfs fills in on success; the path is a valid C
+        // string.
+        let buf = unsafe {
+            let mut buf: libc::statfs = std::mem::zeroed();
+            (libc::statfs(path.as_ptr(), &mut buf) == 0).then_some(buf)
+        }?;
+        let name: Vec<u8> = buf
+            .f_fstypename
+            .iter()
+            .take_while(|&&c| c != 0)
+            .map(|&c| c as u8)
+            .collect();
+        String::from_utf8(name).ok()
+    }
+}
+
 /// Whether saving over an existing file first keeps its previous contents as `<name>.bak`.
 pub fn set_backup(on: bool) {
     BACKUP.store(on, Ordering::Relaxed);
@@ -284,6 +546,7 @@ pub fn copy_atomic(from: &Path, to: &Path, backup: bool) -> Result<()> {
     if let Some(t) = modified {
         let _ = tmp.as_file().set_modified(t);
     }
+    copy_mac_metadata(&src, tmp.as_file());
     tmp.as_file().sync_all().with_context(copying)?;
     // Set once in place: a read-only temporary file could not be removed on Windows, which
     // can't rename over a read-only file either, so that is made writable for the rename.
@@ -333,6 +596,187 @@ pub fn remove_empty_dirs(dir: &Path, root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignores_case_tells_by_the_folders_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Probe.txt"), "").unwrap();
+        // Told by an entry, whatever the folder's own name says.
+        assert_eq!(
+            finds_respelt(dir.path(), other_case),
+            Some(dir.path().join("PROBE.TXT").exists())
+        );
+    }
+
+    #[test]
+    fn names_case_maps_change_the_length_of_are_not_used_to_tell() {
+        assert_eq!(other_case("stra\u{df}e.txt"), None);
+        assert_eq!(other_case("\u{fb01}le.txt"), None);
+        assert_eq!(other_case("123"), None);
+        assert_eq!(other_case("Read.me").as_deref(), Some("READ.ME"));
+        assert_eq!(other_case("READ.ME").as_deref(), Some("read.me"));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("stra\u{df}e.txt"), "").unwrap();
+        assert_eq!(finds_respelt(dir.path(), other_case), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_and_hard_links_are_passed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::write(d.join("target"), "").unwrap();
+        std::os::unix::fs::symlink("target", d.join("link")).unwrap();
+        std::fs::hard_link(d.join("target"), d.join("other")).unwrap();
+        // Each name "found" under another name that is the same file: not a sign of case.
+        let respell = |name: &str| match name {
+            "link" => Some("target".to_string()),
+            "target" => Some("other".to_string()),
+            "other" => Some("target".to_string()),
+            _ => None,
+        };
+        assert_eq!(finds_respelt(d, respell), None);
+    }
+
+    #[test]
+    fn unicode_form_is_told_by_an_entry_written_in_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("caf\u{e9}.txt"), "").unwrap();
+        let found = dir.path().join("cafe\u{301}.txt").exists()
+            && same_file::is_same_file(
+                dir.path().join("caf\u{e9}.txt"),
+                dir.path().join("cafe\u{301}.txt"),
+            )
+            .unwrap_or(false);
+        assert_eq!(ignores_normalization(dir.path()), found);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_of_a_file_that_denies_deleting_it_can_be_replaced_and_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
+        std::fs::write(&from, "x").unwrap();
+        let chmod = |args: &[&str], path: &Path| {
+            std::process::Command::new("/bin/chmod")
+                .args(args)
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(chmod(&["+a", "everyone deny delete"], &from));
+        let first = copy_atomic(&from, &to, false);
+        let again = copy_atomic(&from, &to, false);
+        let removed = std::fs::remove_file(&to);
+        // Lets the temporary folder be removed.
+        chmod(&["-N"], &from);
+        let _ = chmod(&["-N"], &to);
+        first.unwrap();
+        again.unwrap();
+        removed.unwrap();
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".oxidemerge-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_acl_is_read_and_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&a, "").unwrap();
+        std::fs::write(&b, "").unwrap();
+        assert_eq!(mac_acl(&std::fs::File::open(&a).unwrap()), None);
+        let ok = std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone deny delete"])
+            .arg(&a)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let acl = mac_acl(&std::fs::File::open(&a).unwrap()).unwrap();
+        // Even onto a file that may not be read.
+        std::fs::set_permissions(&b, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        set_mac_acl(&b, &acl).unwrap();
+        let removed = std::fs::remove_file(&b);
+        for p in [&a, &b] {
+            let _ = std::process::Command::new("/bin/chmod")
+                .arg("-N")
+                .arg(p)
+                .status();
+        }
+        assert!(removed.is_err(), "the deny entry was put back");
+        assert!(acl.contains("deny"), "{acl}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_volumes_say_how_they_match_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let kind = mac::file_system(dir.path()).unwrap();
+        assert!(!kind.is_empty());
+        let sensitive = mac::case_sensitive(dir.path()).unwrap();
+        std::fs::write(dir.path().join("Probe.txt"), "").unwrap();
+        assert_eq!(!sensitive, dir.path().join("PROBE.TXT").exists());
+        assert_eq!(ignores_case(dir.path()), !sensitive);
+        if kind == "apfs" || kind == "hfs" {
+            assert!(ignores_normalization(dir.path()));
+        }
+    }
+
+    // Windows may report a name too long as not found.
+    #[cfg(unix)]
+    #[test]
+    fn an_other_spelling_not_looked_up_tells_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "").unwrap();
+        // Longer than any file system takes: the lookup fails, but not as "not found".
+        let long = |_: &str| Some("x".repeat(4096));
+        assert_eq!(finds_respelt(dir.path(), long), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_keeps_extended_attributes_on_macos() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
+        std::fs::write(&from, "x").unwrap();
+        let name = CString::new("com.example.oxidemerge-test").unwrap();
+        let path = |p: &Path| CString::new(p.as_os_str().as_bytes()).unwrap();
+        let value = b"tagged";
+        // SAFETY: valid C strings and a buffer of the length given.
+        let set = unsafe {
+            libc::setxattr(
+                path(&from).as_ptr(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            )
+        };
+        assert_eq!(set, 0);
+        copy_atomic(&from, &to, false).unwrap();
+        let mut buf = [0u8; 16];
+        // SAFETY: as above, into a buffer of the length given.
+        let n = unsafe {
+            libc::getxattr(
+                path(&to).as_ptr(),
+                name.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                0,
+            )
+        };
+        assert_eq!(&buf[..n.max(0) as usize], value);
+    }
 
     #[test]
     fn a_short_path_is_left_alone_and_a_long_one_is_given_its_extended_form() {

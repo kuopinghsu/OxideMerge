@@ -7,20 +7,22 @@ use objc2::{ffi, msg_send, sel};
 use objc2_app_kit::NSApplication;
 use objc2_foundation::MainThreadMarker;
 
-/// Some tab has unsaved changes; kept up to date by the app every frame.
-static UNSAVED: AtomicBool = AtomicBool::new(false);
+/// Quitting must go through the window's close first: some tab has unsaved changes, or a
+/// synchronization is under way. Kept up to date by the app every frame.
+static GUARDED: AtomicBool = AtomicBool::new(false);
 
-pub fn set_unsaved(unsaved: bool) {
-    UNSAVED.store(unsaved, Ordering::Relaxed);
+pub fn set_guarded(guarded: bool) {
+    GUARDED.store(guarded, Ordering::Relaxed);
 }
 
 const TERMINATE_CANCEL: usize = 0;
 const TERMINATE_NOW: usize = 1;
 
-/// `-applicationShouldTerminate:`: with unsaved changes, quitting (⌘Q, the Dock, logging out)
-/// closes the window instead, which asks about them first.
+/// `-applicationShouldTerminate:`: with unsaved changes or a synchronization running, quitting
+/// (⌘Q, the Dock, logging out) closes the window instead, which asks about the changes first
+/// or refuses until the synchronization ends.
 extern "C" fn should_terminate(_this: &AnyObject, _cmd: Sel, _sender: *mut AnyObject) -> usize {
-    if !UNSAVED.load(Ordering::Relaxed) {
+    if !GUARDED.load(Ordering::Relaxed) {
         return TERMINATE_NOW;
     }
     let Some(mtm) = MainThreadMarker::new() else {
@@ -66,7 +68,8 @@ extern "C" fn should_terminate(_this: &AnyObject, _cmd: Sel, _sender: *mut AnyOb
     TERMINATE_NOW
 }
 
-/// Has quitting the app ask about unsaved changes first, however it is asked to quit.
+/// Has quitting the app ask about unsaved changes, or wait for a synchronization, however it
+/// is asked to quit.
 pub fn ask_before_quitting() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;

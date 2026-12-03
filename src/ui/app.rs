@@ -14806,8 +14806,6 @@ impl eframe::App for OxideMergeApp {
 
         self.pass_on();
         let unsaved = self.tabs.iter().any(|t| t.is_modified());
-        #[cfg(target_os = "macos")]
-        crate::ui::macos::set_unsaved(unsaved && !self.allow_close);
         // Ending the program part way would leave a synchronization to recover next time.
         let syncing = self.sync_recovery.as_ref().is_some_and(|r| r.busy())
             || self
@@ -14818,6 +14816,10 @@ impl eframe::App for OxideMergeApp {
                 .tabs
                 .iter()
                 .any(|t| matches!(t.content.view(), Content::Folder(f) if f.syncing()));
+        // Quitting (⌘Q, the Dock, logging out) turns into a close request, which a sync
+        // refuses below and unsaved changes ask about.
+        #[cfg(target_os = "macos")]
+        crate::ui::macos::set_guarded((unsaved && !self.allow_close) || syncing);
         if ctx.input(|i| i.viewport().close_requested()) && syncing {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_queue.clear();

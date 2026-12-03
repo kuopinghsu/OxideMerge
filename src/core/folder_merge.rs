@@ -5,7 +5,7 @@
 //! symbolic links and names that are a file on one side and a folder on another.
 
 use super::diff::merge3;
-use super::folder::{self, delete_path, name_key, CmpStatus, DirItem};
+use super::folder::{self, delete_path, CmpStatus, DirItem, Folds};
 use super::fsutil;
 use super::text::{self, TextDoc};
 use crate::i18n::tr;
@@ -247,11 +247,11 @@ fn as_listed(it: &DirItem, kinds: &[Kind; 3]) -> bool {
 }
 
 /// Items whose name is a file in some folder and a folder in another.
-fn type_clashes(items: &[DirItem]) -> HashSet<usize> {
+fn type_clashes(items: &[DirItem], folds: &Folds) -> HashSet<usize> {
     let mut by_name: HashMap<(Option<usize>, String), Vec<usize>> = HashMap::new();
     for (i, it) in items.iter().enumerate() {
         by_name
-            .entry((it.parent, name_key(&it.name, false).1))
+            .entry((it.parent, folds.key(&it.rel_dir, &it.name)))
             .or_default()
             .push(i);
     }
@@ -270,7 +270,8 @@ pub fn plan(items: &[DirItem], roots: &[PathBuf]) -> Plan {
     if roots.len() != 3 {
         return Plan::default();
     }
-    let clashes = type_clashes(items);
+    // Names as the folders' file systems tell them apart.
+    let clashes = type_clashes(items, &Folds::new(roots));
     let mut stale = Vec::new();
     let mut stamps = BTreeMap::new();
     for (i, it) in items.iter().enumerate() {
@@ -688,15 +689,19 @@ pub fn apply_until(
         });
         return (0, errors.collect());
     }
+    let folds = Folds::new(roots);
     let listed: HashSet<(Option<usize>, String)> = items
         .iter()
-        .map(|it| (it.parent, name_key(&it.name, false).1))
+        .map(|it| (it.parent, folds.key(&it.rel_dir, &it.name)))
         .collect();
     let mut errors = Vec::new();
     for (i, step) in &plan.steps {
         let it = &items[*i];
         let target = it.path(&roots[BASE]);
-        let bak = (it.parent, name_key(&format!("{}.bak", it.name), false).1);
+        let bak = (
+            it.parent,
+            folds.key(&it.rel_dir, &format!("{}.bak", it.name)),
+        );
         let replaces = matches!(step, Step::Copy(_) | Step::Merge(_)) && target.is_file();
         let problem = if backup && replaces && listed.contains(&bak) {
             Some("msg.backup_listed")

@@ -232,24 +232,7 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// The entries an extraction wrote, by their paths in the archive.
 type Written = std::sync::Arc<HashSet<PathBuf>>;
 
-/// Whether file systems usually ignore case here, so that `A.txt` and `a.txt` are one file:
-/// what [`ignores_case`] goes by when it cannot tell.
-const CASE_INSENSITIVE: bool = cfg!(windows) || cfg!(target_os = "macos");
-
-/// Whether the file system holding `dir` ignores case: whether `dir` is found under its name
-/// in other case. A case-sensitive volume on macOS, a folder made case-sensitive on Windows
-/// and a case-folding one on Linux are each told this way.
-fn ignores_case(dir: &Path) -> bool {
-    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
-        return CASE_INSENSITIVE;
-    };
-    let (upper, lower) = (name.to_uppercase(), name.to_lowercase());
-    if upper == lower {
-        return CASE_INSENSITIVE;
-    }
-    let other = if name == upper { lower } else { upper };
-    dir.with_file_name(other).exists()
-}
+use fsutil::ignores_case;
 
 /// `rel` as a file system ignoring case (`fold_case`) tells it from other paths.
 fn fold(rel: &Path, fold_case: bool) -> PathBuf {

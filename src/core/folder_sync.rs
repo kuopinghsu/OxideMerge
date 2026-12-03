@@ -1370,6 +1370,11 @@ enum Before {
         /// The copy in the journal, relative to it.
         backup: String,
         sha256: String,
+        /// Its access control list on macOS, as text: kept apart from the copy, which a list
+        /// denying deletion would keep in the journal for good. Journals of earlier versions
+        /// do not have it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acl: Option<String>,
     },
     /// Nothing was there; the destination file `from` (relative to the folder) was moved
     /// there, through `via` beside it, a temporary name of its own.
@@ -1472,6 +1477,7 @@ impl Journal {
         if let Ok(t) = md.modified() {
             let _ = tmp.as_file().set_modified(t);
         }
+        fsutil::copy_mac_metadata(&src, tmp.as_file());
         let _ = tmp.as_file().set_permissions(md.permissions());
         tmp.as_file().sync_all()?;
         tmp.persist(fsutil::long_path(&to)).map_err(|e| e.error)?;
@@ -1480,6 +1486,7 @@ impl Journal {
             Before::File {
                 backup: name,
                 sha256,
+                acl: fsutil::mac_acl(&src),
             },
             stamp,
         ))
@@ -1551,6 +1558,7 @@ fn publish(
     if let Ok(t) = md.modified() {
         let _ = tmp.as_file().set_modified(t);
     }
+    fsutil::copy_mac_metadata(&src, tmp.as_file());
     tmp.as_file().sync_all()?;
     if let Err(e) = staged() {
         // A crash leaves the temporary file behind, as the program ending would.
@@ -2539,7 +2547,11 @@ fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<b
                 Err(not_ours())
             }
         }
-        Before::File { backup, sha256 } => {
+        Before::File {
+            backup,
+            sha256,
+            acl,
+        } => {
             if now.sha256.as_ref() == Some(sha256) {
                 return Ok(false);
             }
@@ -2556,8 +2568,12 @@ fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<b
                 prefix,
                 &|| Ok(()),
                 &NEVER,
-            )
-            .map(|()| true)
+            )?;
+            // The file is back; its access control list as well, where it can be.
+            if let Some(acl) = acl {
+                let _ = fsutil::set_mac_acl(target, acl);
+            }
+            Ok(true)
         }
     }
 }
@@ -3642,6 +3658,36 @@ mod tests {
         };
         assert_eq!(rollback.restored, 3);
         assert_eq!(tree(&f.roots[1]), before);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn undoing_puts_back_the_access_control_list_of_a_file_replaced() {
+        let f = folders();
+        write(&f.roots[0], "x.txt", "new\n");
+        write(&f.roots[1], "x.txt", "old\n");
+        // A step after it, which stopping keeps from being made.
+        write(&f.roots[0], "z.txt", "z\n");
+        let right = f.roots[1].join("x.txt");
+        let ok = std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow read"])
+            .arg(&right)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let plan = make(&f, MIRROR);
+        let (stop, done) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let outcome = apply_with(&plan, &f.roots, &f.journal, &stop, &done, &|p, path| {
+            if p == Point::Written && path == "x.txt" {
+                stop.store(true, Ordering::Relaxed);
+            }
+            Fault::None
+        });
+        assert!(matches!(outcome, SyncOutcome::Stopped { .. }));
+        assert_eq!(std::fs::read_to_string(&right).unwrap(), "old\n");
+        let acl = fsutil::mac_acl(&std::fs::File::open(&right).unwrap()).unwrap_or_default();
+        assert!(acl.contains("allow") && acl.contains("read"), "{acl:?}");
     }
 
     #[test]

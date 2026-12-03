@@ -278,15 +278,197 @@ fn list_dir(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Ent
     Ok(v)
 }
 
-/// How the scan matches names across sides: folders apart from files, and ignoring case where
-/// the file system usually does.
-pub(crate) fn name_key(name: &str, is_dir: bool) -> (bool, String) {
-    let n = if cfg!(windows) || cfg!(target_os = "macos") {
-        name.to_lowercase()
-    } else {
-        name.to_string()
+/// Whether file systems here usually ignore case, so that `A.txt` and `a.txt` are one file.
+pub(crate) const FOLDS_CASE: bool = cfg!(windows) || cfg!(target_os = "macos");
+
+/// How names are matched across sides: ignoring case, and ignoring the Unicode form they are
+/// written in (`é` as one character or as `e` and an accent), each where the file systems of
+/// every side do, as names matched so are looked up on each side under one spelling.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NameFold {
+    pub case: bool,
+    pub unicode: bool,
+}
+
+impl NameFold {
+    /// What file systems here usually do: ignore case on Windows and macOS, and the Unicode
+    /// form on macOS.
+    pub const USUAL: NameFold = NameFold {
+        case: FOLDS_CASE,
+        unicode: cfg!(target_os = "macos"),
     };
-    (!is_dir, n)
+
+    /// What the file systems of all `roots` do, of what they usually do here.
+    pub fn of(roots: &[PathBuf]) -> Self {
+        let usual = Self::USUAL;
+        NameFold {
+            case: usual.case && roots.iter().all(|r| super::fsutil::ignores_case(r)),
+            unicode: usual.unicode
+                && roots
+                    .iter()
+                    .all(|r| super::fsutil::ignores_normalization(r)),
+        }
+    }
+
+    /// Whether it matches any names that are written differently.
+    pub fn folds(self) -> bool {
+        self.case || self.unicode
+    }
+
+    /// `name` as these file systems tell it from others.
+    pub fn key(self, name: &str) -> String {
+        let name = if self.unicode {
+            super::fsutil::compose(name)
+        } else {
+            Cow::Borrowed(name)
+        };
+        if self.case {
+            name.to_lowercase()
+        } else {
+            name.into_owned()
+        }
+    }
+}
+
+/// How names are matched in each folder of a compare of `roots`, as the scan matched them:
+/// as the roots' volumes do, and in a folder on another volume (one mounted inside a root) as
+/// that one does.
+pub(crate) struct Folds<'a> {
+    roots: &'a [PathBuf],
+    root: NameFold,
+    devices: Vec<Option<u64>>,
+    found: std::cell::RefCell<std::collections::HashMap<String, NameFold>>,
+}
+
+impl<'a> Folds<'a> {
+    pub fn new(roots: &'a [PathBuf]) -> Self {
+        Folds {
+            roots,
+            root: NameFold::of(roots),
+            devices: roots.iter().map(|r| device(r)).collect(),
+            found: Default::default(),
+        }
+    }
+
+    /// How names are matched in the folder `rel_dir` (with `/` separators).
+    pub fn of_folder(&self, rel_dir: &str) -> NameFold {
+        if rel_dir.is_empty() || !NameFold::USUAL.folds() {
+            return self.root;
+        }
+        if let Some(&fold) = self.found.borrow().get(rel_dir) {
+            return fold;
+        }
+        // The folder on each side that has it, beside that side's root volume.
+        let sides: Vec<(PathBuf, Option<u64>)> = self
+            .roots
+            .iter()
+            .zip(&self.devices)
+            .map(|(r, &root)| (side_path(r, rel_dir), root))
+            .filter(|(p, _)| p.is_dir())
+            .collect();
+        let mounted = sides
+            .iter()
+            .any(|(p, root)| device(p).is_some_and(|d| *root != Some(d)));
+        let paths: Vec<PathBuf> = sides.into_iter().map(|(p, _)| p).collect();
+        let fold = if mounted {
+            NameFold::of(&paths)
+        } else {
+            self.root
+        };
+        self.found.borrow_mut().insert(rel_dir.to_string(), fold);
+        fold
+    }
+
+    /// `name`, in the folder `rel_dir`, as names are matched there.
+    pub fn key(&self, rel_dir: &str, name: &str) -> String {
+        self.of_folder(rel_dir).key(name)
+    }
+}
+
+/// How the scan matches names across sides where the file systems are not looked at: folders
+/// apart from files, and ignoring case and Unicode form where file systems usually do.
+pub(crate) fn name_key(name: &str, is_dir: bool) -> (bool, String) {
+    (!is_dir, NameFold::USUAL.key(name))
+}
+
+/// Where a listed entry goes among the rows of its folder: files after folders, the name as
+/// matched across sides, and, for a name that one side lists more than once as matched (`A.txt`
+/// and `a.txt` on a case-sensitive volume the probe missed), the name as listed on every side,
+/// so that each pairs with its own spelling and none hides another.
+type RowKey = (bool, String, String);
+
+/// The [`RowKey`] of each entry of `sides`, listings of `(name, is_dir)`.
+fn row_keys(sides: &[Vec<(&str, bool)>], fold: NameFold) -> Vec<Vec<RowKey>> {
+    let folded: Vec<Vec<(bool, String)>> = sides
+        .iter()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|&(name, is_dir)| (!is_dir, fold.key(name)))
+                .collect()
+        })
+        .collect();
+    let mut clashes = std::collections::HashSet::new();
+    for keys in &folded {
+        let mut seen = std::collections::HashSet::new();
+        for key in keys {
+            if !seen.insert(key) {
+                clashes.insert(key.clone());
+            }
+        }
+    }
+    folded
+        .into_iter()
+        .zip(sides)
+        .map(|(keys, entries)| {
+            keys.into_iter()
+                .zip(entries)
+                .map(|(key, &(name, _))| {
+                    let exact = if clashes.contains(&key) {
+                        name.to_string()
+                    } else {
+                        String::new()
+                    };
+                    (key.0, key.1, exact)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// What a scan passes down the folders it walks.
+struct Walk<'q> {
+    /// The files to compare, for the workers.
+    queue: &'q Queue,
+    /// How names are matched across sides.
+    fold: NameFold,
+    /// The scan's filter, matching chosen paths as `fold` matches names.
+    filter: &'q FileFilter,
+    /// The volume of the folder walked, on each side that has it, where it can be told.
+    devices: [Option<u64>; 3],
+}
+
+/// The folder `rel` (with `/` separators) under `root`.
+fn side_path(root: &Path, rel: &str) -> PathBuf {
+    let mut dir = root.to_path_buf();
+    if !rel.is_empty() {
+        dir.extend(rel.split('/'));
+    }
+    dir
+}
+
+/// The volume `path` is on, on Unix.
+fn device(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|m| m.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 pub struct Scanner<'a> {
@@ -312,12 +494,22 @@ impl<'a> Scanner<'a> {
         let queue = Queue::default();
         let results = Mutex::new(Vec::new());
         let norm = Normalizer::new(self.dopts);
+        // Names are matched ignoring case only where every side's file system does: on a
+        // case-sensitive volume `A.txt` and `a.txt` are two files.
+        let fold = NameFold::of(self.roots);
+        let filter = self.filter.with_name_fold(fold);
         let mut items = Vec::new();
         std::thread::scope(|s| {
             for _ in 0..threads.max(1) {
                 s.spawn(|| self.compare_worker(&queue, &results, &norm));
             }
-            self.scan("", None, 0, [true; 3], &mut items, &queue);
+            let walk = Walk {
+                queue: &queue,
+                fold,
+                filter: &filter,
+                devices: std::array::from_fn(|s| self.roots.get(s).and_then(|r| device(r))),
+            };
+            self.scan("", None, 0, [true; 3], &mut items, &walk);
             queue.close();
         });
         for o in results.into_inner().unwrap() {
@@ -381,23 +573,18 @@ impl<'a> Scanner<'a> {
         depth: usize,
         present: [bool; 3],
         items: &mut Vec<DirItem>,
-        queue: &Queue,
+        walk: &Walk,
     ) {
         if self.progress.abort.load(Ordering::Relaxed) {
             return;
         }
         let n = self.roots.len();
-        let mut merged: BTreeMap<(bool, String), DirItem> = BTreeMap::new();
+        let mut listings = Vec::new();
         for (side, root) in self.roots.iter().enumerate() {
             if !present[side] {
                 continue;
             }
-            let mut dir = root.clone();
-            if !rel.is_empty() {
-                for p in rel.split('/') {
-                    dir.push(p);
-                }
-            }
+            let dir = side_path(root, rel);
             let entries = match list_dir(&dir, self.fopts.skip_hidden, rel.is_empty()) {
                 Ok(entries) => entries,
                 Err(e) => {
@@ -448,24 +635,37 @@ impl<'a> Scanner<'a> {
                     return;
                 }
             };
-            for e in entries {
-                let item = merged
-                    .entry(name_key(&e.name, e.is_dir))
-                    .or_insert_with(|| DirItem {
-                        rel_dir: rel.to_string(),
-                        name: e.name.clone(),
-                        is_dir: e.is_dir,
-                        exists: [false; 3],
-                        size: [None; 3],
-                        mtime: [None; 3],
-                        status: CmpStatus::Unique,
-                        diff_side: None,
-                        binary: false,
-                        error: None,
-                        depth,
-                        parent,
-                        children: Vec::new(),
-                    });
+            listings.push((side, entries));
+        }
+        let names: Vec<Vec<(&str, bool)>> = listings
+            .iter()
+            .map(|(_, entries)| {
+                entries
+                    .iter()
+                    .map(|e| (e.name.as_str(), e.is_dir))
+                    .collect()
+            })
+            .collect();
+        let keys = row_keys(&names, walk.fold);
+        let mut merged: BTreeMap<RowKey, DirItem> = BTreeMap::new();
+        for ((side, entries), keys) in listings.iter().zip(keys) {
+            let side = *side;
+            for (e, key) in entries.iter().zip(keys) {
+                let item = merged.entry(key).or_insert_with(|| DirItem {
+                    rel_dir: rel.to_string(),
+                    name: e.name.clone(),
+                    is_dir: e.is_dir,
+                    exists: [false; 3],
+                    size: [None; 3],
+                    mtime: [None; 3],
+                    status: CmpStatus::Unique,
+                    diff_side: None,
+                    binary: false,
+                    error: None,
+                    depth,
+                    parent,
+                    children: Vec::new(),
+                });
                 item.exists[side] = true;
                 if !e.is_dir {
                     item.size[side] = Some(e.size);
@@ -477,9 +677,9 @@ impl<'a> Scanner<'a> {
         for (_, item) in merged {
             let rel_path = item.rel_path();
             let keep = if item.is_dir {
-                self.filter.include_dir(&rel_path, &item.name)
+                walk.filter.include_dir(&rel_path, &item.name)
             } else {
-                self.filter.include_file(&rel_path, &item.name)
+                walk.filter.include_file(&rel_path, &item.name)
             };
             if !keep {
                 continue;
@@ -500,7 +700,7 @@ impl<'a> Scanner<'a> {
             } else if !item.is_dir && all {
                 item.status = CmpStatus::Pending;
                 self.progress.total.fetch_add(1, Ordering::Relaxed);
-                queue.push((idx, item.clone()));
+                walk.queue.push((idx, item.clone()));
             }
             if self.progress.live {
                 self.progress
@@ -513,7 +713,33 @@ impl<'a> Scanner<'a> {
             let (is_dir, exists) = (item.is_dir, item.exists);
             items.push(item);
             if is_dir && self.fopts.recursive && (all || self.fopts.include_unique_subfolders) {
-                self.scan(&rel_path, Some(idx), depth + 1, exists, items, queue);
+                // A folder on another volume than its parent (one mounted there) may match
+                // names otherwise: worked out again for what is inside it.
+                // Where names are never matched otherwise, there is nothing to work out.
+                let devices: [Option<u64>; 3] = std::array::from_fn(|s| {
+                    (NameFold::USUAL.folds() && s < n && exists[s])
+                        .then(|| device(&side_path(&self.roots[s], &rel_path)))
+                        .flatten()
+                });
+                let mounted =
+                    (0..n).any(|s| devices[s].is_some_and(|d| walk.devices[s] != Some(d)));
+                if mounted {
+                    let paths: Vec<PathBuf> = (0..n)
+                        .filter(|&s| exists[s])
+                        .map(|s| side_path(&self.roots[s], &rel_path))
+                        .collect();
+                    let fold = NameFold::of(&paths);
+                    let filter = walk.filter.with_name_fold(fold);
+                    let inside = Walk {
+                        queue: walk.queue,
+                        fold,
+                        filter: &filter,
+                        devices,
+                    };
+                    self.scan(&rel_path, Some(idx), depth + 1, exists, items, &inside);
+                } else {
+                    self.scan(&rel_path, Some(idx), depth + 1, exists, items, walk);
+                }
                 if all && !self.progress.abort.load(Ordering::Relaxed) {
                     self.scanned(idx, items);
                 }
@@ -1275,6 +1501,213 @@ mod tests {
             std::os::unix::fs::symlink(root.join("sub"), root.join("sub/deeper/up")).unwrap();
             assert!(copy_recursive(&root.join("sub"), &root.join("looped")).is_err());
         }
+    }
+
+    #[test]
+    fn name_keys_fold_case_and_unicode_form_only_as_asked() {
+        let (composed, decomposed) = ("Caf\u{e9}.txt", "cafe\u{301}.TXT");
+        let both = NameFold {
+            case: true,
+            unicode: true,
+        };
+        assert_eq!(both.key(composed), both.key(decomposed));
+        let case_only = NameFold {
+            case: true,
+            unicode: false,
+        };
+        assert_ne!(case_only.key(composed), case_only.key(decomposed));
+        assert_eq!(case_only.key("A.txt"), case_only.key("a.txt"));
+        let unicode_only = NameFold {
+            case: false,
+            unicode: true,
+        };
+        assert_eq!(
+            unicode_only.key("caf\u{e9}"),
+            unicode_only.key("cafe\u{301}")
+        );
+        assert_ne!(unicode_only.key("A.txt"), unicode_only.key("a.txt"));
+    }
+
+    #[test]
+    fn names_one_side_lists_twice_pair_with_their_own_spelling() {
+        let fold = NameFold {
+            case: true,
+            unicode: false,
+        };
+        let left = vec![("A.txt", false), ("a.txt", false), ("B.txt", false)];
+        let right = vec![("a.txt", false), ("A.txt", false), ("b.txt", false)];
+        let keys = row_keys(&[left, right], fold);
+        // Each spelling of the clashing name has a row of its own, on both sides alike.
+        assert_eq!(keys[0][0], keys[1][1]);
+        assert_eq!(keys[0][1], keys[1][0]);
+        assert_ne!(keys[0][0], keys[0][1]);
+        // A name no side lists twice still matches in other case.
+        assert_eq!(keys[0][2], keys[1][2]);
+        // A file and a folder of one name are two rows, not a clash.
+        let keys = row_keys(&[vec![("x", false), ("X", true)]], fold);
+        assert_eq!(keys[0][0].2, "");
+        assert_eq!(keys[0][1].2, "");
+    }
+
+    #[test]
+    fn names_match_in_either_unicode_form_where_the_file_system_does() {
+        let composed = "caf\u{e9}.txt";
+        let decomposed = "cafe\u{301}.txt";
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        std::fs::write(a.path().join(composed), "x").unwrap();
+        std::fs::write(b.path().join(decomposed), "x").unwrap();
+        let roots = vec![a.path().to_path_buf(), b.path().to_path_buf()];
+        let progress = Progress::default();
+        let filter = FileFilter::default();
+        let fopts = FolderOptions::default();
+        let dopts = DiffOptions::default();
+        let items = Scanner {
+            roots: &roots,
+            filter: &filter,
+            fopts: &fopts,
+            dopts: &dopts,
+            progress: &progress,
+        }
+        .run();
+        let files: Vec<_> = items.iter().filter(|i| !i.is_dir).collect();
+        if NameFold::of(&roots).unicode {
+            assert_eq!(files.len(), 1, "{files:?}");
+            assert_eq!(files[0].status, CmpStatus::Identical);
+        } else {
+            assert_eq!(files.len(), 2, "{files:?}");
+            assert!(files.iter().all(|f| f.status == CmpStatus::Unique));
+        }
+        // APFS and HFS+ find either form.
+        if cfg!(target_os = "macos") {
+            assert!(NameFold::of(&roots).unicode);
+        }
+    }
+
+    /// A small case-sensitive APFS volume mounted at `at` while it lives, or `None` where
+    /// `hdiutil` cannot make one.
+    #[cfg(target_os = "macos")]
+    struct Mounted(PathBuf);
+
+    #[cfg(target_os = "macos")]
+    impl Mounted {
+        fn case_sensitive(image: &Path, at: &Path) -> Option<Self> {
+            let run = |args: &[&std::ffi::OsStr]| {
+                std::process::Command::new("/usr/bin/hdiutil")
+                    .args(args)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            let made = run(&[
+                "create".as_ref(),
+                "-size".as_ref(),
+                "8m".as_ref(),
+                "-fs".as_ref(),
+                "Case-sensitive APFS".as_ref(),
+                "-volname".as_ref(),
+                "om".as_ref(),
+                image.as_os_str(),
+            ]);
+            std::fs::create_dir_all(at).ok()?;
+            let attached = made
+                && run(&[
+                    "attach".as_ref(),
+                    "-nobrowse".as_ref(),
+                    "-mountpoint".as_ref(),
+                    at.as_os_str(),
+                    image.as_os_str(),
+                ]);
+            attached.then(|| Mounted(at.to_path_buf()))
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Mounted {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("/usr/bin/hdiutil")
+                .args(["detach", "-force"])
+                .arg(&self.0)
+                .stdout(std::process::Stdio::null())
+                .status();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_case_sensitive_volume_mounted_inside_a_root_keeps_its_names_apart() {
+        let work = tempfile::tempdir().unwrap();
+        let (a, b) = (work.path().join("a"), work.path().join("b"));
+        std::fs::create_dir_all(a.join("vol")).unwrap();
+        // On the right, so that a row named as the left spells it would be looked up there
+        // under a name the volume does not have.
+        let Some(_mounted) = Mounted::case_sensitive(&work.path().join("v.dmg"), &b.join("vol"))
+        else {
+            eprintln!("hdiutil could not mount a volume; not tested");
+            return;
+        };
+        let roots = vec![a.clone(), b.clone()];
+        if !NameFold::of(&roots).case {
+            eprintln!("the roots are case-sensitive themselves; not tested");
+            return;
+        }
+        std::fs::write(a.join("vol/Readme.txt"), "same").unwrap();
+        std::fs::write(b.join("vol/README.txt"), "same").unwrap();
+        std::fs::write(b.join("vol/x.txt"), "1").unwrap();
+        std::fs::write(b.join("vol/X.txt"), "2").unwrap();
+        // Outside the volume, case is still ignored.
+        std::fs::write(a.join("Top.txt"), "t").unwrap();
+        std::fs::write(b.join("top.txt"), "t").unwrap();
+        let progress = Progress::default();
+        let filter = FileFilter::default();
+        let fopts = FolderOptions::default();
+        let dopts = DiffOptions::default();
+        let items = Scanner {
+            roots: &roots,
+            filter: &filter,
+            fopts: &fopts,
+            dopts: &dopts,
+            progress: &progress,
+        }
+        .run();
+        let row = |rel_dir: &str, name: &str| {
+            items
+                .iter()
+                .find(|i| i.rel_dir == rel_dir && i.name == name)
+                .unwrap_or_else(|| panic!("{rel_dir}/{name}: {items:?}"))
+        };
+        // Two names on the case-sensitive volume: neither row is looked up under the other.
+        assert_eq!(row("vol", "Readme.txt").exists[..2], [true, false]);
+        assert_eq!(row("vol", "README.txt").exists[..2], [false, true]);
+        assert_eq!(row("vol", "x.txt").exists[..2], [false, true]);
+        assert_eq!(row("vol", "X.txt").exists[..2], [false, true]);
+        assert!(
+            items.iter().all(|i| i.status != CmpStatus::Error),
+            "{items:?}"
+        );
+        assert_eq!(row("", "Top.txt").status, CmpStatus::Identical);
+        // The merge's checks see the volume the same way.
+        let folds = Folds::new(&roots);
+        assert!(!folds.of_folder("vol").case);
+        assert!(folds.of_folder("").case);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_on_one_side_only_is_judged_by_its_own_root() {
+        let work = tempfile::tempdir().unwrap();
+        let (a, b) = (work.path().join("a"), work.path().join("b"));
+        let Some(_mounted) = Mounted::case_sensitive(&work.path().join("v.dmg"), &a) else {
+            eprintln!("hdiutil could not mount a volume; not tested");
+            return;
+        };
+        std::fs::create_dir_all(b.join("x")).unwrap();
+        let roots = vec![a, b];
+        let folds = Folds::new(&roots);
+        // `x` is only on the right, on the right root's own volume: nothing mounted there.
+        assert_eq!(folds.of_folder("x"), NameFold::of(&roots));
+        assert!(!folds.of_folder("x").case);
     }
 
     #[test]

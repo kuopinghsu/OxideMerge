@@ -1,5 +1,6 @@
 //! File/folder filters: wildcard masks (`*.c;*.h;!*.bak;!.git\`) and WinMerge `.flt` filter files.
 
+use super::folder::NameFold;
 use regex::{Regex, RegexBuilder};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -30,28 +31,40 @@ impl Skipped {
 
 /// The only files and folders a folder compare shows, by their paths relative to the
 /// compared root with `/` separators: each, what is inside a folder of them, and the folders
-/// on the way to them. Where names do not tell case apart, neither does it.
-#[derive(Debug, Default)]
+/// on the way to them. Names are matched as [`NameFold`] says: as file systems here usually
+/// do, or as the compared folders do (see [`FileFilter::with_name_fold`]).
+#[derive(Debug)]
 pub struct Chosen {
     paths: Vec<String>,
+    fold: NameFold,
+    /// `paths` as `fold` matches them.
+    keys: Vec<String>,
+}
+
+impl Default for Chosen {
+    fn default() -> Self {
+        Self::new(Vec::new())
+    }
 }
 
 impl Chosen {
     pub fn new(paths: impl IntoIterator<Item = String>) -> Self {
-        let paths = paths
+        let paths: Vec<String> = paths
             .into_iter()
-            .map(|p| Self::key(p.trim_matches('/')))
+            .map(|p| p.trim_matches('/').to_string())
             .filter(|p| !p.is_empty())
             .collect();
-        Chosen { paths }
+        Self::folded(paths, NameFold::USUAL)
     }
 
-    fn key(path: &str) -> String {
-        if cfg!(any(windows, target_os = "macos")) {
-            path.to_lowercase()
-        } else {
-            path.to_string()
-        }
+    fn folded(paths: Vec<String>, fold: NameFold) -> Self {
+        let keys = paths.iter().map(|p| fold.key(p)).collect();
+        Chosen { paths, fold, keys }
+    }
+
+    /// The same paths, matched as `fold` matches names.
+    fn with_fold(&self, fold: NameFold) -> Self {
+        Self::folded(self.paths.clone(), fold)
     }
 
     /// Whether `inner` is `outer` or inside it.
@@ -63,13 +76,13 @@ impl Chosen {
     }
 
     fn file(&self, rel: &str) -> bool {
-        let rel = Self::key(rel);
-        self.paths.iter().any(|p| Self::within(&rel, p))
+        let rel = self.fold.key(rel);
+        self.keys.iter().any(|p| Self::within(&rel, p))
     }
 
     fn dir(&self, rel: &str) -> bool {
-        let rel = Self::key(rel);
-        self.paths
+        let rel = self.fold.key(rel);
+        self.keys
             .iter()
             .any(|p| Self::within(&rel, p) || Self::within(p, &rel))
     }
@@ -199,6 +212,29 @@ impl FileFilter {
             }
             FileFilter::Only(..) => true,
             FileFilter::Both(a, b) => a.excludes_anything() || b.excludes_anything(),
+        }
+    }
+
+    /// This filter with the files and folders chosen (see [`Chosen`]) matched as `fold`
+    /// matches names, for a compare of folders that match them so.
+    pub fn with_name_fold(&self, fold: NameFold) -> FileFilter {
+        match self {
+            FileFilter::Mask { .. } | FileFilter::Flt(_) => self.clone(),
+            FileFilter::Except(inner, skipped) => {
+                FileFilter::Except(Box::new(inner.with_name_fold(fold)), skipped.clone())
+            }
+            FileFilter::Only(inner, chosen) => FileFilter::Only(
+                Box::new(inner.with_name_fold(fold)),
+                if chosen.fold == fold {
+                    chosen.clone()
+                } else {
+                    Arc::new(chosen.with_fold(fold))
+                },
+            ),
+            FileFilter::Both(a, b) => FileFilter::Both(
+                Box::new(a.with_name_fold(fold)),
+                Box::new(b.with_name_fold(fold)),
+            ),
         }
     }
 
@@ -461,6 +497,27 @@ mod tests {
         let chosen = Arc::new(Chosen::new(["a.txt".to_string()]));
         let f = FileFilter::Only(Box::new(FileFilter::parse_mask("*.rs")), chosen);
         assert!(!f.include_file("a.txt", "a.txt"));
+    }
+
+    #[test]
+    fn chosen_names_are_matched_as_the_compare_matches_them() {
+        let f = FileFilter::Only(
+            Box::new(FileFilter::parse_mask("*.*")),
+            Arc::new(Chosen::new(["A.txt".to_string()])),
+        );
+        let ignoring = f.with_name_fold(NameFold {
+            case: true,
+            unicode: false,
+        });
+        assert!(ignoring.include_file("a.txt", "a.txt"));
+        let exact = f.with_name_fold(NameFold {
+            case: false,
+            unicode: false,
+        });
+        assert!(exact.include_file("A.txt", "A.txt"));
+        assert!(!exact.include_file("a.txt", "a.txt"));
+        // The filter it was made from is left as it was.
+        assert_eq!(f.include_file("a.txt", "a.txt"), NameFold::USUAL.case);
     }
 
     #[test]
