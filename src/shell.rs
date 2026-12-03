@@ -696,10 +696,18 @@ mod imp {
     }
 
     fn installed() -> Vec<Manager> {
-        let path = std::env::var_os("PATH").unwrap_or_default();
+        installed_on(&std::env::var_os("PATH").unwrap_or_default())
+    }
+
+    /// The file managers with a program on `path`: a file that can be run, as the shell finds.
+    pub(super) fn installed_on(path: &std::ffi::OsStr) -> Vec<Manager> {
+        use std::os::unix::fs::PermissionsExt;
+        let runnable = |p: PathBuf| {
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
         MANAGERS
             .iter()
-            .filter(|(_, bin)| std::env::split_paths(&path).any(|d| d.join(bin).is_file()))
+            .filter(|(_, bin)| std::env::split_paths(path).any(|d| runnable(d.join(bin))))
             .map(|(m, _)| *m)
             .collect()
     }
@@ -887,6 +895,8 @@ mod imp {
             .prefix(".oxidemerge-")
             .tempfile_in(dir)?;
         std::io::Write::write_all(&mut tmp, bytes)?;
+        // On disk before the rename, or a crash could leave it empty under its name.
+        tmp.as_file().sync_all()?;
         tmp.persist(path).map_err(|e| e.error)?;
         Ok(())
     }
@@ -940,17 +950,24 @@ mod imp {
     }
 
     /// GTK reads a theme folder's icons from its cache when it has one, so that is brought up
-    /// to date; without a cache it reads the folder itself.
+    /// to date; without a cache it reads the folder itself. A system with GTK 4 alone has the
+    /// tool under the name GTK 4 gives it.
     fn refresh_icon_cache(data: &Path) {
         let theme = data.join("icons/hicolor");
-        if theme.join("icon-theme.cache").is_file() {
-            let _ = std::process::Command::new("gtk-update-icon-cache")
+        if !theme.join("icon-theme.cache").is_file() {
+            return;
+        }
+        for tool in ["gtk-update-icon-cache", "gtk4-update-icon-cache"] {
+            let ran = std::process::Command::new(tool)
                 .args(["-f", "-t", "-q"])
                 .arg(&theme)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status();
+            if ran.is_ok_and(|s| s.success()) {
+                return;
+            }
         }
     }
 
@@ -1145,6 +1162,30 @@ mod tests {
         register();
         assert!(d.join("nemo/actions/oxidemerge-0.nemo_action").exists());
         assert!(!d.join("oxidemerge/shell-icon.sha256").exists());
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[test]
+    fn finds_only_file_managers_that_can_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let file = |dir: &Path, name: &str, mode: u32| {
+            let p = dir.join(name);
+            std::fs::write(&p, b"").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        file(a.path(), "nautilus", 0o644);
+        file(a.path(), "dolphin", 0o755);
+        file(b.path(), "nautilus", 0o755);
+        std::fs::create_dir(b.path().join("nemo")).unwrap();
+        let path = std::env::join_paths([a.path(), b.path()]).unwrap();
+        assert_eq!(
+            imp::installed_on(&path),
+            vec![imp::Manager::Nautilus, imp::Manager::Dolphin]
+        );
+        let path = std::env::join_paths([a.path()]).unwrap();
+        assert_eq!(imp::installed_on(&path), vec![imp::Manager::Dolphin]);
     }
 
     #[cfg(all(not(windows), not(target_os = "macos")))]

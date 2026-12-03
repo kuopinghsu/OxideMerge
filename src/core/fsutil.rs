@@ -472,6 +472,12 @@ fn write_staged(
     let perm = old.map(std::fs::Metadata::permissions);
     // Windows can neither remove a read-only temporary file nor rename over a read-only file,
     // so there a read-only file is made writable for the rename and read-only again after it.
+    // The file replaced keeps its owner and group where this user may give them (root, or a
+    // group the user is in); first, as a change of owner clears the set-ID bits.
+    #[cfg(unix)]
+    if let Some(md) = old {
+        keep_owner(tmp.as_file(), md);
+    }
     let unlocked = if cfg!(unix) {
         if let Some(p) = &perm {
             let _ = tmp.as_file().set_permissions(p.clone());
@@ -487,6 +493,22 @@ fn write_staged(
         }
     }
     written
+}
+
+/// Gives `file` the owner and group in `md`, or the group alone where only that is allowed.
+#[cfg(unix)]
+fn keep_owner(file: &std::fs::File, md: &std::fs::Metadata) {
+    use std::os::unix::fs::MetadataExt;
+    let now = match file.metadata() {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    if (now.uid(), now.gid()) == (md.uid(), md.gid()) {
+        return;
+    }
+    if std::os::unix::fs::fchown(file, Some(md.uid()), Some(md.gid())).is_err() {
+        let _ = std::os::unix::fs::fchown(file, None, Some(md.gid()));
+    }
 }
 
 /// Renames the temporary file `tmp` over `target`, or removes it. Windows refuses while
@@ -615,6 +637,32 @@ pub fn remove_empty_dirs(dir: &Path, root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Saving a file keeps its group, here one of the user's other groups where there is one.
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_the_group() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shared.txt");
+        std::fs::write(&file, b"old").unwrap();
+        let mine = std::fs::metadata(&file).unwrap().gid();
+        // SAFETY: the first call only counts the groups, the second fills in at most that many.
+        let groups = unsafe {
+            let n = libc::getgroups(0, std::ptr::null_mut());
+            let mut list = vec![0; n.max(0) as usize];
+            let n = libc::getgroups(n, list.as_mut_ptr());
+            list.truncate(n.max(0) as usize);
+            list
+        };
+        let other = groups.into_iter().find(|&g| g != mine).unwrap_or(mine);
+        let f = std::fs::File::open(&file).unwrap();
+        std::os::unix::fs::fchown(&f, None, Some(other)).unwrap();
+        drop(f);
+        write_atomic_with(&file, b"new", false).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&file).unwrap().gid(), other);
+    }
 
     #[test]
     fn an_entry_gone_while_it_is_looked_at_tells_nothing() {
