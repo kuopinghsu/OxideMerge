@@ -1,0 +1,81 @@
+//! The system's file dialogs, which tests never open.
+
+use std::path::PathBuf;
+
+#[cfg(test)]
+thread_local! {
+    static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many file dialogs this thread has asked for, which tests check: none opens.
+#[cfg(test)]
+pub fn asked() -> usize {
+    ASKED.with(std::cell::Cell::get)
+}
+
+/// Whether to open one: never under test, where it is counted instead.
+fn opens() -> bool {
+    #[cfg(test)]
+    ASKED.with(|n| n.set(n.get() + 1));
+    !cfg!(test)
+}
+
+/// Asks with a system file dialog. Under test nothing opens and nothing is picked, so a test
+/// that reaches a button that asks, such as *Export HTML*, neither waits on a dialog nor writes
+/// where one would point.
+pub trait Ask {
+    /// Where to save a new file.
+    fn ask_save(self) -> Option<PathBuf>;
+    /// A file to open.
+    fn ask_file(self) -> Option<PathBuf>;
+    /// Files to open.
+    fn ask_files(self) -> Option<Vec<PathBuf>>;
+    /// A folder.
+    fn ask_folder(self) -> Option<PathBuf>;
+}
+
+impl Ask for rfd::FileDialog {
+    fn ask_save(self) -> Option<PathBuf> {
+        if !opens() {
+            return None;
+        }
+        self.save_file()
+    }
+
+    fn ask_file(self) -> Option<PathBuf> {
+        if !opens() {
+            return None;
+        }
+        self.pick_file()
+    }
+
+    fn ask_files(self) -> Option<Vec<PathBuf>> {
+        if !opens() {
+            return None;
+        }
+        self.pick_files()
+    }
+
+    fn ask_folder(self) -> Option<PathBuf> {
+        if !opens() {
+            return None;
+        }
+        self.pick_folder()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_asking_for_a_file_gets_none_and_is_counted() {
+        let before = asked();
+        assert_eq!(
+            rfd::FileDialog::new().set_file_name("x.html").ask_save(),
+            None
+        );
+        assert_eq!(rfd::FileDialog::new().ask_folder(), None);
+        assert_eq!(asked(), before + 2);
+    }
+}
