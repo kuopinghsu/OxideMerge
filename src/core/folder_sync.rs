@@ -4828,6 +4828,39 @@ mod tests {
         f
     }
 
+    /// A journal let go of is free at once, even while a program being started still holds a
+    /// copy of its file, as one does between starting and running its program.
+    #[cfg(unix)]
+    #[test]
+    fn a_journal_let_go_is_free_while_a_program_is_being_started() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(JOURNAL_FILE), b"").unwrap();
+        let held = claim(dir.path()).unwrap().expect("the journal is free");
+        let started = std::thread::spawn(|| {
+            let mut command = std::process::Command::new("true");
+            // SAFETY: the child only sleeps, which is async-signal-safe, holding the copies
+            // of this process's files it was made with until it runs `true`.
+            unsafe {
+                command.pre_exec(|| {
+                    libc::usleep(600_000);
+                    Ok(())
+                });
+            }
+            command.status()
+        });
+        // The child has been made, and sleeps.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(held);
+        let again = claim(dir.path()).unwrap();
+        assert!(
+            again.is_some(),
+            "the journal is still locked by the child's copy"
+        );
+        drop(again);
+        assert!(started.join().unwrap().unwrap().success());
+    }
+
     /// Fails or ends the program at every point of applying a plan that makes every kind of
     /// change, at each path in turn, and then (after a crash) at every point of undoing it.
     /// Each time, what applying or recovery leaves is the destination exactly as it was:
