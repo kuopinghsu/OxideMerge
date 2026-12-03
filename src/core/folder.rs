@@ -1183,12 +1183,17 @@ pub fn refresh_file_item(
                     }
                     Err(e) => {
                         it.status = CmpStatus::Error;
-                        it.error = Some(e.to_string());
+                        it.diff_side = None;
+                        it.binary = false;
+                        // With its cause, as the scan gives it.
+                        it.error = Some(format!("{e:#}"));
                     }
                 }
             } else {
                 it.status = CmpStatus::Unique;
                 it.diff_side = None;
+                it.binary = false;
+                it.error = None;
             }
         }
     }
@@ -1300,17 +1305,22 @@ fn copy_tree(
 }
 
 pub fn delete_path(path: &Path, use_recycle_bin: bool) -> Result<()> {
-    if !path.exists() {
+    // Not followed: a link whose target is gone is still there to delete.
+    let Ok(md) = std::fs::symlink_metadata(path) else {
         bail!("{} does not exist", path.display());
-    }
+    };
     if use_recycle_bin {
         // Never deleted for good instead: whoever chose the trash expects to get it back.
         return trash::delete(path).context("not moved to the trash, so not deleted");
     }
-    if path.is_dir() {
+    if md.is_dir() {
         std::fs::remove_dir_all(path)?;
-    } else {
-        std::fs::remove_file(path)?;
+    } else if let Err(e) = std::fs::remove_file(path) {
+        // Windows removes a link to a folder, or a junction, as a folder.
+        if !(cfg!(windows) && md.file_type().is_symlink()) {
+            return Err(e.into());
+        }
+        std::fs::remove_dir(path)?;
     }
     Ok(())
 }
@@ -1410,6 +1420,46 @@ mod tests {
         // byte methods are not affected
         fopts.method = CompareMethod::QuickContents;
         assert_eq!(status(&fopts, "conf.json", 2).0, CmpStatus::Different);
+    }
+
+    #[test]
+    fn refreshing_a_file_gone_from_a_side_forgets_its_old_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots: Vec<PathBuf> = ["a", "b"].iter().map(|n| dir.path().join(n)).collect();
+        for root in &roots {
+            std::fs::create_dir(root).unwrap();
+        }
+        std::fs::write(roots[0].join("f.txt"), "x").unwrap();
+        let mut items = vec![DirItem {
+            rel_dir: String::new(),
+            name: "f.txt".into(),
+            is_dir: false,
+            exists: [true, true, false],
+            size: [Some(1), Some(1), None],
+            mtime: [None; 3],
+            status: CmpStatus::Error,
+            diff_side: None,
+            binary: true,
+            error: Some("cannot read".into()),
+            depth: 0,
+            parent: None,
+            children: Vec::new(),
+        }];
+        let (fopts, dopts) = (FolderOptions::default(), DiffOptions::default());
+        refresh_file_item(&mut items, 0, &roots, &fopts, &dopts);
+        assert_eq!(items[0].status, CmpStatus::Unique);
+        assert_eq!((items[0].error.as_deref(), items[0].binary), (None, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_whose_target_is_gone_can_be_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path().join("gone"), &link).unwrap();
+        delete_path(&link, false).unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert!(delete_path(&link, false).is_err());
     }
 
     /// The text of a program is only its header and section table, which two different builds

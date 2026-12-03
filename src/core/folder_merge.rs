@@ -304,7 +304,7 @@ pub fn plan(items: &[DirItem], roots: &[PathBuf]) -> Plan {
             continue;
         }
         let odd = kinds.iter().any(|k| matches!(k, Kind::Link | Kind::Other));
-        if odd || it.status == CmpStatus::Error {
+        if odd {
             steps.insert(i, Step::Conflict);
             continue;
         }
