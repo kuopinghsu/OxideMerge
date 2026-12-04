@@ -652,11 +652,25 @@ impl ObjectId {
         use windows_sys::Win32::Storage::FileSystem::{
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         };
-        let file = std::fs::OpenOptions::new()
-            .access_mode(0)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        Self::from_file(&file)
+        // A scanner or indexer can briefly lock a file just written. Sharing (32) and lock
+        // (33) violations clear in a few milliseconds.
+        let mut last = None;
+        for _ in 0..20 {
+            match std::fs::OpenOptions::new()
+                .access_mode(0)
+                .share_mode(0x7) // FILE_SHARE_READ | WRITE | DELETE
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+            {
+                Ok(file) => return Self::from_file(&file),
+                Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
+                    last = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last.expect("retry left an error"))
     }
 
     #[cfg(unix)]

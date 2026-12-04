@@ -1192,10 +1192,26 @@ fn read_windows_dacl(
             return Err(std::io::Error::last_os_error());
         }
         let text_data = std::slice::from_raw_parts(text, length as usize);
-        let result = String::from_utf16(text_data.strip_suffix(&[0]).unwrap_or(text_data));
+        let result = String::from_utf16(text_data.strip_suffix(&[0]).unwrap_or(text_data))
+            .map(|s| normalize_windows_dacl_sddl(&s));
         LocalFree(text.cast());
         result.map(Some).map_err(std::io::Error::other)
     }
+}
+
+/// SDDL that round-trips through [`set_windows_dacl`]. Setting a DACL clears the auto-inherit
+/// control flags (`AI`, `AR`), and the converter can leave trailing NULs in the string.
+#[cfg(windows)]
+fn normalize_windows_dacl_sddl(text: &str) -> String {
+    let text = text.trim_end_matches('\0');
+    let Some(rest) = text.strip_prefix("D:") else {
+        return text.to_string();
+    };
+    let Some((flags, aces)) = rest.split_once('(') else {
+        return text.to_string();
+    };
+    let flags = flags.replace("AI", "").replace("AR", "");
+    format!("D:{flags}({aces}")
 }
 
 #[cfg(windows)]
@@ -2495,6 +2511,23 @@ pub(crate) mod tests {
         assert!(remove_with(&missing, true).is_err());
         assert!(keep_backup(&missing).is_err());
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "last copy");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_dacl_sddl_drops_auto_inherit_flags_and_trailing_nuls() {
+        assert_eq!(
+            normalize_windows_dacl_sddl("D:PAI(A;;FR;;;BU)\0\0"),
+            "D:P(A;;FR;;;BU)"
+        );
+        assert_eq!(
+            normalize_windows_dacl_sddl("D:AI(A;;FA;;;BA)"),
+            "D:(A;;FA;;;BA)"
+        );
+        assert_eq!(
+            normalize_windows_dacl_sddl("D:P(A;;FA;;;SY)"),
+            "D:P(A;;FA;;;SY)"
+        );
     }
 
     #[cfg(windows)]
