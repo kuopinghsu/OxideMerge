@@ -639,6 +639,28 @@ impl OptTab {
 /// brackets and an arrow.
 const FONT_PREVIEW: &str = "The quick brown fox  0O 1lI {}[] =>";
 
+/// How wide OK and Cancel are, with the gap `dialog_footer` puts between them. The font scale
+/// sits in a column that ends on the dialog's right edge, the same edge those buttons are set
+/// against, so on a short page the slider has to stop short of them.
+fn dialog_actions_width(ui: &egui::Ui) -> f32 {
+    let text = |label: &str, font: FontId, min: f32| {
+        let w = ui.fonts_mut(|f| {
+            f.layout_no_wrap(label.to_string(), font, egui::Color32::WHITE)
+                .size()
+                .x
+        });
+        // `paint_button` adds 20 beside the label, and the buttons are at least `min` wide.
+        (w + 20.0).max(min)
+    };
+    let ok = text(tr("btn.ok"), theme::semibold(theme::size::body()), 96.0);
+    let cancel = text(
+        tr("btn.cancel"),
+        FontId::proportional(theme::size::body()),
+        88.0,
+    );
+    ok + 8.0 + cancel
+}
+
 /// The interface and code fonts of Options, under a heading: each with what it is used for, its
 /// family, size and a reset, and a sample of the code font in a box like the code views.
 fn font_settings(ui: &mut egui::Ui, c: &mut Config) {
@@ -704,7 +726,8 @@ fn font_settings(ui: &mut egui::Ui, c: &mut Config) {
                 .into_iter()
                 .map(|i| format!("{}\u{d7}", FontChoice::SCALES[i]))
                 .collect();
-            let width = ui.available_width().min(320.0);
+            // A little past the buttons, so the slider and a button never meet.
+            let width = (ui.available_width() - dialog_actions_width(ui) - 8.0).clamp(160.0, 320.0);
             if let Some(stop) = widgets::stop_slider(
                 ui,
                 &format!("{} \u{2013} {}", tr(key), tr("opt.font_scale")),
