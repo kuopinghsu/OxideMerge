@@ -63,6 +63,69 @@ fn text_on(bg: Rgba) -> Rgba {
     }
 }
 
+/// `ink` moved away from `bg` until it reads on `bg` at `min` (WCAG contrast).
+///
+/// The direction is whichever of black and white contrasts more with `bg`. White only
+/// reaches 4.5:1 on a background darker than about 0.18 luminance, so a mid gray, which is
+/// still under 0.5, cannot be fixed by washing the ink toward white.
+fn readable_on(bg: Rgba, ink: Rgba, min: f32) -> Rgba {
+    if contrast(ink, bg) >= min {
+        return ink;
+    }
+    let (black, white) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+    let toward = if contrast(black, bg) >= contrast(white, bg) {
+        black
+    } else {
+        white
+    };
+    let mut c = ink;
+    for _ in 0..16 {
+        c = mix(c, toward, 0.18);
+        if contrast(c, bg) >= min {
+            return c;
+        }
+    }
+    // The last mix can still fall short of `min`. The pole itself is the most readable color.
+    toward
+}
+
+/// How far `c` sits from `bg`, as a sum of channel differences. Alpha is ignored.
+fn apart(c: Rgba, bg: Rgba) -> u32 {
+    c.iter()
+        .zip(bg)
+        .take(3)
+        .map(|(a, b)| u32::from(a.abs_diff(b)))
+        .sum()
+}
+
+/// `ink` drawn faintly over `view`. When the faint mix barely leaves the view, the ink is
+/// the wrong lightness for that page (a dark green meant for text on white, on a dark view)
+/// and is shifted before the tint. A color that already tints the view, such as a bright red
+/// on a dark page, is left as it is.
+fn tint_of(view: Rgba, ink: Rgba, t: f32) -> Rgba {
+    let faint = mix(view, ink, 0.15);
+    // A color that already tints a normal line keeps the strength it was given. Moved lines
+    // are deliberately fainter than that, and must not be strengthened up to it.
+    if apart(faint, view) >= 28 {
+        return mix(view, ink, t);
+    }
+    let ink = if luminance(view) < 0.5 {
+        mix(ink, [255, 255, 255, 255], 0.62)
+    } else {
+        mix(ink, [0, 0, 0, 255], 0.55)
+    };
+    let mut t = t;
+    let mut c = mix(view, ink, t);
+    for _ in 0..6 {
+        if apart(c, view) >= 28 {
+            break;
+        }
+        t = (t + 0.07).min(0.5);
+        c = mix(view, ink, t);
+    }
+    c
+}
+
 /// The colors being made, by section and key, before they become a [`CustomTheme`].
 #[derive(Default)]
 struct Draft {
@@ -283,7 +346,11 @@ fn kde_groups(text: &str) -> BTreeMap<String, BTreeMap<String, Rgba>> {
     let mut current: Option<String> = None;
     for line in text.lines().map(str::trim) {
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            current = name.strip_prefix("Colors:").map(str::to_string);
+            // `[Colors:Header][Inactive]` is the dimmed header, not the header.
+            current = name
+                .strip_prefix("Colors:")
+                .filter(|group| !group.contains(']'))
+                .map(str::to_string);
             continue;
         }
         let (Some(group), Some((key, value))) = (&current, line.split_once('=')) else {
@@ -298,15 +365,26 @@ fn kde_groups(text: &str) -> BTreeMap<String, BTreeMap<String, Rgba>> {
             [r, g, b, a] if value.split(',').count() == 4 => [r, g, b, a],
             _ => continue,
         };
-        // A key with a locale or other qualifier ("Key[$e]") names the same color.
-        let key = key.trim().split('[').next().unwrap_or_default().to_string();
-        groups.entry(group.clone()).or_default().insert(key, c);
+        // A key with a qualifier ("Key[$e]", a disabled state) fills the plain key when that
+        // is absent, and does not replace it.
+        let raw = key.trim();
+        let plain = raw.split('[').next().unwrap_or_default().trim();
+        if plain.is_empty() {
+            continue;
+        }
+        let slot = groups.entry(group.clone()).or_default();
+        if raw.contains('[') {
+            slot.entry(plain.to_string()).or_insert(c);
+        } else {
+            slot.insert(plain.to_string(), c);
+        }
     }
     groups
 }
 
 /// The theme of the KDE Plasma color scheme in a `kdeglobals` file, or none when it has no
-/// window colors. The scheme's own name, from `[General] ColorScheme`, names the theme.
+/// window colors. The scheme's own name, from `[General] Name` or else `ColorScheme`, names
+/// the theme.
 pub fn kde(text: &str) -> Option<Imported> {
     let groups = kde_groups(text);
     let get = |group: &str, key: &str| groups.get(group).and_then(|g| g.get(key)).copied();
@@ -322,8 +400,13 @@ pub fn kde(text: &str) -> Option<Imported> {
     let mut d = Draft::default();
     use Section::{Diff, Ui};
     d.set(Ui, "background", window);
-    d.set(Ui, "text", over(text_color, window));
-    let header = get("Header", "BackgroundNormal").map(|c| over(c, window));
+    let ui_text = readable_on(window, over(text_color, window), 4.5);
+    d.set(Ui, "text", ui_text);
+    // A header of the opposite lightness would put the window's text on an unreadable bar.
+    // The scheme's own header is kept when that text still reads on it.
+    let header = get("Header", "BackgroundNormal")
+        .map(|c| over(c, window))
+        .filter(|bar| contrast(ui_text, *bar) >= 4.5);
     d.set(
         Ui,
         "bar_background",
@@ -337,7 +420,7 @@ pub fn kde(text: &str) -> Option<Imported> {
     );
     d.set(Ui, "input_background", view);
     if let Some(c) = get("Window", "ForegroundInactive") {
-        d.set(Ui, "text_dim", over(c, window));
+        d.set(Ui, "text_dim", readable_on(window, over(c, window), 3.0));
     }
     if let Some(c) = get("Button", "BackgroundNormal") {
         d.set(Ui, "control", over(c, window));
@@ -347,8 +430,8 @@ pub fn kde(text: &str) -> Option<Imported> {
         d.set(Diff, "current_line", over(c, window));
     }
     if let Some(c) = get("Selection", "ForegroundNormal") {
-        if accent.is_some() {
-            d.set(Ui, "accent_text", c);
+        if let Some(accent) = accent {
+            d.set(Ui, "accent_text", over(c, accent));
         }
     }
     for (key, c) in [
@@ -357,18 +440,18 @@ pub fn kde(text: &str) -> Option<Imported> {
         ("danger", negative),
     ] {
         if let Some(c) = c {
-            d.set(Ui, key, over(c, window));
+            d.set(Ui, key, readable_on(window, over(c, window), 4.5));
         }
     }
     // Line colors: the scheme's own colors for good, bad and focus, faint over the view.
     d.set(Diff, "text_background", view);
-    d.set(Diff, "text", over(view_text, view));
+    d.set(Diff, "text", readable_on(view, over(view_text, view), 4.5));
     d.set(Diff, "overview_background", view);
     d.set(Diff, "gutter_background", mix(view, view_text, 0.03));
     d.set(Diff, "missing_line", mix(view, view_text, 0.05));
     d.set(Diff, "ignored_line", mix(view, view_text, 0.02));
     d.set(Diff, "table_grid_line", mix(view, view_text, 0.15));
-    let tint = |c: Option<Rgba>, t: f32| c.map(|c| mix(view, c, t));
+    let tint = |c: Option<Rgba>, t: f32| c.map(|c| tint_of(view, c, t));
     for (key, color, t) in [
         ("added_line", positive, 0.15),
         ("added_text", positive, 0.35),
@@ -384,22 +467,35 @@ pub fn kde(text: &str) -> Option<Imported> {
             d.set(Diff, key, c);
         }
     }
+    // These are drawn as bars and marks, so they need the non-text contrast of 3:1 on the view.
+    // A dark red meant for text on white is otherwise lost on a dark page.
     if let Some(c) = negative {
-        d.set(Diff, "conflict_marker", over(c, view));
+        d.set(
+            Diff,
+            "conflict_marker",
+            readable_on(view, over(c, view), 3.0),
+        );
     }
     if let Some(c) = focus {
-        d.set(Diff, "change_marker", over(c, view));
-        d.set(Diff, "overview_viewport", over(c, view));
+        let c = readable_on(view, over(c, view), 3.0);
+        d.set(Diff, "change_marker", c);
+        d.set(Diff, "overview_viewport", c);
     }
     d.derive();
-    let name = text
-        .lines()
-        .skip_while(|l| l.trim() != "[General]")
-        .skip(1)
-        .take_while(|l| !l.trim_start().starts_with('['))
-        .find_map(|l| l.trim().strip_prefix("ColorScheme="))
+    let general = |key: &str| {
+        text.lines()
+            .skip_while(|l| l.trim() != "[General]")
+            .skip(1)
+            .take_while(|l| !l.trim_start().starts_with('['))
+            .find_map(|l| {
+                let (k, v) = l.trim().split_once('=')?;
+                let v = v.trim();
+                (k.trim() == key && !v.is_empty()).then_some(v)
+            })
+    };
+    let name = general("Name")
+        .or_else(|| general("ColorScheme"))
         .unwrap_or("KDE Plasma")
-        .trim()
         .to_string();
     Some(Imported::one(
         is_dark(window),
@@ -612,7 +708,7 @@ LookAndFeelPackage=org.kde.breezedark.desktop
         let t = kde(BREEZE_DARK).unwrap();
         assert_eq!(t.format, Format::Kde);
         assert!(t.dark.is_some() && t.light.is_none());
-        assert_eq!(theme(&t).name, "BreezeDark");
+        assert_eq!(theme(&t).name, "Breeze Dark");
         let ui = |k: &str| theme(&t).ui[k].as_str();
         assert_eq!(ui("background"), "#202326");
         assert_eq!(ui("bar_background"), "#292C30");
@@ -655,5 +751,146 @@ LookAndFeelPackage=org.kde.breezedark.desktop
         assert_eq!(theme(&t).ui["background"], "#0A141E");
         assert_eq!(theme(&t).ui["input_background"], "#0A141E");
         assert_eq!(theme(&t).name, "KDE Plasma");
+        // The disabled color does not replace the one in use, and an inactive header is not
+        // the header.
+        let kept = "\
+[Colors:Window]
+BackgroundNormal=10,20,30
+BackgroundNormal[$d]=1,1,1
+ForegroundNormal=200,200,200
+[Colors:Header]
+BackgroundNormal=40,50,60
+[Colors:Header][Inactive]
+BackgroundNormal=1,1,1
+";
+        let kept = kde(kept).unwrap();
+        assert_eq!(theme(&kept).ui["background"], "#0A141E");
+        assert_eq!(theme(&kept).ui["bar_background"], "#28323C");
+    }
+
+    /// Oxygen Dark's positive green is the dark green of a light page. On its dark window that
+    /// green is nearly invisible, as a status color and as the tint of an added line.
+    #[test]
+    fn a_dark_positive_color_on_a_dark_scheme_still_reads() {
+        let text = "\
+[Colors:View]
+BackgroundNormal=30,29,29
+ForegroundNormal=255,230,222
+ForegroundPositive=0,110,40
+ForegroundNeutral=176,128,0
+ForegroundNegative=191,3,3
+DecorationFocus=240,213,194
+[Colors:Window]
+BackgroundNormal=38,36,35
+ForegroundNormal=255,232,223
+[Colors:Selection]
+BackgroundNormal=247,159,82
+ForegroundNormal=38,36,35
+[General]
+Name=Oxygen Dark
+";
+        let t = kde(text).unwrap();
+        assert_eq!(theme(&t).name, "Oxygen Dark");
+        assert_eq!(theme(&t).ui["success"], "#549D6F");
+        assert_eq!(theme(&t).ui["warning"], "#BE972E");
+        assert_eq!(theme(&t).ui["danger"], "#DC7474");
+        assert_eq!(theme(&t).diff["added_line"], "#313733");
+        assert_eq!(theme(&t).diff["added_text"], "#4B594F");
+        // The conflict bar uses this color; the raw dark red does not show on the dark view.
+        assert_eq!(theme(&t).diff["conflict_marker"], "#CB3030");
+        assert_eq!(theme(&t).diff["conflict_line_current"], "#6A1F1F");
+        let c = crate::ui::theme::custom_colors(true, theme(&t));
+        assert!(
+            crate::ui::theme::contrast_ratio(c.ui.success, c.ui.background) >= 4.5,
+            "success {:?} on {:?}",
+            c.ui.success,
+            c.ui.background
+        );
+        assert_ne!(c.added_line, c.text_background);
+        assert!(
+            crate::ui::theme::contrast_ratio(c.text, c.added_line) >= 4.5,
+            "text on added {:?}",
+            c.added_line
+        );
+        // The line is greener than the view, not only a shade darker.
+        assert!(c.added_line.g() > c.added_line.r() && c.added_line.g() > c.text_background.g());
+        // A bright red already tints a dark view, so removed lines stay that red.
+        assert_eq!(theme(&t).diff["removed_line"], "#361919");
+        // The same gold, on a light page, is too pale to read as a warning.
+        let light = text
+            .replace("BackgroundNormal=30,29,29", "BackgroundNormal=255,255,255")
+            .replace("BackgroundNormal=38,36,35", "BackgroundNormal=214,210,208")
+            .replace("ForegroundNormal=255,232,223", "ForegroundNormal=34,31,30")
+            .replace("ForegroundNormal=255,230,222", "ForegroundNormal=34,31,30");
+        let light = kde(&light).unwrap();
+        assert_eq!(theme(&light).ui["success"], "#005A21");
+        assert_eq!(theme(&light).ui["warning"], "#765600");
+        assert_eq!(theme(&light).ui["danger"], "#9D0202");
+        let c = crate::ui::theme::custom_colors(false, theme(&light));
+        assert!(
+            crate::ui::theme::contrast_ratio(c.ui.warning, c.ui.background) >= 4.5,
+            "warning {:?} on {:?}",
+            c.ui.warning,
+            c.ui.background
+        );
+    }
+
+    /// A mid gray is darker than half and still too light for white text. Washing a pale ink
+    /// toward white leaves it unreadable; it has to move toward black.
+    #[test]
+    fn a_pale_color_on_a_mid_gray_scheme_moves_toward_black() {
+        let text = "\
+[Colors:Window]
+BackgroundNormal=128,128,128
+ForegroundNormal=255,255,255
+[Colors:View]
+BackgroundNormal=128,128,128
+ForegroundNormal=255,255,255
+ForegroundNeutral=255,220,80
+";
+        let t = kde(text).unwrap();
+        let c = crate::ui::theme::custom_colors(true, theme(&t));
+        assert!(
+            crate::ui::theme::contrast_ratio(c.ui.warning, c.ui.background) >= 4.5,
+            "warning {:?} on {:?}",
+            c.ui.warning,
+            c.ui.background
+        );
+        assert!(c.ui.warning.r() < 80, "{:?}", c.ui.warning);
+    }
+
+    /// Moved lines are an 8% tint. A focus color that already shows at 15% must not have that
+    /// faint tint strengthened until it looks like an ordinary changed line.
+    #[test]
+    fn a_faint_tint_stays_faint_when_the_color_already_shows() {
+        let text = "\
+[Colors:Window]
+BackgroundNormal=38,36,35
+ForegroundNormal=255,232,223
+[Colors:View]
+BackgroundNormal=30,29,29
+ForegroundNormal=255,230,222
+DecorationFocus=110,99,99
+";
+        let t = kde(text).unwrap();
+        assert_eq!(theme(&t).diff["moved_line"], "#242323");
+        assert_eq!(theme(&t).diff["changed_line"], "#2A2828");
+    }
+
+    /// The header group is the toolbar color, except when it is the opposite lightness of the
+    /// window: the window's text is also the toolbar's text.
+    #[test]
+    fn a_header_the_window_text_cannot_read_is_not_the_toolbar() {
+        let text = "\
+[Colors:Window]
+BackgroundNormal=239,240,241
+ForegroundNormal=35,38,41
+[Colors:Header]
+BackgroundNormal=24,21,19
+";
+        let t = kde(text).unwrap();
+        assert_eq!(theme(&t).ui["bar_background"], "#E7E8E9");
+        let kept = text.replace("BackgroundNormal=24,21,19", "BackgroundNormal=222,224,226");
+        assert_eq!(theme(&kde(&kept).unwrap()).ui["bar_background"], "#DEE0E2");
     }
 }
