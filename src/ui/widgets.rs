@@ -1780,6 +1780,16 @@ pub fn drawer_toggle(ui: &mut Ui, open: &mut bool) -> Response {
     )
 }
 
+/// The color of a scroll bar thumb, the same as egui's scroll areas draw it.
+fn thumb_color(p: &Palette, active: bool) -> Color32 {
+    let opacity = if active {
+        theme::SCROLL_THUMB_HOVER
+    } else {
+        theme::SCROLL_THUMB
+    };
+    p.text.gamma_multiply(opacity)
+}
+
 /// Draws a vertical scrollbar in `rect`. `scroll` is the first visible row.
 pub fn vscrollbar(
     ui: &mut Ui,
@@ -1810,11 +1820,7 @@ pub fn vscrollbar(
         egui::vec2(w, thumb_h),
     );
     if max_scroll > 0.0 {
-        painter.rect_filled(
-            thumb,
-            w / 2.0,
-            if active { p.text_dim } else { p.border_strong },
-        );
+        painter.rect_filled(thumb, w / 2.0, thumb_color(&p, active));
     }
     if resp.dragged() || resp.clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
@@ -1852,11 +1858,7 @@ pub fn hscrollbar(
         egui::pos2(thumb_left, rect.center().y - hgt / 2.0),
         egui::vec2(thumb_w, hgt),
     );
-    painter.rect_filled(
-        thumb,
-        hgt / 2.0,
-        if active { p.text_dim } else { p.border_strong },
-    );
+    painter.rect_filled(thumb, hgt / 2.0, thumb_color(&p, active));
     if resp.dragged() || resp.clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
             let f =

@@ -940,6 +940,11 @@ fn swap_colors(shape: &mut egui::Shape, from: (Color32, Color32), to: (Color32, 
     }
 }
 
+/// Opacity of the text color for scroll bar thumbs.
+pub const SCROLL_THUMB: f32 = 0.3;
+/// Opacity of the text color for a scroll bar thumb under the pointer or being dragged.
+pub const SCROLL_THUMB_HOVER: f32 = 0.5;
+
 /// Installs the visual style (colors, spacing, rounding, typography) for the given mode and
 /// look; the look also applies to [`palette`] and [`colors`] from now on.
 pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
@@ -975,7 +980,23 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     s.icon_width_inner = 9.0;
     s.icon_spacing = 6.0;
     s.slider_rail_height = 4.0;
-    s.scroll = egui::style::ScrollStyle::thin();
+    // Scroll bars like the text views' (`widgets::vscrollbar`): no track, thin until hovered,
+    // the thumb in the text color at `SCROLL_THUMB`, stronger on hover.
+    s.scroll = egui::style::ScrollStyle {
+        floating: true,
+        bar_width: 8.0,
+        floating_width: 5.0,
+        floating_allocated_width: 8.0,
+        handle_min_length: 24.0,
+        foreground_color: true,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: SCROLL_THUMB,
+        active_handle_opacity: SCROLL_THUMB,
+        interact_handle_opacity: SCROLL_THUMB_HOVER,
+        ..egui::style::ScrollStyle::thin()
+    };
     // No fade at the ends of scroll areas: egui fades into the panel color, a pale haze over a
     // differently colored view; border lines and scroll bars already show the edges.
     s.scroll.fade.strength = 0.0;
