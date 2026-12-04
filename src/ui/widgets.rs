@@ -220,7 +220,7 @@ fn paint_button(
                 } else if hovered {
                     p.control_hover
                 } else {
-                    p.background
+                    p.control
                 },
                 Stroke::new(1.0_f32, p.border_strong),
             ),
@@ -235,14 +235,8 @@ fn paint_button(
                 ),
                 Stroke::NONE,
             ),
-            Look::Segment(true) => (
-                if ui.visuals().dark_mode {
-                    p.control_active
-                } else {
-                    p.background
-                },
-                Stroke::new(1.0_f32, p.border),
-            ),
+            // The selected segment is a raised button on the group's track.
+            Look::Segment(true) => (p.control, Stroke::new(1.0_f32, p.border)),
             _ if pressed => (p.control_active, Stroke::NONE),
             _ if hovered => (p.control_hover, Stroke::NONE),
             _ => (Color32::TRANSPARENT, Stroke::NONE),
@@ -388,8 +382,19 @@ pub fn icon_button_hint(ui: &mut Ui, icon: Icon, tip: &str, hint: &str) -> Respo
     .on_hover_ui(|ui| {
         ui.set_max_width(340.0);
         ui.label(tip);
-        ui.weak(hint);
+        tip_hint(ui, hint);
     })
+}
+
+//------------------------------------------------------------------------------
+// - Weak text gets its color when the label is built, so the tooltip recolor can't reach
+//   it; the hint takes the tooltip colors directly.
+//------------------------------------------------------------------------------
+/// Adds `hint` below a tooltip's title, in the tooltip text color muted toward its background.
+fn tip_hint(ui: &mut Ui, hint: &str) {
+    let p = pal(ui);
+    let muted = p.tooltip_text.lerp_to_gamma(p.tooltip_background, 0.3);
+    ui.label(egui::RichText::new(hint).color(muted));
 }
 
 /// Frameless text button that highlights on hover.
@@ -615,7 +620,7 @@ pub fn segmented_tips<T: PartialEq + Copy>(
     let p = pal(ui);
     let mut changed = false;
     egui::Frame::new()
-        .fill(p.control)
+        .fill(p.control_group)
         // Match [`paint_button`]'s MD so the track and the selected segment share one shape.
         .corner_radius(theme::radius::MD)
         .inner_margin(Margin::same(theme::space::XXS))
@@ -663,7 +668,8 @@ pub fn layout_choice(ui: &mut Ui, layout: &mut crate::config::TextLayout) -> boo
     );
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     // Same radius as the segment buttons inside (MD), not a rounder LG track.
-    ui.painter().rect_filled(rect, theme::radius::MD, p.control);
+    ui.painter()
+        .rect_filled(rect, theme::radius::MD, p.control_group);
     let mut row = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink(pad))
@@ -693,7 +699,7 @@ pub fn layout_choice(ui: &mut Ui, layout: &mut crate::config::TextLayout) -> boo
             .on_hover_ui(|ui| {
                 ui.set_max_width(340.0);
                 ui.label(name);
-                ui.weak(tr("view.layout_help"));
+                tip_hint(ui, tr("view.layout_help"));
             })
             .clicked()
                 && !sel
@@ -774,7 +780,7 @@ pub fn search_button(ui: &mut Ui, width: f32, hint: &str, keys: &str, label: &st
 pub fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal(ui);
     let r = egui::Frame::new()
-        .fill(p.background_alt)
+        .fill(p.background)
         .inner_margin(Margin::symmetric(theme::space::MD, theme::space::XS))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -898,7 +904,7 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
 pub fn outlined_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     let p = pal(ui);
     egui::Frame::new()
-        .fill(p.background)
+        .fill(p.control_group)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(theme::radius::MD)
         .inner_margin(Margin::symmetric(
@@ -992,7 +998,7 @@ pub fn secondary_controls(ui: &mut Ui) {
     let p = pal(ui);
     let w = &mut ui.visuals_mut().widgets;
     for (v, fill) in [
-        (&mut w.inactive, p.background),
+        (&mut w.inactive, p.control),
         (&mut w.hovered, p.control_hover),
         (&mut w.active, p.control_active),
         (&mut w.open, p.control_hover),
@@ -1210,7 +1216,7 @@ pub fn stop_slider(
         painter.circle(
             egui::pos2(hx, y),
             handle_r,
-            p.background,
+            p.control,
             Stroke::new(if focused { 3.0 } else { 2.0 }, p.accent),
         );
     }
@@ -1706,7 +1712,7 @@ pub fn side_chip(ui: &mut Ui, side: usize, panes: usize) -> Response {
 pub fn card(ui: &Ui) -> egui::Frame {
     let p = pal(ui);
     egui::Frame::new()
-        .fill(p.background)
+        .fill(p.frame_background)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(theme::radius::XL)
         .inner_margin(Margin::same(theme::space::XL))
@@ -1734,7 +1740,7 @@ pub fn drawer<T: PartialEq + Copy>(
         .size_range(280.0..=720.0)
         .frame(
             egui::Frame::new()
-                .fill(p.background)
+                .fill(p.frame_background)
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .inner_margin(Margin::symmetric(theme::space::LG, theme::space::CONTROL)),
         )
@@ -2041,9 +2047,10 @@ pub fn nav_item(ui: &mut Ui, selected: bool, icon: Icon, label: &str) -> Respons
 
 /// The frame of every dialog: the same margin, corners, border and shadow as a window, so
 /// modal dialogs and floating windows look alike (egui gives a modal the tighter frame of a
-/// popup menu).
+/// popup menu). Dialogs take the window's background; egui's own window fill is the menus'.
 pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
-    egui::Frame::window(&ctx.global_style())
+    let style = ctx.global_style();
+    egui::Frame::window(&style).fill(style.visuals.panel_fill)
 }
 
 /// A modal dialog in [`dialog_frame`].
@@ -2351,7 +2358,7 @@ fn slider_named<N: egui::emath::Numeric>(
                 } else {
                     handle
                 },
-                p.background,
+                p.control,
                 Stroke::new(if focused { 3.0 } else { 2.0 }, p.accent),
             );
         }

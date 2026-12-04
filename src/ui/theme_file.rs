@@ -34,16 +34,21 @@ pub const EXT: &str = "json";
 const MAX_FILE: u64 = 1 << 20;
 
 /// The application colors, by their key under `ui`, in the order of [`ui_slots`].
-pub const UI_KEYS: [&str; 26] = [
+pub const UI_KEYS: [&str; 31] = [
     "bar_background",
     "background",
-    "background_alt",
+    "frame_background",
+    "menu_background",
+    "tooltip_background",
+    "tooltip_text",
+    "view_background",
+    "view_background_alt",
     "border",
     "border_strong",
     "control",
     "control_hover",
     "control_active",
-    "input_background",
+    "control_group",
     "text",
     "text_dim",
     "text_disabled",
@@ -98,19 +103,24 @@ pub const DIFF_KEYS: [&str; 30] = [
 ];
 
 /// The colors of `p`, in the order of [`UI_KEYS`].
-pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 26] {
+pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 31] {
     let [left, middle, right] = &mut p.sides;
     let [checker_1, checker_2] = &mut p.transparency_checker;
     [
         &mut p.bar_background,
         &mut p.background,
-        &mut p.background_alt,
+        &mut p.frame_background,
+        &mut p.menu_background,
+        &mut p.tooltip_background,
+        &mut p.tooltip_text,
+        &mut p.view_background,
+        &mut p.view_background_alt,
         &mut p.border,
         &mut p.border_strong,
         &mut p.control,
         &mut p.control_hover,
         &mut p.control_active,
-        &mut p.input_background,
+        &mut p.control_group,
         &mut p.text,
         &mut p.text_dim,
         &mut p.text_disabled,

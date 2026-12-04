@@ -600,7 +600,7 @@ impl SyncDialog {
         let pal = widgets::pal(ui);
         ui.add_enabled_ui(enabled, |ui| {
             egui::Frame::new()
-                .fill(pal.control)
+                .fill(pal.control_group)
                 .corner_radius(theme::radius::LG)
                 .inner_margin(Margin::same(theme::space::XXS))
                 .show(ui, |ui| {
@@ -942,7 +942,7 @@ fn title(ui: &mut Ui) {
 /// The rounded, tinted panel the folders and the list of operations sit in.
 fn panel(ui: &Ui) -> egui::Frame {
     egui::Frame::new()
-        .fill(widgets::pal(ui).background_alt)
+        .fill(widgets::pal(ui).frame_background)
         .corner_radius(theme::radius::MD)
         .inner_margin(Margin::same(theme::space::SM))
 }
@@ -1057,7 +1057,7 @@ fn share_bar(ui: &mut Ui, parts: &[(usize, Action)]) {
     let height = 6.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let r = (height / 2.0) as u8;
-    ui.painter().rect_filled(rect, r, pal.control);
+    ui.painter().rect_filled(rect, r, pal.control_group);
     let shown: Vec<_> = parts.iter().filter(|&&(n, _)| n > 0).collect();
     let gap = 2.0;
     let counts: Vec<usize> = shown.iter().map(|&&(n, _)| n).collect();

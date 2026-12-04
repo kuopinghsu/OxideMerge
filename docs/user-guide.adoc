@@ -5165,12 +5165,15 @@ it; it starts hidden when the window is short, to leave room for the colors.
 
 The colors are in three groups:
 
-* *Interface*: the application's colors, such as `background` (panels and dialogs),
-  `background_alt`, `bar_background` (the title bar, tab strip and status bar),
-  `input_background`, `text`, `accent` and `accent_text` (text on the accent color), the control
-  states, the identity colors of the left, middle and right sides, `folder_icon` and
-  `transparency_checker_1` and `transparency_checker_2` (the checkerboard behind transparent
-  images).
+* *Interface*: the application's colors, such as `background` (the window, dialogs, toolbars
+  and status bar), `bar_background` (the title bar, menu bar and tab strip), `frame_background`
+  (grouped settings, pane and column headers, cards), `menu_background` (menus, drop-down lists
+  and the command palette), `tooltip_background` and `tooltip_text`, `view_background` and
+  `view_background_alt` (text fields, lists and their striped rows), `text`, `accent` and
+  `accent_text` (text on the accent color), `control` (buttons, combo boxes and checkboxes) and
+  its states, `control_group` (the track behind grouped buttons), the identity colors of the
+  left, middle and right sides, `folder_icon` and `transparency_checker_1` and
+  `transparency_checker_2` (the checkerboard behind transparent images).
 * *Compare views*: the colors of the compare views. The lines are `changed_line`, `added_line`,
   `removed_line`, `moved_line`, `conflict_line`, `missing_line` (where the other side has a line)
   and `ignored_line`; the colors ending in `_current` are those of the current difference. The

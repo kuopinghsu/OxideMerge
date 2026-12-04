@@ -168,18 +168,28 @@ const fn rgb(hex: u32) -> Color32 {
 /// Colors of the application chrome (panels, controls, accents).
 #[derive(Clone, Copy)]
 pub struct Palette {
-    /// Title bar, tab strip and status bar.
+    /// Title bar, menu bar and tab strip.
     pub bar_background: Color32,
-    /// Main content surface, cards and dialogs.
+    /// Window content, side panels, dialogs, toolbars, the status bar and the active tab.
     pub background: Color32,
-    /// Toolbars and pane headers.
-    pub background_alt: Color32,
+    /// Grouped settings, pane and column headers, cards and drawers.
+    pub frame_background: Color32,
+    /// Menus, context menus, drop-down lists, the command palette and toasts.
+    pub menu_background: Color32,
+    pub tooltip_background: Color32,
+    pub tooltip_text: Color32,
+    /// Text fields, lists and tables.
+    pub view_background: Color32,
+    /// Striped rows of lists and tables.
+    pub view_background_alt: Color32,
     pub border: Color32,
     pub border_strong: Color32,
+    /// Buttons, combo boxes, checkboxes and the selected segment.
     pub control: Color32,
     pub control_hover: Color32,
     pub control_active: Color32,
-    pub input_background: Color32,
+    /// The track behind grouped buttons: tool groups and segmented controls.
+    pub control_group: Color32,
     pub text: Color32,
     pub text_dim: Color32,
     /// Labels of controls that cannot be used.
@@ -311,7 +321,11 @@ fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
         if dark {
             p.bar_background = rgb(0x000000);
             p.background = rgb(0x0B0B0D);
-            p.background_alt = rgb(0x111215);
+            p.frame_background = rgb(0x111215);
+            p.menu_background = rgb(0x0B0B0D);
+            p.tooltip_background = rgb(0x0B0B0D);
+            p.tooltip_text = rgb(0xFFFFFF);
+            p.view_background_alt = rgb(0x111215);
             p.border = rgb(0x6A6F7A);
             p.border_strong = rgb(0x9AA0AB);
             p.text = rgb(0xFFFFFF);
@@ -322,7 +336,11 @@ fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
             p.accent_pressed = rgb(0xD2DBFF);
         } else {
             p.bar_background = rgb(0xFFFFFF);
-            p.background_alt = rgb(0xFFFFFF);
+            p.frame_background = rgb(0xFFFFFF);
+            p.menu_background = rgb(0xFFFFFF);
+            p.tooltip_background = rgb(0xFFFFFF);
+            p.tooltip_text = rgb(0x000000);
+            p.view_background_alt = rgb(0xF4F5F7);
             p.border = rgb(0x8A909C);
             p.border_strong = rgb(0x505662);
             p.text = rgb(0x000000);
@@ -341,13 +359,18 @@ fn base_palette(dark: bool) -> Palette {
         Palette {
             bar_background: rgb(0x17181B),
             background: rgb(0x1E1F23),
-            background_alt: rgb(0x232429),
+            frame_background: rgb(0x232429),
+            menu_background: rgb(0x1E1F23),
+            tooltip_background: rgb(0x1E1F23),
+            tooltip_text: rgb(0xE4E6EA),
+            view_background: rgb(0x16171A),
+            view_background_alt: rgb(0x1B1C20),
             border: rgb(0x2F3137),
             border_strong: rgb(0x43464E),
             control: rgb(0x2A2C31),
             control_hover: rgb(0x34363C),
             control_active: rgb(0x3D4047),
-            input_background: rgb(0x16171A),
+            control_group: rgb(0x17181B),
             text: rgb(0xE4E6EA),
             text_dim: rgb(0x949AA4),
             text_disabled: rgb(0x5C616B),
@@ -367,13 +390,18 @@ fn base_palette(dark: bool) -> Palette {
         Palette {
             bar_background: rgb(0xF1F2F5),
             background: rgb(0xFFFFFF),
-            background_alt: rgb(0xF8F9FB),
+            frame_background: rgb(0xF8F9FB),
+            menu_background: rgb(0xFFFFFF),
+            tooltip_background: rgb(0xFFFFFF),
+            tooltip_text: rgb(0x1D2128),
+            view_background: rgb(0xFFFFFF),
+            view_background_alt: rgb(0xF8F9FB),
             border: rgb(0xE1E4E9),
             border_strong: rgb(0xC9CED6),
-            control: rgb(0xF0F1F4),
+            control: rgb(0xFFFFFF),
             control_hover: rgb(0xE6E8EC),
             control_active: rgb(0xDADDE3),
-            input_background: rgb(0xFFFFFF),
+            control_group: rgb(0xF0F1F4),
             text: rgb(0x1D2128),
             text_dim: rgb(0x687080),
             text_disabled: rgb(0xAEB3BC),
@@ -741,15 +769,6 @@ fn selection_contrast(c: &Colors) -> f32 {
 /// a compare, the matches of a search and each other), to be told apart at a glance.
 const CLEARLY_APART: i32 = 48;
 
-/// The built-in color behind selected text in the fields of the application.
-fn selection_fill(dark: bool) -> Color32 {
-    if dark {
-        rgb(0x34407A)
-    } else {
-        rgb(0xD6DCFB)
-    }
-}
-
 /// The built-in color behind selected text in the compare views: a deeper violet than the
 /// fields' selection, to tell the match find is on from the other matches, and the selection
 /// from the blue of changed lines and words.
@@ -835,6 +854,92 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
     }
 }
 
+//------------------------------------------------------------------------------
+// - egui fills tooltips like menus, with `window_fill`, and has no tooltip color of its own.
+// - Runs after the frame is laid out: a tooltip layer is one with a rectangle in the menu
+//   color, and only its default-colored text changes, so colored text keeps its color.
+// - egui groups a frame with a shadow into one `Shape::Vec`, so shapes are searched within.
+// - While a tooltip fades in, egui multiplies its colors by the opacity: colors match when
+//   they are the menu colors faded, and the tooltip colors are faded the same way.
+// - Other layers drawn above everything, such as the drop overlay, are left alone.
+//------------------------------------------------------------------------------
+/// Repaints this frame's tooltips in the tooltip colors of the palette in use.
+pub fn recolor_tooltips(ctx: &egui::Context) {
+    let style = ctx.global_style();
+    let p = palette(style.visuals.dark_mode);
+    let (menu, text) = (style.visuals.window_fill, style.visuals.text_color());
+    if (menu, text) == (p.tooltip_background, p.tooltip_text) {
+        return;
+    }
+    let layers: Vec<egui::LayerId> = ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|l| l.order == egui::Order::Tooltip)
+            .collect()
+    });
+    let is_frame =
+        |s: &egui::Shape| matches!(s, egui::Shape::Rect(r) if fade_of(r.fill, menu).is_some());
+    ctx.graphics_mut(|g| {
+        for layer in layers {
+            let Some(list) = g.get_mut(layer) else {
+                continue;
+            };
+            if !list.all_entries().any(|c| any_shape(&c.shape, &is_frame)) {
+                continue;
+            }
+            for i in 0..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |c| {
+                    swap_colors(
+                        &mut c.shape,
+                        (menu, text),
+                        (p.tooltip_background, p.tooltip_text),
+                    );
+                });
+            }
+        }
+    });
+}
+
+/// Whether `shape`, or a shape grouped within it, passes `test`.
+fn any_shape(shape: &egui::Shape, test: &dyn Fn(&egui::Shape) -> bool) -> bool {
+    match shape {
+        egui::Shape::Vec(v) => v.iter().any(|s| any_shape(s, test)),
+        s => test(s),
+    }
+}
+
+/// The opacity `c` is drawn at when it is `base` faded, as egui fades a tooltip in.
+fn fade_of(c: Color32, base: Color32) -> Option<f32> {
+    if c.a() == 0 || base.a() == 0 {
+        return None;
+    }
+    let opacity = c.a() as f32 / base.a() as f32;
+    let faded = base.gamma_multiply(opacity);
+    let near = |x: u8, y: u8| x.abs_diff(y) <= 2;
+    let same = near(faded.r(), c.r()) && near(faded.g(), c.g()) && near(faded.b(), c.b());
+    same.then_some(opacity)
+}
+
+/// Gives rectangles filled with `from.0` the fill `to.0`, and default text in `from.1` the
+/// color `to.1`, at the same opacity, in `shape` and the shapes grouped within it.
+fn swap_colors(shape: &mut egui::Shape, from: (Color32, Color32), to: (Color32, Color32)) {
+    match shape {
+        egui::Shape::Rect(r) => {
+            if let Some(opacity) = fade_of(r.fill, from.0) {
+                r.fill = to.0.gamma_multiply(opacity);
+            }
+        }
+        egui::Shape::Text(t) => {
+            if let Some(opacity) = fade_of(t.fallback_color, from.1) {
+                t.fallback_color = to.1.gamma_multiply(opacity);
+            }
+        }
+        egui::Shape::Vec(v) => v.iter_mut().for_each(|s| swap_colors(s, from, to)),
+        _ => {}
+    }
+}
+
 /// Installs the visual style (colors, spacing, rounding, typography) for the given mode and
 /// look; the look also applies to [`palette`] and [`colors`] from now on.
 pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
@@ -871,6 +976,9 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     s.icon_spacing = 6.0;
     s.slider_rail_height = 4.0;
     s.scroll = egui::style::ScrollStyle::thin();
+    // No fade at the ends of scroll areas: egui fades into the panel color, a pale haze over a
+    // differently colored view; border lines and scroll bars already show the edges.
+    s.scroll.fade.strength = 0.0;
 
     if look.compact {
         s.item_spacing = egui::vec2(step(space::SM), 3.0);
@@ -895,7 +1003,7 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     };
     v.override_text_color = None;
     v.panel_fill = p.background;
-    v.window_fill = p.background;
+    v.window_fill = p.menu_background;
     v.window_stroke = Stroke::new(1.0_f32, p.border);
     v.window_corner_radius = CornerRadius::same(radius::XL);
     v.menu_corner_radius = CornerRadius::same(radius::LG);
@@ -912,13 +1020,14 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
         color: Color32::from_black_alpha(if dark { 100 } else { 30 }),
     };
     v.window_highlight_topmost = false;
-    v.faint_bg_color = p.background_alt;
-    v.extreme_bg_color = p.input_background;
-    v.code_bg_color = p.control;
+    v.faint_bg_color = p.view_background_alt;
+    v.extreme_bg_color = p.view_background;
+    v.code_bg_color = p.control_group;
     v.hyperlink_color = p.accent;
     v.warn_fg_color = p.warning;
     v.error_fg_color = p.danger;
-    v.selection.bg_fill = selection_fill(dark);
+    // Selected rows and selected text in fields take the theme's soft accent.
+    v.selection.bg_fill = p.accent_soft;
     v.selection.stroke = Stroke::new(1.0_f32, if dark { rgb(0xDDE3FF) } else { rgb(0x2B3AA8) });
     v.slider_trailing_fill = true;
     v.striped = false;
@@ -971,6 +1080,44 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tooltips_take_the_tooltip_colors_inside_their_shadowed_frame() {
+        let mut light = CustomTheme::default();
+        light
+            .ui
+            .insert("tooltip_background".into(), "#232627".into());
+        light.ui.insert("tooltip_text".into(), "#FCFCFC".into());
+        set_custom(&light, &CustomTheme::default());
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        // The first pass only measures the tooltip; later ones paint it, faded in.
+        for pass in 0..3 {
+            let input = egui::RawInput {
+                time: Some(pass as f64),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                apply(ui.ctx(), false, Look::default());
+                let (layer, at) = (ui.layer_id(), egui::pos2(50.0, 50.0));
+                egui::Tooltip::always_open(ui.ctx().clone(), layer, egui::Id::unique("tip"), at)
+                    .show(|ui| ui.label("Tip"));
+                recolor_tooltips(ui.ctx());
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        set_custom(&CustomTheme::default(), &CustomTheme::default());
+        let painted =
+            |test: &dyn Fn(&egui::Shape) -> bool| shapes.iter().any(|c| any_shape(&c.shape, test));
+        let (fill, ink) = (rgb(0x232627), rgb(0xFCFCFC));
+        assert!(painted(
+            &|s| matches!(s, egui::Shape::Rect(r) if r.fill == fill)
+        ));
+        assert!(painted(
+            &|s| matches!(s, egui::Shape::Text(t) if t.fallback_color == ink)
+        ));
+    }
 
     #[test]
     fn a_line_color_keeps_its_hue_when_no_blend_is_readable_enough() {
@@ -1290,11 +1437,11 @@ mod tests {
 
     #[test]
     fn a_theme_can_set_the_selection_color_of_the_compare_views() {
-        for (dark, built_in, fields) in [(false, 0xA99BF2, 0xD6DCFB), (true, 0x5A48B0, 0x34407A)] {
+        for (dark, built_in, fields) in [(false, 0xA99BF2, 0xE5E9FD), (true, 0x5A48B0, 0x2C3558)] {
             let plain = custom_colors(dark, &CustomTheme::default());
             assert_eq!(plain.text_selection, rgb(built_in));
-            // The fields of the application keep their lighter one.
-            assert_eq!(selection_fill(dark), rgb(fields));
+            // The fields of the application take the soft accent.
+            assert_eq!(base_palette(dark).accent_soft, rgb(fields));
             let theme = CustomTheme {
                 diff: [("text_selection".to_string(), "#80A040".to_string())].into(),
                 ..Default::default()

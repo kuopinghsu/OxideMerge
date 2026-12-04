@@ -1489,7 +1489,7 @@ impl DiffsView {
             .size_range(160.0..=520.0)
             .frame(
                 egui::Frame::new()
-                    .fill(pal(ui).background_alt)
+                    .fill(pal(ui).frame_background)
                     .inner_margin(egui::Margin::same(theme::space::MD)),
             )
             .show(ui, |ui| {
@@ -1772,7 +1772,7 @@ impl DiffsView {
         // A side chip and the root, as the folder compare heads its sides.
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
         let painter = ui.painter_at(head);
-        painter.rect_filled(head, 0.0, p.background_alt);
+        painter.rect_filled(head, 0.0, p.frame_background);
         painter.hline(
             head.x_range(),
             head.bottom() - 0.5,
@@ -1904,7 +1904,7 @@ impl DiffsView {
         let fill = if resp.hovered() {
             p.control_hover
         } else {
-            p.background_alt
+            p.frame_background
         };
         painter.rect(
             rect,
@@ -2063,7 +2063,11 @@ impl DiffsView {
         painter.rect_filled(
             rect,
             0.0,
-            if current { p.accent_soft } else { p.background },
+            if current {
+                p.accent_soft
+            } else {
+                p.frame_background
+            },
         );
         let border = Stroke::new(1.0_f32, p.border);
         painter.vline(rect.left() + 0.5, rect.y_range(), border);
@@ -2253,7 +2257,7 @@ impl DiffsView {
                 sw: 8,
                 se: 8,
             },
-            p.background,
+            p.frame_background,
             Stroke::new(1.0_f32, p.border),
             egui::StrokeKind::Inside,
         );

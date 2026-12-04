@@ -655,7 +655,7 @@ impl ImageView {
         let header_rect =
             Rect::from_min_max(avail.min, pos2(avail.right(), avail.top() + header_h));
         ui.painter()
-            .rect_filled(header_rect, 0.0, pal.background_alt);
+            .rect_filled(header_rect, 0.0, pal.frame_background);
         ui.painter().hline(
             header_rect.x_range(),
             header_rect.bottom() - 0.5,

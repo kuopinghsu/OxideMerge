@@ -432,7 +432,7 @@ fn panel(
 ) {
     let p = widgets::pal(ui);
     egui::Frame::new()
-        .fill(p.background_alt)
+        .fill(p.frame_background)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(theme::radius::MD)
         .inner_margin(Margin::same(PANEL_MARGIN))

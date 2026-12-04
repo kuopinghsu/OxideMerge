@@ -2930,7 +2930,7 @@ fn remote_row(
             } else if tick.hovered() {
                 (p.control_hover, p.text_dim)
             } else {
-                (p.input_background, p.border)
+                (p.view_background, p.border)
             };
             ui.painter().rect_filled(boxed, theme::radius::SM, fill);
             ui.painter().rect_stroke(
@@ -3312,7 +3312,7 @@ fn remote_chooser(
             );
             ui.add_space(2.0);
             let frame = egui::Frame::new()
-                .fill(p.input_background)
+                .fill(p.view_background)
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .corner_radius(theme::radius::MD)
                 .inner_margin(Margin::same(theme::space::XS));
@@ -4647,9 +4647,9 @@ fn recent_card(ui: &mut egui::Ui, w: f32, paths: &[String]) -> egui::Response {
         rect,
         theme::radius::LG,
         if hovered {
-            p.background_alt
+            p.control_hover
         } else {
-            p.background
+            p.frame_background
         },
         Stroke::new(1.0_f32, if hovered { p.accent } else { p.border }),
         egui::StrokeKind::Inside,
@@ -12075,9 +12075,21 @@ impl OxideMergeApp {
             ui.add_space(12.0);
             let bar_bottom = ui.max_rect().bottom();
             for (i, key) in MENUS.into_iter().enumerate() {
-                ui.menu_button(tr(key), |ui| {
+                // egui draws a menu bar button as idle once the pointer moves into its menu,
+                // so the open menu's highlight is painted under the button here.
+                let highlight = ui.painter().add(egui::Shape::Noop);
+                let shown = ui.menu_button(tr(key), |ui| {
                     widgets::bar_menu(ui, bar_bottom, |ui| self.menu(ui, &mut m, i));
                 });
+                if shown.inner.is_some() {
+                    let open = &ui.visuals().widgets.open;
+                    let fill = egui::epaint::RectShape::filled(
+                        shown.response.rect,
+                        open.corner_radius,
+                        open.weak_bg_fill,
+                    );
+                    ui.painter().set(highlight, fill);
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.available_width() >= 36.0
@@ -14747,7 +14759,7 @@ impl OxideMergeApp {
                 });
             ui.add_space(10.0);
             egui::Frame::new()
-                .fill(p.background_alt)
+                .fill(p.frame_background)
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .corner_radius(theme::radius::LG)
                 .inner_margin(Margin::same(theme::space::LG))
@@ -16187,7 +16199,7 @@ impl OxideMergeApp {
                 .show(ctx, |ui| {
                     ui.set_opacity(alpha);
                     egui::Frame::new()
-                        .fill(p.background)
+                        .fill(p.menu_background)
                         .stroke(Stroke::new(1.0_f32, p.border_strong))
                         .corner_radius(theme::radius::LG)
                         .shadow(ctx.global_style().visuals.popup_shadow)
@@ -16832,13 +16844,16 @@ impl eframe::App for OxideMergeApp {
                     top: 2,
                     bottom: 0,
                 }))
-                .show_separator_line(false)
+                // A line in the border color parts the bars from the page, as in Plasma.
+                .show_separator_line(true)
                 .show(root, |ui| self.tab_bar(ui));
         }
         let mut leave_focus = false;
         let mut open_switch = false;
+        // The status bar belongs to the window, as in Plasma, not to the bars above.
+        let status = egui::Frame::new().fill(p.background);
         egui::Panel::bottom("status")
-            .frame(chrome.inner_margin(Margin::symmetric(theme::space::LG, theme::space::XXS)))
+            .frame(status.inner_margin(Margin::symmetric(theme::space::LG, theme::space::XXS)))
             .show(root, |ui| {
                 (leave_focus, open_switch) = self.status_bar(ui);
             });
@@ -17157,6 +17172,7 @@ impl eframe::App for OxideMergeApp {
         }
         self.toasts_ui(ctx);
         drop_overlay(ctx, self.open_dlg.is_some());
+        theme::recolor_tooltips(ctx);
         self.save_session();
         if self.pass_on.is_some() {
             ctx.request_repaint();

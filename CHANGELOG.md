@@ -46,7 +46,8 @@ release on GitHub uses its section of this file as the release notes.
   checking the whole file first and naming the key or color at fault when it refuses one. Theme
   files can set syntax colors by Zed's names (`comment`, `keyword`, `string`, `string.escape`,
   `type`, ...), which color highlighted code and the JSON, YAML and XML tree view, and
-  `docs/theme.schema.json` lets editors complete and check theme files.
+  `docs/theme.schema.json` lets editors complete and check theme files, and `docs/themes.md`
+  describes what every color key paints.
 - Thanks to [midvok](https://github.com/midvok) for recommending theme support in
   [issue #1](https://github.com/kuopinghsu/OxideMerge/issues/1).
 - *Options → General* sets an *Interface font* for menus, dialogs, lists and toolbars and a *Code
@@ -129,7 +130,7 @@ release on GitHub uses its section of this file as the release notes.
 - Refreshing a folder comparison after compare options change (the *Compare* chip, Options *Apply*,
   or F5) keeps the selection and the docked file when their paths are still in the list.
 - Theme color names say what they color. *Interface*: `surface` is now `background`,
-  `surface_alt` `background_alt`, `chrome` `bar_background`, `input` `input_background`,
+  `surface_alt` `frame_background`, `chrome` `bar_background`, `input` `view_background`,
   `on_accent` `accent_text`, `folder` `folder_icon`, and `checker_1` and `checker_2`
   `transparency_checker_1` and `transparency_checker_2`. *Compare views*: the line colors end in
   `_line` (`changed_line`, formerly `diff`, `added_line`, `removed_line`, `missing_line`,
@@ -142,6 +143,40 @@ release on GitHub uses its section of this file as the release notes.
   `overview_background` and `overview_viewport`, and `table_grid` `table_grid_line`. Theme files
   with the earlier names are not read, so rename their keys; colors changed in the theme editor
   under an earlier name go back to the theme's.
+- Menus, frames, tooltips, striped rows and button groups have theme colors of their own, so a
+  theme can tell them apart from the window: `menu_background` for menus, drop-down lists, the
+  command palette and toasts; `frame_background` for grouped settings, pane and column headers
+  and cards; `tooltip_background` and `tooltip_text`, with the hints in tooltips such as *Compact
+  rows* in `tooltip_text` muted; `view_background_alt` for striped rows;
+  and `control_group` for the track behind grouped buttons, darker than the window and the
+  buttons on it. `control` now colors buttons, combo boxes, checkboxes and the selected segment,
+  toolbars and the status bar take `background`, and `bar_background` colors the title bar, menu
+  bar and tab strip. A line in the `border` color parts the tab strip from the page below it.
+  Around the files of a text or binary comparison, the gaps in the header and footer rows take
+  `frame_background` instead of the window color, and the scroll bar tracks take the color of
+  what they scroll: `text_background` under the text, `overview_background` beside the
+  location pane. Side by side, the column between the files has a `border` line on both
+  sides, and each file has its own horizontal scroll bar under its text; the bars move together,
+  as the files always scroll together, and the line numbers' column runs down beside them.
+  The location pane and the vertical scroll bar form one bordered column down to the footer,
+  while the column between the files stays open to the header and footer rows. A binary
+  comparison also has one horizontal scroll bar per file, moving together, and its location pane
+  and scroll bar form one column. Formatted documents (PDF, Word, spreadsheets, Markdown and web
+  pages) and the table view of CSV files and sheets are shown on `text_background`, as in the text
+  comparison, and the folder comparison's list on `view_background` with alternate rows in
+  `view_background_alt`, as in a file manager. Its column headings form one `frame_background`
+  strip with a `border` line above and below, without gaps around the column lines.
+  Selected rows and text selected in fields take the theme's `accent_soft` instead of a fixed
+  color, and hovered rows `control_hover`.
+  A `border` line parts the file headers of formatted documents and the cell bar of the table
+  view from what is below them, and scroll areas no longer fade their ends into the window color,
+  which showed as a pale haze over documents and lists.
+- *Use the KDE Plasma color scheme* follows Breeze more closely: the menu bar takes the Header
+  color, or the window color in schemes without one; menus and frames are the window color moved
+  30 % toward the view color; borders follow the *Frames and outlines* contrast
+  (`[KDE] frameContrast`); hovered controls take the focus color at 30 % and selected rows the
+  accent at 50 %; tooltips take the Tooltip colors; and striped rows take the view's alternate
+  color. `docs/themes.md` lists how every color is made.
 - *View → Zoom* changes the code font by one point and saves it, and *Reset Zoom* goes back to the
   desktop's size rather than to 14. A *Font size* set in earlier versions becomes the code font's
   size. Text is drawn on whole pixels with light hinting, which looks sharper than before.
@@ -203,6 +238,8 @@ release on GitHub uses its section of this file as the release notes.
   using different fields.
 - Interrupted folder synchronization recovery can be retried after an earlier attempt removed
   a directory created by the synchronization.
+- A menu of the menu bar keeps its title highlighted while it is open. The highlight went away
+  as soon as the pointer moved into the menu, as egui draws the title as idle then.
 - The Linux AppImage no longer crashes as it starts on a system that has `libxkbcommon` but not
   `libxkbcommon-x11`, such as a minimal Ubuntu with xdotool: it used the system's `libxkbcommon`
   with its own, older `libxkbcommon-x11`. The two now come from the same place.

@@ -1032,6 +1032,13 @@ fn also_found_by(key: &str) -> &'static str {
         "text_occurrence" => "search match find highlight same word selected text",
         "text_selection" => "selected text select highlight search",
         "current_line" => "caret cursor",
+        "bar_background" => "title bar menu bar tab strip header",
+        "frame_background" => "panel group box section header card drawer",
+        "menu_background" => "popup context menu drop-down list command palette toast",
+        "tooltip_background" | "tooltip_text" => "hint popup",
+        "view_background" | "view_background_alt" => "input text field list table rows stripes",
+        "control" => "button combo box checkbox segment",
+        "control_group" => "track segmented tool group toolbar",
         _ => "",
     }
 }

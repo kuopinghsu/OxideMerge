@@ -55,7 +55,22 @@
             "background": {
               "$ref": "#/$defs/color"
             },
-            "background_alt": {
+            "frame_background": {
+              "$ref": "#/$defs/color"
+            },
+            "menu_background": {
+              "$ref": "#/$defs/color"
+            },
+            "tooltip_background": {
+              "$ref": "#/$defs/color"
+            },
+            "tooltip_text": {
+              "$ref": "#/$defs/color"
+            },
+            "view_background": {
+              "$ref": "#/$defs/color"
+            },
+            "view_background_alt": {
               "$ref": "#/$defs/color"
             },
             "border": {
@@ -73,7 +88,7 @@
             "control_active": {
               "$ref": "#/$defs/color"
             },
-            "input_background": {
+            "control_group": {
               "$ref": "#/$defs/color"
             },
             "text": {
