@@ -224,6 +224,11 @@ impl TextDoc {
     }
 
     fn write(&mut self, path: &Path, backup: bool) -> Result<Option<std::io::Error>> {
+        let mut perf = crate::perf_monitor::op("text.save");
+        if perf.active() {
+            perf.set("path", path.display().to_string());
+        }
+        let started = perf.active().then(std::time::Instant::now);
         let text = self.text();
         // encoding_rs writes characters a legacy encoding can't hold as HTML entities.
         if let TextEncoding::Other(e) = self.encoding {
@@ -238,6 +243,15 @@ impl TextDoc {
             }
         }
         let bytes = encode(&text, self.encoding, self.bom);
+        if let Some(started) = started {
+            // Encoding sits in front of the disk write. A huge file can spend the save here,
+            // before the upload to the server has started.
+            perf.set(
+                "encode_ms",
+                format!("{:.1}", started.elapsed().as_secs_f32() * 1000.0),
+            );
+        }
+        perf.set_bytes(bytes.len() as u64);
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).ok();
@@ -462,13 +476,20 @@ pub fn split_lines(s: &str) -> (Vec<String>, Option<Eol>, bool, bool) {
 
 pub fn load_doc(path: &Path, forced: Option<TextEncoding>) -> Result<TextDoc> {
     use std::io::{Read, Seek};
+    let mut perf = crate::perf_monitor::op("text.load");
+    if perf.active() {
+        perf.set("path", path.display().to_string());
+    }
     let file = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
-    let large = file.metadata()?.len() >= 16 * 1024 * 1024;
+    let len = file.metadata()?.len();
+    perf.set_bytes(len);
+    let large = len >= 16 * 1024 * 1024;
     let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
     if large && forced.is_none_or(|enc| enc == TextEncoding::Utf8) {
         if let Some(doc) = read_utf8_lines(&mut reader, Some(path.to_path_buf()))
             .with_context(|| format!("reading {}", path.display()))?
         {
+            perf.set("lines", doc.lines.len());
             return Ok(doc);
         }
         // Invalid UTF-8 or another BOM must retain the existing detection/replacement rules.
@@ -479,7 +500,9 @@ pub fn load_doc(path: &Path, forced: Option<TextEncoding>) -> Result<TextDoc> {
         .read_to_end(&mut bytes)
         .with_context(|| format!("reading {}", path.display()))?;
     super::cancel::check();
-    Ok(doc_from_bytes(Some(path.to_path_buf()), &bytes, forced))
+    let doc = doc_from_bytes(Some(path.to_path_buf()), &bytes, forced);
+    perf.set("lines", doc.lines.len());
+    Ok(doc)
 }
 
 /// Read valid UTF-8 incrementally without retaining a second whole-file byte buffer.

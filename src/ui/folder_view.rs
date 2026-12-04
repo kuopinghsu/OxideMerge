@@ -568,39 +568,43 @@ fn mtimes(it: &DirItem, roots: &[PathBuf]) -> Vec<Option<SystemTime>> {
         .collect()
 }
 
-/// Whether the docked file compare may show `it` as text, before reading it.
-fn may_dock(it: &DirItem) -> bool {
-    !it.is_dir && !it.binary && it.size.iter().all(|s| s.unwrap_or(0) <= DOCK_MAX_BYTES)
+/// Whether the docked file compare may show `it` as text, before reading it. A file missing
+/// on a side is not compared there.
+fn may_dock(it: &DirItem, n: usize) -> bool {
+    !it.is_dir
+        && !it.binary
+        && it.exists[..n].iter().all(|&e| e)
+        && it.size[..n]
+            .iter()
+            .all(|s| s.unwrap_or(0) <= DOCK_MAX_BYTES)
 }
 
-/// The sides of `it` as read-only documents for the docked file compare, or `None` when it
-/// is not a text file small enough to show.
-/// The files of `it` for the docked compare: `None` when it is not a text file.
+/// The files of `it` for the docked compare: `None` when it is not a text file on every side,
+/// small enough to show.
 fn load_dock_docs(
     it: &DirItem,
     roots: &[PathBuf],
     opts: &DiffOptions,
 ) -> Result<Option<Vec<TextDoc>>, String> {
     let n = roots.len();
-    if !may_dock(it) {
+    if !may_dock(it, n) {
         return Ok(None);
     }
     let mut docs = Vec::with_capacity(n);
     for (s, root) in roots.iter().enumerate() {
+        // A missing side is not an empty document: there is nothing to compare it with.
+        if !it.exists[s] {
+            return Ok(None);
+        }
         let p = it.path(root);
-        let mut d = if it.exists[s] {
-            if crate::core::unpacker::find(opts, &p).is_none()
-                && text::detect_kind(&p) == FileKind::Binary
-            {
-                return Ok(None);
-            }
-            crate::core::unpacker::load_doc(&p, opts, None)
-                .map_err(|e| format!("{}: {e}", p.display()))?
-        } else {
-            let mut d = TextDoc::empty(None);
-            d.description = Some(format!("{} — {}", p.display(), tr("peek.missing")));
-            d
-        };
+        // A picture or other binary file is compared in its own tab, not as text here.
+        if crate::core::unpacker::find(opts, &p).is_none()
+            && matches!(text::detect_kind(&p), FileKind::Binary | FileKind::Image)
+        {
+            return Ok(None);
+        }
+        let mut d = crate::core::unpacker::load_doc(&p, opts, None)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
         d.read_only = true;
         docs.push(d);
     }
@@ -1829,9 +1833,19 @@ impl FolderView {
         out
     }
 
+    /// A file that is not present on every side of this compare. Next and previous pass over
+    /// it, including when the file pane would otherwise compare the selection.
+    fn missing_a_side(&self, i: usize) -> bool {
+        let it = &self.items[i];
+        let n = self.n();
+        !it.is_dir && !it.exists[..n].iter().all(|&e| e)
+    }
+
+    /// A file next and previous stop at. A file missing on a side stays in the list, and
+    /// stepping passes over it: there is no file on that side to compare.
     fn is_different_file(&self, i: usize) -> bool {
         let it = &self.items[i];
-        !it.is_dir && matches!(it.status, CmpStatus::Different | CmpStatus::Unique)
+        !it.is_dir && it.status == CmpStatus::Different && !self.missing_a_side(i)
     }
 
     /// A text file of a three-way compare that both sides changed, unlike the middle and each
@@ -1858,7 +1872,8 @@ impl FolderView {
         }
     }
 
-    /// The files next and previous stop at: the changed files listed, in display order.
+    /// The files next and previous stop at: the changed files that are present on every side,
+    /// in display order. A file missing on a side is passed over.
     fn stops(&self, cfg: &Config) -> std::rc::Rc<Stops> {
         let key = (
             self.list_gen,
@@ -1996,11 +2011,22 @@ impl FolderView {
         }
     }
 
+    /// What the file pane says when it is not showing a compare.
+    fn dock_note(&self, i: usize) -> String {
+        if self.items[i].is_dir {
+            tr("peek.folder").to_string()
+        } else if self.missing_a_side(i) {
+            status_text(&self.items[i], self.n())
+        } else {
+            tr("dock.not_text").to_string()
+        }
+    }
+
     /// The item under the cursor, while the docked file compare is still loading it as text.
     fn docking(&self, cfg: &Config) -> Option<usize> {
         let cur = self.cursor_item()?;
         let ready = matches!(self.dock, Some((i, Dock::Ready(..) | Dock::Failed(_))) if i == cur);
-        (cfg.folder_file_pane && !ready && may_dock(&self.items[cur])).then_some(cur)
+        (cfg.folder_file_pane && !ready && may_dock(&self.items[cur], self.n())).then_some(cur)
     }
 
     /// Next or previous difference: in the docked file compare, then on to the adjacent file
@@ -2008,6 +2034,11 @@ impl FolderView {
     pub fn step_diff(&mut self, forward: bool, cfg: &Config) {
         self.dock_forward = forward;
         self.dock_conflicts = false;
+        // A file missing on a side is not compared, even when the file pane has it selected.
+        if self.cursor_item().is_some_and(|i| self.missing_a_side(i)) {
+            self.step_file(forward, cfg);
+            return;
+        }
         // Moving on before the file shows would skip its differences: the step waits for it.
         if let Some(cur) = self.docking(cfg) {
             let step = if forward { 1 } else { -1 };
@@ -2036,15 +2067,23 @@ impl FolderView {
     /// First or last difference of the docked file compare, or else the first or last file
     /// with differences.
     pub fn edge_diff(&mut self, first: bool, cfg: &Config) {
-        if let Some(cur) = self.docking(cfg) {
-            self.dock_land = Some(Land::new(cur, first));
-        } else if let Some(v) = self.docked_text() {
-            if first {
-                v.first_diff();
-            } else {
-                v.last_diff();
+        // A file missing on a side is not compared: first and last go to a file on every side.
+        let skip = self.cursor_item().is_some_and(|i| self.missing_a_side(i));
+        if !skip {
+            if let Some(cur) = self.docking(cfg) {
+                self.dock_land = Some(Land::new(cur, first));
+                return;
             }
-        } else if let Some(i) = self.edge_different_file(cfg, first) {
+            if let Some(v) = self.docked_text() {
+                if first {
+                    v.first_diff();
+                } else {
+                    v.last_diff();
+                }
+                return;
+            }
+        }
+        if let Some(i) = self.edge_different_file(cfg, first) {
             self.step_to(i, first, cfg);
         } else if self.review_filtering() {
             self.notice = Some("msg.no_listed_different_files");
@@ -2077,6 +2116,10 @@ impl FolderView {
     pub fn step_conflict(&mut self, forward: bool, cfg: &Config) {
         self.dock_forward = forward;
         self.dock_conflicts = true;
+        if self.cursor_item().is_some_and(|i| self.missing_a_side(i)) {
+            self.step_conflict_file(forward, cfg);
+            return;
+        }
         if let Some(cur) = self.docking(cfg) {
             let step = if forward { 1 } else { -1 };
             match &mut self.dock_land {
@@ -3192,14 +3235,20 @@ impl FolderView {
                     });
                 }
                 other => {
-                    let key = match other {
-                        Some((i, Dock::Ready(None, ..))) if self.items[*i].is_dir => "peek.folder",
-                        Some((_, Dock::Ready(None, ..))) => "dock.not_text",
-                        Some(_) => "msg.comparing",
-                        None => "dock.hint",
+                    let (item, comparing) = match other {
+                        Some((i, Dock::Ready(None, ..))) => (Some(*i), false),
+                        Some(_) => (None, true),
+                        None => (None, false),
+                    };
+                    let note = if let Some(i) = item {
+                        self.dock_note(i)
+                    } else if comparing {
+                        tr("msg.comparing").to_string()
+                    } else {
+                        tr("dock.hint").to_string()
                     };
                     ui.centered_and_justified(|ui| {
-                        ui.label(egui::RichText::new(tr(key)).color(widgets::pal(ui).text_dim));
+                        ui.label(egui::RichText::new(note).color(widgets::pal(ui).text_dim));
                     });
                 }
             });
@@ -5835,13 +5884,12 @@ mod tests {
         let differs: Vec<String> = order
             .iter()
             .map(|&i| &v.items[i])
-            .filter(|it| {
-                !it.is_dir && matches!(it.status, CmpStatus::Different | CmpStatus::Unique)
-            })
+            .filter(|it| !it.is_dir && it.status == CmpStatus::Different)
             .map(|it| it.rel_path())
             .collect();
         assert!(differs.len() >= 3, "{differs:?}");
         assert!(!differs.iter().any(|r| r == "same.txt"));
+        assert!(!differs.iter().any(|r| r.ends_with("badge.png")));
 
         let mut walked = vec![differs[0].clone()];
         while let Some(i) = v.adjacent_different_file(&cfg, walked.last().unwrap(), true) {
@@ -5865,6 +5913,72 @@ mod tests {
         };
         assert_eq!(rel, v.items[nested].rel_path());
         assert_eq!(v.cursor.map(|c| v.visible[c]), Some(nested));
+    }
+
+    /// Next, previous, and first, with the file pane on, leave a file that is missing on a
+    /// side without comparing it.
+    #[test]
+    fn stepping_from_a_file_missing_on_one_side_does_not_compare_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for side in ["left", "right"] {
+            std::fs::create_dir_all(dir.path().join(side)).unwrap();
+        }
+        for (side, text) in [("left", "x\n"), ("right", "y\n")] {
+            for name in ["a.txt", "c.txt"] {
+                std::fs::write(dir.path().join(side).join(name), text).unwrap();
+            }
+        }
+        std::fs::write(dir.path().join("left").join("b.txt"), "only\n").unwrap();
+        std::fs::write(dir.path().join("left").join("b.png"), "png").unwrap();
+        std::fs::write(dir.path().join("left").join("pic.png"), b"\x89PNG\r\nleft").unwrap();
+        std::fs::write(
+            dir.path().join("right").join("pic.png"),
+            b"\x89PNG\r\nright",
+        )
+        .unwrap();
+        let roots = vec![dir.path().join("left"), dir.path().join("right")];
+        let display = roots.iter().map(|r| r.display().to_string()).collect();
+        let cfg = Config {
+            folder_file_pane: true,
+            ..Config::default()
+        };
+        let mut v = FolderView::new(roots, display, Vec::new(), "", &[], &cfg);
+        while v.running.is_some() {
+            std::thread::sleep(Duration::from_millis(10));
+            v.poll();
+        }
+        v.rebuild_visible(&cfg);
+        let at = |v: &FolderView| v.cursor_item().map(|i| v.items[i].rel_path());
+        let docked = |v: &FolderView| v.dock_land.map(|l| v.items[l.item].rel_path());
+        let find =
+            |v: &FolderView, rel: &str| v.items.iter().position(|it| it.rel_path() == rel).unwrap();
+        let b = find(&v, "b.txt");
+        assert!(v.dock_view(b, &cfg).is_none());
+        assert_eq!(
+            v.dock_note(b),
+            trf("status.only", &[("side", tr("side.left").into())])
+        );
+        assert!(v.dock_view(find(&v, "b.png"), &cfg).is_none());
+        // A picture on both sides is not read as text, even before it is marked binary.
+        let pic = find(&v, "pic.png");
+        v.items[pic].binary = false;
+        assert!(v.dock_view(pic, &cfg).is_none());
+        assert_eq!(v.dock_note(pic), tr("dock.not_text"));
+
+        v.select_rel("b.txt", &cfg);
+        v.step_diff(true, &cfg);
+        assert_eq!(at(&v).as_deref(), Some("c.txt"));
+        assert_eq!(docked(&v).as_deref(), Some("c.txt"));
+
+        v.select_rel("b.png", &cfg);
+        v.step_diff(false, &cfg);
+        assert_eq!(at(&v).as_deref(), Some("a.txt"));
+        assert_eq!(docked(&v).as_deref(), Some("a.txt"));
+
+        v.select_rel("b.txt", &cfg);
+        v.edge_diff(true, &cfg);
+        assert_eq!(at(&v).as_deref(), Some("a.txt"));
+        assert_eq!(docked(&v).as_deref(), Some("a.txt"));
     }
 
     #[test]
@@ -6293,6 +6407,7 @@ mod tests {
         assert_eq!(docked.n(), 2);
         assert!(!docked.keys_enabled);
         assert!(v.dock_view(find("blob.bin"), &cfg).is_none());
+        assert!(v.dock_view(find("badge.png"), &cfg).is_none());
 
         let dest = tempfile::tempdir().unwrap();
         v.copy_to_folder(1, dest.path());

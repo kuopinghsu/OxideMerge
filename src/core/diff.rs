@@ -1197,6 +1197,22 @@ pub fn compute_synced(
     comments: Option<&CommentSyntax>,
     sync: &[SyncPoint],
 ) -> DiffResult {
+    let lines = panes.iter().map(|p| p.len()).sum::<usize>();
+    let _perf = crate::perf_monitor::op("diff.compute")
+        .total()
+        .field("lines", lines)
+        .field("panes", panes.len())
+        .field(
+            "algo",
+            match opts.algorithm {
+                DiffAlgorithm::Myers => "myers",
+                DiffAlgorithm::Patience => "patience",
+                DiffAlgorithm::Lcs => "lcs",
+            },
+        );
+    // Preparing the lines (comment stripping, filters) is separate from interning them
+    // and from the alignment, so a slow compare names which of those it was.
+    let prepare = crate::perf_monitor::op("diff.prepare");
     let norm = Normalizer::new(opts);
     let stripped: Vec<Vec<Stripped>> = match comments.filter(|_| opts.ignore_comments) {
         Some(syn) => panes.iter().map(|p| strip_comments(p, syn)).collect(),
@@ -1229,22 +1245,26 @@ pub fn compute_synced(
         panes: &keyed,
         skip,
     };
+    drop(prepare);
     // The ordinary case needs only borrowed str keys, without Cow's discriminant
     // in every hash bucket. Normalizing rules retain their owned-key behavior.
-    let ids: Vec<Vec<u32>> = if norm.borrows_keys() {
-        // Estimate an initial dictionary from a small sample. Starting at zero
-        // repeatedly allocates/frees huge tables whose pages can stay resident.
-        // Discount the estimate so repeated/generated files do not reserve by line count.
-        let first = keyed.first().copied().unwrap_or(&[]);
-        let sample = first.len().min(4096);
-        let distinct: HashSet<&str> = first.iter().take(sample).map(String::as_str).collect();
-        let initial = first.len().saturating_mul(distinct.len()) / sample.max(1) / 2;
-        intern_borrowed(&keyed, initial)
-    } else {
-        let mut interner = Interner {
-            map: HashMap::new(),
-        };
-        keyed.iter().map(|p| interner.ids(&norm, p)).collect()
+    let ids: Vec<Vec<u32>> = {
+        let _phase = crate::perf_monitor::op("diff.intern").field("lines", lines);
+        if norm.borrows_keys() {
+            // Estimate an initial dictionary from a small sample. Starting at zero
+            // repeatedly allocates/frees huge tables whose pages can stay resident.
+            // Discount the estimate so repeated/generated files do not reserve by line count.
+            let first = keyed.first().copied().unwrap_or(&[]);
+            let sample = first.len().min(4096);
+            let distinct: HashSet<&str> = first.iter().take(sample).map(String::as_str).collect();
+            let initial = first.len().saturating_mul(distinct.len()) / sample.max(1) / 2;
+            intern_borrowed(&keyed, initial)
+        } else {
+            let mut interner = Interner {
+                map: HashMap::new(),
+            };
+            keyed.iter().map(|p| interner.ids(&norm, p)).collect()
+        }
     };
     // Both dictionaries leave scope before allocating anchors or display rows.
     #[cfg(test)]
@@ -1258,13 +1278,20 @@ pub fn compute_synced(
     // A compare in parts, between synchronization points or the lines kept_anchors pairs, is
     // held as a whole to the time one compare of the file may take.
     let _budget = Budget::start();
-    let points = with_kept_anchors(&ids, &ignorable, &sync, &lens);
-    let mut result = if points.is_empty() {
-        diff_segment(&ids, &ignorable, opts)
-    } else {
-        diff_synced(&ids, &ignorable, opts, &points, &lens)
+    let points = {
+        let _phase = crate::perf_monitor::op("diff.anchors");
+        with_kept_anchors(&ids, &ignorable, &sync, &lens)
+    };
+    let mut result = {
+        let _phase = crate::perf_monitor::op("diff.align").field("anchors", points.len());
+        if points.is_empty() {
+            diff_segment(&ids, &ignorable, opts)
+        } else {
+            diff_synced(&ids, &ignorable, opts, &points, &lens)
+        }
     };
     if opts.detect_moved {
+        let _phase = crate::perf_monitor::op("diff.moved");
         detect_moved(&mut result, &ids);
     }
     result

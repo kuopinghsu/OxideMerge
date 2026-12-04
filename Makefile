@@ -4,6 +4,11 @@
 CARGO ?= cargo
 BIN   := oxidemerge
 ARGS  ?=
+# `make release PERF_LOG=1` compiles the performance log in. It is left out otherwise.
+ifeq ($(PERF_LOG),1)
+export PERF_LOG
+APPIMAGE_PERF_ENV := --env PERF_LOG=1
+endif
 
 # `cargo pkgid` prints ".../OxideMerge#oxidemerge@0.9.3" (or "...#0.9.3").
 # Make before 4.3 (macOS ships 3.81) treats a bare `#` inside a function call as a comment.
@@ -43,8 +48,9 @@ help:
 	@echo 'OxideMerge $(VERSION) - make targets'
 	@echo '  all               Release build (default, same as release)'
 	@echo '  release           Optimized build in $(RELEASE_BIN), quick to build'
-	@echo '  opt-size          Build tuned for size, as CI packages it, in $(SIZE_BIN)'
+	@echo '  opt-size          Size-tuned build, as CI packages it, in $(SIZE_BIN)'
 	@echo '  build             Debug build'
+	@echo '                    Add PERF_LOG=1 to include the performance log'
 	@echo '  run               Run the debug build, pass arguments with ARGS="left right"'
 	@echo '  run-release       Run the release build with ARGS'
 	@echo '  demo              Folder compare of samples/left and samples/right'
@@ -208,7 +214,7 @@ appimage-image:
 	docker build -t $(APPIMAGE_IMAGE) -f docker/appimage.Dockerfile docker
 
 appimage-docker: appimage-image
-	docker run --rm --init --mount "type=bind,source=$(CURDIR),target=/work" --mount "type=volume,source=oxidemerge-appimage-target-$(MACHINE),target=/target" --mount "type=volume,source=oxidemerge-appimage-registry,target=/root/.cargo/registry" --workdir /work --env "VERSION=$(VERSION)" --env CARGO_BUILD_JOBS $(APPIMAGE_OWNER) $(APPIMAGE_IMAGE)
+	docker run --rm --init --mount "type=bind,source=$(CURDIR),target=/work" --mount "type=volume,source=oxidemerge-appimage-target-$(MACHINE),target=/target" --mount "type=volume,source=oxidemerge-appimage-registry,target=/root/.cargo/registry" --workdir /work --env "VERSION=$(VERSION)" --env CARGO_BUILD_JOBS $(APPIMAGE_PERF_ENV) $(APPIMAGE_OWNER) $(APPIMAGE_IMAGE)
 endif
 
 ifeq ($(APPIMAGE_DOCKER),1)

@@ -223,11 +223,34 @@ it, without a screen grab, once the comparison is done, and then closes. Set
 first. Use `OXIDEMERGE_CONFIG_DIR` with a `config.json` that sets `language` to take a picture in
 another language.
 
-To analyse UI frame cost, set `OXIDEMERGE_PERF_LOG=1` (stderr) or `OXIDEMERGE_PERF_LOG=/path/to/file`
-(append). Off by default (`0` / `false` / `no` also stay off). About once a second the program
-writes a summary line such as `perf frame_ms avg=… min=… max=… p95=… fps=… n=…`, and optional
-`perf section=…` lines for named scopes. Timing spans every egui layout pass in a visual frame.
-See `src/perf_monitor.rs`.
+To see where time goes, build with `PERF_LOG=1` (`make release PERF_LOG=1`, `make opt-size PERF_LOG=1`,
+or `make appimage PERF_LOG=1`) and set `OXIDEMERGE_PERF_LOG=1` (stderr) or
+`OXIDEMERGE_PERF_LOG=/path/to/file` (append). The log is left out of the program unless `PERF_LOG=1`
+was set for that build. `0` / `false` / `no` also stay off at run time. About once a second the program
+writes `perf frame_ms avg=… min=… max=… p95=… fps=… n=…` and, for each kind of work,
+`perf section=… avg_ms=… max_ms=… n=… bytes=…`. Anything that takes 20ms or more is also written
+on its own line, `perf op=… ms=… bytes=… mib_s=…`, with the fields that explain it. A line with
+`total=1` is a whole step. The section summary and the other lines are the parts of those steps,
+and those are the ones to add. A merge of a file on a remote server logs the connection
+(`remote.connect`, `total=1`: TCP, handshake, sign-in, SFTP, or a reused connection), the download
+(`open_ms`, `read_ms`, `write_ms`, `reads`), the diff and the merge (`lines`, `rows`, `merged`,
+`conflicts`), the local save (`encode_ms`), and the upload (`remote.upload`, `total=1`: `send_ms`,
+`read_ms`, `fsync`, `verify`, `rename`). `read_ms` against `send_ms`, or a long `verify`, says
+whether the wait is the link, the local disk, or the server reading the file back. `remote.connect.tcp`
+is the direct connection or the channel a jump host opens, and a jump host's own sign-in is its own
+lines. A compare of files already on this machine logs `compare.open` (`total=1`, `panes`, `lines`,
+`rows`) when the open takes 20ms or more.
+A step of 20ms or more is its own line: `diff.prepare`, `diff.intern`, `diff.anchors`,
+`diff.align` (`anchors`), `diff.moved`, then `compare.formats`, `compare.columns`,
+`compare.table`, `compare.layout`, and `compare.prettify`. `diff.compute` (`total=1`) is those diff
+steps together, and `diff.rediff` (`total=1`) is the compute plus the work after it. Auto-merge logs
+`merge.auto` (`total=1`) for the command, `merge.endings` for the line endings, and `merge.apply`
+(`blocks`, `merged`) for writing the blocks. A folder compare logs `folder.compare` (`total=1`,
+`roots`, `items`) for the scan, and `folder.compare.file` (`total=1`, `path`, `method`, `bytes`)
+for each file that takes 20ms or more. Those file lines overlap when several workers run. A folder
+merge logs `folder.merge` (`total=1`, `steps`, `done`). A frame's time spans every egui layout pass
+in that visual frame. See
+`src/perf_monitor.rs`.
 
 ### Docker test environment
 

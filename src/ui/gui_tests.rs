@@ -11554,10 +11554,10 @@ fn binary_aligned_rows_follow_the_text_layout_and_move_the_cursor_by_rows() {
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
 }
 
-/// Stepping through the files of a folder compare passes over one that cannot be opened, such
-/// as a picture on one side only, rather than trying it again at every step.
+/// Stepping through the files of a folder compare passes over every file that is missing
+/// on a side, a picture or a text file. It is not opened, and it is not reported.
 #[test]
-fn stepping_files_passes_over_a_picture_on_one_side() {
+fn stepping_files_passes_over_a_file_missing_on_one_side() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write(
@@ -11576,6 +11576,7 @@ right
 ",
             ),
             ("left/b.png", "not here on the right"),
+            ("left/b.txt", "only on the left\n"),
             ("right/b2.png", "not here on the left"),
             (
                 "left/c.txt",
@@ -11604,23 +11605,16 @@ right
             .map(|o| o.rel.clone())
     };
     assert_eq!(origin(&gui).as_deref(), Some("c.txt"));
-    for _ in 0..4 {
-        gui.key(ALT, Key::ArrowUp);
-        gui.settle();
-        if origin(&gui).as_deref() == Some("a.txt") {
-            // The pictures passed over are named in one message.
-            let errors: Vec<String> = gui
-                .toasts()
-                .into_iter()
-                .filter(|(error, _)| *error)
-                .map(|(_, text)| text)
-                .collect();
-            assert_eq!(errors.len(), 1, "{errors:?}");
-            assert!(errors[0].contains("b.png") && errors[0].contains("b2.png"));
-            return;
-        }
-    }
-    panic!("stepping stopped at {:?}", origin(&gui));
+    gui.key(ALT, Key::ArrowUp);
+    gui.settle();
+    assert_eq!(origin(&gui).as_deref(), Some("a.txt"));
+    let errors: Vec<String> = gui
+        .toasts()
+        .into_iter()
+        .filter(|(error, _)| *error)
+        .map(|(_, text)| text)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
 }
 
 /// The Options dialog keeps its size from page to page, and while settings are searched, in a

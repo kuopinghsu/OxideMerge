@@ -11,8 +11,13 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
-    for key in ["SOURCE_DATE_EPOCH", "GITHUB_SHA"] {
+    for key in ["SOURCE_DATE_EPOCH", "GITHUB_SHA", "PROFILE", "PERF_LOG"] {
         println!("cargo:rerun-if-env-changed={key}");
+    }
+    // The performance log is left out unless `make` was given `PERF_LOG=1`.
+    println!("cargo:rustc-check-cfg=cfg(oxidemerge_perf_log)");
+    if std::env::var("PERF_LOG").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=oxidemerge_perf_log");
     }
     // The UnRAR library calls into advapi32, which the `unrar_sys` crate does not link.
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {

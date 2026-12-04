@@ -494,6 +494,9 @@ impl<'a> Scanner<'a> {
     /// Scans the folders and compares the files found on every side. Workers compare files
     /// while the scan is still running, so results arrive early on large trees.
     pub fn run(&self) -> Vec<DirItem> {
+        // Wall time of the scan and the workers together. A slow file is its own line.
+        let mut perf = crate::perf_monitor::op("folder.compare").always().total();
+        perf.set("roots", self.roots.len());
         let threads = if self.fopts.threads > 0 {
             self.fopts.threads
         } else {
@@ -532,6 +535,7 @@ impl<'a> Scanner<'a> {
             }
         }
         aggregate(&mut items, self.roots.len());
+        perf.set("items", items.len());
         items
     }
 
@@ -1089,6 +1093,28 @@ pub(super) fn compare_files_with_cancel(
     norm: &Normalizer,
     cancel: Option<&AtomicBool>,
 ) -> Result<(CmpStatus, Option<usize>, bool)> {
+    let mut perf = crate::perf_monitor::op("folder.compare.file").total();
+    if perf.active() {
+        let rel = item.rel_path();
+        if !rel.is_empty() {
+            perf.set("path", rel);
+        }
+        perf.set(
+            "method",
+            match fopts.method {
+                CompareMethod::FullContents => "full",
+                CompareMethod::QuickContents => "quick",
+                CompareMethod::BinaryContents => "binary",
+                CompareMethod::Date => "date",
+                CompareMethod::DateSize => "date_size",
+                CompareMethod::Size => "size",
+            },
+        );
+        let bytes = item.size.iter().copied().flatten().sum::<u64>();
+        if bytes > 0 {
+            perf.set_bytes(bytes);
+        }
+    }
     let n = paths.len();
     if fopts.method == CompareMethod::FullContents
         && paths

@@ -2112,6 +2112,11 @@ pub struct TextView {
 
 impl TextView {
     pub fn new(docs: Vec<TextDoc>, cfg: &Config) -> Self {
+        // The whole open, beside the diff steps it runs, so a slow local compare
+        // shows whether the wait was this or a later edit.
+        let mut perf = crate::perf_monitor::op("compare.open").total();
+        perf.set("panes", docs.len());
+        perf.set("lines", docs.iter().map(|d| d.lines.len()).sum::<usize>());
         let comparison = cfg.comparison_options();
         let table_delim = docs
             .iter()
@@ -2232,6 +2237,7 @@ impl TextView {
                 Some(FormattedKind::Document | FormattedKind::Pdf)
             )
         });
+        perf.set("rows", v.diff.rows.len());
         v
     }
 
@@ -2391,6 +2397,10 @@ impl TextView {
     /// Shows JSON / XML panes reformatted while the option is on, and the loaded text otherwise.
     /// Panes with unsaved edits are left alone.
     fn apply_prettify(&mut self) {
+        if !self.opts.prettify && self.panes.iter().all(|p| p.original.is_none()) {
+            return;
+        }
+        let _perf = crate::perf_monitor::op("compare.prettify");
         for (p, pane) in self.panes.iter_mut().enumerate() {
             if pane.doc.modified {
                 continue;
@@ -2432,6 +2442,7 @@ impl TextView {
 
     fn rediff_after_edit(&mut self, changed: Option<&[usize]>) {
         let started = std::time::Instant::now();
+        let mut perf = crate::perf_monitor::op("diff.rediff").total();
         // A pending typing edit may have changed a pane outside this edit's scope.
         let changed = if self.rediff_due.is_some() {
             None
@@ -2440,6 +2451,11 @@ impl TextView {
         };
         self.rediff_due = None;
         self.rediff_inner(changed);
+        perf.set(
+            "lines",
+            self.panes.iter().map(|p| p.doc.lines.len()).sum::<usize>(),
+        );
+        perf.set("rows", self.diff.rows.len());
         self.rediff_ms = started.elapsed().as_secs_f32() * 1000.0;
     }
 
@@ -2508,11 +2524,14 @@ impl TextView {
         // Do not hold the previous large alignment while allocating its replacement.
         self.diff = DiffResult::default();
         self.diff = diff::compute_synced(&refs, &self.opts, syntax, &self.sync_points);
-        diff::include_doc_formats(
-            &mut self.diff,
-            &self.panes.iter().map(|p| &p.doc).collect::<Vec<_>>(),
-            &self.opts,
-        );
+        {
+            let _perf = crate::perf_monitor::op("compare.formats");
+            diff::include_doc_formats(
+                &mut self.diff,
+                &self.panes.iter().map(|p| &p.doc).collect::<Vec<_>>(),
+                &self.opts,
+            );
+        }
         for (p, marks) in self.bookmarks.iter_mut().enumerate() {
             let n = self.panes[p].doc.lines.len();
             marks.retain(|&l, _| l < n);
@@ -2539,14 +2558,20 @@ impl TextView {
                 self.cur_block = None;
             }
         }
-        self.max_cols = self
-            .panes
-            .iter()
-            .flat_map(|p| p.doc.lines.iter())
-            .map(|l| l.chars().count() + l.matches('\t').count() * 3)
-            .max()
-            .unwrap_or(0);
+        {
+            // Every character of every line. A file with a few enormous lines spends
+            // the compare here, after the diff itself has finished.
+            let _perf = crate::perf_monitor::op("compare.columns");
+            self.max_cols = self
+                .panes
+                .iter()
+                .flat_map(|p| p.doc.lines.iter())
+                .map(|l| l.chars().count() + l.matches('\t').count() * 3)
+                .max()
+                .unwrap_or(0);
+        }
         if self.table_delim.is_some() {
+            let _perf = crate::perf_monitor::op("compare.table");
             self.update_table_delims();
             self.table.docs = self
                 .panes
@@ -3936,6 +3961,11 @@ impl TextView {
         if self.n() != 3 || !self.writable(1) {
             return;
         }
+        // One line for the whole merge. The diff, the line endings and the block
+        // writes are their own lines, so a slow local merge names which of them it was.
+        let mut perf = crate::perf_monitor::op("merge.auto").always().total();
+        let lines = self.panes.iter().map(|p| p.doc.lines.len()).sum::<usize>();
+        perf.set("lines", lines);
         fn merge<T: PartialEq + Clone>(left: &T, base: &T, right: &T) -> T {
             if left == base {
                 right.clone()
@@ -3949,6 +3979,8 @@ impl TextView {
         let refs: Vec<&[String]> = self.panes.iter().map(|p| p.doc.lines.as_slice()).collect();
         self.diff =
             diff::compute_synced(&refs, &self.opts, self.comment_syntax(), &self.sync_points);
+        // Building one terminator per line, then walking the alignment when endings count.
+        let endings_perf = crate::perf_monitor::op("merge.endings");
         let mut endings: Vec<Vec<Eol>> = self
             .panes
             .iter()
@@ -3981,6 +4013,7 @@ impl TextView {
                 }
             }
         }
+        drop(endings_perf);
         let mut output_endings = endings[1].clone();
         self.push_undo();
         let was_empty = self.panes[1].doc.lines.is_empty();
@@ -3991,6 +4024,8 @@ impl TextView {
         let mut merged = 0;
         // Of the first block merged, as the blocks are merged from the end.
         let mut first_from = 0;
+        let mut apply = crate::perf_monitor::op("merge.apply");
+        apply.set("blocks", blocks.len());
         for &(b, kind) in blocks.iter().rev() {
             let from = match kind {
                 BlockKind::LeftOnly | BlockKind::BothSame => 0,
@@ -4006,6 +4041,8 @@ impl TextView {
             first_from = from;
             merged += 1;
         }
+        apply.set("merged", merged);
+        drop(apply);
         self.take_format(first_from, 1, was_empty);
         let [l, b, r] = [&formats[0], &formats[1], &formats[2]];
         let d = &mut self.panes[1].doc;
@@ -4045,17 +4082,17 @@ impl TextView {
         }
         self.mark_changed(&[1]);
         self.cur_block = None;
+        let conflicts = self.conflicts_left();
+        perf.set("merged", merged);
+        perf.set("conflicts", conflicts);
         self.status = trf(
             "msg.auto_merged",
-            &[
-                ("n", merged.to_string()),
-                ("c", self.conflicts_left().to_string()),
-            ],
+            &[("n", merged.to_string()), ("c", conflicts.to_string())],
         );
         if merged > 0 {
             self.bulk_edit = Some(self.status.clone());
         }
-        if self.conflicts_left() > 0 {
+        if conflicts > 0 {
             self.cursor_row = Some(0);
             self.next_diff(true);
         }
@@ -8310,6 +8347,8 @@ impl TextView {
         if self.layout.key == Some(key) && self.layout.row_line.len() == rows {
             return;
         }
+        let mut perf = crate::perf_monitor::op("compare.layout");
+        perf.set("rows", rows);
         // after the comparison was computed again, the line that was at the top stays there
         let held_top = self.held.take().and_then(|h| h.top);
         let top = self

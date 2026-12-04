@@ -29,5 +29,9 @@ give_back() {
 trap give_back EXIT
 
 bash scripts/patch-glutin.sh
+# PERF_LOG=1, from `make appimage PERF_LOG=1`, compiles the performance log into this build.
+if [ "${PERF_LOG:-}" = 1 ]; then
+    echo "Building with the performance log"
+fi
 cargo build --profile release-size --locked
 bash scripts/package-appimage.sh

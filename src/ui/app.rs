@@ -8408,8 +8408,9 @@ impl OxideMergeApp {
             return;
         };
         let temps = self.tabs[ti].temps.clone();
-        // A file that cannot be opened (a picture on one side only) is passed over, rather than
-        // tried again at every step; the files passed over are named once, with why.
+        // A file that cannot be opened is passed over, rather than tried again at every step;
+        // the files passed over are named once, with why. A file missing on a side is not one
+        // of these: next and previous do not stop there.
         let mut from = rel;
         let mut skipped: Vec<String> = Vec::new();
         let (mut tab, rel, origin_roots, origin_archives) = loop {

@@ -355,7 +355,13 @@ pub(crate) fn still_as(
     if !stamp.is_weak() {
         return Ok(true);
     }
-    Ok(hash_of(r.open_read(remote)?, cancel)? == hash)
+    // A weak stamp cannot tell a same-sized edit, so the whole file is read again.
+    // That second download is its own step: it can cost as much as the fetch did.
+    let mut op = crate::perf_monitor::op("remote.upload.check");
+    op.set("path", remote);
+    let same = hash_of(r.open_read(remote)?, cancel)? == hash;
+    op.set_bytes(stamp.size);
+    Ok(same)
 }
 
 /// How long connecting, looking up the address, and authenticating may each take before the
@@ -1173,6 +1179,8 @@ fn session(conn: &RemoteConnection, cancel: &AtomicBool) -> Result<ssh2::Sftp> {
     )?;
     let sess = open_ssh(&target, &conn.auth, conn.options.proxy.as_ref(), 0, cancel)?;
     check(cancel)?;
+    let mut op = crate::perf_monitor::op("remote.connect.sftp").always();
+    op.set("host", server(&target.host, target.port));
     sess.sftp().with_context(|| {
         trf(
             "msg.sftp_no_sftp",
@@ -1200,6 +1208,7 @@ fn open_ssh(
     })?;
     let known = load_known_hosts(&path)?;
     let files = ssh_known_hosts(target.known_hosts_files.as_deref());
+    let host = server(&target.host, target.port);
     let tcp = transport(target, proxy, depth, cancel)?;
     check(cancel)?;
     let mut sess = ssh2::Session::new().context("SSH")?;
@@ -1218,8 +1227,12 @@ fn open_ssh(
         &host_key_methods(&types, authority),
     )
     .context("SSH")?;
-    sess.handshake()
-        .with_context(|| trf("msg.sftp_handshake", &[("server", name.shown.clone())]))?;
+    {
+        let mut op = crate::perf_monitor::op("remote.connect.handshake").always();
+        op.set("host", &host);
+        sess.handshake()
+            .with_context(|| trf("msg.sftp_handshake", &[("server", name.shown.clone())]))?;
+    }
     let (key, _) = sess
         .host_key()
         .with_context(|| tr("msg.sftp_no_host_key"))?;
@@ -1228,7 +1241,11 @@ fn open_ssh(
         .map_or(0, |d| d.as_secs());
     verify_host_key(key, &name, &known, &path, &files, now)?;
     check(cancel)?;
-    let signed_in = sign_in(&sess, target, auth, &name.shown, cancel);
+    let signed_in = {
+        let mut op = crate::perf_monitor::op("remote.connect.auth").always();
+        op.set("host", &host);
+        sign_in(&sess, target, auth, &name.shown, cancel)
+    };
     if matches!(auth, Auth::AgentKeysOnly) {
         signed_in.context(KeyAuthFailed)?;
     } else {
@@ -1248,10 +1265,17 @@ fn transport(
     depth: usize,
     cancel: &AtomicBool,
 ) -> Result<TcpStream> {
+    let host = server(&target.host, target.port);
     if let Some(command) = &target.proxy_command {
+        // Only this process's command. A jump host's own login is timed on its own.
+        let mut op = crate::perf_monitor::op("remote.connect.tcp").always();
+        op.set("host", &host);
+        op.set("via", "command");
         return super::net::command_stream(command);
     }
     let Some((last, before)) = target.jumps.split_last() else {
+        let mut op = crate::perf_monitor::op("remote.connect.tcp").always();
+        op.set("host", &host);
         return super::net::connect(&target.host, target.port, proxy, cancel);
     };
     if depth + target.jumps.len() > MAX_JUMPS {
@@ -1267,6 +1291,10 @@ fn transport(
     }
     let hop_sess = open_ssh(&hop, &Auth::Agent, proxy, depth + 1, cancel)?;
     check(cancel)?;
+    // The channel the jump host opens. Its sign-in was timed while `open_ssh` ran.
+    let mut op = crate::perf_monitor::op("remote.connect.tcp").always();
+    op.set("host", &host);
+    op.set("via", server(&hop.host, hop.port));
     forward(hop_sess, &hop, &target.host, target.port)
 }
 
@@ -2073,12 +2101,24 @@ pub(crate) fn connect(conn: &RemoteConnection, cancel: &AtomicBool) -> Result<Bo
         }
         return fake;
     }
+    let mut op = crate::perf_monitor::op("remote.connect").always().total();
+    let host = server(&conn.host, conn.port);
     let session = match take_idle(conn) {
-        Some(session) => session,
+        Some(session) => {
+            op.set("reused", "1");
+            op.set("host", &host);
+            session
+        }
         None if conn.protocol.is_ftp() => {
+            op.set("proto", "ftp");
+            op.set("host", &host);
             Session::Ftp(Box::new(super::ftp::Client::connect(conn, cancel)?))
         }
-        None => Session::Sftp(session(conn, cancel)?),
+        None => {
+            op.set("proto", "sftp");
+            op.set("host", &host);
+            Session::Sftp(session(conn, cancel)?)
+        }
     };
     note_connected();
     Ok(Box::new(Kept {
@@ -2561,22 +2601,83 @@ fn download_file(
     budget: &Budget,
 ) -> Result<u64> {
     use std::hash::Hasher;
+    let mut op = crate::perf_monitor::op("remote.fetch.file");
+    op.set("path", remote);
+    // Piece timings are skipped when the monitor is off: a folder fetch reads
+    // every file, and stamping each chunk would not be free.
+    let timed = op.active();
+    // Published when this drops, including when a read or write fails part way.
+    struct Parts<'a> {
+        op: &'a mut crate::perf_monitor::Op,
+        timed: bool,
+        open_ms: f32,
+        bytes: u64,
+        reads: u64,
+        read_ms: f32,
+        write_ms: f32,
+    }
+    impl Drop for Parts<'_> {
+        fn drop(&mut self) {
+            if !self.timed {
+                return;
+            }
+            // read_ms is the server; write_ms is the local disk. A large read_ms with
+            // few bytes, or many reads, is round trips rather than bandwidth.
+            self.op.set_bytes(self.bytes);
+            self.op.set("reads", self.reads);
+            self.op.set("open_ms", format!("{:.1}", self.open_ms));
+            self.op.set("read_ms", format!("{:.1}", self.read_ms));
+            self.op.set("write_ms", format!("{:.1}", self.write_ms));
+        }
+    }
+    let mut parts = Parts {
+        op: &mut op,
+        timed,
+        open_ms: 0.0,
+        bytes: 0,
+        reads: 0,
+        read_ms: 0.0,
+        write_ms: 0.0,
+    };
     budget.take_entry()?;
-    let mut from = fs.open_read(remote)?;
+    let opened = timed.then(Instant::now);
+    let opened_file = fs.open_read(remote);
+    if let Some(t) = opened {
+        parts.open_ms = t.elapsed().as_secs_f32() * 1000.0;
+    }
+    let mut from = opened_file?;
     let mut to = std::fs::File::create(local)
         .with_context(|| trf("msg.cannot_write", &[("file", local.display().to_string())]))?;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     let mut buf = vec![0u8; CHUNK];
-    loop {
+    let hashed = loop {
         check(cancel)?;
-        let n = from.read(&mut buf)?;
+        let n = if timed {
+            let t = Instant::now();
+            let n = from.read(&mut buf);
+            parts.read_ms += t.elapsed().as_secs_f32() * 1000.0;
+            n?
+        } else {
+            from.read(&mut buf)?
+        };
         if n == 0 {
-            return Ok(hash.finish());
+            break hash.finish();
         }
+        parts.reads += 1;
+        parts.bytes += n as u64;
         budget.take_bytes(n as u64)?;
-        to.write_all(&buf[..n])?;
+        if timed {
+            let t = Instant::now();
+            let wrote = to.write_all(&buf[..n]);
+            parts.write_ms += t.elapsed().as_secs_f32() * 1000.0;
+            wrote?;
+        } else {
+            to.write_all(&buf[..n])?;
+        }
         hash.write(&buf[..n]);
-    }
+    };
+    drop(parts);
+    Ok(hashed)
 }
 
 /// `remote`'s files and subfolders, downloaded into `local`; symbolic links, other special
@@ -2695,7 +2796,13 @@ impl TreeFetch<'_> {
         }
         self.budget.take_entry()?;
         std::fs::create_dir_all(&local)?;
-        let entries = fs.list_dir_stamped(&remote, self.budget.entries_left(), self.cancel)?;
+        let entries = {
+            let mut op = crate::perf_monitor::op("remote.fetch.list");
+            op.set("path", &remote);
+            let entries = fs.list_dir_stamped(&remote, self.budget.entries_left(), self.cancel)?;
+            op.set("entries", entries.len());
+            entries
+        };
         if entries.len() > self.budget.entries_left() {
             return Err(self.budget.too_many());
         }
@@ -3442,6 +3549,8 @@ pub fn upload(
     sent: Option<u64>,
     cancel: &AtomicBool,
 ) -> Result<super::remote_stage::Saved> {
+    let mut op = crate::perf_monitor::op("remote.upload").total();
+    op.set("path", remote_path);
     let remote = connect(conn, cancel)?;
     if let (Some(stamp), Some(sent)) = (expected, sent) {
         if stamp.is_weak() && !still_as(&*remote, remote_path, stamp, sent, cancel)? {
@@ -3584,7 +3693,15 @@ fn upload_on(
     // Not cancelled once writing has started: stopping then would leave the file partly
     // written on the server.
     let written = (|| -> Result<()> {
-        let size = std::io::copy(&mut from, &mut to)?;
+        let mut op = crate::perf_monitor::op("remote.upload.send");
+        op.set("path", remote_path);
+        op.set("mode", "inplace");
+        let copied = std::io::copy(&mut from, &mut to);
+        if let Ok(size) = copied {
+            op.set_bytes(size);
+        }
+        let size = copied?;
+        drop(op);
         if size < stamp_now.size {
             to.setstat(ssh2::FileStat {
                 size: Some(size),
@@ -3595,7 +3712,11 @@ fn upload_on(
                 mtime: None,
             })?;
         }
+        let mut op = crate::perf_monitor::op("remote.upload.fsync");
+        op.set("path", remote_path);
+        op.set("mode", "inplace");
         let _ = to.fsync();
+        drop(op);
         to.close()?;
         Ok(())
     })();
@@ -3662,18 +3783,66 @@ fn stage_meta(s: &ssh2::FileStat) -> super::remote_stage::Meta {
 }
 
 impl super::remote_stage::NewFile for ssh2::File {
-    fn write(&mut self, from: &mut dyn Read, cancel: &AtomicBool) -> Result<u64> {
+    fn write(&mut self, from: &mut dyn Read, cancel: &AtomicBool, path: &str) -> Result<u64> {
+        // The line's own time is the whole send. read_ms is the local file and
+        // send_ms is the server, so a slow disk is not taken for a slow link.
+        let mut op = crate::perf_monitor::op("remote.upload.send");
+        op.set("path", path);
+        let timed = op.active();
+        struct Parts<'a> {
+            op: &'a mut crate::perf_monitor::Op,
+            timed: bool,
+            written: u64,
+            read_ms: f32,
+            send_ms: f32,
+        }
+        impl Drop for Parts<'_> {
+            fn drop(&mut self) {
+                if !self.timed {
+                    return;
+                }
+                self.op.set_bytes(self.written);
+                self.op.set("read_ms", format!("{:.1}", self.read_ms));
+                self.op.set("send_ms", format!("{:.1}", self.send_ms));
+            }
+        }
+        let mut parts = Parts {
+            op: &mut op,
+            timed,
+            written: 0,
+            read_ms: 0.0,
+            send_ms: 0.0,
+        };
         let mut buf = vec![0u8; CHUNK];
-        let mut written = 0;
         loop {
             check(cancel)?;
-            let n = from.read(&mut buf)?;
+            let n = if timed {
+                let t = Instant::now();
+                let n = from.read(&mut buf);
+                parts.read_ms += t.elapsed().as_secs_f32() * 1000.0;
+                n?
+            } else {
+                from.read(&mut buf)?
+            };
             if n == 0 {
                 break;
             }
-            self.write_all(&buf[..n])?;
-            written += n as u64;
+            if timed {
+                let t = Instant::now();
+                let wrote = self.write_all(&buf[..n]);
+                parts.send_ms += t.elapsed().as_secs_f32() * 1000.0;
+                wrote?;
+            } else {
+                self.write_all(&buf[..n])?;
+            }
+            parts.written += n as u64;
         }
+        let written = parts.written;
+        drop(parts);
+        drop(op);
+        let mut sync = crate::perf_monitor::op("remote.upload.fsync");
+        sync.set("path", path);
+        sync.set_bytes(written);
         // Not every server can flush a file to disk (`fsync@openssh.com`).
         let _ = self.fsync();
         Ok(written)

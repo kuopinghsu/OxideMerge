@@ -40,8 +40,11 @@ use std::time::SystemTime;
 
 /// The version of the plan file format; newer plans are refused.
 pub const PLAN_VERSION: u32 = 1;
-/// Version 10 records which of the two roots each operation changes.
-const JOURNAL_VERSION: u32 = 10;
+/// Version 11 records a creation time and, on Linux, an inode generation with each
+/// object, so a reused inode is not taken for the recorded file. An older program
+/// refuses a journal of this version. Version 10 records which root a two-way
+/// operation changes.
+const JOURNAL_VERSION: u32 = 11;
 const SINGLE_DESTINATION_JOURNAL_VERSION: u32 = 9;
 const JOURNAL_FILE: &str = "journal.jsonl";
 const HEADER_FILE: &str = "header.json";
@@ -387,7 +390,11 @@ fn replace_link(
         .ok()
         .and_then(|t| link_hash(&t))
         .is_some_and(|h| h == expected);
-    if !still || ObjectId::at(at).ok() != Some(original) {
+    if !still
+        || !ObjectId::at(at)
+            .ok()
+            .is_some_and(|current| original.identifies(&current))
+    {
         let _ = std::fs::remove_file(&tmp);
         return Err(changed_since_preview());
     }
@@ -486,15 +493,157 @@ impl Stamp {
 }
 
 /// Identity of a staged file, directory or link, which survives a same-volume rename.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct ObjectId(u64, u64);
+///
+/// The device and inode are not enough. A file system may give a new directory the inode of
+/// one just removed, and recovery would then put the old children into it. The creation time,
+/// and on Linux the inode generation, tell those apart. Equality compares every field.
+/// [`ObjectId::identifies`] is what a recorded id uses against a live one, and a journal
+/// written before either extra field was stored can only check the device and inode.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ObjectId {
+    device: u64,
+    inode: u64,
+    created: Option<u64>,
+    generation: Option<u64>,
+}
+
+impl PartialEq for ObjectId {
+    fn eq(&self, other: &Self) -> bool {
+        self.device == other.device
+            && self.inode == other.inode
+            && self.created == other.created
+            && self.generation == other.generation
+    }
+}
+
+impl Eq for ObjectId {}
 
 impl ObjectId {
+    /// Whether `current` is the object this id recorded.
+    ///
+    /// The device and inode must match. A creation time or generation stored here must
+    /// match too, so an inode number handed out again does not. A journal written before
+    /// those were stored has neither, and can only check the device and inode.
+    pub(super) fn identifies(&self, current: &Self) -> bool {
+        if self.device != current.device || self.inode != current.inode {
+            return false;
+        }
+        if let Some(generation) = self.generation {
+            if current.generation != Some(generation) {
+                return false;
+            }
+        }
+        if let Some(created) = self.created {
+            if current.created != Some(created) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Serialize for ObjectId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        // Older journals are two numbers. The extra two are written only when one is known,
+        // so a journal that never saw them stays readable by the same shape.
+        let extra = self.created.is_some() || self.generation.is_some();
+        let mut seq = serializer.serialize_seq(Some(if extra { 4 } else { 2 }))?;
+        seq.serialize_element(&self.device)?;
+        seq.serialize_element(&self.inode)?;
+        if extra {
+            seq.serialize_element(&self.created)?;
+            seq.serialize_element(&self.generation)?;
+        }
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ObjectId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> serde::de::Visitor<'de> for Visit {
+            type Value = ObjectId;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter
+                    .write_str("a device and inode, optionally with a creation time and generation")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let device = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                let inode = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
+                let created = seq.next_element::<Option<u64>>()?.flatten();
+                let generation = seq.next_element::<Option<u64>>()?.flatten();
+                Ok(ObjectId {
+                    device,
+                    inode,
+                    created,
+                    generation,
+                })
+            }
+        }
+        deserializer.deserialize_seq(Visit)
+    }
+}
+
+impl ObjectId {
+    fn birth(md: &std::fs::Metadata) -> Option<u64> {
+        // A zero birth time is the file system saying it has none.
+        let n = nanos(md.created().ok())?;
+        (n != 0).then_some(n)
+    }
+
+    /// The inode generation on Linux. It increases when the inode number is handed out again.
+    #[cfg(target_os = "linux")]
+    fn generation(file: &std::fs::File) -> Option<u64> {
+        use std::os::unix::io::AsRawFd;
+        let mut version: libc::c_long = 0;
+        // SAFETY: `version` is a live `c_long` and FS_IOC_GETVERSION only writes that word.
+        // The libc constant uses the ioctl layout of this architecture.
+        let rc = unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_GETVERSION, &mut version) };
+        if rc != 0 {
+            return None;
+        }
+        // The kernel stores an unsigned generation in that word. On 64-bit this keeps the bits.
+        #[allow(clippy::cast_sign_loss)]
+        Some(version as u64)
+    }
+
     #[cfg(unix)]
     pub(super) fn at(path: &Path) -> std::io::Result<Self> {
         use std::os::unix::fs::MetadataExt;
+        // Linux needs an open file for the inode generation. Other Unix systems take the
+        // identity from `lstat`, and a symbolic link is never followed: its identity is itself.
+        #[cfg(target_os = "linux")]
+        if let Some(id) = Self::from_opened(path) {
+            return Ok(id);
+        }
         let md = std::fs::symlink_metadata(path)?;
-        Ok(Self(md.dev(), md.ino()))
+        Ok(Self {
+            device: md.dev(),
+            inode: md.ino(),
+            created: Self::birth(&md),
+            generation: None,
+        })
+    }
+
+    /// Opens `path` without following a symbolic link and reads its identity, generation included.
+    #[cfg(target_os = "linux")]
+    fn from_opened(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = options.open(path).ok()?;
+        Self::from_file(&file).ok()
     }
 
     #[cfg(windows)]
@@ -514,7 +663,16 @@ impl ObjectId {
     pub(super) fn from_file(file: &std::fs::File) -> std::io::Result<Self> {
         use std::os::unix::fs::MetadataExt;
         let md = file.metadata()?;
-        Ok(Self(md.dev(), md.ino()))
+        #[cfg(target_os = "linux")]
+        let generation = Self::generation(file);
+        #[cfg(not(target_os = "linux"))]
+        let generation = None;
+        Ok(Self {
+            device: md.dev(),
+            inode: md.ino(),
+            created: Self::birth(&md),
+            generation,
+        })
     }
 
     #[cfg(windows)]
@@ -533,16 +691,67 @@ impl ObjectId {
         if index == 0 {
             return Err(std::io::ErrorKind::Unsupported.into());
         }
-        Ok(Self(u64::from(info.dwVolumeSerialNumber), index))
+        Ok(Self {
+            device: u64::from(info.dwVolumeSerialNumber),
+            inode: index,
+            created: Self::birth(&file.metadata()?),
+            generation: None,
+        })
     }
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(PartialEq, Eq)]
 struct RootId {
     object: ObjectId,
     created: Option<u64>,
     #[cfg(unix)]
     filesystem: [u8; 8],
+}
+
+/// The header form an older program can still read: `object` stays two numbers, and the
+/// creation time and generation are fields that program ignores. It then sees a newer
+/// `version` and refuses the journal instead of failing to parse it.
+#[derive(Serialize, Deserialize)]
+struct RootIdWire {
+    object: [u64; 2],
+    created: Option<u64>,
+    #[cfg(unix)]
+    filesystem: [u8; 8],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    object_created: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<u64>,
+}
+
+impl Serialize for RootId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RootIdWire {
+            object: [self.object.device, self.object.inode],
+            created: self.created,
+            #[cfg(unix)]
+            filesystem: self.filesystem,
+            object_created: self.object.created,
+            generation: self.object.generation,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RootId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = RootIdWire::deserialize(deserializer)?;
+        Ok(Self {
+            object: ObjectId {
+                device: wire.object[0],
+                inode: wire.object[1],
+                created: wire.object_created,
+                generation: wire.generation,
+            },
+            created: wire.created,
+            #[cfg(unix)]
+            filesystem: wire.filesystem,
+        })
+    }
 }
 
 impl RootId {
@@ -1670,10 +1879,30 @@ impl Header {
             };
         }
         let current = RootId::at(root).ok();
+        let same = |recorded: &RootId, live: &RootId| {
+            recorded.object.identifies(&live.object) && recorded.created == live.created && {
+                #[cfg(unix)]
+                {
+                    recorded.filesystem == live.filesystem
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = (recorded, live);
+                    true
+                }
+            }
+        };
         let other_matches = self.other_id.as_ref().is_none_or(|id| {
-            RootId::at(&self.roots[1 - self.destination]).ok().as_ref() == Some(id)
+            RootId::at(&self.roots[1 - self.destination])
+                .ok()
+                .is_some_and(|live| same(id, &live))
         });
-        if self.destination_id.is_some() && current == self.destination_id && other_matches {
+        if self
+            .destination_id
+            .as_ref()
+            .is_some_and(|id| current.as_ref().is_some_and(|live| same(id, live)))
+            && other_matches
+        {
             Ok(())
         } else {
             Err(refused())
@@ -1805,11 +2034,7 @@ impl Journal {
         let dir = temp.path().to_path_buf();
         std::fs::create_dir(dir.join("files"))?;
         let header = Header {
-            version: if other_id.is_some() {
-                JOURNAL_VERSION
-            } else {
-                SINGLE_DESTINATION_JOURNAL_VERSION
-            },
+            version: JOURNAL_VERSION,
             plan: plan.id.clone(),
             roots: [roots[0].clone(), roots[1].clone()],
             destination,
@@ -3259,9 +3484,10 @@ fn parents_match_for(header: &Header, entry: &Entry, rel: &str, ids: &[ObjectId]
 
 fn parent_matches(header: &Header, root: &Path, parent: &str, id: &ObjectId) -> bool {
     ObjectId::at(&under(root, parent)).is_ok_and(|current| {
-        current == *id
-            || read_directory_receipt(&header.dir, parent)
-                .is_some_and(|receipt| receipt.original == Some(*id) && receipt.restored == current)
+        id.identifies(&current)
+            || read_directory_receipt(&header.dir, parent).is_some_and(|receipt| {
+                receipt.original == Some(*id) && receipt.restored.identifies(&current)
+            })
     })
 }
 
@@ -3293,9 +3519,11 @@ fn undone_in_removed_folder(
             if parents_match_for(header, entry, from, &entry.move_parents) =>
         {
             let original = under(root, from);
-            entry.published.is_some()
-                && ObjectId::at(&original).ok() == entry.published
-                && read_exact(&original, true, &NEVER).sha256 == entry.written
+            entry.published.as_ref().is_some_and(|id| {
+                ObjectId::at(&original)
+                    .ok()
+                    .is_some_and(|current| id.identifies(&current))
+            }) && read_exact(&original, true, &NEVER).sha256 == entry.written
         }
         _ => false,
     }
@@ -3331,11 +3559,36 @@ fn owns_directory(journal: &Path, entry: &Entry, path: &Path) -> bool {
     let Ok(id) = ObjectId::at(path) else {
         return false;
     };
-    original_id.as_ref() == Some(&id)
+    original_id
+        .as_ref()
+        .is_some_and(|recorded| recorded.identifies(&id))
         || read_directory_receipt(journal, &entry.path).is_some_and(|receipt| {
-            receipt.restored == id
+            receipt.restored.identifies(&id)
                 && (receipt.original.is_none() || receipt.original == *original_id)
         })
+}
+
+/// Putting a directory's modification time back can also move its creation time, on a file
+/// system that keeps creation no later than modification. The receipt then has to name the
+/// directory as it is now, or the next attempt would take that time change for a replacement.
+fn note_directory_time(journal: &Path, entry: &Entry, path: &Path) -> std::io::Result<()> {
+    let Before::Dir { original_id, .. } = &entry.before else {
+        return Ok(());
+    };
+    let current = ObjectId::at(path)?;
+    let receipt = read_directory_receipt(journal, &entry.path);
+    let recorded = receipt.as_ref().map(|r| r.restored).or(*original_id);
+    if recorded.is_some_and(|id| id.identifies(&current)) {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&DirectoryReceipt {
+        original: receipt.and_then(|r| r.original).or(*original_id),
+        restored: current,
+    })
+    .map_err(std::io::Error::other)?;
+    fsutil::write_atomic_report(&directory_receipt(journal, &entry.path), &bytes)
+        .map_err(std::io::Error::other)?;
+    sync_dir(journal)
 }
 
 /// Puts back what `entries` changed, last first. A path changed again since is left as it is
@@ -3448,7 +3701,9 @@ fn roll_back(header: &Header, entries: &[Entry], fault: Faults) -> RollbackOutco
             && parents_match(header, e)
             && owns_directory(&header.dir, e, &target)
         {
-            if let Err(err) = set_dir_time(&target, t) {
+            if let Err(err) =
+                set_dir_time(&target, t).and_then(|()| note_directory_time(&header.dir, e, &target))
+            {
                 out.failed.push((e.path.clone(), err.to_string()));
             }
         }
@@ -3528,7 +3783,13 @@ fn undo(
     let stamp = Stamp::at(target);
     let now = Precondition::read(target, true);
     let not_ours = || std::io::Error::other(tr("folder_sync.err_changed_after"));
-    let published = |path: &Path| e.published.is_some() && ObjectId::at(path).ok() == e.published;
+    let published = |path: &Path| {
+        e.published.as_ref().is_some_and(|id| {
+            ObjectId::at(path)
+                .ok()
+                .is_some_and(|current| id.identifies(&current))
+        })
+    };
     // A journal that did not record object identities is still the file it wrote when the
     // contents match. Newer journals also require the recorded identity.
     let still_ours = |path: &Path| legacy || published(path);
@@ -3553,7 +3814,10 @@ fn undo(
             if now.kind == Kind::Missing {
                 return Ok(false);
             }
-            if ObjectId::at(target).ok().as_ref() != Some(id) {
+            if !ObjectId::at(target)
+                .ok()
+                .is_some_and(|current| id.identifies(&current))
+            {
                 return Err(not_ours());
             }
             match now.kind {
@@ -5635,6 +5899,42 @@ mod tests {
     }
 
     #[test]
+    fn a_journal_header_keeps_the_object_as_two_numbers() {
+        let id = RootId {
+            object: ObjectId {
+                device: 1,
+                inode: 2,
+                created: Some(5),
+                generation: Some(9),
+            },
+            created: Some(7),
+            #[cfg(unix)]
+            filesystem: [1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        let value = serde_json::to_value(&id).unwrap();
+        assert_eq!(value["object"], serde_json::json!([1, 2]));
+        assert_eq!(value["object_created"], 5);
+        assert_eq!(value["generation"], 9);
+        let back: RootId = serde_json::from_value(value).unwrap();
+        assert_eq!(back.object, id.object);
+        assert_eq!(back.created, id.created);
+        #[cfg(unix)]
+        assert_eq!(back.filesystem, id.filesystem);
+
+        let mut old = serde_json::json!({
+            "object": [1, 2],
+            "created": 7,
+        });
+        #[cfg(unix)]
+        {
+            old["filesystem"] = serde_json::json!([1, 2, 3, 4, 5, 6, 7, 8]);
+        }
+        let bare: RootId = serde_json::from_value(old).unwrap();
+        assert!(bare.object.identifies(&id.object));
+        assert_ne!(bare.object, id.object);
+    }
+
+    #[test]
     fn journals_of_a_newer_version_are_listed_but_not_undone_and_empty_ones_go() {
         let f = folders();
         let newer = f.journal.join("newer");
@@ -5721,6 +6021,61 @@ mod tests {
         let recovered = recover(&pending[0]);
         assert!(recovered.complete(), "{:?}", recovered.failed);
         assert_eq!(std::fs::read_to_string(&deleted).unwrap(), "old");
+    }
+
+    #[test]
+    fn a_recreated_directory_is_not_the_one_that_was_removed() {
+        let bare = ObjectId {
+            device: 1,
+            inode: 2,
+            created: None,
+            generation: None,
+        };
+        let first = ObjectId {
+            device: 1,
+            inode: 2,
+            created: Some(5),
+            generation: Some(1),
+        };
+        let reused = ObjectId {
+            device: 1,
+            inode: 2,
+            created: Some(9),
+            generation: Some(2),
+        };
+        assert_ne!(bare, first);
+        assert_ne!(first, reused);
+        assert!(
+            bare.identifies(&first),
+            "a journal from before these fields can only check the device and inode"
+        );
+        assert!(!first.identifies(&reused));
+        assert!(
+            !first.identifies(&bare),
+            "a recorded generation has to be there again"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone");
+        std::fs::create_dir(&path).unwrap();
+        let removed = ObjectId::at(&path).unwrap();
+        assert!(
+            removed.created.is_some() || removed.generation.is_some(),
+            "this filesystem reports neither a creation time nor an inode generation"
+        );
+        std::fs::remove_dir(&path).unwrap();
+        for _ in 0..64 {
+            std::fs::create_dir(&path).unwrap();
+            let again = ObjectId::at(&path).unwrap();
+            if again.device == removed.device && again.inode == removed.inode {
+                assert!(
+                    !removed.identifies(&again),
+                    "a reused inode still counted as the removed directory"
+                );
+                return;
+            }
+            std::fs::remove_dir(&path).unwrap();
+        }
     }
 
     #[test]
@@ -5837,7 +6192,12 @@ mod tests {
         std::fs::write(&file, b"copied\n").unwrap();
         let real = ObjectId::at(&file).unwrap();
         let hash = Precondition::read(&file, true).sha256.unwrap();
-        let stale = ObjectId(u64::MAX, u64::MAX);
+        let stale = ObjectId {
+            device: u64::MAX,
+            inode: u64::MAX,
+            created: None,
+            generation: None,
+        };
         journal
             .record(Entry {
                 path: "a.txt".into(),

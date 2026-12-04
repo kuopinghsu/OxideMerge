@@ -860,7 +860,10 @@ pub fn apply_until(
     backup: bool,
     stop: &dyn Fn() -> bool,
 ) -> (usize, Vec<String>) {
+    let mut perf = crate::perf_monitor::op("folder.merge").always().total();
+    perf.set("steps", plan.steps.len());
     if !plan.stale.is_empty() {
+        perf.set("done", 0);
         let errors = plan.stale.iter().map(|&i| {
             format!(
                 "{}: {}",
@@ -909,6 +912,7 @@ pub fn apply_until(
     }
     if !errors.is_empty() {
         errors.push(tr("msg.folder_merge_not_applied").to_string());
+        perf.set("done", 0);
         return (0, errors);
     }
 
@@ -1039,9 +1043,11 @@ pub fn apply_until(
         }
     }
     let Some(failure) = failure else {
+        perf.set("done", done);
         warnings.extend(journal.finish());
         return (done, warnings);
     };
+    perf.set("done", 0);
     let mut errors = vec![failure];
     let undo = journal.roll_back();
     if undo.is_empty() {

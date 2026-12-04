@@ -67,7 +67,7 @@ pub(crate) trait Stage {
 pub(crate) trait NewFile {
     /// Writes what `from` reads, flushing it to disk where the server can. Setting `cancel`
     /// stops it. Returns how many bytes were written.
-    fn write(&mut self, from: &mut dyn Read, cancel: &AtomicBool) -> Result<u64>;
+    fn write(&mut self, from: &mut dyn Read, cancel: &AtomicBool, path: &str) -> Result<u64>;
     /// Reads it from the start.
     fn read(&mut self) -> Result<Box<dyn Read + '_>>;
     fn meta(&mut self) -> Result<Meta>;
@@ -204,6 +204,14 @@ impl<R: Read> Read for Hashing<R> {
     }
 }
 
+/// Renames `from` to `to`, timed so a slow server shows up apart from the byte copy.
+fn rename_timed(s: &dyn Stage, from: &str, to: &str, replace: bool) -> Result<()> {
+    let mut op = crate::perf_monitor::op("remote.upload.rename");
+    op.set("path", to);
+    op.set("replace", if replace { "1" } else { "0" });
+    s.rename(from, to, replace)
+}
+
 /// The SHA-256 digest of what `from` reads. Setting `cancel` stops it, and it fails.
 fn sha256_of(from: impl Read, cancel: &AtomicBool) -> Result<[u8; 32]> {
     let mut from = Hashing::new(from);
@@ -267,15 +275,24 @@ fn fill(
 ) -> Result<Option<Meta>> {
     let size = from.metadata()?.len();
     let mut from = Hashing::new(from);
-    let written = file.write(&mut from, cancel)?;
+    let written = file.write(&mut from, cancel, target)?;
     let (hash, read) = from.finish();
     let made = file.meta()?;
     if read != size || written != read || !made.is_file || made.stamp.size != read {
         return Err(not_as_sent(target));
     }
     // Read back and compared by SHA-256 digest: a copy is only used if it is exactly what
-    // was sent.
-    if sha256_of(file.read()?, cancel)? != hash {
+    // was sent. On a distant server this second copy of the file is often the slow part.
+    let digest = {
+        let mut verify = crate::perf_monitor::op("remote.upload.verify");
+        verify.set("path", target);
+        let digest = sha256_of(file.read()?, cancel);
+        if digest.is_ok() {
+            verify.set_bytes(read);
+        }
+        digest?
+    };
+    if digest != hash {
         return Err(not_as_sent(target));
     }
     let still_named = |made: Meta| match s.meta(tmp)? == Some(made) {
@@ -323,7 +340,7 @@ pub(crate) fn create(
         stage(s, local, target, 0o644, None, cancel)?.expect("staged unless it fails");
     let published = (|| {
         check(cancel)?;
-        s.rename(&tmp, target, false)
+        rename_timed(s, &tmp, target, false)
     })();
     if let Err(e) = published {
         return Err(match s.remove(&tmp) {
@@ -407,7 +424,7 @@ pub(crate) fn replace(
     };
 
     // In one step, where the server can rename over a file.
-    if let Err(e) = s.rename(&tmp, target, true) {
+    if let Err(e) = rename_timed(s, &tmp, target, true) {
         match s.meta(&tmp) {
             // Renamed after all, though the reply was lost.
             Ok(None) => return done(None),
@@ -420,7 +437,7 @@ pub(crate) fn replace(
 
     // Otherwise the original is renamed aside first.
     let old = temp_name(target, "old");
-    if let Err(e) = s.rename(target, &old, false) {
+    if let Err(e) = rename_timed(s, target, &old, false) {
         return match s.meta(&old) {
             Ok(None) => match s.meta(target) {
                 // A server that renames no files, the original still as it was: written in
@@ -435,7 +452,7 @@ pub(crate) fn replace(
             _ => Err(uncertain(e, vec![tmp, old])),
         };
     }
-    let put_back = |e: anyhow::Error| match s.rename(&old, target, false) {
+    let put_back = |e: anyhow::Error| match rename_timed(s, &old, target, false) {
         Ok(()) => drop_tmp(e),
         Err(_) => e.context(Uncertain {
             path: target.to_string(),
@@ -456,7 +473,7 @@ pub(crate) fn replace(
         true => None,
         false => Some(LeftOver { path: old.clone() }),
     };
-    if let Err(e) = s.rename(&tmp, target, false) {
+    if let Err(e) = rename_timed(s, &tmp, target, false) {
         return match s.meta(&tmp) {
             Ok(Some(_)) => Err(put_back(e)),
             Ok(None) => done(remove_old()),
@@ -724,7 +741,7 @@ mod tests {
     }
 
     impl NewFile for Open<'_> {
-        fn write(&mut self, from: &mut dyn Read, cancel: &AtomicBool) -> Result<u64> {
+        fn write(&mut self, from: &mut dyn Read, cancel: &AtomicBool, _path: &str) -> Result<u64> {
             let fault = self.mem.step(format!("write {}", self.kind))?;
             let mut bytes = Vec::new();
             let mut buf = [0u8; 4096];

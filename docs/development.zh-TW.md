@@ -206,11 +206,29 @@ OXIDEMERGE_TEST_CASES=20000 cargo test --release regress
 設為命令的標籤鍵（例如 `cmd.sync_folders`），會先執行該命令。搭配 `OXIDEMERGE_CONFIG_DIR` 與設定
 `language` 的 `config.json`，即可擷取其他語言的畫面。
 
-若要分析介面每一幀的耗時，可設定 `OXIDEMERGE_PERF_LOG=1`（輸出到 stderr）或
-`OXIDEMERGE_PERF_LOG=/path/to/file`（附加寫入檔案）。預設關閉（`0` / `false` / `no` 也保持關閉）。
-約每秒會寫出一行摘要，例如 `perf frame_ms avg=… min=… max=… p95=… fps=… n=…`，以及可選的
-`perf section=…` 命名區段。計時會涵蓋同一視覺幀內的每一次 egui 版面配置 pass。
-詳見 `src/perf_monitor.rs`。
+若要看出時間花在哪裡，建置時加上 `PERF_LOG=1`（`make release PERF_LOG=1`、`make opt-size PERF_LOG=1` 或
+`make appimage PERF_LOG=1`），並設定 `OXIDEMERGE_PERF_LOG=1`（輸出到 stderr）或
+`OXIDEMERGE_PERF_LOG=/path/to/file`（附加寫入檔案）。未設定 `PERF_LOG=1` 的建置不含這份記錄。
+執行時 `0` / `false` / `no` 也保持關閉。
+約每秒會寫出 `perf frame_ms avg=… min=… max=… p95=… fps=… n=…`，以及每種工作的
+`perf section=… avg_ms=… max_ms=… n=… bytes=…`。耗時 20ms 以上的步驟會另外寫一行
+`perf op=… ms=… bytes=… mib_s=…`，並附上說明欄位。帶有 `total=1` 的是整段步驟，區段摘要與
+其餘各列是其中的部分，要加總的是這些部分。合併遠端伺服器上的檔案時，記錄會分開連線
+（`remote.connect`，`total=1`：TCP、交握、登入、SFTP，或沿用既有連線）、下載（`open_ms`、
+`read_ms`、`write_ms`、`reads`）、差異與合併（`lines`、`rows`、`merged`、`conflicts`）、本機儲存
+（`encode_ms`）和上傳（`remote.upload`，`total=1`：`send_ms`、`read_ms`、`fsync`、`verify`、
+`rename`）。比較 `read_ms` 與 `send_ms`，或看到很長的 `verify`，即可分辨時間是花在網路上、本機磁碟，
+還是伺服器把檔案讀回來核對。比較這台機器上已有的檔案時，開啟若耗時 20ms 以上會寫 `compare.open`
+（`total=1`、`panes`、`lines`、`rows`）。`remote.connect.tcp` 是直接連線，或跳板主機開出的通道；
+跳板主機自己的登入另有各列。耗時 20ms 以上的步驟各自一行：`diff.prepare`、`diff.intern`、
+`diff.anchors`、`diff.align`（`anchors`）、`diff.moved`，接著是 `compare.formats`、
+`compare.columns`、`compare.table`、`compare.layout` 與 `compare.prettify`。`diff.compute`
+（`total=1`）是這些差異步驟的合計，`diff.rediff`（`total=1`）則是差異再加上其後的工作。自動合併以
+`merge.auto`（`total=1`）記錄整次命令，`merge.endings` 記錄換行，`merge.apply`（`blocks`、
+`merged`）記錄寫入區塊。資料夾比較以 `folder.compare`（`total=1`、`roots`、`items`）記錄掃描，並為
+每個耗時 20ms 以上的檔案寫 `folder.compare.file`（`total=1`、`path`、`method`、`bytes`）。多個工作
+同時進行時，這些檔案列的時間會重疊。資料夾合併以 `folder.merge`（`total=1`、`steps`、`done`）記錄。
+一幀的時間涵蓋該視覺幀內每一次 egui 版面配置 pass。詳見 `src/perf_monitor.rs`。
 
 ### Docker 測試環境
 
