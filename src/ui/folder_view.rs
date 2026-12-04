@@ -6335,7 +6335,6 @@ mod tests {
                 s("multi.txt", Some(1)),
                 s("multi.txt", Some(2)),
                 s("multi.txt", Some(3)),
-                s("only-left.txt", Some(1)),
                 s("removed.txt", Some(1)),
             ]
         );
@@ -6345,25 +6344,21 @@ mod tests {
         assert_eq!(v.take_notice(), Some("msg.no_more_files_stopped"));
         v.stopped = false;
 
-        // Since the compare, multi.txt became the same on both sides and only-left.txt went:
-        // the first shows no differences, the second fails to load, and steps go on past both.
+        // Since the compare, multi.txt became the same on both sides: it shows no differences,
+        // and the step goes on to removed.txt. only-left.txt is still passed over.
         let right_multi = dir.path().join("right/multi.txt");
         std::fs::copy(&right_multi, dir.path().join("left/multi.txt")).unwrap();
         std::fs::remove_file(dir.path().join("left/only-left.txt")).unwrap();
         let walked = walk(&mut v);
-        assert_eq!(walked.len(), 6, "{walked:?}");
+        assert_eq!(walked.len(), 5, "{walked:?}");
         assert_eq!(
             walked[3..],
-            [
-                s("multi.txt", None),
-                s("only-left.txt", None),
-                s("removed.txt", Some(1)),
-            ]
+            [s("multi.txt", None), s("removed.txt", Some(1)),]
         );
         // A docked file changed while shown is loaded again at the same difference.
         assert_eq!(
             v.nav_label(&cfg).as_deref(),
-            Some("File 6 / 6 · Difference 1 / 1")
+            Some("File 5 / 5 · Difference 1 / 1")
         );
         let same = "same\n".repeat(12);
         std::fs::write(
@@ -6376,7 +6371,7 @@ mod tests {
         settle(&mut v);
         assert_eq!(
             v.nav_label(&cfg).as_deref(),
-            Some("File 6 / 6 · Difference 1 / 2")
+            Some("File 5 / 5 · Difference 1 / 2")
         );
     }
 
