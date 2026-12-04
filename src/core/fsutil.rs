@@ -2199,6 +2199,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_to_string(target).unwrap(), "other writer");
     }
 
+    #[cfg(unix)]
     #[test]
     fn new_files_are_not_made_private() {
         use std::os::unix::fs::PermissionsExt;

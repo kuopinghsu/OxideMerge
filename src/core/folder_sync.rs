@@ -5921,14 +5921,24 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(back.filesystem, id.filesystem);
 
-        let mut old = serde_json::json!({
-            "object": [1, 2],
-            "created": 7,
-        });
-        #[cfg(unix)]
-        {
-            old["filesystem"] = serde_json::json!([1, 2, 3, 4, 5, 6, 7, 8]);
-        }
+        let old = {
+            #[cfg(unix)]
+            {
+                let mut old = serde_json::json!({
+                    "object": [1, 2],
+                    "created": 7,
+                });
+                old["filesystem"] = serde_json::json!([1, 2, 3, 4, 5, 6, 7, 8]);
+                old
+            }
+            #[cfg(not(unix))]
+            {
+                serde_json::json!({
+                    "object": [1, 2],
+                    "created": 7,
+                })
+            }
+        };
         let bare: RootId = serde_json::from_value(old).unwrap();
         assert!(bare.object.identifies(&id.object));
         assert_ne!(bare.object, id.object);
