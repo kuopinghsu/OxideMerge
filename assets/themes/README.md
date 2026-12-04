@@ -99,8 +99,11 @@ were made darker or lighter, keeping their hue. Their notices are in `LICENSE-po
 
 ## Converted from KDE Plasma color schemes
 
-Converted with the same mapping the **Use the KDE Plasma color scheme** option uses. Diff line
-colors were made lighter or darker where text on them was hard to read.
+Converted with the same mapping the **Use the KDE Plasma color scheme** option uses. Status
+colors (success, warning, danger) and dim text are lifted when they do not read on the window,
+and diff line colors are shifted when a scheme ink would vanish on the editor page—Oxygen Dark's
+positive green on its dark view, for example. Diff line colors were also made lighter or darker
+where text on them was hard to read.
 
 The Breeze schemes come from [KDE Breeze](https://invent.kde.org/plasma/breeze), by Andrew Lake,
 Marco Martin, Nate Graham, Noah Davis, Neal Gompa, David Redondo and Thomas Duckworth, under

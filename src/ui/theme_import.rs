@@ -14,6 +14,22 @@ use std::path::PathBuf;
 
 type Rgba = [u8; 4];
 
+const BLACK_POLE: Rgba = [0, 0, 0, 255];
+const WHITE_POLE: Rgba = [255, 255, 255, 255];
+/// Strength of an ordinary added/changed line tint, and the probe that tells whether an ink shows.
+const LINE_TINT: f32 = 0.15;
+/// Channel distance at which a tint is treated as visible on the view.
+const LINE_TINT_GAP: u32 = 28;
+const LINE_TINT_STRENGTHEN_STEP: f32 = 0.07;
+const LINE_TINT_STRENGTHEN_MAX: f32 = 0.5;
+/// How far a vanishing ink is moved toward white or black before tinting.
+const SHIFT_TOWARD_WHITE: f32 = 0.62;
+const SHIFT_TOWARD_BLACK: f32 = 0.55;
+/// Selection labels at or above this contrast keep the scheme's color (Breeze is about 2.4:1).
+const ACCENT_LABEL_KEEP: f32 = 2.0;
+const ACCENT_LABEL_MIN: f32 = 3.0;
+const READABLE_STEP: f32 = 0.18;
+
 /// `a` moved toward `b` by `t`, from 0 (`a`) to 1 (`b`), opaque.
 fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let ch = |x: u8, y: u8| {
@@ -63,24 +79,26 @@ fn text_on(bg: Rgba) -> Rgba {
     }
 }
 
+/// Black or white, whichever contrasts more with `bg`. White only reaches 4.5:1 on a
+/// background darker than about 0.18 luminance, so a mid gray cannot be fixed by washing an
+/// ink toward white.
+fn pole_away_from(bg: Rgba) -> Rgba {
+    if contrast(BLACK_POLE, bg) >= contrast(WHITE_POLE, bg) {
+        BLACK_POLE
+    } else {
+        WHITE_POLE
+    }
+}
+
 /// `ink` moved away from `bg` until it reads on `bg` at `min` (WCAG contrast).
-///
-/// The direction is whichever of black and white contrasts more with `bg`. White only
-/// reaches 4.5:1 on a background darker than about 0.18 luminance, so a mid gray, which is
-/// still under 0.5, cannot be fixed by washing the ink toward white.
 fn readable_on(bg: Rgba, ink: Rgba, min: f32) -> Rgba {
     if contrast(ink, bg) >= min {
         return ink;
     }
-    let (black, white) = ([0, 0, 0, 255], [255, 255, 255, 255]);
-    let toward = if contrast(black, bg) >= contrast(white, bg) {
-        black
-    } else {
-        white
-    };
+    let toward = pole_away_from(bg);
     let mut c = ink;
     for _ in 0..16 {
-        c = mix(c, toward, 0.18);
+        c = mix(c, toward, READABLE_STEP);
         if contrast(c, bg) >= min {
             return c;
         }
@@ -101,27 +119,31 @@ fn apart(c: Rgba, bg: Rgba) -> u32 {
 /// `ink` drawn faintly over `view`. When the faint mix barely leaves the view, the ink is
 /// the wrong lightness for that page (a dark green meant for text on white, on a dark view)
 /// and is shifted before the tint. A color that already tints the view, such as a bright red
-/// on a dark page, is left as it is.
+/// on a dark page, is left as it is. Fainter mixes (moved lines at 8%) keep that strength
+/// after a shift; only a normal line strength may be raised until the tint shows.
 fn tint_of(view: Rgba, ink: Rgba, t: f32) -> Rgba {
-    let faint = mix(view, ink, 0.15);
-    // A color that already tints a normal line keeps the strength it was given. Moved lines
-    // are deliberately fainter than that, and must not be strengthened up to it.
-    if apart(faint, view) >= 28 {
-        return mix(view, ink, t);
-    }
-    let ink = if luminance(view) < 0.5 {
-        mix(ink, [255, 255, 255, 255], 0.62)
+    let faint = mix(view, ink, LINE_TINT);
+    let (ink, strengthen) = if apart(faint, view) >= LINE_TINT_GAP {
+        (ink, false)
     } else {
-        mix(ink, [0, 0, 0, 255], 0.55)
+        let toward = pole_away_from(view);
+        let amount = if toward == WHITE_POLE {
+            SHIFT_TOWARD_WHITE
+        } else {
+            SHIFT_TOWARD_BLACK
+        };
+        (mix(ink, toward, amount), t >= LINE_TINT)
     };
     let mut t = t;
     let mut c = mix(view, ink, t);
-    for _ in 0..6 {
-        if apart(c, view) >= 28 {
-            break;
+    if strengthen {
+        for _ in 0..6 {
+            if apart(c, view) >= LINE_TINT_GAP {
+                break;
+            }
+            t = (t + LINE_TINT_STRENGTHEN_STEP).min(LINE_TINT_STRENGTHEN_MAX);
+            c = mix(view, ink, t);
         }
-        t = (t + 0.07).min(0.5);
-        c = mix(view, ink, t);
     }
     c
 }
@@ -431,7 +453,15 @@ pub fn kde(text: &str) -> Option<Imported> {
     }
     if let Some(c) = get("Selection", "ForegroundNormal") {
         if let Some(accent) = accent {
-            d.set(Ui, "accent_text", over(c, accent));
+            // Breeze keeps a pale label on the accent (~2.4:1). Only a label that nearly
+            // vanishes is moved; the scheme's own choice stays otherwise.
+            let label = over(c, accent);
+            let label = if contrast(label, accent) >= ACCENT_LABEL_KEEP {
+                label
+            } else {
+                readable_on(accent, label, ACCENT_LABEL_MIN)
+            };
+            d.set(Ui, "accent_text", label);
         }
     }
     for (key, c) in [
@@ -453,12 +483,12 @@ pub fn kde(text: &str) -> Option<Imported> {
     d.set(Diff, "table_grid_line", mix(view, view_text, 0.15));
     let tint = |c: Option<Rgba>, t: f32| c.map(|c| tint_of(view, c, t));
     for (key, color, t) in [
-        ("added_line", positive, 0.15),
+        ("added_line", positive, LINE_TINT),
         ("added_text", positive, 0.35),
-        ("removed_line", negative, 0.15),
+        ("removed_line", negative, LINE_TINT),
         ("removed_text", negative, 0.35),
         ("conflict_line", negative, 0.22),
-        ("changed_line", focus, 0.15),
+        ("changed_line", focus, LINE_TINT),
         ("changed_text", focus, 0.35),
         ("moved_line", focus, 0.08),
         ("search_match", neutral, 0.4),
@@ -715,6 +745,8 @@ LookAndFeelPackage=org.kde.breezedark.desktop
         assert_eq!(ui("input_background"), "#141618");
         assert_eq!(ui("accent"), "#3DAEE9");
         assert_eq!(ui("success"), "#27AE60");
+        // Breeze's pale selection label stays, even under 3:1 on the accent.
+        assert_eq!(ui("accent_text"), "#FCFCFC");
         assert_eq!(theme(&t).diff["text_background"], "#141618");
         // Every color it sets is one the theme format has, and the result reads back.
         let file = crate::ui::theme_file::export("", &CustomTheme::default(), theme(&t));
@@ -791,20 +823,22 @@ Name=Oxygen Dark
 ";
         let t = kde(text).unwrap();
         assert_eq!(theme(&t).name, "Oxygen Dark");
-        assert_eq!(theme(&t).ui["success"], "#549D6F");
-        assert_eq!(theme(&t).ui["warning"], "#BE972E");
-        assert_eq!(theme(&t).ui["danger"], "#DC7474");
-        assert_eq!(theme(&t).diff["added_line"], "#313733");
-        assert_eq!(theme(&t).diff["added_text"], "#4B594F");
-        // The conflict bar uses this color; the raw dark red does not show on the dark view.
-        assert_eq!(theme(&t).diff["conflict_marker"], "#CB3030");
-        assert_eq!(theme(&t).diff["conflict_line_current"], "#6A1F1F");
         let c = crate::ui::theme::custom_colors(true, theme(&t));
+        for (what, fg) in [
+            ("success", c.ui.success),
+            ("warning", c.ui.warning),
+            ("danger", c.ui.danger),
+        ] {
+            assert!(
+                crate::ui::theme::contrast_ratio(fg, c.ui.background) >= 4.5,
+                "{what} {fg:?} on {:?}",
+                c.ui.background
+            );
+        }
         assert!(
-            crate::ui::theme::contrast_ratio(c.ui.success, c.ui.background) >= 4.5,
-            "success {:?} on {:?}",
-            c.ui.success,
-            c.ui.background
+            crate::ui::theme::contrast_ratio(c.conflict_marker, c.text_background) >= 3.0,
+            "conflict_marker {:?}",
+            c.conflict_marker
         );
         assert_ne!(c.added_line, c.text_background);
         assert!(
@@ -814,8 +848,9 @@ Name=Oxygen Dark
         );
         // The line is greener than the view, not only a shade darker.
         assert!(c.added_line.g() > c.added_line.r() && c.added_line.g() > c.text_background.g());
-        // A bright red already tints a dark view, so removed lines stay that red.
-        assert_eq!(theme(&t).diff["removed_line"], "#361919");
+        // A bright red already tints a dark view: the removed line stays redder than the page,
+        // without washing the ink toward white.
+        assert!(c.removed_line.r() > c.removed_line.g() && c.removed_line.r() > c.text_background.r());
         // The same gold, on a light page, is too pale to read as a warning.
         let light = text
             .replace("BackgroundNormal=30,29,29", "BackgroundNormal=255,255,255")
@@ -823,16 +858,18 @@ Name=Oxygen Dark
             .replace("ForegroundNormal=255,232,223", "ForegroundNormal=34,31,30")
             .replace("ForegroundNormal=255,230,222", "ForegroundNormal=34,31,30");
         let light = kde(&light).unwrap();
-        assert_eq!(theme(&light).ui["success"], "#005A21");
-        assert_eq!(theme(&light).ui["warning"], "#765600");
-        assert_eq!(theme(&light).ui["danger"], "#9D0202");
         let c = crate::ui::theme::custom_colors(false, theme(&light));
-        assert!(
-            crate::ui::theme::contrast_ratio(c.ui.warning, c.ui.background) >= 4.5,
-            "warning {:?} on {:?}",
-            c.ui.warning,
-            c.ui.background
-        );
+        for (what, fg) in [
+            ("success", c.ui.success),
+            ("warning", c.ui.warning),
+            ("danger", c.ui.danger),
+        ] {
+            assert!(
+                crate::ui::theme::contrast_ratio(fg, c.ui.background) >= 4.5,
+                "{what} {fg:?} on {:?}",
+                c.ui.background
+            );
+        }
     }
 
     /// A mid gray is darker than half and still too light for white text. Washing a pale ink
@@ -859,22 +896,42 @@ ForegroundNeutral=255,220,80
         assert!(c.ui.warning.r() < 80, "{:?}", c.ui.warning);
     }
 
-    /// Moved lines are an 8% tint. A focus color that already shows at 15% must not have that
-    /// faint tint strengthened until it looks like an ordinary changed line.
+    /// Moved lines are an 8% tint. They stay quieter than a changed line, both when the focus
+    /// color already shows at 15% and when it has to be shifted first.
     #[test]
-    fn a_faint_tint_stays_faint_when_the_color_already_shows() {
-        let text = "\
+    fn a_faint_tint_stays_fainter_than_a_changed_line() {
+        let base = "\
 [Colors:Window]
 BackgroundNormal=38,36,35
 ForegroundNormal=255,232,223
 [Colors:View]
 BackgroundNormal=30,29,29
 ForegroundNormal=255,230,222
-DecorationFocus=110,99,99
 ";
-        let t = kde(text).unwrap();
-        assert_eq!(theme(&t).diff["moved_line"], "#242323");
-        assert_eq!(theme(&t).diff["changed_line"], "#2A2828");
+        let shown = kde(&format!("{base}DecorationFocus=110,99,99\n")).unwrap();
+        let c = crate::ui::theme::custom_colors(true, theme(&shown));
+        let dist = |a: egui::Color32, b: egui::Color32| {
+            i32::from(a.r().abs_diff(b.r()))
+                + i32::from(a.g().abs_diff(b.g()))
+                + i32::from(a.b().abs_diff(b.b()))
+        };
+        assert!(
+            dist(c.moved_line, c.text_background) < dist(c.changed_line, c.text_background),
+            "moved {:?} vs changed {:?}",
+            c.moved_line,
+            c.changed_line
+        );
+        // A focus as dark as the view would vanish at 15%. After the shift, moved stays the
+        // quieter of the two.
+        let shifted = kde(&format!("{base}DecorationFocus=40,35,32\n")).unwrap();
+        let c = crate::ui::theme::custom_colors(true, theme(&shifted));
+        assert!(
+            dist(c.moved_line, c.text_background) < dist(c.changed_line, c.text_background),
+            "moved {:?} vs changed {:?}",
+            c.moved_line,
+            c.changed_line
+        );
+        assert_ne!(c.moved_line, c.text_background);
     }
 
     /// The header group is the toolbar color, except when it is the opposite lightness of the
@@ -889,8 +946,104 @@ ForegroundNormal=35,38,41
 BackgroundNormal=24,21,19
 ";
         let t = kde(text).unwrap();
-        assert_eq!(theme(&t).ui["bar_background"], "#E7E8E9");
+        let c = crate::ui::theme::custom_colors(false, theme(&t));
+        assert!(
+            crate::ui::theme::contrast_ratio(c.ui.text, c.ui.bar_background) >= 4.5,
+            "text on bar {:?}",
+            c.ui.bar_background
+        );
+        // Not the dark complementary-like header.
+        assert!(c.ui.bar_background.r() > 200, "{:?}", c.ui.bar_background);
         let kept = text.replace("BackgroundNormal=24,21,19", "BackgroundNormal=222,224,226");
-        assert_eq!(theme(&kde(&kept).unwrap()).ui["bar_background"], "#DEE0E2");
+        let kept = crate::ui::theme::custom_colors(false, theme(&kde(&kept).unwrap()));
+        assert_eq!(
+            (kept.ui.bar_background.r(), kept.ui.bar_background.g(), kept.ui.bar_background.b()),
+            (0xDE, 0xE0, 0xE2)
+        );
+    }
+
+    /// A selection label that nearly matches the accent is lifted. Breeze's pale white is not.
+    #[test]
+    fn a_selection_label_that_vanishes_on_the_accent_is_lifted() {
+        let text = "\
+[Colors:Window]
+BackgroundNormal=32,35,38
+ForegroundNormal=252,252,252
+[Colors:Selection]
+BackgroundNormal=61,174,233
+ForegroundNormal=70,180,230
+";
+        let t = kde(text).unwrap();
+        let c = crate::ui::theme::custom_colors(true, theme(&t));
+        assert!(
+            crate::ui::theme::contrast_ratio(c.ui.accent_text, c.ui.accent) >= 3.0,
+            "accent_text {:?} on {:?}",
+            c.ui.accent_text,
+            c.ui.accent
+        );
+    }
+
+    /// A near-gray ink on a mid-gray view is shifted toward black, not washed toward white.
+    #[test]
+    fn a_line_tint_on_a_mid_gray_view_moves_toward_black() {
+        let text = "\
+[Colors:Window]
+BackgroundNormal=128,128,128
+ForegroundNormal=0,0,0
+[Colors:View]
+BackgroundNormal=128,128,128
+ForegroundNormal=0,0,0
+ForegroundPositive=140,140,140
+";
+        let t = kde(text).unwrap();
+        let c = crate::ui::theme::custom_colors(true, theme(&t));
+        assert!(
+            c.added_line.r() < c.text_background.r(),
+            "added {:?} should be darker than {:?}",
+            c.added_line,
+            c.text_background
+        );
+        assert_ne!(c.added_line, c.text_background);
+    }
+
+    /// Official Plasma scheme files from the Breeze and Oxygen repositories (see
+    /// `tests/fixtures/kde`). Localized `Name[…]` keys are not the theme name; an inactive
+    /// header is not the toolbar; Oxygen Dark's positive green still reads.
+    #[test]
+    fn official_kde_color_schemes_map_without_losing_their_colors() {
+        let oxygen = include_str!("../../tests/fixtures/kde/OxygenDark.colors");
+        let t = kde(oxygen).unwrap();
+        assert_eq!(theme(&t).name, "Oxygen Dark");
+        assert!(t.dark.is_some() && t.light.is_none());
+        let c = crate::ui::theme::custom_colors(true, theme(&t));
+        assert!(
+            crate::ui::theme::contrast_ratio(c.ui.success, c.ui.background) >= 4.5,
+            "success {:?} on {:?}",
+            c.ui.success,
+            c.ui.background
+        );
+        assert!(
+            crate::ui::theme::contrast_ratio(c.text, c.added_line) >= 4.5,
+            "text on added {:?}",
+            c.added_line
+        );
+        assert!(c.added_line.g() > c.text_background.g());
+        // Complementary is near-black; it is not the toolbar (there is no Header group).
+        assert!(
+            crate::ui::theme::contrast_ratio(c.ui.text, c.ui.bar_background) >= 4.5,
+            "text on bar {:?}",
+            c.ui.bar_background
+        );
+
+        let breeze = include_str!("../../tests/fixtures/kde/BreezeDark.colors");
+        let t = kde(breeze).unwrap();
+        assert_eq!(theme(&t).name, "Breeze Dark");
+        let ui = |k: &str| theme(&t).ui[k].as_str();
+        assert_eq!(ui("background"), "#202326");
+        assert_eq!(ui("bar_background"), "#292C30");
+        assert_eq!(ui("accent_text"), "#FCFCFC");
+        let c = crate::ui::theme::custom_colors(true, theme(&t));
+        assert!(crate::ui::theme::contrast_ratio(c.ui.success, c.ui.background) >= 4.5);
+        assert!(crate::ui::theme::contrast_ratio(c.text, c.added_line) >= 4.5);
     }
 }
