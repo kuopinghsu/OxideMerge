@@ -60,6 +60,21 @@ pub struct StripLayout {
     pub scrolls: bool,
 }
 
+/// Total width of laid-out tabs including gaps. Use this for scroll metrics, not
+/// the preferred-width sum — shrink-to-fit strips are shorter than preferred.
+pub fn strip_content_width(widths: &[f32], gap: f32) -> f32 {
+    if widths.is_empty() {
+        return 0.0;
+    }
+    let gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
+    widths
+        .iter()
+        .copied()
+        .filter(|w| w.is_finite())
+        .sum::<f32>()
+        + gap * widths.len().saturating_sub(1) as f32
+}
+
 /// Shrink-only tab widths.
 ///
 /// `preferred` values should already be clamped to `[min_width, TAB_MAX]`.
@@ -410,6 +425,22 @@ mod tests {
         assert_eq!(repaired.width, 240.0);
         let repaired = sidebar_frame(10.0, false, 1600.0);
         assert_eq!(repaired.width, VERTICAL_TAB_MIN);
+    }
+
+    #[test]
+    fn shrink_to_fit_content_width_matches_the_strip_not_preferred() {
+        let preferred = [120.0, 160.0, 180.0];
+        // Preferred sum + gaps is 468; at 400 the strip shrinks into the strip.
+        let laid = layout_strip(&preferred, 400.0, TAB_GAP, TAB_MIN, Some(1));
+        assert!(!laid.scrolls);
+        let content = strip_content_width(&laid.widths, TAB_GAP);
+        assert!((content - 400.0).abs() < 0.2, "{content}");
+        assert!(content + 0.5 < preferred.iter().sum::<f32>() + 2.0 * TAB_GAP);
+        assert!(
+            (laid.widths.iter().sum::<f32>() - (400.0 - 2.0 * TAB_GAP)).abs() < 0.2,
+            "{:?}",
+            laid.widths
+        );
     }
 
     #[test]

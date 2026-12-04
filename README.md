@@ -188,6 +188,8 @@ For the rules and limits of each tool, see the [analysis guide](docs/analysis-gu
 ### Interface and integration
 
 - Light and dark themes, and settings for high contrast, reduced motion and a compact layout.
+- **Tab layout:** horizontal tabs above the comparison, or a resizable vertical list on the left.
+  Choose either from *View → Tab layout* or *Options → General*.
 - A theme editor: change the interface, diff and syntax colors of the light and dark themes, see
   them at once, and export or import both appearances in one JSON theme file, with a
   [JSON Schema](docs/theme.schema.json) for editors. Ten themes (Blue & Orange, Teal & Rose,

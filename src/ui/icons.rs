@@ -72,11 +72,15 @@ pub enum Icon {
     RowsCompact,
     /// Two columns of lines with a gap on the right opposite lines on the left.
     RowsAligned,
+    /// Tabs in a row across the top of the window.
+    TabsHorizontal,
+    /// Tabs in a column down the left of the window.
+    TabsVertical,
 }
 
 #[cfg(test)]
 impl Icon {
-    pub const ALL: [Icon; 60] = [
+    pub const ALL: [Icon; 62] = [
         Icon::First,
         Icon::Prev,
         Icon::Next,
@@ -137,6 +141,8 @@ impl Icon {
         Icon::BottomPane,
         Icon::RowsCompact,
         Icon::RowsAligned,
+        Icon::TabsHorizontal,
+        Icon::TabsVertical,
     ];
 }
 
@@ -572,6 +578,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
             pen.line(&[(9.0, 3.5), (14.0, 3.5)]);
             pen.line(&[(9.0, 12.5), (14.0, 12.5)]);
+        }
+        Icon::TabsHorizontal => {
+            g.rounded(3.0, 4.0, 18.0, 16.0, 2.0);
+            g.line(&[(3.0, 9.0), (21.0, 9.0)]);
+        }
+        Icon::TabsVertical => {
+            g.rounded(3.0, 4.0, 18.0, 16.0, 2.0);
+            g.line(&[(9.0, 4.0), (9.0, 20.0)]);
         }
     }
 }

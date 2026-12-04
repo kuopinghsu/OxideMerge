@@ -7,6 +7,11 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Added
 
+- *Tab layout* (*View → Tab layout*, or *Options → General*) lists open comparisons in one horizontal
+  row or in a vertical list on the left. Horizontal tabs stay as wide as their names and scroll
+  sideways; *Open tabs* searches them. The vertical list can be resized or collapsed, and a narrow
+  window uses the collapsed rail without changing the saved width. Switching layout keeps the open
+  comparisons, their edits and their undo history. *Cancel* in Options restores the layout and width.
 - In three-way Semantic view, preview and merge independent changes into the middle pane in one
   undoable edit. Conflicts and changes that could overwrite edits in the middle pane stay open
   for review.

@@ -47,6 +47,53 @@ impl TextLayout {
     }
 }
 
+/// Where the open comparisons are listed. Missing or unknown values load as horizontal.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TabLayoutMode {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+impl TabLayoutMode {
+    pub const ALL: [Self; 2] = [Self::Horizontal, Self::Vertical];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Horizontal => "tab.layout_horizontal",
+            Self::Vertical => "tab.layout_vertical",
+        }
+    }
+
+    pub fn description_key(self) -> &'static str {
+        match self {
+            Self::Horizontal => "tab.layout_horizontal_desc",
+            Self::Vertical => "tab.layout_vertical_desc",
+        }
+    }
+}
+
+/// Saved width of the vertical tab list, in logical pixels.
+pub const VERTICAL_TAB_DEFAULT: f32 = 240.0;
+pub const VERTICAL_TAB_MIN: f32 = 180.0;
+pub const VERTICAL_TAB_MAX: f32 = 360.0;
+/// Width of the collapsed tab rail, in logical pixels.
+pub const VERTICAL_TAB_RAIL: f32 = 42.0;
+
+fn default_vertical_tab_width() -> f32 {
+    VERTICAL_TAB_DEFAULT
+}
+
+/// A finite width inside the sidebar's preferred range. Anything else becomes
+/// the nearest bound, or the default when the value is not a number.
+pub fn clamp_vertical_tab_width(width: f32) -> f32 {
+    if !width.is_finite() {
+        return VERTICAL_TAB_DEFAULT;
+    }
+    width.clamp(VERTICAL_TAB_MIN, VERTICAL_TAB_MAX)
+}
+
 /// A font chosen in Options: a family and a size in points, each following the desktop when
 /// unset.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
@@ -538,6 +585,14 @@ pub struct Config {
     /// Tighter spacing and shorter rows.
     pub compact_density: bool,
     pub text_layout: TextLayout,
+    /// Horizontal strip or vertical list. Absent and invalid values stay horizontal.
+    pub tab_layout: TabLayoutMode,
+    /// Preferred width of the vertical list. A narrow window may draw it narrower
+    /// without changing this value.
+    #[serde(default = "default_vertical_tab_width")]
+    pub vertical_tab_width: f32,
+    /// The user collapsed the vertical list to its rail.
+    pub vertical_tabs_collapsed: bool,
     pub show_line_numbers: bool,
     pub show_whitespace: bool,
     pub show_identical: bool,
@@ -619,6 +674,9 @@ impl Default for Config {
             reduce_motion: false,
             compact_density: false,
             text_layout: TextLayout::default(),
+            tab_layout: TabLayoutMode::Horizontal,
+            vertical_tab_width: VERTICAL_TAB_DEFAULT,
+            vertical_tabs_collapsed: false,
             show_line_numbers: true,
             show_whitespace: false,
             show_identical: true,
@@ -695,6 +753,38 @@ static UNREADABLE: std::sync::OnceLock<Unreadable> = std::sync::OnceLock::new();
 /// The settings file [`Config::load`] could not read, if any.
 pub fn unreadable() -> Option<&'static Unreadable> {
     UNREADABLE.get()
+}
+
+/// Drop or rewrite tab-layout values that would make the whole settings file unreadable.
+fn sanitize_tab_layout(value: &mut serde_json::Value) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    match obj.get("tab_layout").map(|v| v.as_str().map(str::to_owned)) {
+        Some(None) => {
+            obj.remove("tab_layout");
+        }
+        Some(Some(text)) => {
+            let text = match text.to_ascii_lowercase().as_str() {
+                "vertical" => "vertical",
+                _ => "horizontal",
+            };
+            obj.insert("tab_layout".into(), serde_json::Value::from(text));
+        }
+        None => {}
+    }
+    if obj
+        .get("vertical_tab_width")
+        .is_some_and(|w| !w.as_f64().is_some_and(|n| n.is_finite()))
+    {
+        obj.remove("vertical_tab_width");
+    }
+    if obj
+        .get("vertical_tabs_collapsed")
+        .is_some_and(|v| !v.is_boolean())
+    {
+        obj.remove("vertical_tabs_collapsed");
+    }
 }
 
 impl Config {
@@ -784,6 +874,7 @@ impl Config {
                 *mode = serde_json::Value::from("Markdown");
             }
         }
+        sanitize_tab_layout(&mut value);
         let has_theme = value.get("theme").is_some();
         let old_color_blind =
             value.get("color_blind_colors").and_then(|v| v.as_bool()) == Some(true);
@@ -796,6 +887,7 @@ impl Config {
             .map(|px| px as f32)
             .filter(|px| *px > 0.0 && (*px - crate::ui::system_fonts::CLASSIC_PX).abs() > 0.01);
         let mut cfg: Config = serde_json::from_value(value).ok()?;
+        cfg.vertical_tab_width = clamp_vertical_tab_width(cfg.vertical_tab_width);
         if old_color_blind {
             if let Ok(preset) = crate::ui::theme_file::import(include_str!(
                 "../assets/themes/colorblind-blue-orange.json"
@@ -1008,6 +1100,49 @@ mod tests {
         let cfg = Config::parse(r#"{"language": "ja", "workspaces": [{"name": "x"}]}"#).unwrap();
         assert_eq!(cfg.language, "ja");
         assert_eq!(cfg.workspaces, vec![ws("x", 0)]);
+    }
+
+    #[test]
+    fn tab_layout_defaults_round_trip_and_bad_values_keep_the_other_settings() {
+        let cfg = Config::parse(r#"{"language":"ja"}"#).unwrap();
+        assert_eq!(cfg.language, "ja");
+        assert_eq!(cfg.tab_layout, TabLayoutMode::Horizontal);
+        assert_eq!(cfg.vertical_tab_width, VERTICAL_TAB_DEFAULT);
+        assert!(!cfg.vertical_tabs_collapsed);
+
+        let cfg = Config::parse(
+            r#"{"tab_layout":"nope","language":"de","vertical_tab_width":10000,"vertical_tabs_collapsed":true}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.language, "de");
+        assert_eq!(cfg.tab_layout, TabLayoutMode::Horizontal);
+        assert_eq!(cfg.vertical_tab_width, VERTICAL_TAB_MAX);
+        assert!(cfg.vertical_tabs_collapsed);
+
+        let cfg = Config::parse(r#"{"vertical_tab_width":0}"#).unwrap();
+        assert_eq!(cfg.vertical_tab_width, VERTICAL_TAB_MIN);
+
+        let cfg = Config::parse(
+            r#"{"tab_layout":12,"vertical_tab_width":null,"vertical_tabs_collapsed":"yes","theme":"Dark"}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.tab_layout, TabLayoutMode::Horizontal);
+        assert_eq!(cfg.vertical_tab_width, VERTICAL_TAB_DEFAULT);
+        assert!(!cfg.vertical_tabs_collapsed);
+        assert_eq!(cfg.theme, ThemeMode::Dark);
+
+        let cfg = Config {
+            tab_layout: TabLayoutMode::Vertical,
+            vertical_tab_width: 200.0,
+            vertical_tabs_collapsed: true,
+            language: "fr".into(),
+            ..Config::default()
+        };
+        let back = Config::parse(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.tab_layout, TabLayoutMode::Vertical);
+        assert_eq!(back.vertical_tab_width, 200.0);
+        assert!(back.vertical_tabs_collapsed);
+        assert_eq!(back.language, "fr");
     }
 
     #[test]

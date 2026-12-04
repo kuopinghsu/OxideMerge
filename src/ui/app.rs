@@ -1,6 +1,9 @@
 //! Main application window: menus, tabs, dialogs and command dispatch.
 
-use crate::config::{Config, SessionTab, TextLayout, ThemeMode, Workspace};
+use crate::config::{
+    clamp_vertical_tab_width, Config, SessionTab, TabLayoutMode, TextLayout, ThemeMode, Workspace,
+    VERTICAL_TAB_MAX, VERTICAL_TAB_MIN,
+};
 use crate::core::archive;
 use crate::core::conflict;
 use crate::core::diff::{DiffAlgorithm, DiffOptions, InlineMode, WhitespaceMode};
@@ -32,7 +35,7 @@ use crate::ui::theme_file::{CustomTheme, Imported};
 use crate::ui::theme_import;
 use crate::ui::web_view::WebView;
 use crate::ui::widgets::{self, pal, Icon, Outcome};
-use crate::ui::{about, fonts, help, theme};
+use crate::ui::{about, fonts, help, tabs, theme};
 use egui::{vec2, Align, Align2, FontId, Key, Layout, Margin, Sense, Stroke};
 use std::path::{Path, PathBuf};
 
@@ -930,6 +933,10 @@ const OPT_INDEX: &[(OptTab, &str)] = &[
     (OptTab::General, "opt.ui_font"),
     (OptTab::General, "opt.code_font"),
     (OptTab::General, "opt.tab_size"),
+    (OptTab::General, "tab.layout"),
+    (OptTab::General, "tab.layout_horizontal"),
+    (OptTab::General, "tab.layout_vertical"),
+    (OptTab::General, "tab.width"),
     (OptTab::General, "view.layout"),
     (OptTab::General, "view.layout_compact"),
     (OptTab::General, "view.layout_aligned"),
@@ -3822,6 +3829,9 @@ pub struct OxideMergeApp {
     settings_retry: Option<f64>,
     /// Tab last scrolled into view in the tab strip.
     shown_active: Option<usize>,
+    /// Bumped whenever [`Self::shown_active`] is cleared so vertical reveal can
+    /// seed its scroll offset once per episode instead of every frame.
+    tab_reveal_nonce: u32,
     /// A tab that opened a file without open conflicts, to move on from to the next (`true`) or
     /// previous file with conflicts on the next frame, one file a frame.
     pass_on: Option<(u64, bool)>,
@@ -4830,6 +4840,293 @@ fn drop_overlay(ctx: &egui::Context, filling_dialog: bool) {
     }
 }
 
+/// What a tab click, drag or menu asked the application to do.
+#[derive(Default)]
+struct TabOutcome {
+    close: Option<usize>,
+    activate: Option<usize>,
+    new_tab: bool,
+    tab_cmd: Option<Cmd>,
+    recovery_toggle: Option<usize>,
+    drag_move: Option<(usize, usize)>,
+}
+
+/// One open comparison, as either tab orientation shows it.
+struct TabFace {
+    index: usize,
+    id: u64,
+    title: String,
+    name: String,
+    context: Option<String>,
+    modified: bool,
+    icon: Icon,
+    /// Full row name, including the folder context when there is one.
+    row_label: String,
+    accessible: String,
+    tooltip: String,
+    haystack: String,
+}
+
+/// The layout the window should draw. While Options is open this is the draft,
+/// so Cancel puts the previous layout back.
+struct TabPresentation {
+    layout: TabLayoutMode,
+    width: f32,
+    collapsed: bool,
+}
+
+fn tab_kind_label(content: &Content) -> String {
+    match content {
+        Content::Folder(_) | Content::RemoteFolder(_) => tr("opt.tab_folder").into(),
+        Content::Text(_) => tr("kind.text").into(),
+        Content::Binary(_) => tr("kind.binary").into(),
+        Content::Image(_) => tr("kind.image").into(),
+        Content::Web(_) => tr("kind.web").into(),
+        Content::Diffs(_) => tr("cmd.all_diffs").into(),
+    }
+}
+
+fn tab_text_width(ui: &egui::Ui, text: &str, font: &FontId) -> f32 {
+    ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    })
+}
+
+fn name_tab_search(ui: &egui::Ui, search: &egui::Response, query: &str) {
+    search.widget_info(|| {
+        let mut info = egui::WidgetInfo::text_edit(ui.is_enabled(), query, query, tr("tab.search"));
+        info.label = Some(tr("tab.search").to_owned());
+        info
+    });
+}
+
+fn clear_open_tabs_search(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove::<String>(egui::Id::unique("open_tabs_query"));
+        d.remove::<usize>(egui::Id::unique("open_tabs_cursor"));
+        d.remove::<bool>(egui::Id::unique("open_tabs_search_armed"));
+    });
+}
+
+struct CursorMove {
+    cursor: usize,
+    enter: bool,
+    moved: bool,
+}
+
+/// Up and Down move `cursor`; Enter activates it. Keys are consumed only while
+/// `focused`, so they do not fall through to the comparison.
+fn tab_search_keys(ui: &mut egui::Ui, focused: bool, cursor: usize, len: usize) -> CursorMove {
+    if !focused || len == 0 {
+        return CursorMove {
+            cursor,
+            enter: false,
+            moved: false,
+        };
+    }
+    let down = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown));
+    let up = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp));
+    let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+    let cursor = if down {
+        (cursor + 1).min(len - 1)
+    } else if up {
+        cursor.saturating_sub(1)
+    } else {
+        cursor
+    };
+    CursorMove {
+        cursor,
+        enter,
+        moved: down || up,
+    }
+}
+
+fn show_tab_menu(
+    ui: &mut egui::Ui,
+    index: usize,
+    n_tabs: usize,
+    paths: &[String],
+    recovery_on: bool,
+    keep_for_recovery: bool,
+    outcome: &mut TabOutcome,
+) {
+    let last = index + 1 == n_tabs;
+    widgets::menu_setup(ui);
+    let mut item = |ui: &mut egui::Ui, label: &str, enabled: bool, c: Cmd| {
+        let keys = match c {
+            Cmd::CloseTabAt(_) => Cmd::CloseTab.shown_key(),
+            c => c.shown_key(),
+        };
+        if widgets::menu_item(ui, enabled, label, &keys).clicked() {
+            outcome.tab_cmd = Some(c);
+            ui.close();
+        }
+    };
+    item(ui, tr("menu.close_tab"), true, Cmd::CloseTabAt(index));
+    item(
+        ui,
+        tr("tab.close_others"),
+        n_tabs > 1,
+        Cmd::CloseOtherTabs(index),
+    );
+    item(
+        ui,
+        tr("tab.close_right"),
+        !last,
+        Cmd::CloseTabsToRight(index),
+    );
+    item(ui, tr("tab.close_all"), true, Cmd::CloseAllTabs);
+    if recovery_on {
+        ui.separator();
+        let mut keep = keep_for_recovery;
+        if widgets::checkbox(ui, &mut keep, tr("tab.keep_for_recovery"))
+            .on_hover_text(tr("tab.keep_for_recovery_tip"))
+            .changed()
+        {
+            outcome.recovery_toggle = Some(index);
+            ui.close();
+        }
+    }
+    if !paths.is_empty() {
+        ui.separator();
+        if ui.button(tr("cmd.copy_path")).clicked() {
+            ui.ctx().copy_text(paths.join("\n"));
+            ui.close();
+        }
+    }
+}
+
+/// Open-tabs button. Its width fits the largest count so the strip does not
+/// jump as tabs scroll in and out of view. The accessible name stays "Open tabs".
+/// The count is painted later, once this frame's layout knows how many tabs
+/// are clipped. `height` matches the tab row so large UI fonts stay aligned.
+fn overflow_tabs_button(
+    ui: &mut egui::Ui,
+    n_tabs: usize,
+    height: f32,
+) -> (egui::Response, egui::Rect) {
+    let font = FontId::proportional(theme::size::control());
+    let sample = format!("+{n_tabs} ▾");
+    let text_w = tab_text_width(ui, &sample, &font);
+    let slot = (text_w + 22.0).max(30.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(slot, height), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("tab.open_tabs")));
+    if ui.is_rect_visible(rect) && (resp.hovered() || resp.has_focus()) {
+        ui.painter()
+            .rect_filled(rect, theme::radius::SM, pal(ui).control_hover);
+    }
+    widgets::focus_ring(ui, &resp, rect, theme::radius::SM);
+    (resp, rect)
+}
+
+/// Soft fade on a clipped edge so overflow is readable without a scrollbar track.
+/// Bands tile exactly inside `rect` (no ceil bleed past the fade box).
+fn paint_overflow_fade(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    color: egui::Color32,
+    horizontal: bool,
+    at_start: bool,
+) {
+    if rect.width() < 1.0 || rect.height() < 1.0 {
+        return;
+    }
+    let steps = 8;
+    let span = if horizontal {
+        rect.width()
+    } else {
+        rect.height()
+    };
+    for i in 0..steps {
+        let t = i as f32 / steps as f32;
+        let alpha = ((1.0 - t) * 220.0) as u8;
+        let fill = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
+        let start = span * i as f32 / steps as f32;
+        let end = span * (i + 1) as f32 / steps as f32;
+        let band = if horizontal {
+            let (x0, x1) = if at_start {
+                (rect.left() + start, rect.left() + end)
+            } else {
+                (rect.right() - end, rect.right() - start)
+            };
+            egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x1, rect.bottom()))
+        } else {
+            let (y0, y1) = if at_start {
+                (rect.top() + start, rect.top() + end)
+            } else {
+                (rect.bottom() - end, rect.bottom() - start)
+            };
+            egui::Rect::from_min_max(egui::pos2(rect.left(), y0), egui::pos2(rect.right(), y1))
+        };
+        painter.rect_filled(band, 0.0, fill);
+    }
+}
+
+/// Draws the open-tabs icon, or `+N` once `hidden` is known for this frame.
+fn paint_overflow_count(ui: &mut egui::Ui, rect: egui::Rect, resp: &egui::Response, hidden: usize) {
+    if ui.is_rect_visible(rect) {
+        let p = pal(ui);
+        if hidden == 0 {
+            crate::ui::icons::paint(
+                ui.painter(),
+                egui::Rect::from_center_size(
+                    rect.center(),
+                    egui::Vec2::splat(theme::icon_px(16.0)),
+                ),
+                Icon::MoreHorizontal,
+                if resp.hovered() { p.text } else { p.text_dim },
+            );
+        } else {
+            let font = FontId::proportional(theme::size::control());
+            let galley = ui
+                .painter()
+                .layout_no_wrap(format!("+{hidden} ▾"), font, p.text);
+            ui.painter().galley(
+                egui::pos2(
+                    rect.center().x - galley.size().x / 2.0,
+                    rect.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                p.text,
+            );
+        }
+    }
+    let tip = if hidden == 0 {
+        tr("tab.open_tabs").to_string()
+    } else {
+        trf("tab.hidden_count", &[("n", hidden.to_string())])
+    };
+    resp.clone().on_hover_text(tip);
+}
+
+/// A small picture of a horizontal strip or a left-hand list.
+fn tab_layout_preview(ui: &mut egui::Ui, vertical: bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(56.0, 34.0), Sense::hover());
+    let p = pal(ui);
+    ui.painter().rect_stroke(
+        rect,
+        3.0,
+        Stroke::new(1.0, p.border),
+        egui::StrokeKind::Inside,
+    );
+    if vertical {
+        let bar = egui::Rect::from_min_max(
+            rect.min + vec2(3.0, 3.0),
+            egui::pos2(rect.left() + 16.0, rect.bottom() - 3.0),
+        );
+        ui.painter().rect_filled(bar, 2.0, p.control_hover);
+    } else {
+        let bar = egui::Rect::from_min_max(
+            rect.min + vec2(3.0, 3.0),
+            egui::pos2(rect.right() - 3.0, rect.top() + 12.0),
+        );
+        ui.painter().rect_filled(bar, 2.0, p.control_hover);
+    }
+}
+
 impl OxideMergeApp {
     /// Settings used to draw content, including the code font preview in Options.
     fn content_config(&self) -> Config {
@@ -4947,6 +5244,7 @@ impl OxideMergeApp {
             allow_close: false,
             settings_retry: None,
             shown_active: None,
+            tab_reveal_nonce: 0,
             pass_on: None,
             was_focused: true,
             focus_before_dialog: None,
@@ -7998,7 +8296,7 @@ impl OxideMergeApp {
             recovered: None,
             revision: None,
         });
-        self.active = self.tabs.len() - 1;
+        self.activate_tab(self.tabs.len() - 1);
     }
 
     /// Claims the fetches of [`Self::pending_remote`] that `source` was staged from (by the
@@ -8214,7 +8512,7 @@ impl OxideMergeApp {
         });
         tab.temps = temps;
         self.tabs[ti] = tab;
-        self.active = ti;
+        self.activate_tab(ti);
     }
 
     /// Says which files stepping passed over and why, in one message.
@@ -8251,7 +8549,7 @@ impl OxideMergeApp {
         self.hand_down_remote(&closed);
         drop(closed);
         archive::forget_removed();
-        self.shown_active = None;
+        self.invalidate_tab_reveal();
         if i < self.active {
             self.active -= 1;
         }
@@ -8339,7 +8637,7 @@ impl OxideMergeApp {
         drop(closed);
         archive::forget_removed();
         self.active = active;
-        self.shown_active = None;
+        self.invalidate_tab_reveal();
         self.close_queue = ask;
         self.ask_next_close();
     }
@@ -9030,12 +9328,12 @@ impl OxideMergeApp {
             Cmd::ZoomReset => self.zoom_code(None),
             Cmd::NextTab => {
                 if !self.tabs.is_empty() {
-                    self.active = (self.active + 1) % self.tabs.len();
+                    self.activate_tab((self.active + 1) % self.tabs.len());
                 }
             }
             Cmd::PrevTab => {
                 if !self.tabs.is_empty() {
-                    self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
+                    self.activate_tab((self.active + self.tabs.len() - 1) % self.tabs.len());
                 }
             }
             Cmd::CloseTab => self.close_tab(self.active, false),
@@ -9555,7 +9853,7 @@ impl OxideMergeApp {
             .iter()
             .position(|t| matches!(&t.content, Content::Diffs(v) if v.folder == folder))
         {
-            self.active = i;
+            self.activate_tab(i);
             let Content::Diffs(v) = &mut self.tabs[i].content else {
                 return;
             };
@@ -10200,7 +10498,7 @@ impl OxideMergeApp {
         });
         if go {
             self.reload_prompt = None;
-            self.active = i;
+            self.activate_tab(i);
             self.reload_remote(true);
         } else if cancel || modal.should_close() {
             self.reload_prompt = None;
@@ -11296,7 +11594,9 @@ impl OxideMergeApp {
             Some(Content::Binary(v)) => v.goto.is_some(),
             _ => false,
         };
-        let typing = going || widgets::typing(ctx);
+        let typing = going
+            || widgets::typing(ctx)
+            || ctx.memory(|m| m.has_focus(egui::Id::unique("vertical_tab_splitter")));
         // Open menus, context menus and popups take Escape to close.
         let escape_reserved = egui::Popup::is_any_open(ctx)
             || match self.tabs.get(self.active).map(|t| t.content.view()) {
@@ -11779,6 +12079,15 @@ impl OxideMergeApp {
         if edit_theme {
             self.open_theme_editor();
         }
+        let tab_layout = self.tab_presentation().layout;
+        submenu(ui, tr("tab.layout"), |ui| {
+            for mode in TabLayoutMode::ALL {
+                if widgets::menu_check(ui, tab_layout == mode, tr(mode.label_key()), "").clicked() {
+                    self.edit_tab_presentation(|cfg| cfg.tab_layout = mode);
+                    ui.close();
+                }
+            }
+        });
         ui.separator();
         m.item(ui, Cmd::NextTab);
         m.item(ui, Cmd::PrevTab);
@@ -11910,6 +12219,840 @@ impl OxideMergeApp {
         }
     }
 
+    fn tab_presentation(&self) -> TabPresentation {
+        let cfg = self
+            .options_dlg
+            .as_ref()
+            .map_or(&self.cfg, |dialog| &dialog.cfg);
+        TabPresentation {
+            layout: cfg.tab_layout,
+            width: cfg.vertical_tab_width,
+            collapsed: cfg.vertical_tabs_collapsed,
+        }
+    }
+
+    /// Writes the layout the window is showing: the Options draft while that
+    /// dialog is open, otherwise the saved settings.
+    fn edit_tab_presentation(&mut self, edit: impl FnOnce(&mut Config)) {
+        match &mut self.options_dlg {
+            Some(dialog) => edit(&mut dialog.cfg),
+            None => edit(&mut self.cfg),
+        }
+    }
+
+    /// Clears the "active tab is in view" mark so the next paint can scroll to it.
+    fn invalidate_tab_reveal(&mut self) {
+        self.shown_active = None;
+        self.tab_reveal_nonce = self.tab_reveal_nonce.wrapping_add(1);
+    }
+
+    /// Selects a tab and schedules scrolling it into view in the tab strip/list.
+    fn activate_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if self.active != index {
+            self.active = index;
+        }
+        self.invalidate_tab_reveal();
+    }
+
+    fn paint_active(
+        &mut self,
+        ui: &mut egui::Ui,
+        colors: &theme::Colors,
+    ) -> (
+        Option<FolderAction>,
+        Option<crate::ui::remote_folder::OpenFiles>,
+    ) {
+        let cfg = self.content_config();
+        let named = self.named_filters.clone();
+        if !self.tabs.is_empty() {
+            ui.spacing_mut().item_spacing.y = 0.0;
+        }
+        let mut folder_action = None;
+        let mut remote_files = None;
+        match self.tabs.get_mut(self.active).map(|t| &mut t.content) {
+            None => self.start_page(ui),
+            Some(Content::RemoteFolder(view)) => remote_files = view.ui(ui, &cfg, &named),
+            Some(content) => folder_action = content_ui(content, ui, &cfg, colors, &named),
+        }
+        (folder_action, remote_files)
+    }
+
+    fn apply_tab_outcome(&mut self, ctx: &egui::Context, outcome: TabOutcome) {
+        if let Some(i) = outcome.activate {
+            self.activate_tab(i);
+        }
+        if let Some((from, to)) = outcome.drag_move {
+            let active_id = self.tabs.get(self.active).map(|t| t.id);
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(to, tab);
+            if let Some(i) = self.tabs.iter().position(|t| Some(t.id) == active_id) {
+                self.active = i;
+            }
+            self.invalidate_tab_reveal();
+        }
+        if outcome.new_tab {
+            self.open_dlg = Some(self.new_open_dialog(None));
+        }
+        if let Some(i) = outcome.close {
+            self.close_tab(i, false);
+        }
+        if let Some(i) = outcome.recovery_toggle {
+            self.tabs[i].no_recovery = !self.tabs[i].no_recovery;
+            self.recovery_at = None;
+        }
+        if let Some(command) = outcome.tab_cmd {
+            self.run(command, ctx);
+        }
+    }
+
+    fn tab_faces(&self) -> Vec<TabFace> {
+        let sources: Vec<Vec<PathBuf>> = self.tabs.iter().map(Tab::paths).collect();
+        let titles: Vec<String> = self.tabs.iter().map(Tab::title).collect();
+        let labels: Vec<(String, Option<String>)> = titles
+            .iter()
+            .zip(&sources)
+            .map(|(title, source)| tab_label(title, source))
+            .collect();
+        let mut groups: std::collections::HashMap<(String, Option<String>), Vec<&[PathBuf]>> =
+            std::collections::HashMap::new();
+        for (label, source) in labels.iter().zip(&sources) {
+            groups
+                .entry(label.clone())
+                .or_default()
+                .push(source.as_slice());
+        }
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let title = titles[index].clone();
+                let (name, folders) = labels[index].clone();
+                let peers = groups
+                    .get(&(name.clone(), folders.clone()))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let context = tab_menu_context(&sources[index], peers).or(folders);
+                let paths: Vec<String> = sources[index]
+                    .iter()
+                    .map(|path| tabs::safe_tab_path(path))
+                    .collect();
+                let row_label = match &context {
+                    Some(ctx) => format!("{name} · {ctx}"),
+                    None => name.clone(),
+                };
+                let modified = tab.is_modified();
+                let accessible = if modified {
+                    format!("{row_label} · {}", tr("dlg.unsaved"))
+                } else {
+                    row_label.clone()
+                };
+                let kind = tab_kind_label(&tab.content);
+                let tooltip = if paths.is_empty() {
+                    title.clone()
+                } else {
+                    paths.join("\n")
+                };
+                let haystack = format!("{title}\n{row_label}\n{kind}\n{}", paths.join("\n"));
+                TabFace {
+                    index,
+                    id: tab.id,
+                    title,
+                    name,
+                    context,
+                    modified,
+                    icon: tab.icon(),
+                    row_label,
+                    accessible,
+                    tooltip,
+                    haystack,
+                }
+            })
+            .collect()
+    }
+
+    /// Searchable list of open comparisons. Returns the tab to activate.
+    fn open_tabs_popup(&self, ui: &mut egui::Ui) -> Option<usize> {
+        widgets::menu_setup(ui);
+        let menu_width = (ui.ctx().content_rect().width() - 48.0).clamp(220.0, 420.0);
+        let menu_height = (ui.ctx().content_rect().height() - 180.0).clamp(80.0, 360.0);
+        ui.set_min_width(menu_width);
+        let query_id = egui::Id::unique("open_tabs_query");
+        let cursor_id = egui::Id::unique("open_tabs_cursor");
+        let armed_id = egui::Id::unique("open_tabs_search_armed");
+        let mut query: String = ui.data(|d| d.get_temp(query_id)).unwrap_or_default();
+        let search = ui.add(
+            egui::TextEdit::singleline(&mut query)
+                .id(egui::Id::unique("open_tabs_search"))
+                .hint_text(tr("tab.search"))
+                .desired_width(menu_width - 12.0),
+        );
+        name_tab_search(ui, &search, &query);
+        if !ui.data(|d| d.get_temp(armed_id)).unwrap_or(false) {
+            search.request_focus();
+            ui.data_mut(|d| d.insert_temp(armed_id, true));
+        }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            ui.close();
+        }
+        let faces = self.tab_faces();
+        let matched: Vec<&TabFace> = faces
+            .iter()
+            .filter(|face| tabs::tab_matches(&query, &face.haystack))
+            .collect();
+        let mut cursor: usize = ui.data(|d| d.get_temp(cursor_id)).unwrap_or(0);
+        if !matched.is_empty() {
+            cursor = cursor.min(matched.len() - 1);
+        }
+        let keys = tab_search_keys(ui, search.has_focus(), cursor, matched.len());
+        cursor = keys.cursor;
+        ui.data_mut(|d| {
+            d.insert_temp(query_id, query);
+            d.insert_temp(cursor_id, cursor);
+        });
+        ui.label(
+            egui::RichText::new(trf(
+                "tab.match_count",
+                &[
+                    ("n", matched.len().to_string()),
+                    ("total", faces.len().to_string()),
+                ],
+            ))
+            .size(theme::size::small())
+            .color(pal(ui).text_dim),
+        );
+        let mut activate = None;
+        if keys.enter {
+            if let Some(face) = matched.get(cursor) {
+                activate = Some(face.index);
+                ui.close();
+            }
+        }
+        if matched.is_empty() {
+            ui.label(tr("tab.no_match"));
+            return activate;
+        }
+        egui::ScrollArea::vertical()
+            .max_width(menu_width)
+            .max_height(menu_height)
+            .animated(false)
+            .show(ui, |ui| {
+                let row_width = menu_width - 16.0;
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                for (row, face) in matched.iter().enumerate() {
+                    let text_width = row_width - 2.0 * ui.spacing().button_padding.x - 4.0;
+                    let visible = fit_tab_text(ui, &face.row_label, &font, text_width.max(8.0));
+                    let marker = if face.modified { "●  " } else { "" };
+                    let selected = face.index == self.active;
+                    let button = ui.add_sized(
+                        [row_width, ui.spacing().interact_size.y],
+                        egui::Button::selectable(
+                            selected || row == cursor,
+                            format!("{marker}{visible}"),
+                        )
+                        .truncate(),
+                    );
+                    button.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::Button,
+                            true,
+                            selected,
+                            &face.accessible,
+                        )
+                    });
+                    if button.gained_focus() || (row == cursor && keys.moved) {
+                        button.scroll_to_me(None);
+                    }
+                    if button.on_hover_text(&face.tooltip).clicked() {
+                        activate = Some(face.index);
+                        ui.close();
+                    }
+                }
+            });
+        activate
+    }
+
+    fn tab_splitter(&mut self, ui: &mut egui::Ui, height: f32, preferred: f32) {
+        let (rect, _) = ui.allocate_exact_size(vec2(6.0, height), Sense::hover());
+        let resp = ui.interact(
+            rect,
+            egui::Id::unique("vertical_tab_splitter"),
+            Sense::click_and_drag(),
+        );
+        let p = pal(ui);
+        let color = if resp.dragged() || resp.hovered() || resp.has_focus() {
+            p.accent
+        } else {
+            p.border
+        };
+        ui.painter()
+            .vline(rect.center().x, rect.y_range(), Stroke::new(1.0, color));
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, tr("tab.width")));
+        widgets::focus_ring(ui, &resp, rect, theme::radius::SM);
+        if resp.has_focus() {
+            ui.memory_mut(|mem| {
+                mem.set_focus_lock_filter(
+                    resp.id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        tab: false,
+                        escape: false,
+                    },
+                );
+            });
+        }
+        let mut delta = if resp.dragged() {
+            resp.drag_delta().x
+        } else {
+            0.0
+        };
+        if resp.has_focus() {
+            let step = if ui.input(|i| i.modifiers.shift) {
+                16.0
+            } else {
+                8.0
+            };
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowRight)) {
+                delta += step;
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft)) {
+                delta -= step;
+            }
+        }
+        if delta != 0.0 {
+            let next = clamp_vertical_tab_width(preferred + delta);
+            self.edit_tab_presentation(|cfg| cfg.vertical_tab_width = next);
+        }
+    }
+
+    fn vertical_tabs(&mut self, ui: &mut egui::Ui, rail: bool, can_expand: bool) -> TabOutcome {
+        let mut outcome = TabOutcome::default();
+        let p = pal(ui);
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0.0, p.bar_background);
+        ui.set_width(ui.available_width());
+        let n_tabs = self.tabs.len();
+        let open = tr("menu.open").trim_end_matches(['.', '…']);
+        if rail {
+            ui.vertical_centered(|ui| {
+                let expand = widgets::icon_button_enabled(
+                    ui,
+                    can_expand,
+                    Icon::ChevronRight,
+                    if can_expand {
+                        tr("tab.expand")
+                    } else {
+                        tr("tab.expand_narrow")
+                    },
+                );
+                if expand.clicked() {
+                    self.edit_tab_presentation(|cfg| cfg.vertical_tabs_collapsed = false);
+                    self.invalidate_tab_reveal();
+                }
+                if widgets::icon_button(ui, Icon::TabsHorizontal, tr("tab.layout_horizontal"))
+                    .clicked()
+                {
+                    self.edit_tab_presentation(|cfg| cfg.tab_layout = TabLayoutMode::Horizontal);
+                }
+                let menu = widgets::icon_button(ui, Icon::MoreHorizontal, tr("tab.open_tabs"));
+                let popup_id = egui::Popup::default_response_id(&menu);
+                if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
+                    clear_open_tabs_search(ui.ctx());
+                }
+                egui::Popup::menu(&menu)
+                    .frame(widgets::pick_frame(ui))
+                    .show(|ui| {
+                        if let Some(index) = self.open_tabs_popup(ui) {
+                            outcome.activate = Some(index);
+                        }
+                    });
+                if let Some(tab) = self.tabs.get(self.active) {
+                    let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                    crate::ui::icons::paint(ui.painter(), rect, tab.icon(), p.accent);
+                }
+                if widgets::icon_button(ui, Icon::Plus, &widgets::with_key(open, Cmd::Open.key()))
+                    .clicked()
+                {
+                    outcome.new_tab = true;
+                }
+            });
+            return outcome;
+        }
+
+        // Keep the title, search field and list clear of the sidebar edges.
+        let side_pad = theme::space::MD as f32;
+        ui.add_space(4.0);
+        // Buttons are placed in a fixed-height row first, so a long title
+        // truncates in the space that is left instead of covering them.
+        let header_h = 28.0_f32.max(
+            ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(theme::size::control())))
+                + 8.0,
+        );
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), header_h), Sense::hover());
+        let header = egui::Rect::from_min_max(
+            egui::pos2(row.left() + side_pad, row.top()),
+            egui::pos2(
+                (row.right() - side_pad).max(row.left() + side_pad),
+                row.bottom(),
+            ),
+        );
+        let mut buttons = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(header)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        buttons.spacing_mut().item_spacing.x = 2.0;
+        if widgets::icon_button(&mut buttons, Icon::ChevronLeft, tr("tab.collapse")).clicked() {
+            self.edit_tab_presentation(|cfg| cfg.vertical_tabs_collapsed = true);
+            self.invalidate_tab_reveal();
+        }
+        if widgets::icon_button(
+            &mut buttons,
+            Icon::TabsHorizontal,
+            tr("tab.layout_horizontal"),
+        )
+        .clicked()
+        {
+            self.edit_tab_presentation(|cfg| cfg.tab_layout = TabLayoutMode::Horizontal);
+        }
+        if widgets::icon_button(
+            &mut buttons,
+            Icon::Plus,
+            &widgets::with_key(open, Cmd::Open.key()),
+        )
+        .clicked()
+        {
+            outcome.new_tab = true;
+        }
+        let title = egui::Rect::from_min_max(
+            header.min,
+            egui::pos2(
+                (buttons.min_rect().left() - 4.0).max(header.left()),
+                header.bottom(),
+            ),
+        );
+        let mut title_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(title)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        title_ui.add(
+            egui::Label::new(
+                egui::RichText::new(trf("tab.open_count", &[("n", n_tabs.to_string())]))
+                    .font(theme::semibold(theme::size::small())),
+            )
+            .truncate(),
+        );
+        ui.add_space(4.0);
+        let query_id = egui::Id::unique("vertical_tab_query");
+        let cursor_id = egui::Id::unique("vertical_tab_cursor");
+        let mut query: String = ui.data(|d| d.get_temp(query_id)).unwrap_or_default();
+        let previous = query.clone();
+        let search = ui
+            .horizontal(|ui| {
+                ui.add_space(side_pad);
+                ui.add(
+                    egui::TextEdit::singleline(&mut query)
+                        .id(egui::Id::unique("vertical_tab_search"))
+                        .hint_text(tr("tab.search"))
+                        .desired_width((ui.available_width() - side_pad).max(1.0)),
+                )
+            })
+            .inner;
+        name_tab_search(ui, &search, &query);
+        if query != previous {
+            self.invalidate_tab_reveal();
+        }
+        if search.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            query.clear();
+            self.invalidate_tab_reveal();
+        }
+        let faces = self.tab_faces();
+        let matched: Vec<&TabFace> = faces
+            .iter()
+            .filter(|face| tabs::tab_matches(&query, &face.haystack))
+            .collect();
+        let filtering = !query.trim().is_empty();
+        let active_hidden = filtering && !matched.iter().any(|face| face.index == self.active);
+        if active_hidden {
+            ui.horizontal(|ui| {
+                ui.add_space(side_pad);
+                ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() - side_pad).max(1.0));
+                    ui.label(
+                        egui::RichText::new(tr("tab.hidden_active"))
+                            .size(theme::size::small())
+                            .color(p.text_dim),
+                    );
+                    if ui
+                        .add(egui::Button::new(tr("tab.clear_search")).truncate())
+                        .clicked()
+                    {
+                        query.clear();
+                        self.invalidate_tab_reveal();
+                    }
+                });
+            });
+        }
+        ui.data_mut(|d| d.insert_temp(query_id, query.clone()));
+        let mut cursor: usize = ui.data(|d| d.get_temp(cursor_id)).unwrap_or(0);
+        if !matched.is_empty() {
+            cursor = cursor.min(matched.len() - 1);
+        }
+        let keys = tab_search_keys(ui, search.has_focus(), cursor, matched.len());
+        cursor = keys.cursor;
+        ui.data_mut(|d| d.insert_temp(cursor_id, cursor));
+        if keys.enter {
+            if let Some(face) = matched.get(cursor) {
+                outcome.activate = Some(face.index);
+            }
+        }
+        if matched.is_empty() {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(side_pad);
+                ui.set_max_width((ui.available_width() - side_pad).max(1.0));
+                ui.label(tr("tab.no_match"));
+            });
+            return outcome;
+        }
+        let title_row =
+            ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(theme::size::dense())));
+        let caption_row =
+            ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(theme::size::caption())));
+        // Two lines sit a fixed gap apart and are centered in the row, instead of
+        // being pinned to the top and bottom of a tall row.
+        let line_gap = 2.0;
+        let row_pad = 5.0;
+        let has_context = matched.iter().any(|face| face.context.is_some());
+        let row_h = if has_context {
+            row_pad + title_row + line_gap + caption_row + row_pad
+        } else {
+            (28.0 + theme::grow()).max(row_pad + title_row + row_pad)
+        };
+        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let spacing = ui.spacing().item_spacing.y;
+        let list_h = ui.available_height();
+        let seen_h_id = egui::Id::unique("vertical_tab_list_seen_h");
+        let seen_h = ui.data(|d| d.get_temp(seen_h_id)).unwrap_or(-1.0);
+        if (seen_h - list_h).abs() > 1.0 {
+            // Shrinking the window can clip the active row while shown_active
+            // still claims it is in view.
+            self.invalidate_tab_reveal();
+            ui.data_mut(|d| d.insert_temp(seen_h_id, list_h));
+        }
+        let reveal = self.shown_active != Some(self.active)
+            && matched.iter().any(|face| face.index == self.active);
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt("vertical_tab_list")
+            .animated(false)
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        // Seed the offset once per reveal episode. Re-applying every frame
+        // fights scroll_to_rect's centering and can pin the list at the top.
+        let seed_id = egui::Id::unique("vertical_tab_list_reveal");
+        let seed_key = (self.active, self.tab_reveal_nonce);
+        let seeded: Option<(usize, u32)> = ui.data(|d| d.get_temp(seed_id));
+        if reveal && seeded != Some(seed_key) {
+            if let Some(pos) = matched.iter().position(|face| face.index == self.active) {
+                // Top-align so the active row is always in the virtualized range;
+                // scroll_to_rect then centers it. A center estimate from
+                // available_height can undershoot and stall reveal.
+                area = area.vertical_scroll_offset(pos as f32 * (row_h + spacing));
+            }
+            ui.data_mut(|d| d.insert_temp(seed_id, seed_key));
+        }
+        let recovery_on = self.cfg.recovery;
+        let active = self.active;
+        let no_recovery: Vec<bool> = self.tabs.iter().map(|tab| tab.no_recovery).collect();
+        let mut revealed = false;
+        let scrolled = area.show_rows(ui, row_h, matched.len(), |ui, range| {
+            let list_top = ui.max_rect().top();
+            let rows_before = range.start;
+            let mut dragging = None;
+            for row in range {
+                let face = matched[row];
+                let (row_slot, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(row_slot.left() + side_pad, row_slot.top()),
+                    egui::pos2(
+                        (row_slot.right() - side_pad).max(row_slot.left() + side_pad),
+                        row_slot.bottom(),
+                    ),
+                );
+                let close_w = theme::icon_px(20.0);
+                let close_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - 8.0 - close_w / 2.0, rect.center().y),
+                    egui::Vec2::splat(close_w),
+                );
+                let body = egui::Rect::from_min_max(
+                    rect.min,
+                    egui::pos2(close_rect.left(), rect.bottom()),
+                );
+                let sense = if filtering {
+                    Sense::click()
+                } else {
+                    Sense::click_and_drag()
+                };
+                let resp = ui.interact(body, egui::Id::unique(("tab", face.id)), sense);
+                let close_resp = ui.interact(
+                    close_rect,
+                    egui::Id::unique(("tab_close", face.id)),
+                    Sense::click(),
+                );
+                let is_active = face.index == active;
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, is_active, &face.title)
+                });
+                close_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        format!("{} — {}", tr(Cmd::CloseTab.label()), face.title),
+                    )
+                });
+                let show_close = is_active
+                    || resp.hovered()
+                    || close_resp.hovered()
+                    || close_resp.has_focus()
+                    || row == cursor;
+                let painter = ui.painter();
+                if is_active || row == cursor {
+                    painter.rect_filled(rect, theme::radius::SM, p.control_hover);
+                    painter.vline(
+                        rect.left() + 1.5,
+                        rect.y_range().shrink(4.0),
+                        Stroke::new(2.0, p.accent),
+                    );
+                } else if resp.hovered() || close_resp.hovered() {
+                    painter.rect_filled(rect, theme::radius::SM, p.control_hover);
+                }
+                let icon_w = theme::icon_px(14.0);
+                let text_left = rect.left() + 16.0 + icon_w;
+                let text_right = if show_close {
+                    close_rect.left() - 8.0
+                } else {
+                    rect.right() - 8.0
+                };
+                let text_w = (text_right - text_left).max(8.0);
+                let title_font = if is_active {
+                    theme::semibold(theme::size::dense())
+                } else {
+                    FontId::proportional(theme::size::dense())
+                };
+                let title = fit_tab_text(ui, &face.name, &title_font, text_w);
+                let title_galley =
+                    egui::WidgetText::from(egui::RichText::new(title).font(title_font))
+                        .into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Truncate),
+                            text_w,
+                            egui::TextStyle::Body,
+                        );
+                let sub_galley = face.context.as_ref().map(|ctx| {
+                    let caption = FontId::proportional(theme::size::caption());
+                    let sub = fit_tab_text(ui, ctx, &caption, text_w);
+                    egui::WidgetText::from(egui::RichText::new(sub).font(caption).color(p.text_dim))
+                        .into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Truncate),
+                            text_w,
+                            egui::TextStyle::Body,
+                        )
+                });
+                let title_h = title_galley.size().y;
+                let block_h = title_h
+                    + sub_galley
+                        .as_ref()
+                        .map(|galley| line_gap + galley.size().y)
+                        .unwrap_or(0.0);
+                let block_top = rect.center().y - block_h / 2.0;
+                crate::ui::icons::paint(
+                    painter,
+                    egui::Rect::from_center_size(
+                        egui::pos2(rect.left() + 8.0 + icon_w / 2.0, rect.center().y),
+                        egui::Vec2::splat(icon_w),
+                    ),
+                    face.icon,
+                    if is_active { p.accent } else { p.text_dim },
+                );
+                painter.galley(
+                    egui::pos2(text_left, block_top),
+                    title_galley,
+                    if is_active { p.text } else { p.text_dim },
+                );
+                if let Some(sub_galley) = sub_galley {
+                    painter.galley(
+                        egui::pos2(text_left, block_top + title_h + line_gap),
+                        sub_galley,
+                        p.text_dim,
+                    );
+                }
+                if face.modified {
+                    painter.circle_filled(
+                        egui::pos2(close_rect.left() - 6.0, close_rect.center().y),
+                        3.0,
+                        p.text,
+                    );
+                }
+                if show_close {
+                    if close_resp.hovered() {
+                        painter.rect_filled(close_rect, theme::radius::SM, p.control_active);
+                    }
+                    crate::ui::icons::paint(
+                        painter,
+                        egui::Rect::from_center_size(
+                            close_rect.center(),
+                            egui::Vec2::splat(theme::icon_px(11.0)),
+                        ),
+                        Icon::Close,
+                        p.text_dim,
+                    );
+                }
+                widgets::focus_ring(ui, &resp, rect, theme::radius::SM);
+                widgets::focus_ring(ui, &close_resp, close_rect, theme::radius::SM);
+                let _ = resp.clone().on_hover_text(&face.tooltip);
+                let _ = close_resp.clone().on_hover_text(Cmd::CloseTab.tip());
+                if close_resp.clicked() || resp.middle_clicked() {
+                    outcome.close = Some(face.index);
+                } else if resp.clicked() {
+                    outcome.activate = Some(face.index);
+                }
+                if resp.dragged() {
+                    dragging = Some(face.index);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+                let paths = if face.tooltip == face.title {
+                    Vec::new()
+                } else {
+                    face.tooltip.lines().map(str::to_string).collect()
+                };
+                resp.context_menu(|ui| {
+                    show_tab_menu(
+                        ui,
+                        face.index,
+                        n_tabs,
+                        &paths,
+                        recovery_on,
+                        !no_recovery.get(face.index).copied().unwrap_or(false),
+                        &mut outcome,
+                    );
+                });
+                if row == cursor && keys.moved {
+                    ui.scroll_to_rect(rect, Some(Align::Center));
+                } else if is_active && reveal {
+                    // Match the horizontal strip: only finish reveal once the
+                    // row sits in the clip. Calling scroll_to_rect alone is not
+                    // enough — centering can take another frame. A row taller
+                    // than the viewport only needs its top edge in view.
+                    let clip = ui.clip_rect();
+                    let fits = rect.height() <= clip.height() + 0.5;
+                    let in_view = if fits {
+                        rect.top() >= clip.top() - 0.5 && rect.bottom() <= clip.bottom() + 0.5
+                    } else {
+                        rect.top() >= clip.top() - 0.5 && rect.top() <= clip.bottom() - 0.5
+                    };
+                    if in_view {
+                        revealed = true;
+                    } else {
+                        ui.scroll_to_rect(
+                            rect,
+                            Some(if fits { Align::Center } else { Align::Min }),
+                        );
+                    }
+                }
+            }
+            if let (Some(from), Some(pos)) = (dragging, ui.ctx().pointer_interact_pos()) {
+                let clip = ui.clip_rect();
+                // Keep drag-reorder inside the list, like the horizontal strip
+                // which ignores pointers outside the tab slot.
+                if clip.contains(pos) {
+                    let edge = 28.0;
+                    let step = 520.0 * ui.input(|i| i.stable_dt.min(0.05));
+                    if pos.y < clip.top() + edge {
+                        ui.scroll_with_delta(vec2(0.0, step));
+                    } else if pos.y > clip.bottom() - edge {
+                        ui.scroll_with_delta(vec2(0.0, -step));
+                    }
+                    let row_with = row_h + ui.spacing().item_spacing.y;
+                    let content_y = pos.y - list_top + rows_before as f32 * row_with;
+                    let to = (content_y / row_with)
+                        .floor()
+                        .clamp(0.0, (matched.len() - 1) as f32)
+                        as usize;
+                    let to = matched[to].index;
+                    if to != from {
+                        outcome.drag_move = Some((from, to));
+                    }
+                }
+            }
+        });
+        if revealed {
+            self.shown_active = Some(self.active);
+        } else if reveal {
+            // Not yet in view (or not virtualized). Drop the seed so the next
+            // paint can re-seed; do not mark shown_active — that would pretend
+            // success and leave the active row clipped until another invalidate.
+            let attempts_id = egui::Id::unique(("vertical_tab_reveal_try", seed_key));
+            let attempts: u8 = ui.data(|d| d.get_temp(attempts_id)).unwrap_or(0);
+            if attempts < 8 {
+                ui.data_mut(|d| {
+                    d.remove_temp::<(usize, u32)>(seed_id);
+                    d.insert_temp(attempts_id, attempts + 1);
+                });
+                ui.ctx().request_repaint();
+            }
+            // After the cap, stop requesting repaints but leave shown_active
+            // unset so a later invalidate (resize, activate, …) can retry.
+        }
+        let viewport = scrolled.inner_rect;
+        let edges = tabs::overflow_edges(
+            scrolled.state.clamped_offset().y,
+            viewport.height(),
+            scrolled.content_size.y,
+        );
+        let fade = 18.0;
+        let fade_rect = egui::Rect::from_min_max(
+            egui::pos2(viewport.left() + side_pad, viewport.top()),
+            egui::pos2(
+                (viewport.right() - side_pad).max(viewport.left() + side_pad),
+                viewport.bottom(),
+            ),
+        );
+        let painter = ui.painter();
+        if edges.before {
+            paint_overflow_fade(
+                painter,
+                egui::Rect::from_min_size(fade_rect.min, vec2(fade_rect.width(), fade)),
+                p.bar_background,
+                false,
+                true,
+            );
+        }
+        if edges.after {
+            paint_overflow_fade(
+                painter,
+                egui::Rect::from_min_max(
+                    egui::pos2(fade_rect.left(), fade_rect.bottom() - fade),
+                    fade_rect.max,
+                ),
+                p.bar_background,
+                false,
+                false,
+            );
+        }
+        outcome
+    }
+
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
         let mut close: Option<usize> = None;
@@ -11920,484 +13063,565 @@ impl OxideMergeApp {
         let recovery_on = self.cfg.recovery;
         let mut drag_move: Option<(usize, usize)> = None;
         let n_tabs = self.tabs.len();
-        ui.horizontal_centered(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let tab_height = 30.0 + theme::grow();
+        // A fixed row. `horizontal_centered` reserves whatever height the panel
+        // currently offers, so after the strip grows the tabs stay centered in
+        // that empty band and the comparison is pushed down.
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), tab_height),
+            Layout::right_to_left(Align::Center),
+            |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let tab_height = 30.0 + theme::grow();
-                ui.set_min_height(tab_height);
                 let open = tr("menu.open").trim_end_matches(['.', '…']);
+                if widgets::icon_button(ui, Icon::TabsVertical, tr("tab.layout_vertical")).clicked()
+                {
+                    self.edit_tab_presentation(|cfg| cfg.tab_layout = TabLayoutMode::Vertical);
+                }
                 if widgets::icon_button(ui, Icon::Plus, &widgets::with_key(open, Cmd::Open.key()))
                     .clicked()
                 {
                     new_tab = true;
                 }
-                let menu_width = (ui.ctx().content_rect().width() - 48.0).clamp(100.0, 420.0);
-                let menu_height = (ui.ctx().content_rect().height() - 120.0).clamp(80.0, 360.0);
-                let tabs_menu = widgets::icon_button(ui, Icon::MoreHorizontal, tr("tab.open_tabs"));
+                let (tabs_menu, overflow_rect) = overflow_tabs_button(ui, n_tabs, tab_height);
+                let popup_id = egui::Popup::default_response_id(&tabs_menu);
+                if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
+                    clear_open_tabs_search(ui.ctx());
+                }
                 egui::Popup::menu(&tabs_menu)
                     .frame(widgets::pick_frame(ui))
                     .show(|ui| {
-                        widgets::menu_setup(ui);
-                        ui.set_width(menu_width);
-                        egui::ScrollArea::vertical()
-                            .max_width(menu_width)
-                            .max_height(menu_height)
-                            .animated(false)
-                            .show(ui, |ui| {
-                                let entries: Vec<_> = self
-                                    .tabs
-                                    .iter()
-                                    .map(|tab| {
-                                        let title = tab.title();
-                                        let paths = tab.paths();
-                                        let label = tab_label(&title, &paths);
-                                        (title, paths, label)
-                                    })
-                                    .collect();
-                                let mut groups = std::collections::HashMap::new();
-                                for (_, paths, label) in &entries {
-                                    groups
-                                        .entry(label)
-                                        .or_insert_with(Vec::new)
-                                        .push(paths.as_slice());
-                                }
-                                for (i, (title, paths, label)) in entries.iter().enumerate() {
-                                    let tab = &self.tabs[i];
-                                    let (name, folders) = label;
-                                    let folders = tab_menu_context(paths, &groups[label])
-                                        .or_else(|| folders.clone());
-                                    let row_width = menu_width - 16.0;
-                                    let modified = tab.is_modified();
-                                    let marker = if modified { "●  " } else { "" };
-                                    let font = egui::TextStyle::Button.resolve(ui.style());
-                                    let marker_width = ui.fonts_mut(|fonts| {
-                                        fonts
-                                            .layout_no_wrap(
-                                                marker.to_owned(),
-                                                font.clone(),
-                                                egui::Color32::PLACEHOLDER,
-                                            )
-                                            .size()
-                                            .x
-                                    });
-                                    let text_width = row_width
-                                        - 2.0 * ui.spacing().button_padding.x
-                                        - 4.0
-                                        - marker_width;
-                                    let (visible, label) = if let Some(folders) = folders {
-                                        let name_fit =
-                                            fit_tab_text(ui, name, &font, text_width * 0.5 - 8.0);
-                                        let folder_fit = fit_tab_text(
-                                            ui,
-                                            &folders,
-                                            &font,
-                                            text_width * 0.5 - 8.0,
-                                        );
-                                        (
-                                            format!("{name_fit} · {folder_fit}"),
-                                            format!("{name} · {folders}"),
-                                        )
-                                    } else {
-                                        (fit_tab_text(ui, name, &font, text_width), name.clone())
-                                    };
-                                    let selected = i == self.active;
-                                    let row = ui.add_sized(
-                                        [row_width, ui.spacing().interact_size.y],
-                                        egui::Button::selectable(
-                                            selected,
-                                            format!("{marker}{visible}"),
-                                        )
-                                        .truncate(),
-                                    );
-                                    let accessible_label = if modified {
-                                        format!("{label} · {}", tr("dlg.unsaved"))
-                                    } else {
-                                        label
-                                    };
-                                    row.widget_info(|| {
-                                        egui::WidgetInfo::selected(
-                                            egui::Role::Button,
-                                            true,
-                                            selected,
-                                            &accessible_label,
-                                        )
-                                    });
-                                    if row.gained_focus() {
-                                        row.scroll_to_me(None);
-                                    }
-                                    let tooltip = if paths.is_empty() {
-                                        title.clone()
-                                    } else {
-                                        paths
-                                            .iter()
-                                            .map(|path| path.display().to_string())
-                                            .collect::<Vec<_>>()
-                                            .join("\n")
-                                    };
-                                    if row.on_hover_text(tooltip).clicked() {
-                                        activate = Some(i);
-                                        self.shown_active = None;
-                                        ui.close();
-                                    }
-                                }
-                            });
+                        if let Some(index) = self.open_tabs_popup(ui) {
+                            activate = Some(index);
+                            self.invalidate_tab_reveal();
+                        }
                     });
                 let state_id = egui::Id::unique("tab_strip_scroll_metrics");
                 let (offset, width, max): (f32, f32, f32) =
                     ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
-                let right = widgets::icon_button_enabled(
-                    ui,
-                    max > offset + 0.5,
-                    Icon::ChevronRight,
-                    tr("tab.scroll_right"),
+                let icon_w = theme::icon_px(14.0);
+                let close_w = theme::icon_px(20.0);
+                let chrome = tabs::tab_chrome(icon_w, close_w);
+                let measure_font = FontId::proportional(theme::size::dense());
+                let caption_font = FontId::proportional(theme::size::caption());
+                let mut preferred = Vec::with_capacity(n_tabs);
+                for tab in &self.tabs {
+                    let (title, folders) = tab_label(&tab.title(), &tab.paths());
+                    let title_w = tab_text_width(ui, &title, &measure_font);
+                    let sub_w = folders
+                        .as_ref()
+                        .map(|folder| tab_text_width(ui, folder, &caption_font) + 8.0)
+                        .unwrap_or(0.0);
+                    preferred.push((chrome + title_w + sub_w).clamp(tabs::TAB_MIN, tabs::TAB_MAX));
+                }
+                // Icon buttons are 30×28 at the classic scale. Estimate the strip
+                // alone (both chevrons reserved) so scroll-right does not disable
+                // a button-width early. Use laid-out widths, not preferred — a
+                // shrink-to-fit strip must not look scrollable.
+                let scroll_btn = 30.0;
+                let spacing_x = ui.spacing().item_spacing.x;
+                let est_strip = if width > 1.0 {
+                    width
+                } else {
+                    (ui.available_width() - 2.0 * scroll_btn - 2.0 * spacing_x).max(1.0)
+                };
+                let est_layout = tabs::layout_strip(
+                    &preferred,
+                    est_strip,
+                    tabs::TAB_GAP,
+                    tabs::TAB_MIN,
+                    Some(self.active),
                 );
-                let pending_id = egui::Id::unique("tab_strip_scroll_left_pending");
-                let left_pending = ui
-                    .data_mut(|d| d.remove_temp::<bool>(pending_id))
-                    .unwrap_or(false);
-                let direction = if left_pending {
-                    -1.0
-                } else if right.clicked() {
-                    1.0
+                let est_content = tabs::strip_content_width(&est_layout.widths, tabs::TAB_GAP);
+                let est_scroll_max = if est_layout.scrolls {
+                    (est_content - est_strip).max(0.0)
                 } else {
                     0.0
                 };
-                let strip_width =
-                    (ui.available_width() - right.rect.width() - ui.spacing().item_spacing.x)
-                        .max(1.0);
-                let (slot, _) =
-                    ui.allocate_exact_size(vec2(strip_width, tab_height), Sense::hover());
-                // The toolbar is laid out from the right, while tab order and scroll
-                // offsets run from the left.
-                let mut strip = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt("tab_strip")
-                        .max_rect(slot)
-                        .layout(Layout::top_down(Align::Min)),
+                // Clamp a stale prior-frame offset so the chevron is not left
+                // enabled after overflow shrinks.
+                let right_enabled = est_scroll_max > offset.min(est_scroll_max) + 0.5;
+                let right = widgets::icon_button_enabled(
+                    ui,
+                    right_enabled,
+                    Icon::ChevronRight,
+                    tr("tab.scroll_right"),
                 );
-                strip.set_clip_rect(strip.clip_rect().intersect(slot));
-                let mut area = egui::ScrollArea::horizontal()
-                    .id_salt("tabs")
-                    .animated(false)
-                    .auto_shrink([false, true])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-                if direction != 0.0 {
-                    area = area.horizontal_scroll_offset(
-                        (offset + direction * width * 0.8).clamp(0.0, max),
+                // Left arrow + strip run left-to-right so a left click can scroll
+                // in the same frame as the right arrow already could.
+                let mut slot = egui::Rect::NOTHING;
+                let mut assigned = Vec::new();
+                let mut hidden_now = 0;
+                let mut clip_before = false;
+                let mut clip_after = false;
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), tab_height),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = spacing_x;
+                        let left = widgets::icon_button_enabled(
+                            ui,
+                            est_scroll_max > 0.0 && offset.min(est_scroll_max) > 0.5,
+                            Icon::ChevronLeft,
+                            tr("tab.scroll_left"),
+                        );
+                        let direction = if left.clicked() {
+                            -1.0
+                        } else if right.clicked() {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        let strip_width = ui.available_width().max(1.0);
+                        let (strip_slot, _) =
+                            ui.allocate_exact_size(vec2(strip_width, tab_height), Sense::hover());
+                        slot = strip_slot;
+                        let mut strip = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("tab_strip")
+                                .max_rect(strip_slot)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        strip.set_clip_rect(strip.clip_rect().intersect(strip_slot));
+                        let seen_w_id = egui::Id::unique("tab_strip_seen_w");
+                        let seen_w = ui.data(|d| d.get_temp(seen_w_id)).unwrap_or(-1.0);
+                        if (seen_w - strip_width).abs() > 1.0 {
+                            self.invalidate_tab_reveal();
+                            ui.data_mut(|d| d.insert_temp(seen_w_id, strip_width));
+                        }
+                        let laid = tabs::layout_strip(
+                            &preferred,
+                            strip_width,
+                            tabs::TAB_GAP,
+                            tabs::TAB_MIN,
+                            Some(self.active),
+                        );
+                        let scrolls = laid.scrolls;
+                        assigned = laid.widths;
+                        let content_w = tabs::strip_content_width(&assigned, tabs::TAB_GAP);
+                        let mut area = egui::ScrollArea::horizontal()
+                            .id_salt("tabs")
+                            .max_height(tab_height)
+                            .animated(false)
+                            .auto_shrink([false, true])
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            );
+                        let page = if width > 1.0 { width } else { strip_width };
+                        // Prefer current strip geometry. A stored egui `max` from a
+                        // previous overflow stays > 0 after tabs close or the strip
+                        // widens and would keep arrow paging past the real end.
+                        let scroll_max = if scrolls {
+                            (content_w - strip_width).max(0.0)
+                        } else {
+                            0.0
+                        };
+                        if !scrolls && offset > 0.5 {
+                            // Overflow ended (tabs closed / strip widened): snap
+                            // back so a stale offset cannot leave the strip shifted.
+                            area = area.horizontal_scroll_offset(0.0);
+                        } else if direction != 0.0 {
+                            area = area.horizontal_scroll_offset(
+                                (offset + direction * page * 0.8).clamp(0.0, scroll_max),
+                            );
+                        } else if scrolls && offset > scroll_max + 0.5 {
+                            area = area.horizontal_scroll_offset(scroll_max);
+                        }
+                        let output = area.show(&mut strip, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let mut rects = Vec::with_capacity(n_tabs);
+                                let mut dragging: Option<usize> = None;
+                                for (i, t) in self.tabs.iter().enumerate() {
+                                    let active = i == self.active;
+                                    let full = t.title();
+                                    let current_paths = t.paths();
+                                    let (title, folders) = tab_label(&full, &current_paths);
+                                    let font = if active {
+                                        theme::semibold(theme::size::dense())
+                                    } else {
+                                        FontId::proportional(theme::size::dense())
+                                    };
+                                    let caption = FontId::proportional(theme::size::caption());
+                                    let text_budget = (assigned[i] - chrome).max(0.0);
+                                    let natural_title = tab_text_width(
+                                        ui,
+                                        &title,
+                                        &FontId::proportional(theme::size::dense()),
+                                    );
+                                    let natural_sub = folders
+                                        .as_ref()
+                                        .map(|folder| tab_text_width(ui, folder, &caption))
+                                        .unwrap_or(0.0);
+                                    let sub_gap = if folders.is_some() { 8.0 } else { 0.0 };
+                                    let (title_limit, sub_limit) = if folders.is_some() {
+                                        let need = natural_title + natural_sub + sub_gap;
+                                        if text_budget + 0.5 >= need {
+                                            (natural_title, natural_sub)
+                                        } else {
+                                            let sub_limit = if need <= 0.0 {
+                                                0.0
+                                            } else {
+                                                (natural_sub * text_budget / need)
+                                                    .clamp(12.0, natural_sub)
+                                            };
+                                            (
+                                                (text_budget - sub_limit - sub_gap).max(8.0),
+                                                sub_limit,
+                                            )
+                                        }
+                                    } else {
+                                        (text_budget.max(8.0), 0.0)
+                                    };
+                                    let (galley, sub) = {
+                                        let truncated = |text: String, font: FontId, width: f32| {
+                                            let text = fit_tab_text(ui, &text, &font, width);
+                                            egui::WidgetText::from(
+                                                egui::RichText::new(text).font(font),
+                                            )
+                                            .into_galley(
+                                                ui,
+                                                Some(egui::TextWrapMode::Truncate),
+                                                width,
+                                                egui::TextStyle::Body,
+                                            )
+                                        };
+                                        let galley = truncated(title, font, title_limit.max(1.0));
+                                        let sub = folders.map(|folder| {
+                                            truncated(folder, caption.clone(), sub_limit.max(1.0))
+                                        });
+                                        (galley, sub)
+                                    };
+                                    let w = assigned[i];
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(vec2(w, tab_height), Sense::hover());
+                                    let close_rect = egui::Rect::from_center_size(
+                                        egui::pos2(
+                                            rect.right() - 5.0 - close_w / 2.0,
+                                            rect.center().y,
+                                        ),
+                                        egui::Vec2::splat(close_w),
+                                    );
+                                    let tab_target = egui::Rect::from_min_max(
+                                        rect.min,
+                                        egui::pos2(close_rect.left(), rect.bottom()),
+                                    );
+                                    let resp = ui.interact(
+                                        tab_target,
+                                        egui::Id::unique(("tab", t.id)),
+                                        Sense::click_and_drag(),
+                                    );
+                                    resp.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::Role::Button,
+                                            true,
+                                            active,
+                                            &full,
+                                        )
+                                    });
+                                    rects.push(rect);
+                                    if resp.dragged() {
+                                        dragging = Some(i);
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                    }
+                                    let close_resp = ui.interact(
+                                        close_rect,
+                                        egui::Id::unique(("tab_close", t.id)),
+                                        Sense::click(),
+                                    );
+                                    close_resp.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Button,
+                                            true,
+                                            format!("{} — {full}", tr(Cmd::CloseTab.label())),
+                                        )
+                                    });
+                                    let painter = ui.painter();
+                                    let card = rect.shrink2(vec2(0.0, 2.0));
+                                    if active {
+                                        painter.rect(
+                                            card,
+                                            theme::radius::MD,
+                                            p.background,
+                                            Stroke::new(1.0, p.border_strong),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        painter.hline(
+                                            card.left() + 9.0..=card.right() - 9.0,
+                                            card.bottom() - 1.5,
+                                            Stroke::new(2.0_f32, p.accent),
+                                        );
+                                    } else if resp.hovered() || close_resp.hovered() {
+                                        painter.rect_filled(
+                                            card,
+                                            theme::radius::MD,
+                                            p.control_hover,
+                                        );
+                                    }
+                                    crate::ui::icons::paint(
+                                        painter,
+                                        egui::Rect::from_center_size(
+                                            egui::pos2(
+                                                rect.left() + 6.0 + icon_w / 2.0,
+                                                rect.center().y,
+                                            ),
+                                            egui::Vec2::splat(icon_w),
+                                        ),
+                                        t.icon(),
+                                        if active { p.accent } else { p.text_dim },
+                                    );
+                                    let title_w = galley.size().x;
+                                    let text_x = rect.left() + 14.0 + icon_w;
+                                    let text_y = rect.center().y - galley.size().y / 2.0;
+                                    painter.galley(
+                                        egui::pos2(text_x, text_y),
+                                        galley,
+                                        if active { p.text } else { p.text_dim },
+                                    );
+                                    if let Some(sub) = sub {
+                                        painter.galley(
+                                            egui::pos2(
+                                                text_x + title_w + 8.0,
+                                                rect.center().y - sub.size().y / 2.0,
+                                            ),
+                                            sub,
+                                            p.text_dim,
+                                        );
+                                    }
+                                    if t.is_modified() {
+                                        painter.circle_filled(
+                                            egui::pos2(
+                                                close_rect.left() - 6.0,
+                                                close_rect.center().y,
+                                            ),
+                                            3.0,
+                                            p.text,
+                                        );
+                                    }
+                                    let show_close = active
+                                        || resp.hovered()
+                                        || close_resp.hovered()
+                                        || close_resp.has_focus();
+                                    if close_resp.hovered() {
+                                        painter.rect_filled(
+                                            close_rect,
+                                            theme::radius::SM,
+                                            p.control_active,
+                                        );
+                                    }
+                                    if show_close {
+                                        crate::ui::icons::paint(
+                                            painter,
+                                            egui::Rect::from_center_size(
+                                                close_rect.center(),
+                                                egui::Vec2::splat(theme::icon_px(11.0)),
+                                            ),
+                                            Icon::Close,
+                                            p.text_dim,
+                                        );
+                                    }
+                                    widgets::focus_ring(ui, &resp, card, theme::radius::MD);
+                                    widgets::focus_ring(
+                                        ui,
+                                        &close_resp,
+                                        close_rect,
+                                        theme::radius::SM,
+                                    );
+                                    let close_resp = close_resp.on_hover_text(Cmd::CloseTab.tip());
+                                    if close_resp.clicked() || resp.middle_clicked() {
+                                        close = Some(i);
+                                    } else if resp.clicked() {
+                                        activate = Some(i);
+                                    }
+                                    let focused = resp.gained_focus() || close_resp.gained_focus();
+                                    let newly_active = active && self.shown_active != Some(i);
+                                    if focused || newly_active {
+                                        // Bring a clipped tab into view. A tab wider
+                                        // than the strip only needs its left edge in
+                                        // view; chasing the right edge would loop.
+                                        let delta = if rect.left() < slot.left() - 0.5
+                                            || rect.left() > slot.right() - 0.5
+                                        {
+                                            slot.left() - rect.left()
+                                        } else if rect.right() > slot.right() + 0.5
+                                            && rect.width() <= slot.width() + 0.5
+                                        {
+                                            slot.right() - rect.right()
+                                        } else {
+                                            0.0
+                                        };
+                                        if delta != 0.0 {
+                                            // Keep shown_active unset so the next frame
+                                            // retries if this scroll does not finish.
+                                            ui.scroll_with_delta(vec2(delta, 0.0));
+                                        } else if newly_active {
+                                            self.shown_active = Some(i);
+                                        }
+                                    }
+                                    let paths: Vec<String> = current_paths
+                                        .iter()
+                                        .map(|path| tabs::safe_tab_path(path))
+                                        .collect();
+                                    let resp = resp.on_hover_text(if paths.is_empty() {
+                                        full
+                                    } else {
+                                        paths.join("\n")
+                                    });
+                                    let last = i + 1 == n_tabs;
+                                    resp.context_menu(|ui| {
+                                        widgets::menu_setup(ui);
+                                        let mut item =
+                                            |ui: &mut egui::Ui,
+                                             label: &str,
+                                             enabled: bool,
+                                             c: Cmd| {
+                                                // Closing this tab is the menu's Close (⌘W) on the tab clicked.
+                                                let keys = match c {
+                                                    Cmd::CloseTabAt(_) => Cmd::CloseTab.shown_key(),
+                                                    c => c.shown_key(),
+                                                };
+                                                if widgets::menu_item(ui, enabled, label, &keys)
+                                                    .clicked()
+                                                {
+                                                    tab_cmd = Some(c);
+                                                    ui.close();
+                                                }
+                                            };
+                                        item(ui, tr("menu.close_tab"), true, Cmd::CloseTabAt(i));
+                                        item(
+                                            ui,
+                                            tr("tab.close_others"),
+                                            n_tabs > 1,
+                                            Cmd::CloseOtherTabs(i),
+                                        );
+                                        item(
+                                            ui,
+                                            tr("tab.close_right"),
+                                            !last,
+                                            Cmd::CloseTabsToRight(i),
+                                        );
+                                        item(ui, tr("tab.close_all"), true, Cmd::CloseAllTabs);
+                                        if recovery_on {
+                                            ui.separator();
+                                            let mut keep = !t.no_recovery;
+                                            if widgets::checkbox(
+                                                ui,
+                                                &mut keep,
+                                                tr("tab.keep_for_recovery"),
+                                            )
+                                            .on_hover_text(tr("tab.keep_for_recovery_tip"))
+                                            .changed()
+                                            {
+                                                recovery_toggle = Some(i);
+                                                ui.close();
+                                            }
+                                        }
+                                        if !paths.is_empty() {
+                                            ui.separator();
+                                            if ui.button(tr("cmd.copy_path")).clicked() {
+                                                ui.ctx().copy_text(paths.join("\n"));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                }
+                                let drag_pos = ui
+                                    .ctx()
+                                    .pointer_interact_pos()
+                                    .filter(|pos| slot.y_range().contains(pos.y));
+                                if let (Some(from), Some(pos)) = (dragging, drag_pos) {
+                                    let x = pos.x.clamp(slot.left(), slot.right());
+                                    let edge = 28.0;
+                                    let left = (1.0 - (x - slot.left()) / edge).max(0.0);
+                                    let right = (1.0 - (slot.right() - x) / edge).max(0.0);
+                                    let step = 720.0 * ui.input(|i| i.stable_dt.min(0.05));
+                                    let delta = ((right - left) * step)
+                                        .clamp(-offset, (scroll_max - offset).max(0.0));
+                                    if delta.abs() > 0.01 {
+                                        ui.scroll_with_delta(vec2(-delta, 0.0));
+                                    }
+                                    // Move only once the pointer passes the middle of the neighbor, so tabs of
+                                    // different widths don't swap back and forth.
+                                    let to = (0..n_tabs).find(|&j| {
+                                        let r = rects[j];
+                                        (j > from && x > r.center().x && x <= r.right() + 2.0)
+                                            || (j < from && x < r.center().x && x >= r.left() - 2.0)
+                                    });
+                                    let to = to.or_else(|| {
+                                        if x > rects[n_tabs - 1].right() {
+                                            Some(n_tabs - 1)
+                                        } else if x < rects[0].left() {
+                                            Some(0)
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    if let Some(to) = to.filter(|&to| to != from) {
+                                        drag_move = Some((from, to));
+                                    }
+                                }
+                                hidden_now = rects
+                                    .iter()
+                                    .filter(|rect| {
+                                        rect.left() < slot.left() - 0.5
+                                            || rect.right() > slot.right() + 0.5
+                                    })
+                                    .count();
+                                clip_before =
+                                    rects.iter().any(|rect| rect.left() < slot.left() - 0.5);
+                                clip_after =
+                                    rects.iter().any(|rect| rect.right() > slot.right() + 0.5);
+                            });
+                        });
+                        let metrics = (
+                            output.state.clamped_offset().x,
+                            output.inner_rect.width(),
+                            (output.content_size.x - output.inner_rect.width()).max(0.0),
+                        );
+                        if (metrics.0 - offset).abs() > 0.5 || (metrics.2 - max).abs() > 0.5 {
+                            ui.ctx().request_repaint();
+                        }
+                        ui.data_mut(|d| d.insert_temp(state_id, metrics));
+                    },
+                );
+                paint_overflow_count(ui, overflow_rect, &tabs_menu, hidden_now);
+                // Edge fades follow the same clipped-tab geometry as +N.
+                let fade = 18.0;
+                let painter = ui.painter();
+                if clip_before {
+                    paint_overflow_fade(
+                        painter,
+                        egui::Rect::from_min_size(slot.min, vec2(fade, slot.height())),
+                        p.bar_background,
+                        true,
+                        true,
                     );
                 }
-                let output = area.show(&mut strip, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let mut rects = Vec::with_capacity(n_tabs);
-                        let mut dragging: Option<usize> = None;
-                        for (i, t) in self.tabs.iter().enumerate() {
-                            let active = i == self.active;
-                            let full = t.title();
-                            let current_paths = t.paths();
-                            let (title, folders) = tab_label(&full, &current_paths);
-                            let font = if active {
-                                theme::semibold(theme::size::dense())
-                            } else {
-                                FontId::proportional(theme::size::dense())
-                            };
-                            let truncated = |text: String, font: FontId, width: f32| {
-                                let text = fit_tab_text(ui, &text, &font, width);
-                                egui::WidgetText::from(egui::RichText::new(text).font(font))
-                                    .into_galley(
-                                        ui,
-                                        Some(egui::TextWrapMode::Truncate),
-                                        width,
-                                        egui::TextStyle::Body,
-                                    )
-                            };
-                            let galley = truncated(
-                                title,
-                                font,
-                                if folders.is_some() { 165.0 } else { 220.0 },
-                            );
-                            let sub = folders.map(|f| {
-                                truncated(f, FontId::proportional(theme::size::caption()), 100.0)
-                            });
-                            let sub_w = sub.as_ref().map_or(0.0, |g| g.size().x + 6.0);
-                            let icon_w = theme::icon_px(14.0);
-                            let close_w = theme::icon_px(20.0);
-                            let grown = icon_w - 14.0 + close_w - 20.0;
-                            let w = (66.0 + grown + galley.size().x + sub_w).max(92.0);
-                            let (rect, _) =
-                                ui.allocate_exact_size(vec2(w, tab_height), Sense::hover());
-                            let close_rect = egui::Rect::from_center_size(
-                                egui::pos2(rect.right() - 5.0 - close_w / 2.0, rect.center().y),
-                                egui::Vec2::splat(close_w),
-                            );
-                            let tab_target = egui::Rect::from_min_max(
-                                rect.min,
-                                egui::pos2(close_rect.left(), rect.bottom()),
-                            );
-                            let resp = ui.interact(
-                                tab_target,
-                                egui::Id::unique(("tab", t.id)),
-                                Sense::click_and_drag(),
-                            );
-                            resp.widget_info(|| {
-                                egui::WidgetInfo::selected(egui::Role::Button, true, active, &full)
-                            });
-                            rects.push(rect);
-                            if resp.dragged() {
-                                dragging = Some(i);
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                            }
-                            let close_resp = ui.interact(
-                                close_rect,
-                                egui::Id::unique(("tab_close", t.id)),
-                                Sense::click(),
-                            );
-                            close_resp.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    true,
-                                    format!("{} — {full}", tr(Cmd::CloseTab.label())),
-                                )
-                            });
-                            let painter = ui.painter();
-                            let card = rect.shrink2(vec2(0.0, 2.0));
-                            if active {
-                                painter.rect(
-                                    card,
-                                    theme::radius::MD,
-                                    p.background,
-                                    Stroke::new(1.0, p.border_strong),
-                                    egui::StrokeKind::Inside,
-                                );
-                                painter.hline(
-                                    card.left() + 9.0..=card.right() - 9.0,
-                                    card.bottom() - 1.5,
-                                    Stroke::new(2.0_f32, p.accent),
-                                );
-                            } else if resp.hovered() || close_resp.hovered() {
-                                painter.rect_filled(card, theme::radius::MD, p.control_hover);
-                            }
-                            crate::ui::icons::paint(
-                                painter,
-                                egui::Rect::from_center_size(
-                                    egui::pos2(rect.left() + 6.0 + icon_w / 2.0, rect.center().y),
-                                    egui::Vec2::splat(icon_w),
-                                ),
-                                t.icon(),
-                                if active { p.accent } else { p.text_dim },
-                            );
-                            let title_w = galley.size().x;
-                            painter.galley(
-                                egui::pos2(
-                                    rect.left() + 12.0 + icon_w,
-                                    rect.center().y - galley.size().y / 2.0,
-                                ),
-                                galley,
-                                if active { p.text } else { p.text_dim },
-                            );
-                            if let Some(sub) = sub {
-                                painter.galley(
-                                    egui::pos2(
-                                        rect.left() + 12.0 + icon_w + title_w + 6.0,
-                                        rect.center().y - sub.size().y / 2.0,
-                                    ),
-                                    sub,
-                                    p.text_dim,
-                                );
-                            }
-                            if t.is_modified() {
-                                painter.circle_filled(
-                                    egui::pos2(close_rect.left() - 6.0, close_rect.center().y),
-                                    3.0,
-                                    p.text,
-                                );
-                            }
-                            let show_close = active
-                                || resp.hovered()
-                                || close_resp.hovered()
-                                || close_resp.has_focus();
-                            if close_resp.hovered() {
-                                painter.rect_filled(
-                                    close_rect,
-                                    theme::radius::SM,
-                                    p.control_active,
-                                );
-                            }
-                            if show_close {
-                                crate::ui::icons::paint(
-                                    painter,
-                                    egui::Rect::from_center_size(
-                                        close_rect.center(),
-                                        egui::Vec2::splat(theme::icon_px(11.0)),
-                                    ),
-                                    Icon::Close,
-                                    p.text_dim,
-                                );
-                            }
-                            widgets::focus_ring(ui, &resp, card, theme::radius::MD);
-                            widgets::focus_ring(ui, &close_resp, close_rect, theme::radius::SM);
-                            let close_resp = close_resp.on_hover_text(Cmd::CloseTab.tip());
-                            if close_resp.clicked() || resp.middle_clicked() {
-                                close = Some(i);
-                            } else if resp.clicked() {
-                                activate = Some(i);
-                            }
-                            let focused = resp.gained_focus() || close_resp.gained_focus();
-                            let newly_active = active && self.shown_active != Some(i);
-                            if newly_active {
-                                self.shown_active = Some(i);
-                            }
-                            if focused || newly_active {
-                                let delta = if rect.left() < slot.left() {
-                                    slot.left() - rect.left()
-                                } else if rect.right() > slot.right() {
-                                    slot.right() - rect.right()
-                                } else {
-                                    0.0
-                                };
-                                if delta != 0.0 {
-                                    ui.scroll_with_delta(vec2(delta, 0.0));
-                                }
-                            }
-                            let paths: Vec<String> = current_paths
-                                .iter()
-                                .map(|s| s.display().to_string())
-                                .collect();
-                            let resp = resp.on_hover_text(if paths.is_empty() {
-                                full
-                            } else {
-                                paths.join("\n")
-                            });
-                            let last = i + 1 == n_tabs;
-                            resp.context_menu(|ui| {
-                                widgets::menu_setup(ui);
-                                let mut item =
-                                    |ui: &mut egui::Ui, label: &str, enabled: bool, c: Cmd| {
-                                        // Closing this tab is the menu's Close (⌘W) on the tab clicked.
-                                        let keys = match c {
-                                            Cmd::CloseTabAt(_) => Cmd::CloseTab.shown_key(),
-                                            c => c.shown_key(),
-                                        };
-                                        if widgets::menu_item(ui, enabled, label, &keys).clicked() {
-                                            tab_cmd = Some(c);
-                                            ui.close();
-                                        }
-                                    };
-                                item(ui, tr("menu.close_tab"), true, Cmd::CloseTabAt(i));
-                                item(
-                                    ui,
-                                    tr("tab.close_others"),
-                                    n_tabs > 1,
-                                    Cmd::CloseOtherTabs(i),
-                                );
-                                item(ui, tr("tab.close_right"), !last, Cmd::CloseTabsToRight(i));
-                                item(ui, tr("tab.close_all"), true, Cmd::CloseAllTabs);
-                                if recovery_on {
-                                    ui.separator();
-                                    let mut keep = !t.no_recovery;
-                                    if widgets::checkbox(ui, &mut keep, tr("tab.keep_for_recovery"))
-                                        .on_hover_text(tr("tab.keep_for_recovery_tip"))
-                                        .changed()
-                                    {
-                                        recovery_toggle = Some(i);
-                                        ui.close();
-                                    }
-                                }
-                                if !paths.is_empty() {
-                                    ui.separator();
-                                    if ui.button(tr("cmd.copy_path")).clicked() {
-                                        ui.ctx().copy_text(paths.join("\n"));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        }
-                        let drag_pos = ui
-                            .ctx()
-                            .pointer_interact_pos()
-                            .filter(|pos| slot.y_range().contains(pos.y));
-                        if let (Some(from), Some(pos)) = (dragging, drag_pos) {
-                            let x = pos.x.clamp(slot.left(), slot.right());
-                            let edge = 28.0;
-                            let left = (1.0 - (x - slot.left()) / edge).max(0.0);
-                            let right = (1.0 - (slot.right() - x) / edge).max(0.0);
-                            let step = 720.0 * ui.input(|i| i.stable_dt.min(0.05));
-                            let delta =
-                                ((right - left) * step).clamp(-offset, (max - offset).max(0.0));
-                            if delta.abs() > 0.01 {
-                                ui.scroll_with_delta(vec2(-delta, 0.0));
-                            }
-                            // Move only once the pointer passes the middle of the neighbor, so tabs of
-                            // different widths don't swap back and forth.
-                            let to = (0..n_tabs).find(|&j| {
-                                let r = rects[j];
-                                (j > from && x > r.center().x && x <= r.right() + 2.0)
-                                    || (j < from && x < r.center().x && x >= r.left() - 2.0)
-                            });
-                            let to = to.or_else(|| {
-                                if x > rects[n_tabs - 1].right() {
-                                    Some(n_tabs - 1)
-                                } else if x < rects[0].left() {
-                                    Some(0)
-                                } else {
-                                    None
-                                }
-                            });
-                            if let Some(to) = to.filter(|&to| to != from) {
-                                drag_move = Some((from, to));
-                            }
-                        }
-                    });
-                });
-                let metrics = (
-                    output.state.clamped_offset().x,
-                    output.inner_rect.width(),
-                    (output.content_size.x - output.inner_rect.width()).max(0.0),
-                );
-                if (metrics.0 - offset).abs() > 0.5 || (metrics.2 - max).abs() > 0.5 {
-                    ui.ctx().request_repaint();
+                if clip_after {
+                    paint_overflow_fade(
+                        painter,
+                        egui::Rect::from_min_max(
+                            egui::pos2(slot.right() - fade, slot.top()),
+                            slot.max,
+                        ),
+                        p.bar_background,
+                        true,
+                        false,
+                    );
                 }
-                ui.data_mut(|d| d.insert_temp(state_id, metrics));
-                if widgets::icon_button_enabled(
-                    ui,
-                    offset > 0.5,
-                    Icon::ChevronLeft,
-                    tr("tab.scroll_left"),
-                )
-                .clicked()
-                {
-                    ui.data_mut(|d| d.insert_temp(pending_id, true));
-                    ui.ctx().request_repaint();
-                }
-            });
-        });
-        if let Some(i) = activate {
-            self.active = i;
-        }
-        if let Some((from, to)) = drag_move {
-            let active_id = self.tabs.get(self.active).map(|t| t.id);
-            let tab = self.tabs.remove(from);
-            self.tabs.insert(to, tab);
-            if let Some(i) = self.tabs.iter().position(|t| Some(t.id) == active_id) {
-                self.active = i;
-                self.shown_active = Some(i);
-            }
-        }
-        if new_tab {
-            self.open_dlg = Some(self.new_open_dialog(None));
-        }
-        if let Some(i) = close {
-            self.close_tab(i, false);
-        }
-        if let Some(i) = recovery_toggle {
-            self.tabs[i].no_recovery = !self.tabs[i].no_recovery;
-            // Written again at once, so a tab left out leaves the disk now.
-            self.recovery_at = None;
-        }
-        if let Some(c) = tab_cmd {
-            let ctx = ui.ctx().clone();
-            self.run(c, &ctx);
-        }
+            },
+        );
+        let ctx = ui.ctx().clone();
+        self.apply_tab_outcome(
+            &ctx,
+            TabOutcome {
+                close,
+                activate,
+                new_tab,
+                tab_cmd,
+                recovery_toggle,
+                drag_move,
+            },
+        );
     }
 
     /// "File 8 / 42 · Difference 3 / 12" for a tab opened from a folder compare.
@@ -13445,6 +14669,31 @@ impl OxideMergeApp {
                                     if cfg!(target_os = "linux") || theme_import::kde_available() {
                                         widgets::checkbox(ui, &mut c.kde_colors, tr("theme.kde"))
                                             .on_hover_text(tr("theme.kde_tip"));
+                                    }
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(egui::RichText::new(tr("tab.layout")).strong());
+                                        for mode in TabLayoutMode::ALL {
+                                            widgets::radio_value(
+                                                ui,
+                                                &mut c.tab_layout,
+                                                mode,
+                                                tr(mode.label_key()),
+                                            )
+                                            .on_hover_text(tr(mode.description_key()));
+                                            tab_layout_preview(ui, mode == TabLayoutMode::Vertical);
+                                        }
+                                    });
+                                    ui.small(tr(c.tab_layout.description_key()));
+                                    if c.tab_layout == TabLayoutMode::Vertical {
+                                        let mut width = c.vertical_tab_width.round() as i32;
+                                        let range =
+                                            VERTICAL_TAB_MIN as i32..=VERTICAL_TAB_MAX as i32;
+                                        if widgets::slider(ui, &mut width, range, tr("tab.width"))
+                                            .changed()
+                                        {
+                                            c.vertical_tab_width =
+                                                clamp_vertical_tab_width(width as f32);
+                                        }
                                     }
                                     font_settings(ui, c);
                                     widgets::slider(
@@ -14927,7 +16176,18 @@ impl eframe::App for OxideMergeApp {
             }))
             .show_separator_line(false)
             .show(root, |ui| self.menu_bar(ui, ctx));
-        if !self.tabs.is_empty() {
+        let tabs_at = self.tab_presentation();
+        let vertical_tabs = tabs_at.layout == TabLayoutMode::Vertical && !self.tabs.is_empty();
+        let seen_layout = root
+            .ctx()
+            .data(|d| d.get_temp::<TabLayoutMode>(egui::Id::unique("tab_layout_drawn")));
+        if seen_layout != Some(tabs_at.layout) {
+            self.invalidate_tab_reveal();
+            root.ctx().data_mut(|d| {
+                d.insert_temp(egui::Id::unique("tab_layout_drawn"), tabs_at.layout);
+            });
+        }
+        if !self.tabs.is_empty() && !vertical_tabs {
             egui::Panel::top("tabs")
                 .frame(chrome.inner_margin(Margin {
                     left: 8,
@@ -14953,15 +16213,48 @@ impl eframe::App for OxideMergeApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(content_fill))
             .show(root, |ui| {
-                let cfg = self.content_config();
-                let named = self.named_filters.clone();
-                if !self.tabs.is_empty() {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                }
-                match self.tabs.get_mut(self.active).map(|t| &mut t.content) {
-                    None => self.start_page(ui),
-                    Some(Content::RemoteFolder(view)) => remote_files = view.ui(ui, &cfg, &named),
-                    Some(c) => folder_action = content_ui(c, ui, &cfg, &colors, &named),
+                if vertical_tabs {
+                    let window_w = ui.available_width();
+                    let frame = tabs::sidebar_frame(tabs_at.width, tabs_at.collapsed, window_w);
+                    let h = ui.available_height();
+                    let rail_id = egui::Id::unique("vertical_tabs_show_rail");
+                    let seen_rail = ui.data(|d| d.get_temp::<bool>(rail_id));
+                    if seen_rail != Some(frame.show_rail) {
+                        // Auto rail↔list from window width must re-reveal like
+                        // an explicit collapse/expand.
+                        self.invalidate_tab_reveal();
+                        ui.data_mut(|d| d.insert_temp(rail_id, frame.show_rail));
+                    }
+                    let split_w = if frame.show_rail { 0.0 } else { 6.0 };
+                    let content_w = (window_w - frame.width - split_w).max(0.0);
+                    ui.horizontal_top(|ui| {
+                        let (side_rect, _) =
+                            ui.allocate_exact_size(vec2(frame.width, h), Sense::hover());
+                        let mut side = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("vertical_tabs")
+                                .max_rect(side_rect)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        side.set_clip_rect(side.clip_rect().intersect(side_rect));
+                        let outcome =
+                            self.vertical_tabs(&mut side, frame.show_rail, frame.can_expand);
+                        let ctx = ui.ctx().clone();
+                        self.apply_tab_outcome(&ctx, outcome);
+                        if !frame.show_rail {
+                            self.tab_splitter(ui, h, tabs_at.width);
+                        }
+                        let (content_rect, _) =
+                            ui.allocate_exact_size(vec2(content_w, h), Sense::hover());
+                        let mut content = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(content_rect)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        (folder_action, remote_files) = self.paint_active(&mut content, &colors);
+                    });
+                } else {
+                    (folder_action, remote_files) = self.paint_active(ui, &colors);
                 }
             });
         if let Some(files) = remote_files {

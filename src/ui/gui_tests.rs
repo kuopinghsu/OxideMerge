@@ -6159,6 +6159,88 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
 }
 
 #[test]
+fn tab_layout_switch_keeps_the_comparison_and_options_cancel_restores_it() {
+    use crate::config::TabLayoutMode;
+    use crate::ui::commands::Cmd;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("a.txt", "one\n"), ("b.txt", "two\n")]);
+    let mut gui = Gui::start("tab_layout", compare(&[d.join("a.txt"), d.join("b.txt")]));
+    let id = gui.app.tabs[0].id;
+    press(&mut gui, Cmd::NextDiff);
+    press(&mut gui, Cmd::CopyRight);
+    assert!(gui.text_view().panes[1].doc.modified);
+    let edited = gui.text_view().panes[1].doc.lines.clone();
+
+    gui.menu(&[tr("menu.view"), tr("tab.layout"), tr("tab.layout_vertical")]);
+    gui.settle();
+    assert_eq!(gui.app.tabs.len(), 1);
+    assert_eq!(gui.app.tabs[0].id, id);
+    assert_eq!(gui.app.cfg.tab_layout, TabLayoutMode::Vertical);
+    assert!(gui.shows(tr("tab.collapse")));
+    assert!(!gui.shows(tr("tab.scroll_left")));
+    assert!(!gui.shows(tr("tab.scroll_right")));
+    press(&mut gui, Cmd::Undo);
+    assert_eq!(gui.text_view().panes[1].doc.lines, ["two"]);
+    press(&mut gui, Cmd::Redo);
+    assert_eq!(gui.text_view().panes[1].doc.lines, edited);
+
+    gui.tab_to("the vertical tab search", |w| {
+        w.role == accesskit::Role::TextInput && named(w, tr("tab.search"))
+    });
+    gui.type_text("zzzz");
+    assert!(gui.shows(tr("tab.hidden_active")));
+    assert_eq!(gui.app.tabs.len(), 1);
+    assert_eq!(gui.app.active, 0);
+    gui.click(tr("tab.clear_search"));
+    assert!(!gui.shows(tr("tab.hidden_active")));
+
+    gui.menu(&[
+        tr("menu.view"),
+        tr("tab.layout"),
+        tr("tab.layout_horizontal"),
+    ]);
+    gui.settle();
+    assert_eq!(gui.app.cfg.tab_layout, TabLayoutMode::Horizontal);
+    assert_eq!(gui.app.tabs[0].id, id);
+    assert!(gui.shows(tr("tab.scroll_left")));
+    assert!(!gui.shows(tr("tab.collapse")));
+
+    gui.click(tr("menu.options").trim_end_matches(['.', '…']));
+    let ok = gui.widget(tr("btn.ok")).rect;
+    let pane = egui::pos2(ok.left() - 300.0, ok.top() - 120.0);
+    for _ in 0..12 {
+        if gui.widget(tr("tab.layout_vertical")).rect.bottom() < ok.top() {
+            break;
+        }
+        gui.events.push(Event::PointerMoved(pane));
+        gui.events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        gui.frames(6);
+    }
+    gui.click_a(accesskit::Role::RadioButton, tr("tab.layout_vertical"));
+    gui.frames(2);
+    assert_eq!(gui.app.cfg.tab_layout, TabLayoutMode::Horizontal);
+    assert_eq!(
+        gui.app.options_dlg.as_ref().unwrap().cfg.tab_layout,
+        TabLayoutMode::Vertical
+    );
+    assert!(gui.shows(tr("tab.collapse")));
+    gui.click(tr("btn.cancel"));
+    gui.frames(2);
+    assert!(gui.app.options_dlg.is_none());
+    assert_eq!(gui.app.cfg.tab_layout, TabLayoutMode::Horizontal);
+    assert!(!gui.shows(tr("tab.collapse")));
+    assert_eq!(gui.app.tabs[0].id, id);
+    assert_eq!(gui.text_view().panes[1].doc.lines, edited);
+}
+
+#[test]
 fn open_tabs_distinguishes_comparisons_with_matching_relative_paths() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

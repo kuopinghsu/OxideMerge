@@ -332,6 +332,14 @@ Tabs:: Each comparison opens in its own tab.
 If both sides have the same file name, the tab shows the name once, followed by the folders that are
 different. A dot in place of the close button means that the tab has unsaved changes. Move the
 pointer over the dot to close the tab.
+*Tab layout* in *View* or in *Options → General* puts the tabs in one row above the comparison
+(*Horizontal tabs*, the default) or in a list on the left (*Vertical tabs*). The icon at the
+right of either bar switches to the other layout. Horizontal tabs stay
+as wide as their names, up to a limit, and scroll sideways. *Open tabs* lists every tab and can
+search titles and paths. The vertical list can be resized or collapsed to a narrow rail. When the
+window is too narrow for the comparison beside it, the list becomes that rail until there is room
+again, and the width you saved is kept. A search hides tabs that do not match, including the
+current one, until you clear it. Changing the layout does not reopen the comparison.
 Status bar:: Shows whether the sides are different, and the current line or offset.
 The interface language is at the right end. The numbers of differences and items are shown in the
 toolbar and in the folder chips.
@@ -342,7 +350,8 @@ To work with tabs:
 * kbd:[Ctrl+W] or kbd:[Esc] closes the current tab. If a dialog, search bar, preview or editor is
   open, kbd:[Esc] closes it first. If the tab has unsaved changes, OxideMerge asks before it closes
   the tab.
-* Right-click a tab to close it, the other tabs, the tabs to its right, or all tabs.
+* Right-click a tab to close it, the other tabs, the tabs to its right, or all tabs. The middle
+  mouse button closes a tab. Drag a tab to reorder it.
 
 To change the interface language, use *Options → General*, or start OxideMerge with `--lang`.
 
@@ -5072,7 +5081,10 @@ default values.
 The options are grouped as follows.
 
 General::
-* *Language*, *Theme* (*Light*, *Dark* or *Match system*) and *Tab size*.
+* *Language*, *Theme* (*Light*, *Dark* or *Match system*), *Tab layout* and *Tab size*.
+* *Tab layout* is *Horizontal tabs* or *Vertical tabs*. *Sidebar width* sets the vertical list,
+  from 180 to 360. *OK* keeps the choice and the width; *Cancel* restores both as they were when
+  Options opened. The same choice is in *View → Tab layout*.
 * *Interface font* (menus, dialogs, lists and toolbars) and *Code font* (the text, diff and binary
   views), each with a family and a size in points. By default both follow the desktop: KDE Plasma's
   and GNOME's font settings, fontconfig's `sans-serif` and `monospace` fonts elsewhere on Linux,
@@ -5439,6 +5451,11 @@ field.
 |kbd:[Alt+F4] (kbd:[Cmd+Q] on macOS) |Exit. OxideMerge first asks about unsaved changes
 |kbd:[Ctrl+{plus}], kbd:[Ctrl+-], kbd:[Ctrl+0] |Zoom in, zoom out, reset the zoom
 |===
+
+With *Vertical tabs*, focus the divider between the tab list and the comparison, then press
+kbd:[←] or kbd:[→] to change its width. kbd:[Shift] moves it further. The *Sidebar width* slider
+in *Options → General* uses the same keys while it has the focus. These are not shortcuts of
+their own: in a text comparison, kbd:[←] and kbd:[→] still move the caret.
 
 .Differences
 [cols="2,3"]
