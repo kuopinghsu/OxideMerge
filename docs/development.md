@@ -223,6 +223,12 @@ it, without a screen grab, once the comparison is done, and then closes. Set
 first. Use `OXIDEMERGE_CONFIG_DIR` with a `config.json` that sets `language` to take a picture in
 another language.
 
+To analyse UI frame cost, set `OXIDEMERGE_PERF_LOG=1` (stderr) or `OXIDEMERGE_PERF_LOG=/path/to/file`
+(append). Off by default (`0` / `false` / `no` also stay off). About once a second the program
+writes a summary line such as `perf frame_ms avg=… min=… max=… p95=… fps=… n=…`, and optional
+`perf section=…` lines for named scopes. Timing spans every egui layout pass in a visual frame.
+See `src/perf_monitor.rs`.
+
 ### Docker test environment
 
 To check Linux from any computer with Docker, including a Mac, run `scripts/docker-test.sh` (or

@@ -15891,6 +15891,7 @@ impl eframe::App for OxideMergeApp {
             self.recovery_writer
                 .remove_now(dir.join(&self.recovery_name), true);
         }
+        crate::perf_monitor::flush_on_exit();
     }
 
     /// Takes Ctrl+Tab before egui sees it: egui moves the keyboard focus on Tab whatever the
@@ -15939,7 +15940,8 @@ impl eframe::App for OxideMergeApp {
         });
         // egui runs `ui` again within the same frame when a layout asks for another pass (a grid
         // shown for the first time, say); that pass is no new frame, so it does not wait again.
-        if let (Some(floor), 0) = (floor, root.ctx().current_pass_index()) {
+        let pass0 = root.ctx().current_pass_index() == 0;
+        if let (Some(floor), true) = (floor, pass0) {
             let input =
                 std::mem::replace(&mut self.after_input, self.input_frame) || self.input_frame;
             let since = |t: Option<std::time::Instant>| t.map(|t| t.elapsed());
@@ -15958,8 +15960,12 @@ impl eframe::App for OxideMergeApp {
                 self.last_input_frame = Some(started);
             }
         }
+        // After pacing so sleep is not counted as UI work.
+        if pass0 {
+            crate::perf_monitor::frame_begin();
+        }
         let ctx = &root.ctx().clone();
-        if ctx.current_pass_index() == 0 {
+        if pass0 {
             widgets::note_start_focus(ctx);
         }
         // While the Options dialog is open, its theme mode, KDE setting and colors are shown, so
@@ -16513,6 +16519,10 @@ impl eframe::App for OxideMergeApp {
         }
         self.smoke_report(ctx);
         self.take_screenshot(ctx);
+        // Every pass: multi-pass layout keeps the pass-0 start and finalizes on
+        // the next frame_begin (or exit flush). Defer the 1s summary while egui
+        // will discard this pass so section stats stay in one window.
+        crate::perf_monitor::frame_end(!ctx.will_discard());
     }
 }
 

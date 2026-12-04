@@ -206,6 +206,12 @@ OXIDEMERGE_TEST_CASES=20000 cargo test --release regress
 設為命令的標籤鍵（例如 `cmd.sync_folders`），會先執行該命令。搭配 `OXIDEMERGE_CONFIG_DIR` 與設定
 `language` 的 `config.json`，即可擷取其他語言的畫面。
 
+若要分析介面每一幀的耗時，可設定 `OXIDEMERGE_PERF_LOG=1`（輸出到 stderr）或
+`OXIDEMERGE_PERF_LOG=/path/to/file`（附加寫入檔案）。預設關閉（`0` / `false` / `no` 也保持關閉）。
+約每秒會寫出一行摘要，例如 `perf frame_ms avg=… min=… max=… p95=… fps=… n=…`，以及可選的
+`perf section=…` 命名區段。計時會涵蓋同一視覺幀內的每一次 egui 版面配置 pass。
+詳見 `src/perf_monitor.rs`。
+
 ### Docker 測試環境
 
 在任何裝有 Docker 的電腦上（包括 Mac），都可以執行 `scripts/docker-test.sh`（或 `make docker-test`）

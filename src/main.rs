@@ -4,6 +4,7 @@
 mod config;
 mod core;
 mod i18n;
+mod perf_monitor;
 mod prompt;
 mod shell;
 mod ui;
