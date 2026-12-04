@@ -1286,6 +1286,11 @@ Results appear while the comparison runs: OxideMerge compares the files during t
 lists each difference as soon as it finds it. If a long comparison finishes while the window is in
 the background, OxideMerge requests your attention.
 
+To compare files with different names in two local folders, select one left-only file and one
+right-only file. Open the context menu on a selected row and choose *Pair selected files*.
+The pair opens read-only. Use *Compare paired files* or *Remove file pair* on either row later.
+Save the folder comparison as a project to keep its pairs.
+
 === The folder list
 
 Each row of the folder list shows the following columns:
@@ -1588,9 +1593,8 @@ manually.
 [[folder-sync]]
 === Synchronizing two folders
 
-In a two-way folder comparison, *Synchronize folders...* (on the toolbar and in the *Merge* menu)
-makes one folder, the _destination_, match the other, the _source_. You see the plan first, and
-nothing changes until you apply it.
+In a two-way folder comparison, open *Synchronize folders...* from the toolbar or the *Merge*
+menu. Review the plan before you apply it.
 
 image::sync.png[Synchronize folders preview]
 
@@ -1601,6 +1605,13 @@ The destination ends up with the files of the source. New and changed files are 
 and folders that exist only in the destination are deleted.
 *Update right from left*, *Update left from right*::
 New and changed files are copied. Nothing is deleted.
+*Two-way sync*::
+Choose a separate folder that contains the common ancestor of the two local, writable folders.
+Changes made on only one side are copied or deleted on the other. If both sides changed the same
+file differently, including an edit on one side and a deletion on the other, the preview lists a
+conflict. Empty directories may remain after their files are deleted. The app only reads the
+ancestor folder. After both folders agree, take a fresh copy to use as the common ancestor for
+the next round of changes. This mode is available in the desktop dialog.
 
 A read-only side, such as a Git revision, cannot be the destination. OxideMerge decides by the
 contents (SHA-256), never by a newer modification time alone. Files that compared as identical but
@@ -1630,8 +1641,8 @@ The preview is read-only. It lists each item with its action and the reason for 
 |The contents differ. The destination file is overwritten.
 
 |Delete, Remove folder
-|The item exists only in the destination (mirror modes only). A folder is removed only if it is
-empty afterwards.
+|Mirror deletes items that exist only in the destination and removes a folder when empty.
+Two-way sync deletes a file when one side removed it and the other still matches the ancestor.
 
 |Skip
 |The item exists only in the destination, and the mode is an update mode.
@@ -2016,8 +2027,10 @@ Line breaks inside a cell are preserved. In `.ods` files, repeated spaces and ta
 Blank rows between data rows are kept so that row positions stay the same; trailing blank rows are omitted.
 A workbook opens in the <<table-compare,Table view>>.
 For a single sheet, you can choose columns, sort rows and use *Match rows by → Key columns*.
-For multiple sheets, tabs below the table show each sheet and its count of changed rows.
-Rows in these sheets are matched by position because the sheets are separate tables.
+For multiple sheets, tabs below the table show each sheet and its count of changed rows by position.
+Select a worksheet and choose *Compare this sheet by key* to open a read-only comparison in its
+own tab. Choose key columns for that sheet. Duplicate and empty keys are flagged, and exported
+reports include the key settings and warnings.
 Sheets are matched by name, so a sheet present on only one side is shown as a whole difference.
 *Formatted values* displays numbers and dates using their number formats, as a spreadsheet program does.
 Turn it off to see the stored values. Rows are always compared using the stored values.
@@ -3884,6 +3897,12 @@ path that differs is listed once, by its path in the middle file:
 Use the filters to show only the conflicts. *Use left* and *Use right* copy that side's value into
 the middle pane, in the same way as *Copy value*. The middle pane is compared as it is now: after
 you take a side, that path no longer differs from the side you took.
+
+Choose *Preview non-conflicting merge* to see how many changes can be applied together. The preview
+uses the original middle file as the common ancestor. Conflicting paths, ambiguous matches,
+moves, insertions and removals at positional paths, and edits that would override changes in the
+middle pane are left for review. *Merge non-conflicting changes* updates the middle pane in one
+undoable edit. Use *Save* to write the result to disk.
 
 [[review-workspace]]
 === Review workspace

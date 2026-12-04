@@ -1374,6 +1374,11 @@ enum SemanticAction {
     Take(Box<crate::core::semantic::three_way::MergeEntry>, usize),
 }
 
+enum SemanticBatch {
+    Planning(super::analysis::Task<crate::core::semantic::three_way::Batch>),
+    Preview(crate::core::semantic::three_way::Batch),
+}
+
 /// What a change does, and where it was moved from.
 fn change_label(change: &crate::core::semantic::Change) -> String {
     use crate::core::semantic::ChangeKind;
@@ -1942,6 +1947,8 @@ pub struct TextView {
     semantic_page: usize,
     semantic_cache: Option<(u64, Structured)>,
     semantic_job: Option<(u64, super::analysis::Task<Structured>)>,
+    semantic_base: Option<String>,
+    semantic_batch: Option<(u64, crate::core::semantic::Options, SemanticBatch)>,
     semantic_filter: Option<crate::core::semantic::ChangeKind>,
     semantic_state_filter: Option<crate::core::semantic::three_way::MergeState>,
     /// Why the last value was not copied.
@@ -2083,6 +2090,7 @@ pub struct TextView {
     pub rule_request: Option<RuleDraft>,
     /// Whether the HTML report was asked for from the toolbar, until the app takes it.
     pub export_request: bool,
+    sheet_request: Option<Box<[TextDoc; 2]>>,
     /// The layout picked in the toolbar, until the app takes it into the settings.
     pub layout_choice: Option<TextLayout>,
     /// Conflicts accepted as they are, by their content (see [`Self::block_key`]).
@@ -2118,6 +2126,8 @@ impl TextView {
             semantic_page: 0,
             semantic_cache: None,
             semantic_job: None,
+            semantic_base: None,
+            semantic_batch: None,
             semantic_filter: None,
             semantic_state_filter: None,
             semantic_message: None,
@@ -2199,6 +2209,7 @@ impl TextView {
             rule_set: None,
             rule_request: None,
             export_request: false,
+            sheet_request: None,
             layout_choice: None,
             resolved: HashSet::new(),
             open_cache: Default::default(),
@@ -2208,6 +2219,9 @@ impl TextView {
             shown_unified: false,
             id: egui::Id::unique(("textview", std::time::Instant::now())),
         };
+        if v.n() == 3 && v.analysis_format().is_some() {
+            v.semantic_base = Some(table::source(&v.panes[1].doc));
+        }
         v.apply_prettify();
         v.rediff();
         v.first_diff();
@@ -5414,8 +5428,8 @@ impl TextView {
         // A file read-only on disk is refused before the pane takes its name.
         text::refuse_read_only(&path)?;
         doc.path = Some(path);
-        doc.save()?;
-        self.status = trf("msg.saved", &[("file", doc.title())]);
+        let warning = doc.save()?;
+        self.status = crate::core::fsutil::saved_status(doc.title(), warning);
         self.mark_saved(p);
         self.saved = true;
         self.rediff();
@@ -5578,11 +5592,11 @@ impl TextView {
         text::refuse_read_only(path)?;
         self.panes[p].original = None;
         let doc = &mut self.panes[p].doc;
-        doc.save_as(path)?;
+        let warning = doc.save_as(path)?;
         doc.read_only = false;
         doc.compare_only = false;
         doc.description = None;
-        self.status = trf("msg.saved", &[("file", doc.title())]);
+        self.status = crate::core::fsutil::saved_status(doc.title(), warning);
         self.mark_saved(p);
         self.rediff();
         Ok(())
@@ -5590,10 +5604,14 @@ impl TextView {
 
     pub fn save_modified(&mut self) -> anyhow::Result<()> {
         self.commit_pending_edit();
+        let mut saved = Vec::new();
         for p in 0..self.n() {
-            if self.panes[p].doc.modified {
-                self.save_pane(p)?;
+            if self.panes[p].doc.modified && self.save_pane(p)? {
+                saved.push(self.status.clone());
             }
+        }
+        if !saved.is_empty() {
+            self.status = saved.join(" · ");
         }
         Ok(())
     }
@@ -9604,6 +9622,54 @@ impl TextView {
         }
     }
 
+    pub fn take_sheet_request(&mut self, cfg: &Config) -> Option<TextView> {
+        let docs = *self.sheet_request.take()?;
+        let mut view = TextView::new(Vec::from(docs), cfg);
+        view.table_delim = Some(',');
+        view.table_mode = true;
+        view.set_rules(self.rules.clone());
+        view.frozen_options = self.frozen_options.clone();
+        view.opts = self.opts.clone();
+        view.rediff();
+        let header = |side: usize| -> Option<&[String]> {
+            Some(
+                &view
+                    .table
+                    .docs
+                    .get(side)?
+                    .as_ref()
+                    .ok()?
+                    .records
+                    .first()?
+                    .cells,
+            )
+        };
+        let shared_key = header(0).zip(header(1)).and_then(|(left, right)| {
+            let counts = [left, right].map(|cells| {
+                let mut counts = HashMap::new();
+                for cell in cells {
+                    *counts.entry(cell.trim()).or_insert(0usize) += 1;
+                }
+                counts
+            });
+            left.iter()
+                .map(|name| name.trim())
+                .find(|name| {
+                    !name.is_empty() && counts.iter().all(|side| side.get(name) == Some(&1))
+                })
+                .map(str::to_owned)
+        });
+        if let Some(key) = shared_key {
+            view.set_table_match(TableMatch {
+                header: true,
+                keys: vec![KeyColumn::Name(key)],
+                columns: table_match::ColumnPolicy::Name,
+                ..Default::default()
+            });
+        }
+        Some(view)
+    }
+
     /// Offers to match by key when the rows, matched by position, mostly differ though a column
     /// tells the records apart.
     fn reorder_hint_bar(&mut self, ui: &mut Ui, names: &[String]) {
@@ -10573,6 +10639,7 @@ impl TextView {
             })
             .collect();
         let mut pick = None;
+        let mut compare = false;
         egui::Panel::bottom(self.id.with("sheet_tabs"))
             .frame(
                 egui::Frame::new()
@@ -10591,6 +10658,13 @@ impl TextView {
                                     pick = Some(i);
                                 }
                             }
+                            if self.n() == 2 && self.spreadsheets().iter().all(Option::is_some) {
+                                compare = widgets::bar_secondary_button(
+                                    ui,
+                                    tr("table.compare_sheet_keys"),
+                                )
+                                .clicked();
+                            }
                         });
                     });
             });
@@ -10601,6 +10675,68 @@ impl TextView {
                 self.select_table_row(row, self.active_pane, 0);
             }
         }
+        if compare {
+            let Some(name) = self.sheet().map(|s| s.name.as_str()) else {
+                return;
+            };
+            self.sheet_request = self.sheet_documents(name).map(Box::new);
+        }
+    }
+
+    fn sheet_documents(&self, name: &str) -> Option<[TextDoc; 2]> {
+        let ranges = self.sheet_ranges()?;
+        let document = |side: usize| {
+            let table = self.table.docs.get(side)?.as_ref().ok()?;
+            let workbook = &self.panes[side].doc;
+            let sheets = ranges.get(side)?;
+            // A single-sheet side has no heading, so its only range is unnamed. Pair it with
+            // the named sheet chosen on the other side.
+            let range = sheets
+                .iter()
+                .find(|(n, _)| n == name)
+                .or_else(|| (sheets.len() == 1 && sheets[0].0.is_empty()).then_some(&sheets[0]))
+                .map(|(_, range)| range.clone())?;
+            // Named sheets from a multi-sheet workbook start with a heading and end with a
+            // blank separator. A side that is only one sheet has neither, so its records are
+            // kept as they are. Rows added so a merge can extend past the last written record
+            // are already in this table; leave them out of the text so the sheet's own padding
+            // puts them back once.
+            let prefix = sheet_prefix();
+            let headed = table
+                .records
+                .get(range.start)
+                .is_some_and(|r| sheet_name(&r.cells, &prefix).is_some());
+            let start = if headed {
+                (range.start + 1).min(range.end)
+            } else {
+                range.start
+            };
+            let end = if headed
+                && range.end > start
+                && table.records[range.end - 1]
+                    .cells
+                    .iter()
+                    .all(|cell| cell.is_empty())
+            {
+                range.end - 1
+            } else {
+                range.end
+            };
+            let records = start..end;
+            let source = table.records[records.clone()]
+                .iter()
+                .enumerate()
+                .filter(|(offset, _)| !workbook.sheet_merges.is_padding(records.start + offset))
+                .map(|(_, record)| table::encode_record(&record.cells, ',') + "\n")
+                .collect::<String>();
+            let mut doc = TextDoc::from_text(None, &source);
+            doc.sheet_merges = workbook.sheet_merges.for_sheet(records);
+            doc.read_only = true;
+            doc.compare_only = true;
+            doc.description = Some(format!("{} — {name}", workbook.title()));
+            Some(doc)
+        };
+        Some([document(0)?, document(1)?])
     }
 
     fn table_ui(&mut self, ui: &mut Ui, cfg: &Config, c: &Colors) {
@@ -11784,6 +11920,15 @@ impl TextView {
             },
         };
         if self
+            .semantic_batch
+            .as_ref()
+            .is_some_and(|(generation, key, _)| {
+                *generation != self.layout_gen || key != &options || typing
+            })
+        {
+            self.semantic_batch = None;
+        }
+        if self
             .semantic_cache
             .as_ref()
             .is_none_or(|(generation, report)| {
@@ -12333,6 +12478,9 @@ impl TextView {
                 ],
             ));
         }
+        if self.semantic_base.is_some() && !self.panes[1].doc.read_only {
+            self.semantic_batch_ui(ui, report);
+        }
         let filter = self.semantic_state_filter;
         let shown: Vec<_> = report
             .entries
@@ -12348,6 +12496,74 @@ impl TextView {
             .show(ui, |ui| {
                 three_way_ui(ui, entries, writable, action);
             });
+    }
+
+    fn semantic_batch_ui(
+        &mut self,
+        ui: &mut Ui,
+        report: &crate::core::semantic::three_way::ThreeWayReport,
+    ) {
+        use crate::core::semantic::three_way;
+        if let Some((_, _, state)) = &mut self.semantic_batch {
+            match state {
+                SemanticBatch::Planning(task) => match task.poll() {
+                    None => task.status(ui),
+                    Some(Ok(batch)) => {
+                        *state = SemanticBatch::Preview(batch);
+                        ui.ctx().request_repaint();
+                    }
+                    Some(Err(e)) => {
+                        self.semantic_message = Some(e.to_string());
+                        self.semantic_batch = None;
+                    }
+                },
+                SemanticBatch::Preview(batch) => {
+                    let mut apply = false;
+                    let mut close = false;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(trf(
+                            "analysis.batch_summary",
+                            &[
+                                ("apply", batch.applied.to_string()),
+                                ("skip", batch.skipped.to_string()),
+                            ],
+                        ));
+                        if batch.applied > 0 {
+                            apply =
+                                widgets::primary_button(ui, tr("analysis.batch_apply")).clicked();
+                        }
+                        close = ui.button(tr("btn.cancel")).clicked();
+                    });
+                    if apply || close {
+                        let text = apply.then(|| batch.text.clone());
+                        self.semantic_batch = None;
+                        if let Some(text) = text.filter(|_| self.writable(1)) {
+                            self.semantic_copied(1, Ok(text));
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if widgets::bar_secondary_button(ui, tr("analysis.batch_preview")).clicked() {
+            let base = self.semantic_base.clone().expect("three-way base");
+            let [left, middle, right] = std::array::from_fn(|i| table::source(&self.panes[i].doc));
+            let options = report.options.clone();
+            let format = report.format;
+            self.semantic_message = None;
+            self.semantic_batch = Some((
+                self.layout_gen,
+                options.clone(),
+                SemanticBatch::Planning(super::analysis::Task::start(move |cancel, _| {
+                    three_way::merge_non_conflicting(
+                        [&left, &base, &right, &middle],
+                        format,
+                        &options,
+                        || crate::core::analysis::check_cancel(cancel),
+                    )
+                })),
+            ));
+        }
     }
 
     /// Page buttons for `count` items, 100 a page; the range of the page shown.
@@ -14766,6 +14982,82 @@ mod tests {
             let records = v.table.docs[p].as_ref().unwrap().records.len();
             assert_eq!(lines, (0..records).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn worksheet_key_compare_uses_only_its_records_and_reports_its_key() {
+        let heading = |name: &str| format!("# {}\n", trf("label.sheet", &[("name", name.into())]));
+        let other = heading("Other") + "different,columns\na,b\n\n";
+        let left = heading("Plan") + "id,value\n1,one\n2,two\n\n" + &other;
+        let right = other + &heading("Plan") + "value,id\nupdated,2\none,1\n\n";
+        let mut workbook = keyed_view(&left, &right, TableMatch::default());
+        workbook.sheet_request = workbook.sheet_documents("Plan").map(Box::new);
+        let view = workbook.take_sheet_request(&Config::default()).unwrap();
+        let diff = view.keyed().expect("matched by worksheet key");
+        assert_eq!(diff.counts.modified, 1);
+        assert_eq!(diff.counts.identical, 1);
+        assert_eq!(diff.counts.ambiguous, 0);
+        assert_eq!((diff.counts.added, diff.counts.removed), (0, 0));
+        assert_eq!(view.table_match.keys, [KeyColumn::Name("id".into())]);
+        assert_eq!(view.table.docs[0].as_ref().unwrap().records.len(), 3);
+        assert!(view.titles().iter().all(|title| title.ends_with(" — Plan")));
+        assert!(view.panes.iter().all(|pane| pane.doc.read_only));
+        assert!(view
+            .table_report_lines(diff)
+            .iter()
+            .any(|line| line.contains("id")));
+    }
+
+    #[test]
+    fn worksheet_key_compare_keeps_a_side_without_sheet_headings() {
+        let heading = |name: &str| format!("# {}\n", trf("label.sheet", &[("name", name.into())]));
+        let left = format!("{}id,value\n1,one\n2,two\n\n", heading("Plan"));
+        let right = "id,value\n1,one\n2,two\n".to_string();
+        let mut workbook = keyed_view(&left, &right, TableMatch::default());
+        workbook.table_mode = true;
+        workbook.note_sheets();
+        workbook.sheet_request = workbook.sheet_documents("Plan").map(Box::new);
+        let view = workbook.take_sheet_request(&Config::default()).unwrap();
+        assert_eq!(view.table.docs[0].as_ref().unwrap().records.len(), 3);
+        assert_eq!(view.table.docs[1].as_ref().unwrap().records.len(), 3);
+        assert_eq!(
+            view.table.docs[1].as_ref().unwrap().records[0].cells,
+            ["id".to_string(), "value".to_string()]
+        );
+        let diff = view.keyed().expect("matched by worksheet key");
+        assert_eq!(diff.counts.identical, 2);
+        assert_eq!(view.table_match.keys, [KeyColumn::Name("id".into())]);
+    }
+
+    #[test]
+    fn worksheet_key_compare_keeps_merge_padding_once() {
+        use crate::core::extract::{TableMerge, TableMerges};
+        let heading = |name: &str| format!("# {}\n", trf("label.sheet", &[("name", name.into())]));
+        let text = format!(
+            "{}id,value\n1,one\n2,two\n\n{}x\n\n",
+            heading("Plan"),
+            heading("Other")
+        );
+        let mut workbook = keyed_view(&text, &text, TableMatch::default());
+        // Two blank rows past the written Plan records, so the merge can reach them.
+        let padding: Vec<_> = std::iter::once(4..6).collect();
+        let merge = TableMerge::new(1, (3, 0), (4, 1));
+        for pane in &mut workbook.panes {
+            pane.doc.sheet_merges = TableMerges::new(vec![merge], padding.clone());
+        }
+        workbook.rediff();
+        workbook.sheet_request = workbook.sheet_documents("Plan").map(Box::new);
+        let view = workbook.take_sheet_request(&Config::default()).unwrap();
+        let table = view.table.docs[0].as_ref().unwrap();
+        assert_eq!(table.records.len(), 5);
+        assert_eq!(table.records[2].cells, ["2".to_string(), "two".to_string()]);
+        let merges = &view.panes[0].doc.sheet_merges;
+        assert!(!merges.is_padding(2));
+        assert!(merges.is_padding(3) && merges.is_padding(4));
+        let diff = view.keyed().expect("matched by worksheet key");
+        assert_eq!(diff.counts.identical, 4);
+        assert_eq!(diff.counts.ambiguous, 0);
+        assert!(diff.warnings.is_empty());
     }
 
     #[test]

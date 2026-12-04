@@ -31,6 +31,9 @@ pub struct Project {
     /// How a table compare matches records (by position when absent).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<crate::core::table_match::TableMatch>,
+    /// Relative left and right paths explicitly paired in a folder comparison.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub file_pairs: Vec<[String; 2]>,
     /// Compares the one path, a working file or folder, with this revision of it, read from its
     /// repository each time the project is opened (as `--rev` does).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -64,7 +67,7 @@ impl Project {
         Ok(project)
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
+    pub fn save(&self, path: &Path) -> Result<Option<std::io::Error>> {
         let text = serde_json::to_string_pretty(self)? + "\n";
         super::fsutil::write_atomic(path, text.as_bytes())
     }
@@ -235,6 +238,7 @@ mod tests {
             recursive: Some(true),
             method: Some(CompareMethod::Size),
             rules: Some("Logs".into()),
+            file_pairs: vec![["old/report.txt".into(), "new/report.txt".into()]],
             ..Default::default()
         };
         p.save(&file).unwrap();
@@ -259,6 +263,7 @@ mod tests {
         assert_eq!(w.descriptions, [Some("Mine & yours".into()), None]);
         assert_eq!(w.read_only, [false, true]);
         assert_eq!(w.filter.as_deref(), Some("*.c;*.h"));
+        assert!(w.file_pairs.is_empty());
         assert_eq!(w.recursive, Some(true));
     }
 

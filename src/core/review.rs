@@ -121,14 +121,14 @@ pub struct Capture<'a> {
 }
 
 #[cfg(test)]
-pub fn save(path: &Path, capture: Capture<'_>) -> Result<()> {
+pub fn save(path: &Path, capture: Capture<'_>) -> Result<Option<std::io::Error>> {
     save_with_workspace(path, capture, &super::review_state::Workspace::default())
 }
 pub fn save_with_workspace(
     path: &Path,
     capture: Capture<'_>,
     workspace: &super::review_state::Workspace,
-) -> Result<()> {
+) -> Result<Option<std::io::Error>> {
     let Capture {
         roots,
         labels,

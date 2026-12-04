@@ -1,5 +1,5 @@
-//! Two-way folder synchronization: the destination folder made to match the source folder,
-//! or only brought up to date from it. A plan is built from a finished folder compare and
+//! Folder synchronization by mirroring, updating, or reconciling against a common ancestor.
+//! A plan is built from a finished folder compare and
 //! does not change once built. It records what each path it touches held, as kind, size,
 //! time and SHA-256, and applying it refuses a path changed since, even one edited with its
 //! size and time put back. Content decides: a newer time alone never replaces a file.
@@ -40,9 +40,9 @@ use std::time::SystemTime;
 
 /// The version of the plan file format; newer plans are refused.
 pub const PLAN_VERSION: u32 = 1;
-/// 2 records renames and 3 symbolic links, which older versions would undo wrongly, so they
-/// refuse it.
-const JOURNAL_VERSION: u32 = 3;
+/// Version 10 records which of the two roots each operation changes.
+const JOURNAL_VERSION: u32 = 10;
+const SINGLE_DESTINATION_JOURNAL_VERSION: u32 = 9;
 const JOURNAL_FILE: &str = "journal.jsonl";
 const HEADER_FILE: &str = "header.json";
 /// Deleting at least this many items asks a second time.
@@ -74,6 +74,8 @@ pub enum SyncMode {
     Mirror,
     /// Files new or changed in the source are copied; nothing is deleted.
     Update,
+    /// Reconcile both folders against a separate common ancestor.
+    TwoWay,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -83,6 +85,10 @@ pub struct SyncPolicy {
 }
 
 impl SyncPolicy {
+    pub const TWO_WAY: Self = Self {
+        mode: SyncMode::TwoWay,
+        source: Side::Left,
+    };
     pub const ALL: [SyncPolicy; 4] = [
         SyncPolicy {
             mode: SyncMode::Mirror,
@@ -116,6 +122,7 @@ impl SyncPolicy {
             (SyncMode::Mirror, Side::Right) => "folder_sync.mirror_left",
             (SyncMode::Update, Side::Left) => "folder_sync.update_right",
             (SyncMode::Update, Side::Right) => "folder_sync.update_left",
+            (SyncMode::TwoWay, _) => "folder_sync.two_way",
         }
     }
 }
@@ -199,6 +206,7 @@ pub enum Reason {
     NameClash,
     /// Not on disk as the folder compare found it.
     ChangedSinceCompare,
+    BothChanged,
 }
 
 impl Reason {
@@ -213,6 +221,7 @@ impl Reason {
             Reason::TypeDiffers => "folder_sync.reason_type_differs",
             Reason::NameClash => "folder_sync.reason_name_clash",
             Reason::ChangedSinceCompare => "folder_sync.reason_changed_since_compare",
+            Reason::BothChanged => "folder_sync.reason_both_changed",
         }
     }
 }
@@ -354,7 +363,14 @@ fn make_link(target: &Path, at: &Path) -> std::io::Result<()> {
 
 /// Puts a link to `target` in place of the link `at`, while that still has the fingerprint
 /// `expected`: made beside it under a temporary name starting with `prefix`, then renamed over.
-fn replace_link(target: &Path, at: &Path, expected: &str, prefix: &str) -> std::io::Result<()> {
+fn replace_link(
+    target: &Path,
+    at: &Path,
+    expected: &str,
+    original: ObjectId,
+    prefix: &str,
+    prepare: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let dir = at
         .parent()
         .ok_or_else(|| std::io::Error::other(tr("folder_sync.err_not_file")))?;
@@ -363,11 +379,15 @@ fn replace_link(target: &Path, at: &Path, expected: &str, prefix: &str) -> std::
         .find(|p| std::fs::symlink_metadata(p).is_err())
         .expect("a free name");
     make_link(target, &tmp)?;
+    if let Err(e) = prepare(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     let still = std::fs::read_link(at)
         .ok()
         .and_then(|t| link_hash(&t))
         .is_some_and(|h| h == expected);
-    if !still {
+    if !still || ObjectId::at(at).ok() != Some(original) {
         let _ = std::fs::remove_file(&tmp);
         return Err(changed_since_preview());
     }
@@ -408,7 +428,7 @@ fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(windows)]
     {
@@ -448,24 +468,110 @@ fn copy_hashing(
     Ok(format!("{:x}", hash.finalize()))
 }
 
-/// What tells a file from one written over it since: its size, time and, on Unix, inode.
+/// A file's identity, size, and time must still match just before it is overwritten.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Stamp(u64, Option<SystemTime>, u64);
+struct Stamp(u64, Option<SystemTime>, ObjectId);
 
 impl Stamp {
-    fn of(md: &std::fs::Metadata) -> Stamp {
-        #[cfg(unix)]
-        let inode = std::os::unix::fs::MetadataExt::ino(md);
-        #[cfg(not(unix))]
-        let inode = 0;
-        Stamp(md.len(), md.modified().ok(), inode)
+    fn of(md: &std::fs::Metadata, id: ObjectId) -> Self {
+        Self(md.len(), md.modified().ok(), id)
     }
 
-    fn at(path: &Path) -> Option<Stamp> {
-        std::fs::symlink_metadata(path)
+    fn at(path: &Path) -> Option<Self> {
+        let md = std::fs::symlink_metadata(path)
             .ok()
-            .filter(std::fs::Metadata::is_file)
-            .map(|md| Stamp::of(&md))
+            .filter(std::fs::Metadata::is_file)?;
+        Some(Self::of(&md, ObjectId::at(path).ok()?))
+    }
+}
+
+/// Identity of a staged file, directory or link, which survives a same-volume rename.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ObjectId(u64, u64);
+
+impl ObjectId {
+    #[cfg(unix)]
+    pub(super) fn at(path: &Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let md = std::fs::symlink_metadata(path)?;
+        Ok(Self(md.dev(), md.ino()))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn at(path: &Path) -> std::io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        Self::from_file(&file)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn from_file(file: &std::fs::File) -> std::io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let md = file.metadata()?;
+        Ok(Self(md.dev(), md.ino()))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn from_file(file: &std::fs::File) -> std::io::Result<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+        let mut info = std::mem::MaybeUninit::uninit();
+        // SAFETY: the handle is open and the system fills the output on success.
+        let info = unsafe {
+            if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            info.assume_init()
+        };
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        if index == 0 {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        Ok(Self(u64::from(info.dwVolumeSerialNumber), index))
+    }
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct RootId {
+    object: ObjectId,
+    created: Option<u64>,
+    #[cfg(unix)]
+    filesystem: [u8; 8],
+}
+
+impl RootId {
+    fn at(path: &Path) -> std::io::Result<Self> {
+        let path = std::fs::canonicalize(path)?;
+        let md = std::fs::metadata(&path)?;
+        if !md.is_dir() {
+            return Err(std::io::ErrorKind::NotADirectory.into());
+        }
+        #[cfg(unix)]
+        let filesystem = {
+            use std::os::unix::ffi::OsStrExt;
+            let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+            let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+            // SAFETY: the name is nul terminated, and statfs initializes its output
+            // on success. fsid_t holds two 32-bit integers on the supported Unix targets.
+            unsafe {
+                if libc::statfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                std::mem::transmute::<libc::fsid_t, [u8; 8]>(stat.assume_init().f_fsid)
+            }
+        };
+        Ok(Self {
+            object: ObjectId::at(&path)?,
+            created: nanos(md.created().ok()),
+            #[cfg(unix)]
+            filesystem,
+        })
     }
 }
 
@@ -489,9 +595,8 @@ fn remove_file(path: &Path) -> std::io::Result<()> {
     removed
 }
 
-/// The name start of the temporary files a synchronization leaves beside its destinations,
-/// so recovery can tell them from anything else.
-fn temp_prefix(plan_id: &str) -> String {
+/// Version 6 and earlier named temporary files from the plan id, which every run of one plan shares.
+fn plan_temp_prefix(plan_id: &str) -> String {
     format!(".oxidemerge-sync-{}-", plan_id.get(..12).unwrap_or(plan_id))
 }
 
@@ -519,6 +624,15 @@ pub struct SyncOperation {
     /// source, applied by moving the destination file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Side>,
+}
+
+impl SyncOperation {
+    pub fn direction(&self, policy: SyncPolicy) -> (usize, usize) {
+        let source = self.from.unwrap_or(policy.source).index();
+        (source, 1 - source)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -923,6 +1037,9 @@ pub fn plan(
     scope: Scope,
     stop: &AtomicBool,
 ) -> Result<SyncPlan, String> {
+    if policy.mode == SyncMode::TwoWay {
+        return Err(tr("folder_sync.choose_baseline").into());
+    }
     check_roots(roots)?;
     let unfinished = items
         .iter()
@@ -1001,6 +1118,7 @@ pub fn plan(
                             source: src,
                             destination: dst,
                             renamed: same.then(|| other.to_string()),
+                            from: None,
                         };
                     if same {
                         let bytes = source.size.unwrap_or(0);
@@ -1084,6 +1202,7 @@ pub fn plan(
             source,
             destination,
             renamed: None,
+            from: None,
         };
         if let Some(reason) = conflict {
             cut.insert(i);
@@ -1217,6 +1336,159 @@ pub fn plan(
             || o.action != Action::Delete
             || !respelt.contains(&(dir.to_string(), fold(name)))
     });
+    Ok(finish_plan(
+        items, roots, policy, scope, operations, copy_links,
+    ))
+}
+
+/// Plans changes in both directions from an existing, separate common ancestor. Paths
+/// excluded by the folder comparison stay out of this plan. Only files are deleted.
+pub fn plan_two_way(
+    items: &[DirItem],
+    roots: &[PathBuf],
+    baseline: &Path,
+    scope: Scope,
+    stop: &AtomicBool,
+) -> Result<SyncPlan, String> {
+    check_roots(roots)?;
+    for root in roots {
+        check_roots(&[root.clone(), baseline.to_owned()])?;
+    }
+    if !scope.complete
+        || items
+            .iter()
+            .any(|it| matches!(it.status, CmpStatus::Pending | CmpStatus::NotCompared))
+    {
+        return Err(tr("folder_sync.err_incomplete").into());
+    }
+    let mut order: Vec<_> = items.iter().map(|item| (item.rel_path(), item)).collect();
+    order.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut counts = HashMap::<String, usize>::new();
+    for (rel, _) in &order {
+        *counts.entry(fold(rel)).or_default() += 1;
+    }
+    let mut created = [HashSet::new(), HashSet::new()];
+    let mut blocked = HashSet::new();
+    let mut names = Names::default();
+    let mut operations = Vec::new();
+    for (rel, it) in order {
+        if stop.load(Ordering::Relaxed) {
+            return Err(tr("folder_sync.err_stopped").into());
+        }
+        if parent_paths(&rel).any(|parent| blocked.contains(parent)) {
+            continue;
+        }
+        let read = |root: &Path, names: &mut Names| {
+            let path = under(root, &rel);
+            if escapes(root, &rel, &path) {
+                return Precondition::of(Kind::Unreadable);
+            }
+            if names
+                .spelling(&path)
+                .is_some_and(|name| path.file_name().is_some_and(|n| n != name.as_str()))
+            {
+                return Precondition::of(Kind::Unreadable);
+            }
+            Precondition::read_until(&path, true, stop)
+        };
+        let [left, right] = [read(&roots[0], &mut names), read(&roots[1], &mut names)];
+        let base = read(baseline, &mut names);
+        if stop.load(Ordering::Relaxed) {
+            return Err(tr("folder_sync.err_stopped").into());
+        }
+        let kinds = [left.kind, right.kind, base.kind];
+        let problem = if counts[&fold(&rel)] > 1 {
+            Some(Reason::NameClash)
+        } else if kinds.contains(&Kind::Unreadable) || it.status == CmpStatus::Error {
+            Some(Reason::Unreadable)
+        } else if kinds.contains(&Kind::Link) {
+            Some(Reason::Link)
+        } else if kinds.contains(&Kind::Other) {
+            Some(Reason::Special)
+        } else if kinds.contains(&Kind::Dir) && kinds.contains(&Kind::File) {
+            Some(Reason::TypeDiffers)
+        } else if [left.kind != Kind::Missing, right.kind != Kind::Missing] != it.exists[..2] {
+            Some(Reason::ChangedSinceCompare)
+        } else {
+            None
+        };
+        let operation = |source: Precondition, destination: Precondition, from, action, reason| {
+            let bytes = match action {
+                Action::Copy | Action::Replace => source.size.unwrap_or(0),
+                Action::Delete => destination.size.unwrap_or(0),
+                _ => 0,
+            };
+            SyncOperation {
+                path: rel.clone(),
+                action,
+                reason,
+                bytes,
+                source,
+                destination,
+                renamed: None,
+                from,
+            }
+        };
+        if let Some(reason) = problem {
+            operations.push(operation(left, right, None, Action::Conflict, reason));
+            blocked.insert(rel);
+            continue;
+        }
+        if left.matches(&right) {
+            continue;
+        }
+        let (source, destination, side) = if base.matches(&right) {
+            (left, right, Side::Left)
+        } else if base.matches(&left) {
+            (right, left, Side::Right)
+        } else {
+            operations.push(operation(
+                left,
+                right,
+                None,
+                Action::Conflict,
+                Reason::BothChanged,
+            ));
+            continue;
+        };
+        let d = 1 - side.index();
+        let parent_ready = parent_paths(&rel).all(|parent| {
+            created[d].contains(parent)
+                || Precondition::read(&under(&roots[d], parent), false).kind == Kind::Dir
+        });
+        let (action, reason) = match (source.kind, destination.kind) {
+            (Kind::Missing, Kind::Dir) => continue,
+            (Kind::Dir, Kind::Missing) if parent_ready => {
+                created[d].insert(rel.clone());
+                (Action::CreateDir, Reason::OnlyInSource)
+            }
+            (Kind::File, Kind::Missing) if parent_ready => (Action::Copy, Reason::OnlyInSource),
+            (Kind::File, Kind::File) if parent_ready => (Action::Replace, Reason::Changed),
+            (Kind::Missing, Kind::File) if parent_ready => {
+                (Action::Delete, Reason::OnlyInDestination)
+            }
+            _ => (Action::Conflict, Reason::BothChanged),
+        };
+        operations.push(operation(source, destination, Some(side), action, reason));
+    }
+    Ok(finish_plan(
+        items,
+        roots,
+        SyncPolicy::TWO_WAY,
+        scope,
+        operations,
+        false,
+    ))
+}
+
+fn finish_plan(
+    items: &[DirItem],
+    roots: &[PathBuf],
+    policy: SyncPolicy,
+    scope: Scope,
+    mut operations: Vec<SyncOperation>,
+    copy_links: bool,
+) -> SyncPlan {
     operations.sort_by(|a, b| {
         let phase = |o: &SyncOperation| match o.action {
             Action::CreateDir => 0,
@@ -1235,9 +1507,21 @@ pub fn plan(
             }
         })
     });
-    pair_renames(&mut operations);
+    if policy.mode != SyncMode::TwoWay {
+        pair_renames(&mut operations);
+    }
     let mut estimate = Estimate {
-        destination_entries: items.iter().filter(|it| it.exists[d]).count(),
+        destination_entries: if policy.mode == SyncMode::TwoWay {
+            (0..2)
+                .map(|side| items.iter().filter(|it| it.exists[side]).count())
+                .min()
+                .unwrap_or(0)
+        } else {
+            items
+                .iter()
+                .filter(|it| it.exists[policy.destination()])
+                .count()
+        },
         ..Estimate::default()
     };
     for o in &operations {
@@ -1259,7 +1543,7 @@ pub fn plan(
         }
     }
     let mut warnings = Vec::new();
-    if scope.excluded && policy.mode == SyncMode::Mirror {
+    if scope.excluded && policy.mode != SyncMode::Update {
         warnings.push(PlanWarning::Excluded);
     }
     if estimate.conflicts > 0 {
@@ -1285,7 +1569,7 @@ pub fn plan(
         });
     }
     plan.id = plan.identity();
-    Ok(plan)
+    plan
 }
 
 /// How a synchronization ended.
@@ -1347,24 +1631,86 @@ struct Header {
     plan: String,
     roots: [PathBuf; 2],
     destination: usize,
+    #[serde(default)]
+    destination_id: Option<RootId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    other_id: Option<RootId>,
     started: u64,
     /// Where the journal is, which is not written in it.
     #[serde(skip)]
     dir: PathBuf,
 }
 
+impl Header {
+    fn temp_prefix(&self) -> String {
+        if self.version <= 6 {
+            return plan_temp_prefix(&self.plan);
+        }
+        let nonce = self
+            .dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        format!(".oxidemerge-sync-{nonce}-")
+    }
+
+    fn legacy(&self) -> bool {
+        self.version < SINGLE_DESTINATION_JOURNAL_VERSION
+    }
+
+    fn check_destination(&self) -> std::io::Result<()> {
+        let root = &self.roots[self.destination];
+        let refused = || std::io::Error::other(tr("folder_sync.err_recovery_root"));
+        // Released journals named the folder by its path. They have no directory identity.
+        if self.legacy() {
+            return if root.is_dir() {
+                Ok(())
+            } else {
+                Err(refused())
+            };
+        }
+        let current = RootId::at(root).ok();
+        let other_matches = self.other_id.as_ref().is_none_or(|id| {
+            RootId::at(&self.roots[1 - self.destination]).ok().as_ref() == Some(id)
+        });
+        if self.destination_id.is_some() && current == self.destination_id && other_matches {
+            Ok(())
+        } else {
+            Err(refused())
+        }
+    }
+
+    fn root_for(&self, entry: &Entry) -> &Path {
+        &self.roots[entry.side.map_or(self.destination, Side::index)]
+    }
+}
+
 /// What a destination path held before the synchronization changed it.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Before {
+    // Older journals recorded intent without identifying the object they published.
     Missing,
+    Created {
+        id: ObjectId,
+    },
     /// A folder, with its Unix permission bits and its time in nanoseconds since 1970, which
     /// journals of earlier versions do not have.
     Dir {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        original_id: Option<ObjectId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         modified: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<(u32, u32)>,
+        #[serde(default, skip_serializing_if = "fsutil::LinuxXattrs::is_empty")]
+        access_xattrs: fsutil::LinuxXattrs,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acl: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        windows_dacl: Option<String>,
     },
     File {
         /// The copy in the journal, relative to it.
@@ -1375,10 +1721,8 @@ enum Before {
         /// do not have it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         acl: Option<String>,
-        /// The file's inode on Unix, to tell it from one an undo has put there since.
-        /// Journals of earlier versions do not have it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ino: Option<u64>,
+        windows_dacl: Option<String>,
     },
     /// Nothing was there; the destination file `from` (relative to the folder) was moved
     /// there, through `via` beside it, a temporary name of its own.
@@ -1396,10 +1740,18 @@ enum Before {
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
     path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    side: Option<Side>,
     before: Before,
     /// The fingerprint of the file written there, so only that is undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     written: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published: Option<ObjectId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parents: Vec<ObjectId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    move_parents: Vec<ObjectId>,
 }
 
 /// A journal file this program holds the lock of, let go of when it is dropped. Closing the
@@ -1439,16 +1791,30 @@ struct Journal {
 
 impl Journal {
     fn create(root: &Path, plan: &SyncPlan, roots: &[PathBuf]) -> std::io::Result<Journal> {
+        let destination = plan.policy.destination();
+        let destination_id = RootId::at(&roots[destination])?;
+        let other_id = (plan.policy.mode == SyncMode::TwoWay)
+            .then(|| RootId::at(&roots[1 - destination]))
+            .transpose()?;
         std::fs::create_dir_all(root)?;
         let started = nanos(Some(SystemTime::now())).unwrap_or(0) / 1_000_000;
-        let dir = root.join(format!("{}-{started}", &plan.id[..12]));
-        std::fs::create_dir(&dir)?;
+        let temp = tempfile::Builder::new()
+            .prefix("run-")
+            .rand_bytes(16)
+            .tempdir_in(root)?;
+        let dir = temp.path().to_path_buf();
         std::fs::create_dir(dir.join("files"))?;
         let header = Header {
-            version: JOURNAL_VERSION,
+            version: if other_id.is_some() {
+                JOURNAL_VERSION
+            } else {
+                SINGLE_DESTINATION_JOURNAL_VERSION
+            },
             plan: plan.id.clone(),
             roots: [roots[0].clone(), roots[1].clone()],
-            destination: plan.policy.destination(),
+            destination,
+            destination_id: Some(destination_id),
+            other_id,
             started,
             dir: dir.clone(),
         };
@@ -1466,6 +1832,7 @@ impl Journal {
         h.sync_all()?;
         sync_dir(&dir)?;
         sync_dir(root)?;
+        let dir = temp.keep();
         Ok(Journal {
             dir,
             file,
@@ -1474,12 +1841,54 @@ impl Journal {
         })
     }
 
-    fn record(&mut self, entry: Entry) -> std::io::Result<()> {
+    fn record(&mut self, mut entry: Entry) -> std::io::Result<()> {
+        self.header.check_destination()?;
+        let root = self.header.root_for(&entry);
+        entry.parents = parent_paths(&entry.path)
+            .map(|p| ObjectId::at(&under(root, p)))
+            .collect::<Result<_, _>>()?;
+        if let Before::Moved { from, .. } = &entry.before {
+            entry.move_parents = parent_paths(from)
+                .map(|p| ObjectId::at(&under(root, p)))
+                .collect::<Result<_, _>>()?;
+        }
         let line = serde_json::to_string(&entry).map_err(std::io::Error::other)?;
         self.file.write_all(format!("{line}\n").as_bytes())?;
         self.file.sync_data()?;
         self.entries.push(entry);
         Ok(())
+    }
+
+    /// When a same-volume rename changes the object's identity (empty files on FAT and
+    /// exFAT), append that identity. The journal is opened for appending, so a rewrite from
+    /// the start would add a second copy and `set_len` would then keep or cut the original
+    /// lines. Recovery applies the appended line; a line cut short is ignored.
+    fn confirm_object(&mut self, path: &Path) -> std::io::Result<()> {
+        let id = ObjectId::at(path)?;
+        let Some(index) = self.entries.len().checked_sub(1) else {
+            return Ok(());
+        };
+        let note = match &self.entries[index].before {
+            Before::Created { id: recorded } if *recorded != id => IdentityConfirm {
+                confirm: index,
+                created: Some(id),
+                published: None,
+            },
+            _ if self.entries[index].published.is_some()
+                && self.entries[index].published != Some(id) =>
+            {
+                IdentityConfirm {
+                    confirm: index,
+                    created: None,
+                    published: Some(id),
+                }
+            }
+            _ => return Ok(()),
+        };
+        let line = serde_json::to_string(&note).map_err(std::io::Error::other)?;
+        self.file.write_all(format!("{line}\n").as_bytes())?;
+        self.file.sync_data()?;
+        apply_identity_confirm(&mut self.entries, note)
     }
 
     /// Copies the destination file `path` into the journal, refusing it unless it is still
@@ -1494,13 +1903,14 @@ impl Journal {
         let name = format!("files/{}", self.entries.len());
         let files = self.dir.join("files");
         let to = self.dir.join(&name);
+        let id = ObjectId::at(path)?;
         let mut src = open_nofollow(path)?;
         let md = src.metadata()?;
         let mut tmp = tempfile::Builder::new()
             .prefix(".oxidemerge-")
             .tempfile_in(fsutil::long_path_for(&files, ".oxidemerge-".len() + 16))?;
         let sha256 = copy_hashing(&mut src, tmp.as_file_mut(), stop)?;
-        let stamp = Stamp::of(&md);
+        let stamp = Stamp::of(&md, id);
         if sha256 != expected || Stamp::at(path) != Some(stamp) {
             return Err(changed_since_preview());
         }
@@ -1520,14 +1930,17 @@ impl Journal {
                 backup: name,
                 sha256,
                 acl: fsutil::mac_acl(&src),
-                ino: cfg!(unix).then_some(stamp.2),
+                #[cfg(windows)]
+                windows_dacl: fsutil::windows_dacl(path)?,
+                #[cfg(not(windows))]
+                windows_dacl: None,
             },
             stamp,
         ))
     }
 
     fn temp_prefix(&self) -> String {
-        temp_prefix(&self.header.plan)
+        self.header.temp_prefix()
     }
 }
 
@@ -1561,17 +1974,20 @@ enum Place {
     /// Only where nothing is.
     New,
     /// Over the file there, only while it is still the one stamped, if one is.
-    Over(Option<Stamp>),
+    Over(Stamp),
 }
 
 /// Whose owner and group a file [`publish`] puts in place takes, where this user may give
 /// them.
 #[derive(Clone, Copy)]
-enum Owner {
+enum Owner<'a> {
     /// The file it replaces; a new one has the group new files get in its folder.
     Replaced,
     /// The file it is copied from: a backup made with the owner of the file it kept.
-    Source,
+    Source {
+        mac_acl: Option<&'a str>,
+        windows_dacl: Option<&'a str>,
+    },
 }
 
 /// Copies `from` to a temporary file beside `to` named with `prefix`, checks it against
@@ -1583,22 +1999,34 @@ fn publish(
     to: &Path,
     expected: &str,
     place: Place,
-    owner: Owner,
+    owner: Owner<'_>,
     prefix: &str,
+    prepare: &mut dyn FnMut(&Path) -> std::io::Result<()>,
     staged: &dyn Fn() -> std::io::Result<()>,
     stop: &AtomicBool,
 ) -> std::io::Result<()> {
     let dir = to
         .parent()
         .ok_or_else(|| std::io::Error::other(tr("folder_sync.err_not_file")))?;
-    let mut src = open_nofollow(from)?;
-    let md = src.metadata()?;
     // Staged beside the file under its long-path name, so the rename below is not refused.
     // The temporary name is the prefix and the random characters `tempfile` adds to it, which
     // count towards the limit as much as the folder does.
     let mut tmp = tempfile::Builder::new()
         .prefix(prefix)
         .tempfile_in(fsutil::long_path_for(dir, prefix.len() + 16))?;
+    #[cfg(windows)]
+    match owner {
+        Owner::Source {
+            windows_dacl: Some(acl),
+            ..
+        } => fsutil::set_windows_dacl(tmp.path(), acl)?,
+        Owner::Replaced if matches!(place, Place::Over(_)) => {
+            fsutil::protect_windows_stage(to, tmp.path())?
+        }
+        _ => {}
+    }
+    let mut src = open_nofollow(from)?;
+    let md = src.metadata()?;
     if copy_hashing(&mut src, tmp.as_file_mut(), stop)? != expected {
         return Err(changed_since_preview());
     }
@@ -1610,7 +2038,7 @@ fn publish(
     #[cfg(unix)]
     {
         let (replaced, acl) = match (owner, &place) {
-            (Owner::Source, _) => {
+            (Owner::Source { .. }, _) => {
                 // A backup, with all the attributes of the file it kept, its mode among them.
                 fsutil::copy_linux_xattrs_of(&src, tmp.as_file(), fsutil::Xattrs::All);
                 (Some(md.clone()), false)
@@ -1626,9 +2054,18 @@ fn publish(
         // Some drives, such as FAT ones, refuse to change them; the copy is made all the same.
         let _ = fsutil::give_copy_access(tmp.as_file(), &md, replaced.as_ref(), acl);
     }
-    #[cfg(not(unix))]
-    let _ = owner;
+    if let Owner::Source {
+        mac_acl: Some(acl),
+        windows_dacl: _windows_dacl,
+    } = owner
+    {
+        fsutil::set_mac_acl(tmp.path(), acl)?;
+    }
     tmp.as_file().sync_all()?;
+    // Identity after the bytes are written: on FAT and exFAT an empty temporary file's
+    // directory entry changes once it holds data, so a journal recorded earlier would not
+    // match the file that is renamed into place.
+    prepare(tmp.path())?;
     if let Err(e) = staged() {
         // A crash leaves the temporary file behind, as the program ending would.
         if is_crash(&e) {
@@ -1642,12 +2079,12 @@ fn publish(
                 .map_err(|e| e.error)?;
         }
         Place::Over(stamp) => {
-            if stamp.is_some_and(|s| Stamp::at(to) != Some(s)) {
+            if Stamp::at(to) != Some(stamp) {
                 return Err(changed_since_preview());
             }
             let original = std::fs::symlink_metadata(to).map(|m| m.permissions());
             let unlocked = cfg!(windows) && fsutil::make_writable(to);
-            if let Err(e) = fsutil::persist(tmp, to) {
+            if let Err(e) = fsutil::persist_with_acl(tmp, to, matches!(owner, Owner::Replaced)) {
                 if let (true, Ok(p)) = (unlocked, original) {
                     let _ = std::fs::set_permissions(to, p);
                 }
@@ -1682,6 +2119,8 @@ enum Point {
     Moving,
     /// Before putting a path back. A crash here ends undoing at once, keeping the journal.
     Rollback,
+    /// A removed directory has been recreated under its temporary name.
+    RestorePrepared,
     /// Once every change is made and checked, before the journal is removed.
     Verified,
 }
@@ -1746,6 +2185,33 @@ pub fn apply(
 /// destination's file system, each file it keeps a copy of is replaced or deleted straight
 /// after, so only the largest of them is there twice at once.
 fn check_space(plan: &SyncPlan, roots: &[PathBuf], journal_root: &Path) -> Result<(), String> {
+    if plan.policy.mode == SyncMode::TwoWay {
+        let mut volumes: Vec<(&Path, u64)> = Vec::new();
+        for path in [roots[0].as_path(), roots[1].as_path(), journal_root] {
+            if !volumes.iter().any(|(volume, _)| same_volume(path, volume)) {
+                volumes.push((path, 0));
+            }
+        }
+        for o in &plan.operations {
+            if matches!(o.action, Action::Copy | Action::Replace) {
+                let (_, d) = o.direction(plan.policy);
+                if let Some((_, bytes)) =
+                    volumes.iter_mut().find(|(v, _)| same_volume(v, &roots[d]))
+                {
+                    *bytes = bytes.saturating_add(o.bytes);
+                }
+            }
+            if matches!(o.action, Action::Delete | Action::Replace) {
+                if let Some((_, bytes)) = volumes
+                    .iter_mut()
+                    .find(|(v, _)| same_volume(v, journal_root))
+                {
+                    *bytes = bytes.saturating_add(o.destination.size.unwrap_or(0));
+                }
+            }
+        }
+        return verify_space(volumes);
+    }
     let (s, d) = (plan.policy.source(), plan.policy.destination());
     let destination = roots[d].as_path();
     // A rename that moves the file it deletes into the copy's place writes and keeps nothing;
@@ -1791,6 +2257,10 @@ fn check_space(plan: &SyncPlan, roots: &[PathBuf], journal_root: &Path) -> Resul
     } else {
         vec![(destination, written), (journal_root, kept().sum())]
     };
+    verify_space(needs)
+}
+
+fn verify_space(needs: Vec<(&Path, u64)>) -> Result<(), String> {
     for (path, need) in needs {
         match free_space(path) {
             Some(free) if need > free => {
@@ -1892,6 +2362,50 @@ fn free_space_of(_: &Path) -> Option<u64> {
 }
 
 /// Every check that may refuse the plan before anything is changed.
+/// Check the kernel/filesystem operation needed by directory changes and optimized renames
+/// while the synchronization can still be refused without applying any operation.
+#[cfg(target_os = "linux")]
+fn check_exclusive_rename(plan: &SyncPlan, roots: &[PathBuf]) -> std::io::Result<()> {
+    let mut checked = HashSet::new();
+    for o in &plan.operations {
+        let destination = &roots[o.direction(plan.policy).1];
+        let uses_rename = matches!(o.action, Action::CreateDir | Action::RemoveDir)
+            || (o.action == Action::Copy && (o.renamed.is_some() || o.source.kind == Kind::Link));
+        if !uses_rename {
+            continue;
+        }
+        let path = under(destination, &o.path);
+        let Some(parent) = path.ancestors().skip(1).find(|p| p.is_dir()) else {
+            continue;
+        };
+        if !checked.insert(parent.to_path_buf()) {
+            continue;
+        }
+        // A private probe can never overwrite a folder entry. Write failures other than
+        // unsupported rename are reported by the normal apply path with its usual context.
+        let probe = tempfile::Builder::new()
+            .prefix(".oxidemerge-probe-")
+            .tempdir_in(parent)
+            .and_then(|dir| {
+                let from = dir.path().join("from");
+                std::fs::create_dir(&from)?;
+                move_new(&from, &dir.path().join("to"))
+            });
+        if let Err(e) = probe {
+            if e.kind() == std::io::ErrorKind::Unsupported {
+                return Err(std::io::Error::new(
+                    e.kind(),
+                    trf(
+                        "folder_sync.err_rename_unsupported",
+                        &[("path", parent.display().to_string())],
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn preflight(
     plan: &SyncPlan,
     roots: &[PathBuf],
@@ -1928,33 +2442,39 @@ fn preflight(
     }
     std::fs::create_dir_all(journal_root).map_err(|e| one(Problem::WriteFailure)(e.to_string()))?;
     check_space(plan, roots, journal_root).map_err(one(Problem::WriteFailure))?;
-    let pending = journals(journal_root);
-    let same = |a: &Path, b: &Path| {
-        std::fs::canonicalize(a)
-            .ok()
-            .is_some_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
-    };
-    if pending
-        .iter()
-        .any(|u| u.roots.iter().any(|j| roots.iter().any(|r| same(j, r))))
-    {
+    if pending_for_roots(journal_root, roots) {
         return Err(one(Problem::RecoveryNeeded)(
             tr("folder_sync.err_unfinished").to_string(),
         ));
     }
-    let (s, d) = (plan.policy.source(), plan.policy.destination());
+    let two_way = plan.policy.mode == SyncMode::TwoWay;
+    if plan.operations.iter().any(|o| {
+        if two_way {
+            (o.action.changes() && o.from.is_none())
+                || o.renamed.is_some()
+                || o.action == Action::RemoveDir
+                || o.source.kind == Kind::Link && o.action.changes()
+        } else {
+            o.from.is_some()
+        }
+    }) {
+        return Err(one(Problem::Unsupported)(
+            tr("folder_sync.err_plan_file").into(),
+        ));
+    }
     let mut errors = Vec::new();
     // The first thing found wrong, which is the one the errors below name first.
     let mut problem = None;
     let mut found = |p: Problem| problem = problem.or(Some(p));
     for o in plan.operations.iter().filter(|o| o.action.changes()) {
+        let (s, d) = o.direction(plan.policy);
         if stop.load(Ordering::Relaxed) {
             return Err(one(Problem::Canceled)(
                 tr("folder_sync.err_stopped").to_string(),
             ));
         }
         let (sp, dp) = (under(&roots[s], &o.path), under(&roots[d], &o.path));
-        if escapes(&roots[d], &o.path, &dp) {
+        if escapes(&roots[d], &o.path, &dp) || escapes(&roots[s], &o.path, &sp) {
             errors.push(trf("folder_sync.err_outside", &[("path", o.path.clone())]));
             found(Problem::Unsupported);
             continue;
@@ -1993,10 +2513,61 @@ fn preflight(
         }
     }
     if errors.is_empty() {
+        #[cfg(target_os = "linux")]
+        check_exclusive_rename(plan, roots)
+            .map_err(|e| (Problem::Unsupported, vec![e.to_string()]))?;
         Ok(())
     } else {
         Err((problem.unwrap_or(Problem::Stale), errors))
     }
+}
+
+fn pending_for_roots(journal_root: &Path, roots: &[PathBuf]) -> bool {
+    let roots: Vec<_> = roots
+        .iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .collect();
+    journals(journal_root).iter().any(|header| {
+        header
+            .roots
+            .iter()
+            .filter_map(|r| std::fs::canonicalize(r).ok())
+            .any(|existing| {
+                roots
+                    .iter()
+                    .any(|r| existing.starts_with(r) || r.starts_with(&existing))
+            })
+    })
+}
+
+/// Serialize conflict detection and durable journal creation across application instances.
+fn register_journal(
+    journal_root: &Path,
+    plan: &SyncPlan,
+    roots: &[PathBuf],
+) -> Result<Journal, SyncOutcome> {
+    let failure = |e| {
+        SyncOutcome::NotApplied(
+            Problem::WriteFailure,
+            vec![format!("{}: {e}", tr("folder_sync.journal"))],
+        )
+    };
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(journal_root.join(".registration.lock"))
+        .map_err(failure)?;
+    lock.lock().map_err(failure)?;
+    let _lock = Locked(lock);
+    if pending_for_roots(journal_root, roots) {
+        return Err(SyncOutcome::NotApplied(
+            Problem::RecoveryNeeded,
+            vec![tr("folder_sync.err_unfinished").to_string()],
+        ));
+    }
+    Journal::create(journal_root, plan, roots).map_err(failure)
 }
 
 fn apply_with(
@@ -2023,16 +2594,10 @@ fn apply_with(
         (Err(e), _) | (_, Err(e)) => return SyncOutcome::NotApplied(Problem::ReadFailure, e),
     };
     let roots = &roots[..];
-    let mut journal = match Journal::create(&journal_root, plan, roots) {
-        Ok(j) => j,
-        Err(e) => {
-            return SyncOutcome::NotApplied(
-                Problem::WriteFailure,
-                vec![format!("{}: {e}", tr("folder_sync.journal"))],
-            )
-        }
+    let mut journal = match register_journal(&journal_root, plan, roots) {
+        Ok(journal) => journal,
+        Err(outcome) => return outcome,
     };
-    let (s, d) = (plan.policy.source(), plan.policy.destination());
     let mut kept = Vec::new();
     let mut failure: Option<Option<String>> = None;
     let mut problem = None;
@@ -2054,6 +2619,7 @@ fn apply_with(
         .collect();
     let mut moved: HashSet<&str> = HashSet::new();
     for o in plan.operations.iter().filter(|o| o.action.changes()) {
+        let (s, d) = o.direction(plan.policy);
         if failure.is_some() {
             break;
         }
@@ -2081,8 +2647,12 @@ fn apply_with(
             }
             Fault::Crash => return crashed(journal),
         }
+        if let Err(e) = journal.header.check_destination() {
+            failure = fail(&o.path, e, &mut problem);
+            break;
+        }
         let (sp, dp) = (under(&roots[s], &o.path), under(&roots[d], &o.path));
-        if escapes(&roots[d], &o.path, &dp) {
+        if escapes(&roots[d], &o.path, &dp) || escapes(&roots[s], &o.path, &sp) {
             problem = Some(Problem::Unsupported);
             failure = Some(Some(trf(
                 "folder_sync.err_outside",
@@ -2099,7 +2669,7 @@ fn apply_with(
                 let (osp, odp) = (under(&roots[s], &old.path), under(&roots[d], &old.path));
                 // The old name is checked now too: a folder above it may have become a link
                 // since the plan was checked.
-                if escapes(&roots[d], &old.path, &odp) {
+                if escapes(&roots[d], &old.path, &odp) || escapes(&roots[s], &old.path, &osp) {
                     problem = Some(Problem::Unsupported);
                     failure = Some(Some(trf(
                         "folder_sync.err_outside",
@@ -2145,13 +2715,60 @@ fn apply_with(
         }
     }
     if failure.is_none() {
-        // Check what was written once more, now that all of it is in place.
+        if let Err(e) = journal.header.check_destination() {
+            failure = fail(tr("folder_sync.journal"), e, &mut problem);
+        }
+    }
+    if failure.is_none() {
+        // Check that both the bytes and the object we published are still in place.
+        let published: HashMap<_, _> = journal
+            .entries
+            .iter()
+            .filter_map(|e| {
+                let id = match e.before {
+                    Before::Created { id } => Some(id),
+                    _ => e.published,
+                };
+                id.map(|id| {
+                    (
+                        (
+                            e.side.map_or(journal.header.destination, Side::index),
+                            e.path.as_str(),
+                        ),
+                        id,
+                    )
+                })
+            })
+            .collect();
         for o in &plan.operations {
-            if !matches!(o.action, Action::Copy | Action::Replace) {
+            if plan.policy.mode == SyncMode::TwoWay && o.action == Action::Delete {
+                let (_, d) = o.direction(plan.policy);
+                let path = under(&roots[d], &o.path);
+                if escapes(&roots[d], &o.path, &path)
+                    || Precondition::read(&path, false).kind != Kind::Missing
+                {
+                    problem = Some(Problem::WriteFailure);
+                    failure = Some(Some(trf(
+                        "folder_sync.err_verify",
+                        &[("path", o.path.clone())],
+                    )));
+                    break;
+                }
                 continue;
             }
-            let now = Precondition::read(&under(&roots[d], &o.path), true);
-            if now.sha256 != o.source.sha256 {
+            if !matches!(o.action, Action::Copy | Action::Replace | Action::CreateDir) {
+                continue;
+            }
+            let (_, d) = o.direction(plan.policy);
+            let path = under(&roots[d], &o.path);
+            let now = Precondition::read(&path, true);
+            if escapes(&roots[d], &o.path, &path)
+                || now.kind != o.source.kind
+                || now.sha256 != o.source.sha256
+                || published
+                    .get(&(d, o.path.as_str()))
+                    .is_none_or(|id| ObjectId::at(&path).ok().as_ref() != Some(id))
+            {
                 problem = Some(Problem::WriteFailure);
                 failure = Some(Some(trf(
                     "folder_sync.err_verify",
@@ -2168,6 +2785,13 @@ fn apply_with(
             Err(e) => failure = fail(tr("folder_sync.journal"), e, &mut problem),
         }
     }
+    // Mark the operation finished while still holding its lock. If this fails, do
+    // not report success while another invocation could still offer to undo it.
+    if failure.is_none() {
+        if let Err(e) = close_journal(&journal.dir) {
+            failure = fail(tr("folder_sync.journal"), e, &mut problem);
+        }
+    }
     let Journal {
         dir,
         file,
@@ -2176,7 +2800,8 @@ fn apply_with(
     } = journal;
     match failure {
         None => {
-            let _ = remove_journal(&dir, file);
+            drop(file);
+            let _ = std::fs::remove_dir_all(&dir);
             SyncOutcome::Applied {
                 changes: done.load(Ordering::Relaxed),
                 kept,
@@ -2214,7 +2839,18 @@ fn step(
     fault: Faults,
     stop: &AtomicBool,
 ) -> std::io::Result<()> {
-    let recorded = || hit(fault, Point::Recorded, &o.path);
+    let recorded = |journal: &Journal| {
+        hit(fault, Point::Recorded, &o.path)?;
+        journal.header.check_destination()?;
+        if journal
+            .entries
+            .last()
+            .is_none_or(|e| !parents_match(&journal.header, e))
+        {
+            return Err(changed_since_preview());
+        }
+        Ok(())
+    };
     let staged = || hit(fault, Point::Staged, &o.path);
     let unchanged = |p: &Path, planned: &Precondition| {
         planned.matches(&Precondition::read_until(
@@ -2225,18 +2861,27 @@ fn step(
     };
     let entry = |before, written| Entry {
         path: o.path.clone(),
+        side: o.from.map(|side| match side {
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        }),
         before,
         written,
+        published: None,
+        parents: Vec::new(),
+        move_parents: Vec::new(),
     };
     let prefix = journal.temp_prefix();
-    match o.action {
+    let result = match o.action {
         Action::CreateDir => {
             if !unchanged(dp, &o.destination) {
                 return Err(changed_since_preview());
             }
-            journal.record(entry(Before::Missing, None))?;
-            recorded()?;
-            std::fs::create_dir(dp)
+            let tmp = stage_dir(dp, &prefix)?;
+            let id = ObjectId::at(tmp.path())?;
+            journal.record(entry(Before::Created { id }, None))?;
+            recorded(journal)?;
+            move_new(tmp.path(), dp)
         }
         Action::Copy if o.source.kind == Kind::Link => {
             let expected = o.source.sha256.clone().unwrap_or_default();
@@ -2244,28 +2889,43 @@ fn step(
             if !unchanged(dp, &o.destination) {
                 return Err(changed_since_preview());
             }
-            journal.record(entry(Before::Missing, Some(expected)))?;
-            recorded()?;
-            make_link(&target, dp)
+            let dir = dp.parent().ok_or_else(changed_since_preview)?;
+            let tmp = tempfile::Builder::new()
+                .prefix(&prefix)
+                .tempfile_in(dir)?
+                .into_temp_path();
+            std::fs::remove_file(&tmp)?;
+            make_link(&target, &tmp)?;
+            let id = ObjectId::at(&tmp)?;
+            journal.record(entry(Before::Created { id }, Some(expected)))?;
+            recorded(journal)?;
+            move_new(&tmp, dp)
         }
         Action::Replace if o.source.kind == Kind::Link => {
             let expected = o.source.sha256.clone().unwrap_or_default();
             let target = planned_link(sp, &expected)?;
             let old = o.destination.sha256.clone().unwrap_or_default();
             let before = keep_link(dp, &old)?;
-            journal.record(entry(before, Some(expected)))?;
-            recorded()?;
-            replace_link(&target, dp, &old, &prefix)
+            replace_link(&target, dp, &old, ObjectId::at(dp)?, &prefix, |path| {
+                let mut e = entry(before, Some(expected));
+                e.published = Some(ObjectId::at(path)?);
+                journal.record(e)?;
+                recorded(journal)
+            })
         }
         Action::Delete if o.destination.kind == Kind::Link => {
             if Precondition::read(sp, false).kind != Kind::Missing {
                 return Err(changed_since_preview());
             }
             let old = o.destination.sha256.clone().unwrap_or_default();
+            let id = ObjectId::at(dp)?;
             let before = keep_link(dp, &old)?;
             journal.record(entry(before, None))?;
-            recorded()?;
+            recorded(journal)?;
             planned_link(dp, &old)?;
+            if ObjectId::at(dp).ok() != Some(id) {
+                return Err(changed_since_preview());
+            }
             remove_file(dp)
         }
         Action::Copy => {
@@ -2273,8 +2933,6 @@ fn step(
             if !unchanged(dp, &o.destination) {
                 return Err(changed_since_preview());
             }
-            journal.record(entry(Before::Missing, Some(expected.clone())))?;
-            recorded()?;
             publish(
                 sp,
                 dp,
@@ -2282,6 +2940,11 @@ fn step(
                 Place::New,
                 Owner::Replaced,
                 &prefix,
+                &mut |path| {
+                    let id = ObjectId::at(path)?;
+                    journal.record(entry(Before::Created { id }, Some(expected.clone())))?;
+                    recorded(journal)
+                },
                 &staged,
                 stop,
             )
@@ -2290,15 +2953,19 @@ fn step(
             let expected = o.source.sha256.clone().unwrap_or_default();
             let (before, stamp) =
                 journal.keep(dp, o.destination.sha256.as_deref().unwrap_or(""), stop)?;
-            journal.record(entry(before, Some(expected.clone())))?;
-            recorded()?;
             publish(
                 sp,
                 dp,
                 &expected,
-                Place::Over(Some(stamp)),
+                Place::Over(stamp),
                 Owner::Replaced,
                 &prefix,
+                &mut |path| {
+                    let mut e = entry(before.clone(), Some(expected.clone()));
+                    e.published = Some(ObjectId::at(path)?);
+                    journal.record(e)?;
+                    recorded(journal)
+                },
                 &staged,
                 stop,
             )
@@ -2311,7 +2978,7 @@ fn step(
             let (before, stamp) =
                 journal.keep(dp, o.destination.sha256.as_deref().unwrap_or(""), stop)?;
             journal.record(entry(before, None))?;
-            recorded()?;
+            recorded(journal)?;
             if Stamp::at(dp) != Some(stamp) {
                 return Err(changed_since_preview());
             }
@@ -2322,14 +2989,45 @@ fn step(
             {
                 return Err(changed_since_preview());
             }
+            let id = ObjectId::at(dp)?;
             let md = std::fs::symlink_metadata(dp)?;
             #[cfg(unix)]
             let mode = Some(std::os::unix::fs::PermissionsExt::mode(&md.permissions()) & 0o7777);
             #[cfg(not(unix))]
             let mode = None;
             let modified = nanos(md.modified().ok());
-            journal.record(entry(Before::Dir { mode, modified }, None))?;
-            recorded()?;
+            #[cfg(unix)]
+            let owner = {
+                use std::os::unix::fs::MetadataExt;
+                Some((md.uid(), md.gid()))
+            };
+            #[cfg(not(unix))]
+            let owner = None;
+            let access_xattrs = fsutil::LinuxXattrs::read(dp, fsutil::Xattrs::Access);
+            #[cfg(target_os = "macos")]
+            let acl = fsutil::mac_acl(&std::fs::File::open(dp)?);
+            #[cfg(not(target_os = "macos"))]
+            let acl = None;
+            #[cfg(windows)]
+            let windows_dacl = fsutil::windows_dacl(dp)?;
+            #[cfg(not(windows))]
+            let windows_dacl = None;
+            journal.record(entry(
+                Before::Dir {
+                    original_id: Some(id),
+                    mode,
+                    modified,
+                    owner,
+                    access_xattrs,
+                    acl,
+                    windows_dacl,
+                },
+                None,
+            ))?;
+            recorded(journal)?;
+            if ObjectId::at(dp).ok() != Some(id) {
+                return Err(changed_since_preview());
+            }
             match std::fs::remove_dir(dp) {
                 Ok(()) => Ok(()),
                 // Still holding items the compare did not list, which a mirror leaves alone:
@@ -2343,7 +3041,11 @@ fn step(
             }
         }
         Action::Skip | Action::Conflict => Ok(()),
+    };
+    if result.is_ok() && matches!(o.action, Action::CreateDir | Action::Copy | Action::Replace) {
+        journal.confirm_object(dp)?;
     }
+    result
 }
 
 /// What the destination link `path` was, for the journal, refused unless it is still the
@@ -2358,10 +3060,10 @@ fn keep_link(path: &Path, expected: &str) -> std::io::Result<Before> {
 
 /// A name for a file being moved into `dir`, not yet taken, which no scan of a temporary file
 /// takes for a leftover copy: recovery finds it through the journal.
-fn move_name(dir: &Path, plan_id: &str, n: usize) -> PathBuf {
+fn move_name(dir: &Path, prefix: &str, n: usize) -> PathBuf {
     let base = format!(
-        ".oxidemerge-move-{}-{n}",
-        plan_id.get(..12).unwrap_or(plan_id)
+        ".oxidemerge-move-{}{n}",
+        prefix.trim_start_matches(".oxidemerge-sync-")
     );
     (0..)
         .map(|k| {
@@ -2375,14 +3077,72 @@ fn move_name(dir: &Path, plan_id: &str, n: usize) -> PathBuf {
         .expect("a free name")
 }
 
-/// Renames `from` to `to`, refusing when `to` names anything, also under another case or
-/// Unicode form.
-fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    // Something put there after the checks: changed since the preview.
-    if std::fs::symlink_metadata(to).is_ok() {
-        return Err(changed_since_preview());
+fn stage_dir(target: &Path, prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    let parent = target.parent().ok_or_else(changed_since_preview)?;
+    let mut builder = tempfile::Builder::new();
+    let prefix = format!("{prefix}dir-");
+    builder.prefix(&prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o777));
     }
-    std::fs::rename(fsutil::long_path(from), fsutil::long_path(to))?;
+    builder.tempdir_in(fsutil::long_path_for(parent, prefix.len() + 16))
+}
+
+/// Renames a staged object without replacing a name another writer has taken.
+pub(super) fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let result = {
+        use std::os::unix::ffi::OsStrExt;
+        let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+        let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+        // SAFETY: both names are valid nul-terminated paths.
+        unsafe {
+            #[cfg(target_os = "macos")]
+            {
+                libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) as libc::c_long
+            }
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    libc::AT_FDCWD,
+                    from.as_ptr(),
+                    libc::AT_FDCWD,
+                    to.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            }
+        }
+    };
+    #[cfg(windows)]
+    let result = {
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let from = fsutil::windows_path(from);
+        let to = fsutil::windows_path(to);
+        // SAFETY: both names are valid nul-terminated paths; no replace flag is passed.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            -1
+        } else {
+            0
+        }
+    };
+    if result != 0 {
+        let e = std::io::Error::last_os_error();
+        #[cfg(target_os = "linux")]
+        if matches!(
+            e.raw_os_error(),
+            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+        ) {
+            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, e));
+        }
+        return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
+            changed_since_preview()
+        } else {
+            e
+        });
+    }
     for dir in [from.parent(), to.parent()].into_iter().flatten() {
         let _ = sync_dir(dir);
     }
@@ -2410,6 +3170,7 @@ fn step_move(
     };
     let expected = o.source.sha256.clone().unwrap_or_default();
     let stamp = Stamp::at(odp);
+    let id = ObjectId::at(odp)?;
     let there = read(odp, true);
     if !o.source.matches(&read(sp, true))
         || read(dp, false).kind != Kind::Missing
@@ -2423,7 +3184,7 @@ fn step_move(
     let dir = dp
         .parent()
         .ok_or_else(|| std::io::Error::other(tr("folder_sync.err_not_file")))?;
-    let via = move_name(dir, &journal.header.plan, journal.entries.len());
+    let via = move_name(dir, &journal.header.temp_prefix(), journal.entries.len());
     let via_name = via
         .file_name()
         .and_then(|n| n.to_str())
@@ -2431,13 +3192,23 @@ fn step_move(
         .to_string();
     journal.record(Entry {
         path: o.path.clone(),
+        side: None,
         before: Before::Moved {
             from: old.path.clone(),
             via: via_name,
         },
         written: Some(expected),
+        published: Some(id),
+        parents: Vec::new(),
+        move_parents: Vec::new(),
     })?;
-    if Stamp::at(odp) != stamp {
+    if Stamp::at(odp) != stamp
+        || ObjectId::at(odp).ok() != Some(id)
+        || journal
+            .entries
+            .last()
+            .is_none_or(|e| !parents_match(&journal.header, e))
+    {
         return Err(changed_since_preview());
     }
     move_new(odp, &via)?;
@@ -2446,30 +3217,186 @@ fn step_move(
         Fault::Crash => return Err(std::io::Error::other(Crash)),
         _ => return Err(injected()),
     }
-    move_new(&via, dp)
+    move_new(&via, dp)?;
+    journal.confirm_object(dp)
+}
+
+fn parent_paths(rel: &str) -> impl Iterator<Item = &str> {
+    rel.match_indices('/').map(|(end, _)| &rel[..end])
+}
+
+#[derive(Serialize, Deserialize)]
+struct DirectoryReceipt {
+    original: Option<ObjectId>,
+    restored: ObjectId,
+}
+
+/// Recovery accepts a recreated ancestor only if its receipt identifies the original.
+fn parents_match(header: &Header, entry: &Entry) -> bool {
+    parents_match_for(header, entry, &entry.path, &entry.parents)
+        && match &entry.before {
+            Before::Moved { from, .. } => {
+                parents_match_for(header, entry, from, &entry.move_parents)
+            }
+            _ => true,
+        }
+}
+
+fn parents_match_for(header: &Header, entry: &Entry, rel: &str, ids: &[ObjectId]) -> bool {
+    let root = header.root_for(entry);
+    if escapes(root, rel, &under(root, rel)) {
+        return false;
+    }
+    // Older journals did not record the directories above a path.
+    if header.legacy() {
+        return true;
+    }
+    parent_paths(rel).count() == ids.len()
+        && parent_paths(rel)
+            .zip(ids)
+            .all(|(parent, id)| parent_matches(header, root, parent, id))
+}
+
+fn parent_matches(header: &Header, root: &Path, parent: &str, id: &ObjectId) -> bool {
+    ObjectId::at(&under(root, parent)).is_ok_and(|current| {
+        current == *id
+            || read_directory_receipt(&header.dir, parent)
+                .is_some_and(|receipt| receipt.original == Some(*id) && receipt.restored == current)
+    })
+}
+
+/// A prior recovery may have emptied and removed a directory the same plan created.
+/// Recognize operations already undone there without writing through a missing ancestor.
+fn undone_in_removed_folder(
+    header: &Header,
+    entry: &Entry,
+    created: &HashMap<(&Path, &str), ObjectId>,
+) -> bool {
+    let root = header.root_for(entry);
+    let removed = parent_paths(&entry.path)
+        .zip(&entry.parents)
+        .find_map(|(parent, id)| {
+            (!parent_matches(header, root, parent, id)).then_some((parent, id))
+        });
+    let Some((parent, id)) = removed else {
+        return false;
+    };
+    if created.get(&(root, parent)) != Some(id)
+        || !std::fs::symlink_metadata(under(root, parent))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+    match &entry.before {
+        Before::Created { .. } => true,
+        Before::Moved { from, .. }
+            if parents_match_for(header, entry, from, &entry.move_parents) =>
+        {
+            let original = under(root, from);
+            entry.published.is_some()
+                && ObjectId::at(&original).ok() == entry.published
+                && read_exact(&original, true, &NEVER).sha256 == entry.written
+        }
+        _ => false,
+    }
+}
+
+/// Record the directory identity before moving it into place. If recovery stops in between,
+/// the next attempt can recognize a directory it restored and refuse an unrelated one.
+fn directory_receipt(journal: &Path, rel: &str) -> PathBuf {
+    use sha2::Digest;
+    journal.join(format!(
+        "restored-dir-{:x}.json",
+        Sha256::digest(rel.as_bytes())
+    ))
+}
+
+fn read_directory_receipt(journal: &Path, rel: &str) -> Option<DirectoryReceipt> {
+    let data = std::fs::read(directory_receipt(journal, rel)).ok()?;
+    serde_json::from_slice(&data).ok().or_else(|| {
+        // Version 8 recorded only the restored directory's identity.
+        serde_json::from_slice(&data)
+            .ok()
+            .map(|restored| DirectoryReceipt {
+                original: None,
+                restored,
+            })
+    })
+}
+
+fn owns_directory(journal: &Path, entry: &Entry, path: &Path) -> bool {
+    let Before::Dir { original_id, .. } = &entry.before else {
+        return false;
+    };
+    let Ok(id) = ObjectId::at(path) else {
+        return false;
+    };
+    original_id.as_ref() == Some(&id)
+        || read_directory_receipt(journal, &entry.path).is_some_and(|receipt| {
+            receipt.restored == id
+                && (receipt.original.is_none() || receipt.original == *original_id)
+        })
 }
 
 /// Puts back what `entries` changed, last first. A path changed again since is left as it is
 /// and reported.
 fn roll_back(header: &Header, entries: &[Entry], fault: Faults) -> RollbackOutcome {
     let root = &header.roots[header.destination];
-    let prefix = temp_prefix(&header.plan);
+    let prefix = header.temp_prefix();
     let mut out = RollbackOutcome::default();
-    let folders: std::collections::BTreeSet<PathBuf> = entries
+    if let Err(e) = header.check_destination() {
+        out.failed.push((root.display().to_string(), e.to_string()));
+        return out;
+    }
+    if entries
         .iter()
-        .filter_map(|e| {
-            let target = under(root, &e.path);
-            (!escapes(root, &e.path, &target))
-                .then(|| target.parent().map(Path::to_path_buf))
-                .flatten()
+        .any(|e| e.side.is_some() != header.other_id.is_some())
+    {
+        out.failed
+            .push((root.display().to_string(), tr("folder_sync.journal").into()));
+        return out;
+    }
+    let cleanup = |blocked: &[PathBuf]| {
+        let folders = entries
+            .iter()
+            .filter_map(|e| {
+                let target = under(header.root_for(e), &e.path);
+                let parent = target.parent()?;
+                (parents_match(header, e) && !blocked.iter().any(|p| parent.starts_with(p)))
+                    .then(|| parent.to_path_buf())
+            })
+            .collect();
+        remove_temporaries(&folders, &prefix);
+    };
+    let mut blocked = Vec::<PathBuf>::new();
+    let created: HashMap<_, _> = entries
+        .iter()
+        .filter_map(|e| match &e.before {
+            Before::Created { id } if e.written.is_none() => {
+                Some(((header.root_for(e), e.path.as_str()), *id))
+            }
+            _ => None,
         })
         .collect();
     // Left by copying when the program ended part way: removed first, as one in a folder
     // this made would keep that folder from being removed.
-    remove_temporaries(&folders, &prefix);
+    cleanup(&blocked);
     for e in entries.iter().rev() {
-        let target = under(root, &e.path);
+        let root = header.root_for(e);
+        let target = under(header.root_for(e), &e.path);
+        if blocked.iter().any(|p| target.starts_with(p)) {
+            out.failed.push((
+                e.path.clone(),
+                tr("folder_sync.err_changed_after").to_string(),
+            ));
+            continue;
+        }
         let at = fault(Point::Rollback, &e.path);
+        if let Err(err) = header.check_destination() {
+            out.failed
+                .push((root.display().to_string(), err.to_string()));
+            return out;
+        }
         if at == Fault::Crash {
             // The program ended while undoing: the journal stays for the next attempt.
             out.failed.push((e.path.clone(), Crash.to_string()));
@@ -2482,16 +3409,32 @@ fn roll_back(header: &Header, entries: &[Entry], fault: Faults) -> RollbackOutco
                 "folder_sync.err_outside",
                 &[("path", e.path.clone())],
             )))
+        } else if parents_match(header, e) {
+            undo(&header.dir, e, &target, &prefix, header.legacy(), fault)
+        } else if undone_in_removed_folder(header, e, &created) {
+            Ok(false)
         } else {
-            undo(&header.dir, e, &target, &prefix)
+            Err(changed_since_preview())
         };
         match result {
             Ok(true) => out.restored += 1,
             Ok(false) => {}
-            Err(err) => out.failed.push((e.path.clone(), err.to_string())),
+            Err(err) => {
+                if matches!(e.before, Before::Dir { .. }) {
+                    blocked.push(target);
+                }
+                out.failed.push((e.path.clone(), err.to_string()));
+                if is_crash(&err) {
+                    return out;
+                }
+            }
         }
     }
-    remove_temporaries(&folders, &prefix);
+    if let Err(e) = header.check_destination() {
+        out.failed.push((root.display().to_string(), e.to_string()));
+        return out;
+    }
+    cleanup(&blocked);
     // Last, as putting back the files in a folder changes its time.
     for e in entries {
         let Before::Dir {
@@ -2500,11 +3443,14 @@ fn roll_back(header: &Header, entries: &[Entry], fault: Faults) -> RollbackOutco
         else {
             continue;
         };
-        let target = under(root, &e.path);
-        if !escapes(root, &e.path, &target)
-            && std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir())
+        let target = under(header.root_for(e), &e.path);
+        if !blocked.iter().any(|p| target.starts_with(p))
+            && parents_match(header, e)
+            && owns_directory(&header.dir, e, &target)
         {
-            let _ = set_dir_time(&target, t);
+            if let Err(err) = set_dir_time(&target, t) {
+                out.failed.push((e.path.clone(), err.to_string()));
+            }
         }
     }
     out
@@ -2522,12 +3468,20 @@ fn remove_temporaries(folders: &std::collections::BTreeSet<PathBuf>, prefix: &st
                 .file_name()
                 .to_str()
                 .is_some_and(|n| n.starts_with(prefix));
-            if ours
-                && item
-                    .file_type()
-                    .is_ok_and(|t| t.is_file() || t.is_symlink())
-            {
-                let _ = remove_file(&item.path());
+            if ours {
+                if let Ok(kind) = item.file_type() {
+                    if kind.is_file() || kind.is_symlink() {
+                        let _ = remove_file(&item.path());
+                    } else if kind.is_dir()
+                        && item
+                            .file_name()
+                            .to_string_lossy()
+                            .strip_prefix(prefix)
+                            .is_some_and(|name| name.starts_with("dir-"))
+                    {
+                        let _ = std::fs::remove_dir(item.path());
+                    }
+                }
             }
         }
     }
@@ -2536,86 +3490,168 @@ fn remove_temporaries(folders: &std::collections::BTreeSet<PathBuf>, prefix: &st
 /// Removes the journal once everything is put back, else keeps it with its copies.
 fn settle(dir: &Path, file: Locked, out: &mut RollbackOutcome) {
     if out.failed.is_empty() {
-        let _ = remove_journal(dir, file);
-        out.journal = None;
-    } else {
-        out.journal = Some(dir.to_path_buf());
+        match close_journal(dir) {
+            Ok(()) => {
+                drop(file);
+                let _ = std::fs::remove_dir_all(dir);
+                out.journal = None;
+                return;
+            }
+            Err(e) => out.failed.push((dir.display().to_string(), e.to_string())),
+        }
     }
+    out.journal = Some(dir.to_path_buf());
 }
 
-/// Removes the journal in `dir` whose locked file is `file`: its header first, so another
-/// window never offers it for recovery once the lock is let go.
-fn remove_journal(dir: &Path, file: Locked) -> std::io::Result<()> {
+/// Removes the recovery header while the lock is still held.
+fn close_journal(dir: &Path) -> std::io::Result<()> {
     std::fs::remove_file(dir.join(HEADER_FILE))?;
+    let _ = sync_dir(dir);
+    Ok(())
+}
+
+fn remove_journal(dir: &Path, file: Locked) -> std::io::Result<()> {
+    close_journal(dir)?;
     drop(file);
     std::fs::remove_dir_all(dir)
 }
 
-/// Whether the file at `target`, with the contents it had before the synchronization, is
-/// back without its access control list: put there by an undo cut short before it put back
-/// the list. Not when it is the file the synchronization found (`ino`, the inode it had; it was
-/// never replaced), nor when its list has entries of its own since, which someone set; one a
-/// restored file has holds at most what it inherits from its folder.
-fn acl_left_out(target: &Path, ino: Option<u64>) -> bool {
-    let Some(ino) = ino else {
-        return false;
-    };
-    if Stamp::at(target).map(|s| s.2) == Some(ino) {
-        return false;
-    }
-    // Its contents were read to tell it is back, so it can be opened.
-    match std::fs::File::open(target) {
-        Ok(file) => !fsutil::mac_acl(&file).is_some_and(|acl| fsutil::acl_has_own_entries(&acl)),
-        Err(_) => false,
-    }
-}
-
 /// Puts back one path; whether it had to be changed.
-fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<bool> {
+fn undo(
+    dir: &Path,
+    e: &Entry,
+    target: &Path,
+    prefix: &str,
+    legacy: bool,
+    fault: Faults,
+) -> std::io::Result<bool> {
     let stamp = Stamp::at(target);
     let now = Precondition::read(target, true);
     let not_ours = || std::io::Error::other(tr("folder_sync.err_changed_after"));
+    let published = |path: &Path| e.published.is_some() && ObjectId::at(path).ok() == e.published;
+    // A journal that did not record object identities is still the file it wrote when the
+    // contents match. Newer journals also require the recorded identity.
+    let still_ours = |path: &Path| legacy || published(path);
     match &e.before {
         Before::Missing => match now.kind {
             Kind::Missing => Ok(false),
             // Only a folder this created; one where a file was copied is someone else's.
-            Kind::Dir if e.written.is_none() => std::fs::remove_dir(target).map(|()| true),
-            Kind::File if now.sha256.is_some() && now.sha256 == e.written => {
-                if Stamp::at(target) != stamp {
+            Kind::Dir if legacy && e.written.is_none() => {
+                std::fs::remove_dir(target).map(|()| true)
+            }
+            Kind::File | Kind::Link
+                if legacy && now.sha256.is_some() && now.sha256 == e.written =>
+            {
+                if now.kind == Kind::File && Stamp::at(target) != stamp {
                     return Err(not_ours());
                 }
                 remove_file(target).map(|()| true)
             }
-            Kind::Link if now.sha256.is_some() && now.sha256 == e.written => {
-                remove_file(target).map(|()| true)
-            }
             _ => Err(not_ours()),
         },
+        Before::Created { id } => {
+            if now.kind == Kind::Missing {
+                return Ok(false);
+            }
+            if ObjectId::at(target).ok().as_ref() != Some(id) {
+                return Err(not_ours());
+            }
+            match now.kind {
+                Kind::Dir if e.written.is_none() => std::fs::remove_dir(target).map(|()| true),
+                Kind::File | Kind::Link if now.sha256.is_some() && now.sha256 == e.written => {
+                    if Stamp::at(target) != stamp {
+                        return Err(not_ours());
+                    }
+                    remove_file(target).map(|()| true)
+                }
+                _ => Err(not_ours()),
+            }
+        }
         Before::Link { target: to, sha256 } => {
             if link_hash(Path::new(to)).as_ref() != Some(sha256) {
                 return Err(not_ours());
             }
             match now.kind {
                 Kind::Link if now.sha256.as_ref() == Some(sha256) => Ok(false),
-                Kind::Missing => make_link(Path::new(to), target).map(|()| true),
-                Kind::Link if now.sha256.is_some() && now.sha256 == e.written => {
+                Kind::Missing if legacy || e.written.is_none() => {
+                    make_link(Path::new(to), target).map(|()| true)
+                }
+                Kind::Link
+                    if still_ours(target) && now.sha256.is_some() && now.sha256 == e.written =>
+                {
                     let written = e.written.clone().unwrap_or_default();
-                    replace_link(Path::new(to), target, &written, prefix).map(|()| true)
+                    // An older journal has no recorded identity. The link just read is the one
+                    // replaced, and `replace_link` checks that it is still that link.
+                    let id = match e.published {
+                        Some(id) => id,
+                        None if legacy => ObjectId::at(target)?,
+                        None => return Err(not_ours()),
+                    };
+                    replace_link(Path::new(to), target, &written, id, prefix, |_| Ok(()))
+                        .map(|()| true)
                 }
                 _ => Err(not_ours()),
             }
         }
-        Before::Dir { mode, .. } => match now.kind {
-            Kind::Dir => Ok(false),
+        Before::Dir {
+            original_id,
+            mode,
+            owner,
+            access_xattrs,
+            acl,
+            windows_dacl,
+            ..
+        } => match now.kind {
+            Kind::Dir if (legacy && original_id.is_none()) || owns_directory(dir, e, target) => {
+                Ok(false)
+            }
             Kind::Missing => {
-                std::fs::create_dir_all(target)?;
-                #[cfg(unix)]
-                if let Some(mode) = *mode {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(target, std::fs::Permissions::from_mode(mode))?;
+                let tmp = stage_dir(target, prefix)?;
+                let staged = tmp.path();
+                let restore_access = || -> std::io::Result<()> {
+                    #[cfg(unix)]
+                    if let Some(mode) = *mode {
+                        if let Some(owner) = *owner {
+                            fsutil::Access::restore_unix(staged, owner, mode)?;
+                        } else {
+                            use std::os::unix::fs::PermissionsExt;
+                            std::fs::set_permissions(
+                                staged,
+                                std::fs::Permissions::from_mode(mode),
+                            )?;
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    let _ = (mode, owner);
+                    access_xattrs.restore_to_path(staged)?;
+                    if let Some(acl) = acl {
+                        fsutil::set_mac_acl(staged, acl)?;
+                    }
+                    #[cfg(windows)]
+                    if let Some(acl) = windows_dacl {
+                        fsutil::set_windows_dacl(staged, acl)?;
+                    }
+                    #[cfg(not(windows))]
+                    let _ = windows_dacl;
+                    Ok(())
+                };
+                restore_access()?;
+                let id = ObjectId::at(staged)?;
+                let bytes = serde_json::to_vec(&DirectoryReceipt {
+                    original: *original_id,
+                    restored: id,
+                })
+                .map_err(std::io::Error::other)?;
+                fsutil::write_atomic_report(&directory_receipt(dir, &e.path), &bytes)
+                    .map_err(std::io::Error::other)?;
+                sync_dir(dir)?;
+                if let Err(e) = hit(fault, Point::RestorePrepared, &e.path) {
+                    if is_crash(&e) {
+                        let _ = tmp.keep();
+                    }
+                    return Err(e);
                 }
-                #[cfg(not(unix))]
-                let _ = mode;
+                move_new(staged, target)?;
                 Ok(true)
             }
             _ => Err(not_ours()),
@@ -2641,7 +3677,7 @@ fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<b
             let via = target.with_file_name(via);
             let ours = |p: &Precondition| p.kind == Kind::File && p.sha256 == e.written;
             // Where the move got to: at the new name, at the temporary one, or not started.
-            if named_exactly(target) && ours(&now) {
+            if named_exactly(target) && still_ours(target) && ours(&now) {
                 if read_exact(&from, false, &NEVER).kind != Kind::Missing
                     || Stamp::at(target) != stamp
                 {
@@ -2649,12 +3685,12 @@ fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<b
                 }
                 move_new(target, &via)?;
                 move_new(&via, &from).map(|()| true)
-            } else if ours(&Precondition::read(&via, true)) {
+            } else if still_ours(&via) && ours(&Precondition::read(&via, true)) {
                 if read_exact(&from, false, &NEVER).kind != Kind::Missing {
                     return Err(not_ours());
                 }
                 move_new(&via, &from).map(|()| true)
-            } else if ours(&read_exact(&from, true, &NEVER)) {
+            } else if still_ours(&from) && ours(&read_exact(&from, true, &NEVER)) {
                 Ok(false)
             } else {
                 Err(not_ours())
@@ -2664,7 +3700,7 @@ fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<b
             backup,
             sha256,
             acl,
-            ino,
+            windows_dacl,
         } => {
             // Read from a file: only a copy of the kind `Journal::keep` makes, in the journal.
             let numbered = backup
@@ -2677,16 +3713,13 @@ fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<b
                 )));
             }
             if now.sha256.as_ref() == Some(sha256) {
-                if let Some(acl) = acl {
-                    if acl_left_out(target, *ino) {
-                        let _ = fsutil::set_mac_acl(target, acl);
-                    }
-                }
                 return Ok(false);
             }
             let place = match now.kind {
-                Kind::Missing => Place::New,
-                _ if now.sha256.is_some() && now.sha256 == e.written => Place::Over(stamp),
+                Kind::Missing if legacy || e.written.is_none() => Place::New,
+                _ if still_ours(target) && now.sha256.is_some() && now.sha256 == e.written => {
+                    Place::Over(stamp.ok_or_else(not_ours)?)
+                }
                 _ => return Err(not_ours()),
             };
             publish(
@@ -2694,15 +3727,15 @@ fn undo(dir: &Path, e: &Entry, target: &Path, prefix: &str) -> std::io::Result<b
                 target,
                 sha256,
                 place,
-                Owner::Source,
+                Owner::Source {
+                    mac_acl: acl.as_deref(),
+                    windows_dacl: windows_dacl.as_deref(),
+                },
                 prefix,
+                &mut |_| Ok(()),
                 &|| Ok(()),
                 &NEVER,
             )?;
-            // The file is back; its access control list as well, where it can be.
-            if let Some(acl) = acl {
-                let _ = fsutil::set_mac_acl(target, acl);
-            }
             Ok(true)
         }
     }
@@ -2715,6 +3748,7 @@ pub struct Unfinished {
     pub dir: PathBuf,
     pub roots: [PathBuf; 2],
     pub destination: usize,
+    pub two_way: bool,
     /// The changes recorded, some of which may not have been made.
     pub changes: usize,
 }
@@ -2723,6 +3757,17 @@ fn read_header(dir: &Path) -> std::io::Result<Header> {
     let mut header: Header = serde_json::from_slice(&std::fs::read(dir.join(HEADER_FILE))?)
         .map_err(std::io::Error::other)?;
     if header.roots.iter().any(|r| !r.is_absolute()) || header.destination > 1 {
+        return Err(std::io::Error::other(tr("folder_sync.journal")));
+    }
+    if (7..=JOURNAL_VERSION).contains(&header.version)
+        && !dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|n| n.strip_prefix("run-"))
+            .is_some_and(|nonce| {
+                nonce.len() == 16 && nonce.bytes().all(|c| c.is_ascii_alphanumeric())
+            })
+    {
         return Err(std::io::Error::other(tr("folder_sync.journal")));
     }
     header.dir = dir.to_path_buf();
@@ -2738,29 +3783,84 @@ fn remove_if_empty(dir: &Path) {
     if !old {
         return;
     }
-    let empty = match claim(dir) {
-        Ok(Some(file)) => file.metadata().is_ok_and(|m| m.len() == 0),
-        Ok(None) => false,
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    let claimed = match claim(dir) {
+        Ok(Some(file)) if file.metadata().is_ok_and(|m| m.len() == 0) => Some(file),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        _ => return,
     };
-    if empty
-        && dir
-            .join("files")
-            .read_dir()
-            .is_ok_and(|mut f| f.next().is_none())
-    {
-        let _ = std::fs::remove_dir_all(dir);
+    // Remove only entries a journal creates. A headerless directory can contain
+    // diagnostic files or manually saved copies even when its journal is empty.
+    let files = dir.join("files");
+    if std::fs::remove_dir(&files).is_err() {
+        return;
+    }
+    if claimed.is_some() && std::fs::remove_file(dir.join(JOURNAL_FILE)).is_err() {
+        return;
+    }
+    drop(claimed);
+    let _ = std::fs::remove_dir(dir);
+}
+
+/// The identity a same-volume rename gave an object already recorded. Appended as its own
+/// line so the earlier record stays intact.
+#[derive(Serialize, Deserialize)]
+struct IdentityConfirm {
+    confirm: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created: Option<ObjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published: Option<ObjectId>,
+}
+
+fn apply_identity_confirm(entries: &mut [Entry], note: IdentityConfirm) -> std::io::Result<()> {
+    let invalid =
+        || std::io::Error::new(std::io::ErrorKind::InvalidData, tr("folder_sync.journal"));
+    let Some(entry) = entries.get_mut(note.confirm) else {
+        return Err(invalid());
+    };
+    match (note.created, note.published) {
+        (Some(id), None) => match &mut entry.before {
+            Before::Created { id: recorded } => {
+                *recorded = id;
+                Ok(())
+            }
+            _ => Err(invalid()),
+        },
+        (None, Some(id)) => {
+            entry.published = Some(id);
+            Ok(())
+        }
+        _ => Err(invalid()),
     }
 }
 
 /// The changes recorded in a journal file. A last line cut short by the end of the program is
-/// not a change that was made.
-fn read_entries(file: &std::fs::File) -> Vec<Entry> {
-    std::io::BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .map_while(|l| serde_json::from_str(&l).ok())
-        .collect()
+/// not a change that was made. A later line may name the identity a rename gave an earlier one.
+fn read_entries(file: &std::fs::File) -> std::io::Result<Vec<Entry>> {
+    use std::io::{Seek, SeekFrom};
+    let mut reader = std::io::BufReader::new(file);
+    reader.seek(SeekFrom::Start(0))?;
+    let mut entries = Vec::new();
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? != 0 {
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        let value: serde_json::Value = serde_json::from_slice(&line)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        if value.get("path").is_none() && value.get("confirm").is_some() {
+            let note = serde_json::from_value(value)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            apply_identity_confirm(&mut entries, note)?;
+        } else {
+            entries.push(
+                serde_json::from_value(value)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?,
+            );
+        }
+        line.clear();
+    }
+    Ok(entries)
 }
 
 /// Every journal under `journal_root`, also those in use.
@@ -2770,6 +3870,7 @@ fn journals(journal_root: &Path) -> Vec<Header> {
     };
     let mut found: Vec<Header> = rd
         .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|e| match read_header(&e.path()) {
             Ok(h) => Some(h),
             Err(err) => {
@@ -2846,10 +3947,11 @@ pub fn unfinished(journal_root: &Path) -> Vec<Unfinished> {
             // offered for undoing, and undoing it would take back correct work.
             read_header(&h.dir).ok()?;
             Some(Unfinished {
-                changes: read_entries(&file).len(),
+                changes: read_entries(&file).map_or(0, |entries| entries.len()),
                 dir: h.dir,
                 roots: h.roots,
                 destination: h.destination,
+                two_way: h.other_id.is_some(),
             })
         })
         .collect()
@@ -2911,7 +4013,11 @@ fn recover_with(u: &Unfinished, fault: Faults) -> RollbackOutcome {
         Err(e) if gone(&e) => return RollbackOutcome::default(),
         Err(e) => return failed(e.to_string()),
     };
-    let mut out = roll_back(&header, &read_entries(&file), fault);
+    let entries = match read_entries(&file) {
+        Ok(entries) => entries,
+        Err(e) => return failed(e.to_string()),
+    };
+    let mut out = roll_back(&header, &entries, fault);
     settle(&u.dir, file, &mut out);
     out
 }
@@ -3054,6 +4160,86 @@ mod tests {
         apply_with(plan, &f.roots, &f.journal, &stop, &done, faults)
     }
 
+    #[test]
+    fn two_way_sync_reconciles_both_sides_and_recovers_one_transaction() {
+        let f = folders();
+        let base = tempfile::tempdir().unwrap();
+        let (left, right) = (&f.roots[0], &f.roots[1]);
+        for (root, rel, data) in [
+            (base.path(), "left-edit", "base"),
+            (base.path(), "right-edit", "base"),
+            (base.path(), "deleted", "base"),
+            (base.path(), "delete-conflict", "base"),
+            (left.as_path(), "left-edit", "left"),
+            (right.as_path(), "left-edit", "base"),
+            (left.as_path(), "right-edit", "base"),
+            (right.as_path(), "right-edit", "right"),
+            (right.as_path(), "deleted", "base"),
+            (right.as_path(), "delete-conflict", "edited"),
+            (right.as_path(), "new/sub/file", "new"),
+        ] {
+            write(root, rel, data);
+        }
+        let make_plan =
+            || plan_two_way(&scan(&f.roots), &f.roots, base.path(), ALL, &NEVER).unwrap();
+        let plan = make_plan();
+        assert_eq!(plan.estimate.replaces, 2);
+        assert_eq!(plan.estimate.conflicts, 1);
+        assert_eq!(plan.estimate.deletes, 1);
+        assert_eq!(plan.estimate.create_dirs, 2);
+        assert_eq!(plan.count(Action::Copy), 1);
+        assert_eq!(SyncPlan::from_json(&plan.to_json().unwrap()).unwrap(), plan);
+        let original = [tree(left), tree(right)];
+        let outcome = run(&f, &plan, &|point, path| {
+            if point == Point::Written && path == "right-edit" {
+                Fault::Crash
+            } else {
+                Fault::None
+            }
+        });
+        assert_eq!(
+            outcome.problem(),
+            Some(Problem::RecoveryNeeded),
+            "{outcome:?}"
+        );
+        let pending = unfinished(&f.journal);
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].two_way);
+        let rolled_back = recover(&pending[0]);
+        assert!(rolled_back.failed.is_empty(), "{rolled_back:?}");
+        assert_eq!([tree(left), tree(right)], original);
+
+        let plan = make_plan();
+        let outcome = run(&f, &plan, &|_, _| Fault::None);
+        assert!(
+            matches!(outcome, SyncOutcome::Applied { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(right.join("left-edit")).unwrap(),
+            "left"
+        );
+        assert_eq!(
+            std::fs::read_to_string(left.join("right-edit")).unwrap(),
+            "right"
+        );
+        assert_eq!(
+            std::fs::read_to_string(left.join("new/sub/file")).unwrap(),
+            "new"
+        );
+        assert!(!right.join("deleted").exists());
+        assert!(!left.join("delete-conflict").exists());
+        assert_eq!(
+            std::fs::read_to_string(right.join("delete-conflict")).unwrap(),
+            "edited"
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.path().join("deleted")).unwrap(),
+            "base"
+        );
+        assert!(unfinished(&f.journal).is_empty());
+    }
+
     /// Every path under `root` with its contents (folders as `/`) and time.
     fn tree(root: &Path) -> BTreeMap<String, (String, Option<SystemTime>)> {
         fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, (String, Option<SystemTime>)>) {
@@ -3121,7 +4307,7 @@ mod tests {
             left["a.txt"].1
         );
         assert!(unfinished(&f.journal).is_empty());
-        assert_eq!(std::fs::read_dir(&f.journal).unwrap().count(), 0);
+        assert!(journals(&f.journal).is_empty());
     }
 
     #[test]
@@ -3274,6 +4460,7 @@ mod tests {
                     std::fs::read_dir(&f.journal)
                         .unwrap()
                         .flatten()
+                        .filter(|j| j.path().is_dir())
                         .map(|j| std::fs::read_dir(j.path().join("files")).unwrap().count())
                         .sum(),
                 );
@@ -3332,6 +4519,168 @@ mod tests {
     }
 
     #[test]
+    fn a_staged_replacement_refuses_a_different_file_with_the_same_time_and_bytes() {
+        let f = folders();
+        write(&f.roots[0], "x.txt", "new");
+        write(&f.roots[1], "x.txt", "old");
+        let plan = make(&f, MIRROR);
+        let target = f.roots[1].join("x.txt");
+        let another = f.roots[1].join("replacement.tmp");
+        std::fs::write(&another, "old").unwrap();
+        let modified = std::fs::metadata(&target).unwrap().modified().unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&another)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let id = ObjectId::at(&another).unwrap();
+        let outcome = run(&f, &plan, &|point, name| {
+            if point == Point::Staged && name == "x.txt" {
+                std::fs::rename(&another, &target).unwrap();
+            }
+            Fault::None
+        });
+        assert!(
+            matches!(outcome, SyncOutcome::Stopped { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(ObjectId::at(&target).unwrap(), id);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_refuses_a_parent_redirected_to_another_folder_inside_the_root() {
+        let f = folders();
+        write(&f.roots[0], "nested/x.txt", "new");
+        write(&f.roots[1], "nested/x.txt", "old");
+        let plan = make(&f, MIRROR);
+        let parent = f.roots[1].join("nested");
+        let other = f.roots[1].join("other");
+        std::fs::rename(&parent, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &parent).unwrap();
+        let outcome = run(&f, &plan, &|_, _| Fault::None);
+        assert!(
+            matches!(outcome, SyncOutcome::NotApplied(Problem::Unsupported, _)),
+            "{outcome:?}"
+        );
+        assert_eq!(std::fs::read_to_string(other.join("x.txt")).unwrap(), "old");
+    }
+
+    #[test]
+    fn rollback_keeps_a_same_content_file_published_by_someone_else() {
+        for renamed in [false, true] {
+            let f = folders();
+            write(&f.roots[0], "new.txt", "new contents");
+            if renamed {
+                write(&f.roots[1], "old.txt", "new contents");
+            } else {
+                write(&f.roots[1], "new.txt", "old contents");
+            }
+            write(&f.roots[0], "later.txt", "later");
+            let plan = make(&f, MIRROR);
+            let new = f.roots[1].join("new.txt");
+            let other = f.roots[1].join("other-writer.tmp");
+            std::fs::write(&other, "new contents").unwrap();
+            let other_id = ObjectId::at(&other).unwrap();
+            let result = run(&f, &plan, &|point, name| {
+                if point == Point::Written && name == "new.txt" {
+                    std::fs::rename(&other, &new).unwrap();
+                    Fault::None
+                } else {
+                    Fault::None
+                }
+            });
+            let SyncOutcome::Stopped { rollback, .. } = result else {
+                panic!("did not stop: {result:?}");
+            };
+            assert!(rollback.failed.iter().any(|(p, _)| p == "new.txt"));
+            assert!(ObjectId::at(&new).ok() == Some(other_id));
+            assert_eq!(std::fs::read_to_string(&new).unwrap(), "new contents");
+            assert!(!f.roots[1].join("old.txt").exists());
+        }
+    }
+
+    #[test]
+    fn registration_refuses_roots_nested_inside_an_active_sync() {
+        let f = folders();
+        let plan = make(&f, MIRROR);
+        std::fs::create_dir(&f.journal).unwrap();
+        let _running = register_journal(&f.journal, &plan, &f.roots).unwrap();
+
+        let nested = f.roots[1].join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let roots = [other.path().to_path_buf(), nested];
+        assert!(matches!(
+            register_journal(&f.journal, &plan, &roots),
+            Err(SyncOutcome::NotApplied(Problem::RecoveryNeeded, _))
+        ));
+        assert_eq!(journals(&f.journal).len(), 1);
+    }
+
+    #[test]
+    fn sync_does_not_report_success_when_its_recovery_header_cannot_be_removed() {
+        let f = folders();
+        write(&f.roots[0], "new.txt", "new");
+        let result = run(&f, &make(&f, MIRROR), &|point, _| {
+            if point == Point::Verified {
+                let journal = f
+                    .journal
+                    .read_dir()
+                    .unwrap()
+                    .flatten()
+                    .find(|entry| entry.path().is_dir())
+                    .unwrap()
+                    .path();
+                let header = journal.join(HEADER_FILE);
+                std::fs::rename(&header, journal.join("saved-header.json")).unwrap();
+                std::fs::create_dir(&header).unwrap();
+            }
+            Fault::None
+        });
+        let SyncOutcome::Stopped { rollback, .. } = result else {
+            panic!("expected sync to stop: {result:?}");
+        };
+        assert!(!f.roots[1].join("new.txt").exists());
+        assert!(rollback.journal.is_some());
+    }
+
+    #[test]
+    fn recovery_refuses_a_different_folder_at_the_original_path() {
+        let f = folders();
+        let destination = &f.roots[1];
+        write(destination, "old.txt", "original");
+        let plan = make(&f, MIRROR);
+        let result = run(&f, &plan, &|point, name| {
+            if point == Point::Written && name == "old.txt" {
+                Fault::Crash
+            } else {
+                Fault::None
+            }
+        });
+        assert!(matches!(result, SyncOutcome::Stopped { .. }));
+        let original = destination.with_extension("original");
+        std::fs::rename(destination, &original).unwrap();
+        std::fs::create_dir(destination).unwrap();
+        let pending = unfinished(&f.journal);
+        let refused = recover(&pending[0]);
+        assert!(!refused.complete());
+        assert!(!destination.join("old.txt").exists());
+        assert!(pending[0].dir.exists());
+
+        std::fs::remove_dir(destination).unwrap();
+        std::fs::rename(original, destination).unwrap();
+        let restored = recover(&pending[0]);
+        assert!(restored.complete(), "{:?}", restored.failed);
+        assert_eq!(
+            std::fs::read_to_string(destination.join("old.txt")).unwrap(),
+            "original"
+        );
+    }
+
+    #[test]
     fn a_rename_the_program_ended_in_is_undone_on_recovery() {
         let f = folders();
         let (l, r) = (&f.roots[0], &f.roots[1]);
@@ -3366,16 +4715,22 @@ mod tests {
             plan: "0".repeat(64),
             roots: [f.roots[0].clone(), r.clone()],
             destination: 1,
+            destination_id: Some(RootId::at(r).unwrap()),
+            other_id: None,
             started: 0,
             dir: f.journal.clone(),
         };
         let entry = |from: &str, via: &str| Entry {
             path: "b.txt".into(),
+            side: None,
             before: Before::Moved {
                 from: from.into(),
                 via: via.into(),
             },
             written: None,
+            published: None,
+            parents: Vec::new(),
+            move_parents: Vec::new(),
         };
         for e in [
             entry("../outside.txt", ".oxidemerge-move-1"),
@@ -3790,6 +5145,174 @@ mod tests {
         assert_eq!(tree(&f.roots[1]), before);
     }
 
+    #[test]
+    fn a_failed_publish_cannot_undo_another_writers_file_or_directory() {
+        for competing_dir in [true, false] {
+            let f = folders();
+            let name = if competing_dir { "empty" } else { "new.txt" };
+            let destination = f.roots[1].join(name);
+            if competing_dir {
+                std::fs::create_dir(f.roots[0].join(name)).unwrap();
+            } else {
+                write(&f.roots[0], name, "identical");
+            }
+            let plan = make(&f, MIRROR);
+            let outcome = run(&f, &plan, &|p, path| {
+                if p == Point::Recorded && path == name {
+                    if competing_dir {
+                        std::fs::create_dir(&destination).unwrap();
+                    } else {
+                        std::fs::write(&destination, "identical").unwrap();
+                    }
+                }
+                Fault::None
+            });
+            let SyncOutcome::Stopped { rollback, .. } = outcome else {
+                panic!("expected publish to stop: {outcome:?}");
+            };
+            assert_eq!(rollback.restored, 0);
+            assert_eq!(rollback.failed[0].0, name);
+            if competing_dir {
+                assert!(destination.is_dir());
+            } else {
+                assert_eq!(std::fs::read_to_string(destination).unwrap(), "identical");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_successful_sync_preserves_the_destination_acl() {
+        let f = folders();
+        write(&f.roots[0], "x.txt", "new");
+        write(&f.roots[1], "x.txt", "old");
+        let dst = f.roots[1].join("x.txt");
+        assert!(std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone deny write"])
+            .arg(&dst)
+            .status()
+            .unwrap()
+            .success());
+        let acl = |p: &Path| fsutil::mac_acl(&std::fs::File::open(p).unwrap()).unwrap();
+        let before = acl(&dst);
+        let result = run(&f, &make(&f, MIRROR), &|_, _| Fault::None);
+        assert!(matches!(result, SyncOutcome::Applied { .. }), "{result:?}");
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "new");
+        assert_eq!(acl(&dst), before);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovering_a_removed_directory_restores_its_windows_dacl() {
+        let f = folders();
+        let removed = f.roots[1].join("old");
+        std::fs::create_dir(&removed).unwrap();
+        for args in [
+            &["/inheritance:d"][..],
+            &["/grant", "*S-1-5-32-545:(R)"][..],
+        ] {
+            assert!(std::process::Command::new("icacls")
+                .arg(&removed)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let before = fsutil::windows_dacl(&removed).unwrap().unwrap();
+        let outcome = run(&f, &make(&f, MIRROR), &|point, name| {
+            if point == Point::Written && name == "old" {
+                Fault::Crash
+            } else {
+                Fault::None
+            }
+        });
+        assert!(matches!(outcome, SyncOutcome::Stopped { .. }));
+        assert!(!removed.exists());
+        let pending = unfinished(&f.journal);
+        let rollback = recover(&pending[0]);
+        assert!(rollback.complete(), "{:?}", rollback.failed);
+        assert_eq!(
+            fsutil::windows_dacl(&removed).unwrap().as_deref(),
+            Some(before.as_str())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sync_protects_a_replacement_before_publishing_it() {
+        let f = folders();
+        write(&f.roots[0], "target.txt", "new");
+        write(&f.roots[1], "target.txt", "old");
+        let target = f.roots[1].join("target.txt");
+        assert!(std::process::Command::new("icacls")
+            .arg(&target)
+            .args(["/inheritance:d"])
+            .status()
+            .unwrap()
+            .success());
+        let dacl = fsutil::windows_dacl(&target).unwrap().unwrap();
+        let checked = std::cell::Cell::new(false);
+        let result = run(&f, &make(&f, MIRROR), &|point, name| {
+            if point == Point::Staged && name == "target.txt" {
+                let tmp = std::fs::read_dir(&f.roots[1])
+                    .unwrap()
+                    .flatten()
+                    .find(|e| {
+                        e.file_name()
+                            .to_string_lossy()
+                            .starts_with(".oxidemerge-sync-")
+                    })
+                    .unwrap()
+                    .path();
+                assert_eq!(
+                    fsutil::windows_dacl(&tmp).unwrap().as_deref(),
+                    Some(dacl.as_str())
+                );
+                checked.set(true);
+            }
+            Fault::None
+        });
+        assert!(matches!(result, SyncOutcome::Applied { .. }), "{result:?}");
+        assert!(checked.get());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovering_a_deleted_file_restores_its_windows_dacl() {
+        let f = folders();
+        write(&f.roots[1], "old.txt", "old");
+        let dst = f.roots[1].join("old.txt");
+        for args in [
+            &["/inheritance:d"][..],
+            &["/grant", "*S-1-5-32-545:(R)"][..],
+        ] {
+            assert!(std::process::Command::new("icacls")
+                .arg(&dst)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let before = fsutil::windows_dacl(&dst).unwrap().unwrap();
+        let result = run(&f, &make(&f, MIRROR), &|point, path| {
+            if point == Point::Written && path == "old.txt" {
+                Fault::Crash
+            } else {
+                Fault::None
+            }
+        });
+        assert!(matches!(result, SyncOutcome::Stopped { .. }), "{result:?}");
+        assert!(!dst.exists());
+        let pending = unfinished(&f.journal);
+        let rollback = recover(&pending[0]);
+        assert!(rollback.complete(), "{:?}", rollback.failed);
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "old");
+        assert_eq!(
+            fsutil::windows_dacl(&dst).unwrap().as_deref(),
+            Some(before.as_str())
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn undoing_puts_back_the_access_control_list_of_a_file_replaced() {
@@ -3857,6 +5380,7 @@ mod tests {
         write(&f.roots[0], "x.txt", "newer\n");
         write(&f.roots[0], "z.txt", "z\n");
         set(&right, other, 0o2640);
+        let before = (gid(&right), mode(&right));
         let plan = make(&f, MIRROR);
         let (stop, done) = (AtomicBool::new(false), AtomicUsize::new(0));
         let outcome = apply_with(&plan, &f.roots, &f.journal, &stop, &done, &|p, path| {
@@ -3867,7 +5391,7 @@ mod tests {
         });
         assert!(matches!(outcome, SyncOutcome::Stopped { .. }));
         assert_eq!(std::fs::read_to_string(&right).unwrap(), "new\n");
-        assert_eq!((gid(&right), mode(&right)), (other, 0o2640));
+        assert_eq!((gid(&right), mode(&right)), before);
     }
 
     #[test]
@@ -3887,80 +5411,23 @@ mod tests {
         ] {
             let e = Entry {
                 path: "target.txt".into(),
+                side: None,
                 before: Before::File {
                     backup: backup.into(),
                     sha256: sha256.clone(),
                     acl: None,
-                    ino: None,
+                    windows_dacl: None,
                 },
                 written: None,
+                published: None,
+                parents: Vec::new(),
+                move_parents: Vec::new(),
             };
-            assert!(undo(&journal, &e, &target, ".t").is_err(), "{backup}");
+            assert!(
+                undo(&journal, &e, &target, ".t", false, &|_, _| Fault::None).is_err(),
+                "{backup}"
+            );
             assert!(!target.exists(), "{backup}");
-        }
-    }
-
-    /// The journal entry of `path`, whose contents before were `text`, with `acl` and the
-    /// inode `ino`, as a synchronization that replaced it recorded it.
-    #[cfg(target_os = "macos")]
-    fn replaced(path: &str, text: &str, acl: &str, ino: u64) -> Entry {
-        let dir = tempfile::tempdir().unwrap();
-        let probe = dir.path().join("probe");
-        std::fs::write(&probe, text).unwrap();
-        Entry {
-            path: path.to_string(),
-            before: Before::File {
-                backup: "files/0".into(),
-                sha256: Precondition::read(&probe, true).sha256.unwrap(),
-                acl: Some(acl.to_string()),
-                ino: Some(ino),
-            },
-            written: None,
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn recovery_puts_back_an_acl_only_where_an_undo_left_it_out() {
-        use std::os::unix::fs::MetadataExt;
-        let dir = tempfile::tempdir().unwrap();
-        let ino = |p: &Path| std::fs::metadata(p).unwrap().ino();
-        let acl_of = |p: &Path| fsutil::mac_acl(&std::fs::File::open(p).unwrap());
-        let chmod = |args: &[&str], p: &Path| {
-            std::process::Command::new("/bin/chmod")
-                .args(args)
-                .arg(p)
-                .status()
-                .unwrap();
-        };
-        let recorded =
-            "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n";
-
-        // Put back by an undo cut short: another file, with no list of its own.
-        let restored = dir.path().join("restored.txt");
-        std::fs::write(&restored, "old\n").unwrap();
-        let e = replaced("restored.txt", "old\n", recorded, ino(&restored) + 1);
-        assert!(!undo(dir.path(), &e, &restored, ".t").unwrap());
-        assert!(acl_of(&restored).is_some_and(|a| a.contains("everyone")));
-
-        // Never replaced: the file the synchronization found, left as it is.
-        let untouched = dir.path().join("untouched.txt");
-        std::fs::write(&untouched, "old\n").unwrap();
-        let e = replaced("untouched.txt", "old\n", recorded, ino(&untouched));
-        assert!(!undo(dir.path(), &e, &untouched, ".t").unwrap());
-        assert_eq!(acl_of(&untouched), None);
-
-        // Given a list of its own since: someone's, left as it is.
-        let changed = dir.path().join("changed.txt");
-        std::fs::write(&changed, "old\n").unwrap();
-        chmod(&["+a", "staff allow write"], &changed);
-        let e = replaced("changed.txt", "old\n", recorded, ino(&changed) + 1);
-        assert!(!undo(dir.path(), &e, &changed, ".t").unwrap());
-        let acl = acl_of(&changed).unwrap();
-        assert!(acl.contains("staff") && !acl.contains("everyone"), "{acl}");
-
-        for p in [&restored, &untouched, &changed] {
-            chmod(&["-N"], p);
         }
     }
 
@@ -3992,6 +5459,45 @@ mod tests {
         assert!(rollback.complete(), "{:?}", rollback.failed);
         assert_eq!(tree(&f.roots[1]), before);
         assert!(unfinished(&f.journal).is_empty());
+    }
+
+    #[test]
+    fn recovery_keeps_the_backups_if_a_complete_record_is_invalid() {
+        let f = sample();
+        let before = tree(&f.roots[1]);
+        let plan = make(&f, MIRROR);
+        let outcome = run(&f, &plan, &|p, path| {
+            if p == Point::Written && path == "old.txt" {
+                Fault::Crash
+            } else {
+                Fault::None
+            }
+        });
+        assert!(matches!(outcome, SyncOutcome::Stopped { .. }));
+        let pending = unfinished(&f.journal).pop().unwrap();
+        let path = pending.dir.join(JOURNAL_FILE);
+        let intact = std::fs::read(&path).unwrap();
+        let mut bad = b"invalid record\n".to_vec();
+        bad.extend(&intact);
+        std::fs::write(&path, bad).unwrap();
+        let rollback = recover(&pending);
+        assert!(!rollback.complete());
+        assert_eq!(rollback.journal.as_ref(), Some(&pending.dir));
+        assert!(!f.roots[1].join("old.txt").exists());
+        assert!(pending
+            .dir
+            .join("files")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_some());
+
+        let mut torn = intact;
+        torn.extend(b"{\"path\":");
+        std::fs::write(&path, torn).unwrap();
+        let rollback = recover(&pending);
+        assert!(rollback.complete(), "{:?}", rollback.failed);
+        assert_eq!(tree(&f.roots[1]), before);
     }
 
     /// A window looking for synchronizations to undo must never find one that is running:
@@ -4054,7 +5560,11 @@ mod tests {
             }
         });
         assert!(matches!(outcome, SyncOutcome::Stopped { .. }));
-        let left = format!("{}abc123", temp_prefix(&plan.id));
+        let pending = unfinished(&f.journal);
+        let header = read_header(&pending[0].dir).ok().unwrap();
+        let left = format!("{}abc123", header.temp_prefix());
+        let other_run = format!("{}other1", plan_temp_prefix(&plan.id));
+        write(&f.roots[1], &other_run, "another run's temporary file");
         write(&f.roots[1], &left, "half copied");
         write(&f.roots[1], ".oxidemerge-mine", "someone else's");
         let rollback = recover(&unfinished(&f.journal)[0]);
@@ -4064,6 +5574,7 @@ mod tests {
             ".oxidemerge-mine".into(),
             tree(&f.roots[1])[".oxidemerge-mine"].clone(),
         );
+        expected.insert(other_run.clone(), tree(&f.roots[1])[&other_run].clone());
         assert_eq!(tree(&f.roots[1]), expected);
     }
 
@@ -4156,12 +5667,268 @@ mod tests {
         };
         folder.unwrap().set_modified(old).unwrap();
 
+        let with_note = f.journal.join("with-note");
+        std::fs::create_dir_all(with_note.join("files")).unwrap();
+        std::fs::write(with_note.join(JOURNAL_FILE), "").unwrap();
+        std::fs::write(with_note.join("notes.txt"), "keep").unwrap();
+        set_dir_time(&with_note, nanos(Some(old)).unwrap()).unwrap();
+
         let pending = unfinished(&f.journal);
         assert_eq!(pending.len(), 1);
         let rollback = recover(&pending[0]);
         assert_eq!(rollback.failed[0].1, tr("folder_sync.err_newer_journal"));
         assert!(newer.exists());
         assert!(!empty.exists());
+        assert_eq!(
+            std::fs::read_to_string(with_note.join("notes.txt")).unwrap(),
+            "keep"
+        );
+    }
+
+    #[test]
+    fn recovery_refuses_a_replaced_ancestor_that_the_plan_did_not_remove() {
+        let f = folders();
+        write(&f.roots[0], "container/shared/keep.txt", "keep");
+        write(&f.roots[1], "container/shared/keep.txt", "keep");
+        write(&f.roots[1], "container/shared/deleted.txt", "old");
+        let outcome = run(&f, &make(&f, MIRROR), &|point, path| {
+            if point == Point::Written && path == "container/shared/deleted.txt" {
+                Fault::Crash
+            } else {
+                Fault::None
+            }
+        });
+        assert!(matches!(outcome, SyncOutcome::Stopped { .. }));
+        let root = &f.roots[1];
+        let container = root.join("container");
+        let held = root.join("held");
+        let shared = container.join("shared");
+        let deleted = shared.join("deleted.txt");
+        assert!(!deleted.exists());
+
+        // Keep the immediate parent's identity but change its ancestor.
+        std::fs::rename(&container, &held).unwrap();
+        std::fs::create_dir(&container).unwrap();
+        std::fs::rename(held.join("shared"), &shared).unwrap();
+        let pending = unfinished(&f.journal);
+        let refused = recover(&pending[0]);
+        assert!(!refused.complete());
+        assert!(!deleted.exists());
+
+        std::fs::rename(&shared, held.join("shared")).unwrap();
+        std::fs::remove_dir(&container).unwrap();
+        std::fs::rename(&held, &container).unwrap();
+        let recovered = recover(&pending[0]);
+        assert!(recovered.complete(), "{:?}", recovered.failed);
+        assert_eq!(std::fs::read_to_string(&deleted).unwrap(), "old");
+    }
+
+    #[test]
+    fn recovery_only_restores_children_into_the_original_or_a_recovered_directory() {
+        let f = sample();
+        let parent = f.roots[1].join("gone");
+        let child = parent.join("c.txt");
+        let before = std::fs::read(&child).unwrap();
+        let outcome = run(&f, &make(&f, MIRROR), &|point, path| {
+            if point == Point::Written && path == "gone" {
+                Fault::Crash
+            } else {
+                Fault::None
+            }
+        });
+        assert!(matches!(outcome, SyncOutcome::Stopped { .. }));
+        assert!(!parent.exists());
+
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::write(parent.join("unrelated.txt"), "keep").unwrap();
+        let t = SystemTime::now() - std::time::Duration::from_secs(3600);
+        set_dir_time(&parent, nanos(Some(t)).unwrap()).unwrap();
+        let modified = std::fs::metadata(&parent).unwrap().modified().unwrap();
+        let pending = unfinished(&f.journal);
+        let refused = recover(&pending[0]);
+        assert!(!refused.complete());
+        assert!(!child.exists());
+        assert_eq!(
+            std::fs::metadata(&parent).unwrap().modified().unwrap(),
+            modified
+        );
+        std::fs::rename(&parent, f.roots[1].join("unrelated")).unwrap();
+
+        let interrupted = recover_with(&pending[0], &|point, path| {
+            if point == Point::Rollback && path == "gone/c.txt" {
+                Fault::Crash
+            } else {
+                Fault::None
+            }
+        });
+        assert!(!interrupted.complete());
+        assert!(parent.is_dir());
+        assert!(!child.exists());
+
+        let resumed = recover(&pending[0]);
+        assert!(resumed.complete(), "{:?}", resumed.failed);
+        assert_eq!(std::fs::read(child).unwrap(), before);
+        assert!(f.roots[1].join("unrelated/unrelated.txt").is_file());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn recovering_a_removed_folder_restores_its_access_rules() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let f = sample();
+        let folder = f.roots[1].join("gone");
+
+        #[cfg(target_os = "linux")]
+        let access = {
+            use crate::core::fsutil::tests::{acl_for_4242, get_xattr, set_xattr};
+            let name = "system.posix_acl_default";
+            if !set_xattr(&folder, name, &acl_for_4242()) {
+                return;
+            }
+            move |p: &Path| get_xattr(p, name)
+        };
+        #[cfg(target_os = "macos")]
+        let access = {
+            assert!(std::process::Command::new("/bin/chmod")
+                .args(["+a", "staff allow list"])
+                .arg(&folder)
+                .status()
+                .unwrap()
+                .success());
+            |p: &Path| fsutil::mac_acl(&std::fs::File::open(p).unwrap())
+        };
+        let acl = access(&folder).unwrap();
+        let mode_and_owner = |p: &Path| {
+            let md = std::fs::metadata(p).unwrap();
+            (md.permissions().mode(), md.uid(), md.gid())
+        };
+        let before = mode_and_owner(&folder);
+        let outcome = run(&f, &make(&f, MIRROR), &|point, path| {
+            if point == Point::Written && path == "gone" {
+                Fault::Crash
+            } else {
+                Fault::None
+            }
+        });
+        assert!(matches!(outcome, SyncOutcome::Stopped { .. }));
+        assert!(!folder.exists());
+        let pending = unfinished(&f.journal);
+        let interrupted = recover_with(&pending[0], &|point, path| {
+            if point == Point::RestorePrepared && path == "gone" {
+                Fault::Crash
+            } else {
+                Fault::None
+            }
+        });
+        assert!(!interrupted.complete());
+        assert!(!folder.exists());
+        let rolled_back = recover(&pending[0]);
+        assert!(rolled_back.complete(), "{:?}", rolled_back.failed);
+        assert_eq!(mode_and_owner(&folder), before);
+        assert_eq!(access(&folder), Some(acl));
+    }
+
+    #[test]
+    fn an_identity_confirmation_is_appended_and_recovery_uses_it() {
+        let f = folders();
+        let plan = make(&f, MIRROR);
+        let mut journal = Journal::create(&f.journal, &plan, &f.roots).unwrap();
+        let file = f.roots[1].join("a.txt");
+        std::fs::write(&file, b"copied\n").unwrap();
+        let real = ObjectId::at(&file).unwrap();
+        let hash = Precondition::read(&file, true).sha256.unwrap();
+        let stale = ObjectId(u64::MAX, u64::MAX);
+        journal
+            .record(Entry {
+                path: "a.txt".into(),
+                side: None,
+                before: Before::Created { id: stale },
+                written: Some(hash),
+                published: None,
+                parents: Vec::new(),
+                move_parents: Vec::new(),
+            })
+            .unwrap();
+        journal.confirm_object(&file).unwrap();
+        let text = std::fs::read_to_string(journal.dir.join(JOURNAL_FILE)).unwrap();
+        let mut lines = text.lines();
+        let recorded = lines.next().unwrap();
+        let confirm = lines.next().unwrap();
+        assert!(lines.next().is_none());
+        let stale_json = serde_json::to_string(&stale).unwrap();
+        let real_json = serde_json::to_string(&real).unwrap();
+        assert!(recorded.contains(&stale_json), "{recorded}");
+        assert!(confirm.contains("\"confirm\":0"), "{confirm}");
+        assert!(confirm.contains(&real_json), "{confirm}");
+        let dir = journal.dir.clone();
+        drop(journal);
+
+        let pending = unfinished(&f.journal);
+        assert_eq!(pending.len(), 1, "{dir:?}");
+        assert_eq!(pending[0].changes, 1);
+        let rollback = recover(&pending[0]);
+        assert!(rollback.complete(), "{:?}", rollback.failed);
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn an_earlier_journal_still_undoes_nested_copies_replacements_and_its_temporaries() {
+        let f = folders();
+        let dest = &f.roots[1];
+        let plan = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let dir = f.journal.join(format!("{}-1", &plan[..12]));
+        std::fs::create_dir_all(dir.join("files")).unwrap();
+        write(dest, "nested/a.txt", "copied\n");
+        write(dest, "b.txt", "replaced\n");
+        write(dest, "kept/.keep", "");
+        write(&dir, "files/0", "original\n");
+        let copied = Precondition::read(&dest.join("nested/a.txt"), true)
+            .sha256
+            .unwrap();
+        let replaced = Precondition::read(&dest.join("b.txt"), true)
+            .sha256
+            .unwrap();
+        let original = Precondition::read(&dir.join("files/0"), true)
+            .sha256
+            .unwrap();
+        let header = serde_json::json!({
+            "version": 3,
+            "plan": plan,
+            "roots": [&f.roots[0], dest],
+            "destination": 1,
+            "started": 1,
+        });
+        std::fs::write(dir.join(HEADER_FILE), serde_json::to_vec(&header).unwrap()).unwrap();
+        let lines = [
+            r#"{"path":"nested","before":{"kind":"missing"}}"#.to_string(),
+            format!(
+                r#"{{"path":"nested/a.txt","before":{{"kind":"missing"}},"written":"{copied}"}}"#
+            ),
+            format!(
+                r#"{{"path":"b.txt","before":{{"kind":"file","backup":"files/0","sha256":"{original}"}},"written":"{replaced}"}}"#
+            ),
+            r#"{"path":"kept","before":{"kind":"dir"}}"#.to_string(),
+        ];
+        std::fs::write(dir.join(JOURNAL_FILE), lines.join("\n") + "\n").unwrap();
+        let temp = format!("{}leftover", plan_temp_prefix(plan));
+        write(dest, &temp, "partial");
+        write(dest, "keep.txt", "keep");
+
+        let pending = unfinished(&f.journal);
+        assert_eq!(pending.len(), 1);
+        let rollback = recover(&pending[0]);
+        assert!(rollback.complete(), "{:?}", rollback.failed);
+        assert!(!dest.join("nested").exists());
+        assert_eq!(
+            std::fs::read_to_string(dest.join("b.txt")).unwrap(),
+            "original\n"
+        );
+        assert!(dest.join("kept").is_dir());
+        assert!(!dest.join(&temp).exists());
+        assert_eq!(
+            std::fs::read_to_string(dest.join("keep.txt")).unwrap(),
+            "keep"
+        );
     }
 
     #[test]
@@ -4171,16 +5938,26 @@ mod tests {
             e.before,
             Before::Dir {
                 mode: None,
-                modified: None
+                modified: None,
+                ..
             }
         ));
         let line = serde_json::to_string(&Entry {
             path: "gone".into(),
+            side: None,
             before: Before::Dir {
+                original_id: None,
                 mode: Some(0o700),
                 modified: Some(7),
+                owner: None,
+                access_xattrs: fsutil::LinuxXattrs::default(),
+                acl: None,
+                windows_dacl: None,
             },
             written: None,
+            published: None,
+            parents: Vec::new(),
+            move_parents: Vec::new(),
         })
         .unwrap();
         let back: Entry = serde_json::from_str(&line).unwrap();
@@ -4188,7 +5965,8 @@ mod tests {
             back.before,
             Before::Dir {
                 mode: Some(0o700),
-                modified: Some(7)
+                modified: Some(7),
+                ..
             }
         ));
     }
@@ -4713,8 +6491,12 @@ mod tests {
         let locked = std::cell::RefCell::new(None);
         let outcome = run(&f, &plan, &|p, path| {
             if p == Point::Before && path == "a.txt" {
-                let dir = std::fs::read_dir(&f.journal).unwrap().next().unwrap();
-                let files = dir.unwrap().path().join("files");
+                let dir = std::fs::read_dir(&f.journal)
+                    .unwrap()
+                    .flatten()
+                    .find(|entry| entry.path().is_dir())
+                    .unwrap();
+                let files = dir.path().join("files");
                 if make_read_only(&files) {
                     *locked.borrow_mut() = Some(files);
                 }
@@ -5349,13 +7131,15 @@ mod tests {
             assert!(unfinished(&f.journal).is_empty());
         }
 
-        // Made unreadable once the changes are under way.
+        // Made unreadable once the changes are under way, before that file is read.
+        // The journal records a copy only after its bytes are staged, so locking at
+        // Recorded would be too late.
         let f = every_change();
         let before = state(&f.roots[1]);
         let plan = make(&f, MIRROR);
         let source = f.roots[0].join("d/b.txt");
         let outcome = run(&f, &plan, &|point, path| {
-            if point == Point::Recorded && path == "d/b.txt" {
+            if point == Point::Before && path == "d/b.txt" {
                 lock(&source);
             }
             Fault::None

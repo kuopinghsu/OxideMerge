@@ -4,10 +4,10 @@
 
 use crate::core::folder::DirItem;
 use crate::core::folder_sync::{
-    self, Action, Kind, Precondition, RollbackOutcome, Scope, SyncOperation, SyncOutcome, SyncPlan,
-    SyncPolicy, Unfinished,
+    self, Action, Kind, Precondition, RollbackOutcome, Scope, SyncMode, SyncOperation, SyncOutcome,
+    SyncPlan, SyncPolicy, Unfinished,
 };
-use crate::core::report::fmt_size;
+use crate::core::report::{fmt_size, side_name};
 use crate::i18n::{tr, trf};
 use crate::ui::file_dialog::Ask;
 use crate::ui::icons::Icon;
@@ -55,6 +55,8 @@ pub struct SyncDialog {
     scope: Scope,
     /// The sides that may be changed, and so be the destination.
     writable: [bool; 2],
+    allow_two_way: bool,
+    baseline: Option<PathBuf>,
     policy: SyncPolicy,
     state: State,
     /// The kind of operation listed; all when `None`.
@@ -77,6 +79,7 @@ impl SyncDialog {
         names: Vec<String>,
         scope: Scope,
         writable: [bool; 2],
+        allow_two_way: bool,
         id: egui::Id,
     ) -> SyncDialog {
         let policy = SyncPolicy::ALL
@@ -88,6 +91,8 @@ impl SyncDialog {
             items: Arc::new(items),
             scope,
             writable,
+            allow_two_way: allow_two_way && writable.iter().all(|&w| w),
+            baseline: None,
             policy: policy.unwrap_or(SyncPolicy::ALL[0]),
             state: State::Failed(String::new()),
             shown: None,
@@ -120,8 +125,16 @@ impl SyncDialog {
             self.scope.clone(),
         );
         let flag = stop.clone();
-        let job =
-            std::thread::spawn(move || folder_sync::plan(&items, &roots, policy, scope, &flag));
+        let baseline = self.baseline.clone();
+        let job = std::thread::spawn(move || {
+            if policy.mode == SyncMode::TwoWay {
+                let baseline =
+                    baseline.ok_or_else(|| tr("folder_sync.choose_baseline").to_owned())?;
+                folder_sync::plan_two_way(&items, &roots, &baseline, scope, &flag)
+            } else {
+                folder_sync::plan(&items, &roots, policy, scope, &flag)
+            }
+        });
         self.state = State::Planning { job, stop };
     }
 
@@ -357,13 +370,19 @@ impl SyncDialog {
                         {
                             close = Some(false);
                         }
-                        if widgets::secondary_button(ui, tr("folder_sync.export")).clicked() {
+                        if plan.policy.mode != SyncMode::TwoWay
+                            && widgets::secondary_button(ui, tr("folder_sync.export")).clicked()
+                        {
                             action = Some(Step::Export(plan.clone()));
                         }
                     });
                 }
                 State::Confirm { plan, second, sure } => {
-                    let destination = &self.names[plan.policy.destination()];
+                    let destination = if plan.policy.mode == SyncMode::TwoWay {
+                        self.names.join(" ↔ ")
+                    } else {
+                        self.names[plan.policy.destination()].clone()
+                    };
                     let e = &plan.estimate;
                     if *second {
                         note(ui, Icon::Warning, pal.danger, |ui| {
@@ -525,6 +544,16 @@ impl SyncDialog {
         });
         match action {
             Some(Step::Replan) => self.replan(),
+            Some(Step::ChooseBaseline) => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(tr("folder_sync.choose_baseline"))
+                    .ask_folder()
+                {
+                    self.baseline = Some(path);
+                    self.policy = SyncPolicy::TWO_WAY;
+                    self.replan();
+                }
+            }
             Some(Step::Confirm(plan)) => {
                 self.state = State::Confirm {
                     plan,
@@ -586,9 +615,28 @@ impl SyncDialog {
                                 *action = Some(Step::Replan);
                             }
                         }
+                        if self.allow_two_way
+                            && pill(
+                                ui,
+                                true,
+                                self.policy == SyncPolicy::TWO_WAY,
+                                tr("folder_sync.two_way"),
+                                28.0,
+                            )
+                            .clicked()
+                        {
+                            *action = Some(Step::ChooseBaseline);
+                        }
                     });
                 });
-            if cfg!(unix)
+            if self.policy == SyncPolicy::TWO_WAY {
+                if let Some(path) = &self.baseline {
+                    ui.label(trf(
+                        "folder_sync.baseline_path",
+                        &[("path", path.display().to_string())],
+                    ));
+                }
+            } else if cfg!(unix)
                 && widgets::checkbox(ui, &mut self.scope.copy_links, tr("folder_sync.copy_links"))
                     .on_hover_text(tr("folder_sync.copy_links_tip"))
                     .changed()
@@ -746,6 +794,12 @@ impl SyncDialog {
             (_, Some(to)) => format!("{} → {to}", o.path),
             _ => o.path.clone(),
         };
+        let path = if let Some(side) = o.from.filter(|_| o.action.changes()) {
+            let s = side.index();
+            format!("{} → {}  |  {path}", side_name(s, 2), side_name(1 - s, 2))
+        } else {
+            path
+        };
         let size = if o.bytes > 0 {
             fmt_size(Some(o.bytes))
         } else {
@@ -848,7 +902,7 @@ impl SyncDialog {
                     ));
                 }
                 ui.add_space(theme::space::XS as f32);
-                let (s, d) = (plan.policy.source(), plan.policy.destination());
+                let (s, d) = o.direction(plan.policy);
                 egui::Grid::new(self.id.with("sync_detail"))
                     .spacing(vec2(theme::space::XL as f32, 2.0))
                     .show(ui, |ui| {
@@ -1037,6 +1091,7 @@ fn share_bar(ui: &mut Ui, parts: &[(usize, Action)]) {
 
 enum Step {
     Replan,
+    ChooseBaseline,
     Confirm(Arc<SyncPlan>),
     Back(Arc<SyncPlan>),
     Apply(Arc<SyncPlan>),
@@ -1307,7 +1362,14 @@ impl Recovery {
                         ("left", u.roots[0].display().to_string()),
                         ("right", u.roots[1].display().to_string()),
                         ("n", u.changes.to_string()),
-                        ("root", u.roots[u.destination].display().to_string()),
+                        (
+                            "root",
+                            if u.two_way {
+                                format!("{} ↔ {}", u.roots[0].display(), u.roots[1].display())
+                            } else {
+                                u.roots[u.destination].display().to_string()
+                            },
+                        ),
                     ],
                 ));
                 ui.add_space(theme::space::XS as f32);

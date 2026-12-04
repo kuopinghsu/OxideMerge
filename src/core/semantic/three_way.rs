@@ -284,9 +284,96 @@ pub fn take(
     )
 }
 
+pub struct Batch {
+    pub text: String,
+    pub applied: usize,
+    pub skipped: usize,
+}
+
+/// Plan edits against the original base. A previously edited value is left alone, and
+/// position-dependent changes are skipped when their original container has changed.
+pub fn merge_non_conflicting(
+    [left, base, right, middle]: [&str; 4],
+    format: Format,
+    options: &Options,
+    check_cancel: impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<Batch> {
+    let report = compare_three(left, base, right, format, options);
+    anyhow::ensure!(report.errors.is_empty(), "{}", report.errors.join("\n"));
+    let base_node = parse(base, format)?;
+    let middle_node = parse(middle, format)?;
+    let mut batch = Batch {
+        text: middle.to_owned(),
+        applied: 0,
+        skipped: 0,
+    };
+    let fingerprint =
+        |root: &super::Node, path: &str| write::find(root, path).map(super::node_fingerprint);
+    for entry in &report.entries {
+        check_cancel()?;
+        let (side, changes) = match entry.state {
+            MergeState::Left | MergeState::Both => (0, &entry.left),
+            MergeState::Right => (1, &entry.right),
+            MergeState::Conflict => {
+                batch.skipped += 1;
+                continue;
+            }
+        };
+        let check_path = outer_array(&entry.path).unwrap_or_else(|| entry.path.clone());
+        let positional_resize = check_path != entry.path
+            && changes
+                .iter()
+                .any(|c| matches!(c.kind, ChangeKind::Added | ChangeKind::Removed));
+        if positional_resize
+            || changes
+                .iter()
+                .any(|c| c.ambiguous || c.kind == ChangeKind::Moved)
+            || fingerprint(&base_node, &check_path) != fingerprint(&middle_node, &check_path)
+        {
+            batch.skipped += 1;
+            continue;
+        }
+        match take(entry, side, [left, &batch.text, right], format) {
+            Ok(text) => {
+                batch.text = text;
+                batch.applied += 1;
+            }
+            Err(_) => batch.skipped += 1,
+        }
+    }
+    Ok(batch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_combines_independent_edits_without_reapplying_or_overwriting() {
+        let base = r#"{"a":1,"b":1,"c":1,"d":1,"e":1,"items":[1,2]}"#;
+        let left = r#"{"a":2,"b":1,"c":2,"d":2,"e":1,"items":[1,2,3]}"#;
+        let right = r#"{"a":1,"b":3,"c":3,"d":2,"e":4,"items":[1,2]}"#;
+        let middle = base.replace(r#""e":1"#, r#""e":9"#);
+        let run = |middle| {
+            merge_non_conflicting(
+                [left, base, right, middle],
+                Format::Json,
+                &Options::default(),
+                || Ok(()),
+            )
+            .unwrap()
+        };
+        let batch = run(&middle);
+        assert_eq!((batch.applied, batch.skipped), (3, 3));
+        let value: serde_json::Value = serde_json::from_str(&batch.text).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"a":2,"b":3,"c":1,"d":2,"e":9,"items":[1,2]})
+        );
+        let retry = run(&batch.text);
+        assert_eq!(retry.applied, 0);
+        assert_eq!(retry.text, batch.text);
+    }
 
     fn states(r: &ThreeWayReport) -> Vec<(String, MergeState)> {
         assert!(r.errors.is_empty(), "{:?}", r.errors);

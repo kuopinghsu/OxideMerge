@@ -62,7 +62,7 @@ pub(crate) fn copy_linux_xattrs_of(
 /// Extended attributes read from a file or folder, to give it back later: names and values,
 /// the access lists last, as setting one can take away the permission to set the others.
 /// Empty on other systems.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 pub(crate) struct LinuxXattrs(Vec<(std::ffi::CString, Vec<u8>)>);
 
@@ -81,12 +81,27 @@ impl LinuxXattrs {
     /// Sets them on `to`; whether it was given an access list.
     pub(crate) fn give_to(&self, to: &std::fs::File) -> bool {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        return linux_xattrs::write(&self.0, linux_xattrs::Target::File(to));
+        return linux_xattrs::write(&self.0, linux_xattrs::Target::File(to)).0;
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             let _ = to;
             false
         }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Restores a journaled directory's access attributes, reporting any failed write.
+    pub(crate) fn restore_to_path(&self, path: &Path) -> std::io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(error) = linux_xattrs::write(&self.0, linux_xattrs::Target::Path(path)).1 {
+            return Err(error);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = path;
+        Ok(())
     }
 
     /// Sets them on `path` itself, a folder say, which is not opened.
@@ -216,16 +231,68 @@ mod linux_xattrs {
         found
     }
 
+    /// Keep the source's access ACL and security labels on a backup. An inherited ACL on
+    /// the temporary file must be removed if the source has no access ACL.
+    pub(super) fn copy_backup_access(
+        from: &std::fs::File,
+        to: &std::fs::File,
+    ) -> std::io::Result<()> {
+        let read = |file: &std::fs::File, name: &CStr| {
+            let value = sized(|buf, len| {
+                // SAFETY: the file is open and the output buffer holds len bytes.
+                unsafe { libc::fgetxattr(file.as_raw_fd(), name.as_ptr(), buf, len) }
+            });
+            if let Some(value) = value {
+                return Ok(Some(value));
+            }
+            let err = std::io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
+                _ => Err(err),
+            }
+        };
+        for name in [
+            c"security.selinux",
+            c"security.SMACK64",
+            c"system.posix_acl_access",
+        ] {
+            let original = read(from, name)?;
+            if original == read(to, name)? {
+                continue;
+            }
+            if let Some(value) = original {
+                if let Some(err) = write(&[(name.to_owned(), value)], Target::File(to)).1 {
+                    return Err(err);
+                }
+            } else {
+                // SAFETY: the file is open and the name is nul terminated.
+                if unsafe { libc::fremovexattr(to.as_raw_fd(), name.as_ptr()) } != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Sets `attrs` on `to`; whether it was given an access list.
-    pub(super) fn write(attrs: &[(CString, Vec<u8>)], to: Target) -> bool {
+    pub(super) fn write(
+        attrs: &[(CString, Vec<u8>)],
+        to: Target,
+    ) -> (bool, Option<std::io::Error>) {
         let path = match to {
             Target::Path(p) => match CString::new(p.as_os_str().as_bytes()) {
                 Ok(c) => Some(c),
-                Err(_) => return false,
+                Err(e) => {
+                    return (
+                        false,
+                        Some(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)),
+                    )
+                }
             },
             Target::File(_) => None,
         };
         let mut acl = false;
+        let mut error = None;
         for (name, value) in attrs {
             let set = match (&to, &path) {
                 // SAFETY: the descriptor is open while `to` is borrowed, `name` ends in a nul,
@@ -252,9 +319,12 @@ mod linux_xattrs {
                 },
                 _ => -1,
             };
+            if set != 0 && error.is_none() {
+                error = Some(std::io::Error::last_os_error());
+            }
             acl |= set == 0 && name.as_bytes() == ACCESS_ACL;
         }
-        acl
+        (acl, error)
     }
 }
 
@@ -292,19 +362,6 @@ pub(crate) fn mac_acl(file: &std::fs::File) -> Option<String> {
         let _ = file;
         None
     }
-}
-
-/// Whether the access control list `acl`, as [`mac_acl`] writes it, has entries set on the
-/// file itself, not only ones it inherits from its folder (`allow,inherited:…`).
-pub(crate) fn acl_has_own_entries(acl: &str) -> bool {
-    acl.lines()
-        .filter(|line| !line.starts_with("!#") && !line.trim().is_empty())
-        .any(|line| {
-            // `tag:uuid:name:id:allow[,flags]:permissions`
-            line.split(':')
-                .nth(4)
-                .is_some_and(|kind| !kind.split(',').any(|f| f == "inherited"))
-        })
 }
 
 /// Gives the file at `path` the access control list `acl`, as [`mac_acl`] wrote it.
@@ -455,6 +512,7 @@ mod mac {
     type acl_t = *mut c_void;
     extern "C" {
         fn acl_get_fd(fd: c_int) -> acl_t;
+        fn acl_get_link_np(path: *const c_char, kind: c_int) -> acl_t;
         fn acl_set_link_np(path: *const c_char, kind: c_int, acl: acl_t) -> c_int;
         fn acl_to_text(acl: acl_t, len: *mut isize) -> *mut c_char;
         fn acl_from_text(text: *const c_char) -> acl_t;
@@ -462,21 +520,50 @@ mod mac {
     }
 
     pub fn acl(file: &std::fs::File) -> Option<String> {
-        // SAFETY: the descriptor is open while `file` lives; what the calls return is freed
-        // once, with `acl_free`, after it is read.
+        read_acl(file).ok().flatten()
+    }
+
+    pub fn read_acl(file: &std::fs::File) -> std::io::Result<Option<String>> {
+        // SAFETY: file stays open while acl_get_fd runs.
+        let acl = unsafe { acl_get_fd(file.as_raw_fd()) };
+        // SAFETY: acl is null on error or an owned ACL returned by the OS.
+        unsafe { optional_acl(acl) }
+    }
+
+    pub fn acl_at(path: &Path) -> std::io::Result<Option<String>> {
+        let path = c_path(path).ok_or_else(|| std::io::Error::other("path"))?;
+        // SAFETY: path is nul terminated and any returned ACL is owned by optional_acl.
+        unsafe { optional_acl(acl_get_link_np(path.as_ptr(), ACL_TYPE_EXTENDED)) }
+    }
+
+    // Accepts a null ACL immediately after a failed system call or a live ACL from the OS.
+    unsafe fn optional_acl(acl: acl_t) -> std::io::Result<Option<String>> {
+        if acl.is_null() {
+            let e = std::io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(libc::ENOENT | libc::ENOTSUP) => Ok(None),
+                _ => Err(e),
+            };
+        }
+        // SAFETY: acl is owned and valid.
+        unsafe { acl_text(acl).map(Some) }
+    }
+
+    // The caller passes a live ACL that must be freed once.
+    unsafe fn acl_text(acl: acl_t) -> std::io::Result<String> {
+        // SAFETY: the caller passed a live ACL. acl_to_text returns an allocated,
+        // nul-terminated string on success, and each allocation is freed once.
         unsafe {
-            let acl = acl_get_fd(file.as_raw_fd());
-            if acl.is_null() {
-                return None;
-            }
             let text = acl_to_text(acl, std::ptr::null_mut());
-            let out =
-                (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy().into_owned());
-            if !text.is_null() {
+            let result = if text.is_null() {
+                Err(std::io::Error::last_os_error())
+            } else {
+                let value = CStr::from_ptr(text).to_string_lossy().into_owned();
                 acl_free(text.cast());
-            }
+                Ok(value)
+            };
             acl_free(acl);
-            out
+            result
         }
     }
 
@@ -612,26 +699,67 @@ pub fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Removes an earlier `<name>.bak` of `path`, which may be read-only like the file it copied.
-fn clear_backup(path: &Path) -> Result<PathBuf> {
-    let bak = backup_path(path);
-    if let Ok(md) = std::fs::symlink_metadata(&bak) {
-        // Only Windows keeps a read-only file from being deleted.
-        if cfg!(windows) {
-            make_writable(&bak);
-        }
-        if !md.is_dir() {
-            std::fs::remove_file(&bak).with_context(|| writing(&bak))?;
-        }
-    }
-    Ok(bak)
+struct StagedBackup {
+    temp: tempfile::NamedTempFile,
+    target: PathBuf,
+    permissions: std::fs::Permissions,
 }
 
-/// Copies `path` to `<name>.bak`, replacing an earlier one.
+impl StagedBackup {
+    fn prepare(path: &Path) -> Result<Self> {
+        let target = backup_path(path);
+        match std::fs::symlink_metadata(&target) {
+            Ok(md) if md.is_dir() => anyhow::bail!("{}", writing(&target)),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| writing(&target)),
+        }
+        let src = open_regular(path).with_context(|| writing(&target))?;
+        let (temp, md) = stage_copy(src, path, &target, true)?;
+        Ok(Self {
+            temp,
+            target,
+            permissions: md.permissions(),
+        })
+    }
+
+    fn publish(self) -> std::io::Result<()> {
+        let Self {
+            temp,
+            target,
+            permissions,
+        } = self;
+        let old = std::fs::symlink_metadata(&target).map(|m| m.permissions());
+        let unlocked = cfg!(windows) && make_writable(&target);
+        let mut path = temp.into_temp_path();
+        match rename_staged(&path, &target) {
+            Ok(()) => {
+                let _ = path.keep();
+                #[cfg(windows)]
+                std::fs::set_permissions(&target, permissions)?;
+                #[cfg(not(windows))]
+                let _ = permissions;
+                Ok(())
+            }
+            Err(e) => {
+                if let (true, Ok(p)) = (unlocked, old) {
+                    let _ = std::fs::set_permissions(&target, p);
+                }
+                // The live file is already committed. Keep the original data available
+                // under the temporary name if publishing the backup failed.
+                path.disable_cleanup(true);
+                Err(std::io::Error::new(
+                    e.kind(),
+                    format!("{}: {e}", writing(&path)),
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 fn keep_backup(path: &Path) -> Result<()> {
-    let bak = clear_backup(path)?;
-    std::fs::copy(path, &bak).with_context(|| writing(&bak))?;
-    Ok(())
+    Ok(StagedBackup::prepare(path)?.publish()?)
 }
 
 /// A device, pipe or terminal (`/dev/stdout`), written straight to, as it can't be replaced.
@@ -648,44 +776,55 @@ fn is_special(path: &Path) -> bool {
 /// file keeps its permissions. A file with other hard links is parted from them, which keep
 /// the old contents: written in place, it would rewrite the copies that backups made with hard
 /// links (rsnapshot, `cp -al`) and package stores (pnpm) share, and a crash would tear it.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic_with(path, bytes, BACKUP.load(Ordering::Relaxed))
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<Option<std::io::Error>> {
+    write_atomic_with_backup_warning(path, bytes, backup_on())
 }
 
 pub fn write_atomic_with(path: &Path, bytes: &[u8], backup: bool) -> Result<()> {
+    write_atomic_with_backup_warning(path, bytes, backup)?.map_or(Ok(()), |e| Err(e.into()))
+}
+
+/// A backup publication error after the new contents have been committed.
+pub fn write_atomic_with_backup_warning(
+    path: &Path,
+    bytes: &[u8],
+    backup: bool,
+) -> Result<Option<std::io::Error>> {
     if is_special(path) {
-        return std::fs::write(path, bytes).with_context(|| writing(path));
+        std::fs::write(path, bytes).with_context(|| writing(path))?;
+        return Ok(None);
     }
     let target = match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)?,
         _ => path.to_path_buf(),
     };
-    let mut old = std::fs::metadata(&target).ok();
-    if old.is_some() && backs_up(&target, backup) {
-        keep_backup(&target)?;
-    }
-    let mut placeholder = false;
-    if old.is_none() {
-        // The temporary file is private; a new file gets the permissions files are made with.
-        if std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-            .is_ok()
-        {
-            placeholder = true;
-            old = std::fs::metadata(&target).ok();
-        }
-    }
+    let old = match std::fs::metadata(&target) {
+        Ok(md) => Some(md),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| writing(path)),
+    };
     let dir = match target.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
-    let written = write_staged(&target, dir, bytes, old.as_ref());
-    if written.is_err() && placeholder {
-        let _ = std::fs::remove_file(&target);
-    }
-    written.with_context(|| writing(path))
+    write_staged_with_backup(
+        &target,
+        dir,
+        bytes,
+        old.as_ref(),
+        true,
+        backs_up(&target, backup),
+    )
+    .with_context(|| writing(path))
+}
+
+pub fn saved_status(file: String, backup_warning: Option<std::io::Error>) -> String {
+    let saved = crate::i18n::trf("msg.saved", &[("file", file)]);
+    let Some(warning) = backup_warning else {
+        return saved;
+    };
+    let warning = crate::i18n::trf("msg.backup_warning", &[("error", warning.to_string())]);
+    format!("{saved} · {warning}")
 }
 
 /// Analysis reports replace only the named directory entry; a symlink planted at the final
@@ -706,7 +845,7 @@ pub fn write_atomic_report(path: &Path, bytes: &[u8]) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
-    write_staged(&target, &dir, bytes, old.as_ref()).with_context(|| writing(path))
+    write_staged(&target, &dir, bytes, old.as_ref(), false).with_context(|| writing(path))
 }
 
 /// Writes `bytes` to a temporary file in `dir`, then renames it over `target`.
@@ -716,11 +855,41 @@ fn write_staged(
     dir: &Path,
     bytes: &[u8],
     old: Option<&std::fs::Metadata>,
+    ordinary_file: bool,
 ) -> std::io::Result<()> {
-    let mut tmp = tempfile::Builder::new()
-        .prefix(".oxidemerge-")
-        .tempfile_in(dir)?;
+    write_staged_with_backup(target, dir, bytes, old, ordinary_file, false).map(|_| ())
+}
+
+fn write_staged_with_backup(
+    target: &Path,
+    dir: &Path,
+    bytes: &[u8],
+    old: Option<&std::fs::Metadata>,
+    ordinary_file: bool,
+    backup: bool,
+) -> std::io::Result<Option<std::io::Error>> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".oxidemerge-");
+    #[cfg(unix)]
+    if old.is_none() && ordinary_file {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    #[cfg(not(unix))]
+    let _ = ordinary_file;
+    let mut tmp = builder.tempfile_in(dir)?;
+    #[cfg(windows)]
+    if old.is_some() {
+        protect_windows_stage(target, tmp.path())?;
+    }
     tmp.write_all(bytes)?;
+    if old.is_none() {
+        tmp.as_file().sync_all()?;
+        return tmp
+            .persist_noclobber(long_path(target))
+            .map(|_| None)
+            .map_err(|e| e.error);
+    }
     // The file replaced keeps its extended attributes, then its owner and group where this
     // user may give them (root, or a group the user is in); first, as a change of owner clears
     // the set-ID bits.
@@ -741,6 +910,19 @@ fn write_staged(
     }
     // On disk with all of the above before it takes the file's place.
     tmp.as_file().sync_all()?;
+    let backup = backup
+        .then(|| StagedBackup::prepare(target))
+        .transpose()
+        .map_err(std::io::Error::other)?;
+    publish_staged_write(tmp, target, perm, backup)
+}
+
+fn publish_staged_write(
+    tmp: tempfile::NamedTempFile,
+    target: &Path,
+    perm: Option<std::fs::Permissions>,
+    backup: Option<StagedBackup>,
+) -> std::io::Result<Option<std::io::Error>> {
     let unlocked =
         !cfg!(unix) && perm.as_ref().is_some_and(|p| p.readonly()) && make_writable(target);
     let written = persist(tmp, target);
@@ -749,7 +931,8 @@ fn write_staged(
             let _ = std::fs::set_permissions(target, p);
         }
     }
-    written
+    written?;
+    Ok(backup.and_then(|backup| backup.publish().err()))
 }
 
 /// Gives `file` the owner and group in `md`, or the group alone where only that is allowed.
@@ -890,28 +1073,225 @@ impl Access {
         }
     }
 
+    #[cfg(unix)]
+    pub(crate) fn restore_unix(path: &Path, owner: (u32, u32), mode: u32) -> std::io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let now = std::fs::symlink_metadata(path)?;
+        if now.file_type().is_symlink() {
+            return Err(std::io::Error::other(format!(
+                "{} was replaced by a link",
+                path.display()
+            )));
+        }
+        let (owner, group) = give_owner((now.uid(), now.gid()), owner, |u, g| {
+            std::os::unix::fs::lchown(path, u, g)
+        });
+        let mode = kept_mode(mode, owner, group);
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    }
+
     /// Gives `path` this owner and group where this user may, and these permissions, less
     /// any meant for an owner or group it could not give. Only a file or folder is given
     /// them: a link put in its place is left alone, as setting permissions would follow it.
     pub fn restore(&self, path: &Path) -> std::io::Result<()> {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            let now = std::fs::symlink_metadata(path)?;
-            if now.file_type().is_symlink() {
-                return Err(std::io::Error::other(format!(
-                    "{} was replaced by a link",
-                    path.display()
-                )));
-            }
-            let (owner, group) = give_owner((now.uid(), now.gid()), self.owner, |u, g| {
-                std::os::unix::fs::lchown(path, u, g)
-            });
-            let mode = kept_mode(self.permissions.mode(), owner, group);
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            use std::os::unix::fs::PermissionsExt;
+            Self::restore_unix(path, self.owner, self.permissions.mode())
         }
         #[cfg(not(unix))]
         std::fs::set_permissions(path, self.permissions.clone())
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn windows_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    long_path(path)
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect()
+}
+
+/// Reads the DACL as SDDL so a journal can store and safely parse it on recovery.
+#[cfg(windows)]
+pub(super) fn windows_dacl(path: &Path) -> std::io::Result<Option<String>> {
+    use windows_sys::Win32::Security::{GetFileSecurityW, DACL_SECURITY_INFORMATION};
+
+    let path = windows_path(path);
+    read_windows_dacl(|data, length, needed| {
+        // SAFETY: path is nul terminated and the caller supplies valid output buffers.
+        unsafe {
+            GetFileSecurityW(
+                path.as_ptr(),
+                DACL_SECURITY_INFORMATION,
+                data,
+                length,
+                needed,
+            )
+        }
+    })
+}
+
+#[cfg(windows)]
+fn windows_dacl_of(file: &std::fs::File) -> std::io::Result<Option<String>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Security::{GetKernelObjectSecurity, DACL_SECURITY_INFORMATION};
+    read_windows_dacl(|data, length, needed| {
+        // SAFETY: file stays open while the API initializes the supplied buffers.
+        unsafe {
+            GetKernelObjectSecurity(
+                file.as_raw_handle(),
+                DACL_SECURITY_INFORMATION,
+                data,
+                length,
+                needed,
+            )
+        }
+    })
+}
+
+#[cfg(windows)]
+fn read_windows_dacl(
+    mut read: impl FnMut(windows_sys::Win32::Security::PSECURITY_DESCRIPTOR, u32, *mut u32) -> i32,
+) -> std::io::Result<Option<String>> {
+    use windows_sys::Win32::Foundation::{
+        LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
+    };
+    use windows_sys::Win32::Security::{
+        Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW,
+        DACL_SECURITY_INFORMATION,
+    };
+    let mut needed = 0;
+    // SAFETY: the name is nul terminated, and Win32 writes only to the supplied buffers.
+    unsafe {
+        if read(std::ptr::null_mut(), 0, &mut needed) == 0 {
+            let err = std::io::Error::last_os_error();
+            match err.raw_os_error().map(|e| e as u32) {
+                Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED) => return Ok(None),
+                Some(ERROR_INSUFFICIENT_BUFFER) => {}
+                _ => return Err(err),
+            }
+        }
+        let length = needed;
+        let mut descriptor = vec![0u32; (length as usize).div_ceil(4)];
+        let data = descriptor.as_mut_ptr().cast();
+        if read(data, length, &mut needed) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let (mut text, mut length) = (std::ptr::null_mut(), 0);
+        if ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            data,
+            1,
+            DACL_SECURITY_INFORMATION,
+            &mut text,
+            &mut length,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let text_data = std::slice::from_raw_parts(text, length as usize);
+        let result = String::from_utf16(text_data.strip_suffix(&[0]).unwrap_or(text_data));
+        LocalFree(text.cast());
+        result.map(Some).map_err(std::io::Error::other)
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn set_windows_dacl(path: &Path, text: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::{
+        Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        GetSecurityDescriptorControl, SetFileSecurityW, DACL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let path = windows_path(path);
+    let text: Vec<_> = text.encode_utf16().chain(Some(0)).collect();
+    let mut data = std::ptr::null_mut();
+    // SAFETY: Win32 parses a terminated string and owns the descriptor until LocalFree.
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            1,
+            &mut data,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let (mut control, mut revision) = (0, 0);
+        let result = if GetSecurityDescriptorControl(data, &mut control, &mut revision) == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            let inheritance = if control & SE_DACL_PROTECTED != 0 {
+                PROTECTED_DACL_SECURITY_INFORMATION
+            } else {
+                UNPROTECTED_DACL_SECURITY_INFORMATION
+            };
+            if SetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION | inheritance, data) == 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+        LocalFree(data);
+        result
+    }
+}
+
+/// The access list stored separately from a merge's recovery copy.
+pub(super) struct NativeAcl {
+    #[cfg(any(windows, target_os = "macos"))]
+    text: Option<String>,
+}
+
+impl NativeAcl {
+    pub(super) fn read(path: &Path) -> std::io::Result<Self> {
+        #[cfg(windows)]
+        let text = windows_dacl(path)?;
+        #[cfg(target_os = "macos")]
+        let text = mac::acl_at(path)?;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = path;
+        Ok(Self {
+            #[cfg(any(windows, target_os = "macos"))]
+            text,
+        })
+    }
+
+    pub(super) fn restore(&self, path: &Path) -> std::io::Result<()> {
+        #[cfg(windows)]
+        if let Some(acl) = &self.text {
+            set_windows_dacl(path, acl)?;
+        }
+        #[cfg(target_os = "macos")]
+        match self.text.as_deref() {
+            Some(acl) => set_mac_acl(path, acl)?,
+            None if mac::acl_at(path)?.is_some() => set_mac_acl(path, "!#acl 1\n")?,
+            None => {}
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Apply an existing Windows file's DACL before the staging file receives any data.
+#[cfg(windows)]
+pub(super) fn protect_windows_stage(target: &Path, staging: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(target) {
+        Ok(md) if md.is_file() => {
+            if let Some(acl) = windows_dacl(target)? {
+                set_windows_dacl(staging, &acl)?;
+            }
+            Ok(())
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -919,14 +1299,46 @@ impl Access {
 /// another program, such as a virus scanner or the search indexer, has `target` open without
 /// sharing it, so there the rename is tried again for about a second.
 pub(crate) fn persist(tmp: tempfile::NamedTempFile, target: &Path) -> std::io::Result<()> {
+    persist_with_acl(tmp, target, true)
+}
+
+pub(super) fn persist_with_acl(
+    tmp: tempfile::NamedTempFile,
+    target: &Path,
+    preserve_destination_acl: bool,
+) -> std::io::Result<()> {
+    #[cfg(any(windows, target_os = "macos"))]
+    if preserve_destination_acl {
+        match std::fs::symlink_metadata(target) {
+            Ok(md) if md.is_file() => {
+                #[cfg(windows)]
+                if let Some(acl) = windows_dacl(target)? {
+                    set_windows_dacl(tmp.path(), &acl)?;
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(acl) = mac::acl_at(target)? {
+                    set_mac_acl(tmp.path(), &acl)?;
+                }
+                tmp.as_file().sync_all()?;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = preserve_destination_acl;
     let path = tmp.into_temp_path();
+    rename_staged(&path, target)?;
+    let _ = path.keep();
+    Ok(())
+}
+
+fn rename_staged(path: &Path, target: &Path) -> std::io::Result<()> {
     let mut waits = [10, 20, 50, 100, 200, 300, 400].into_iter();
     loop {
-        match std::fs::rename(&path, target) {
-            Ok(()) => {
-                let _ = path.keep();
-                return Ok(());
-            }
+        match std::fs::rename(path, target) {
+            Ok(()) => return Ok(()),
             // access denied, sharing violation, lock violation; a folder is denied for good
             Err(e)
                 if cfg!(windows)
@@ -985,6 +1397,26 @@ pub(crate) fn writable_for_owner(path: &Path) {
     make_writable(path);
 }
 
+/// Opens a regular input without waiting on a pipe if its type changed before the open.
+pub(crate) fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    let not_file = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file");
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(not_file());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_file());
+    }
+    Ok(file)
+}
+
 /// Copies the file `from` over `to` as [`write_atomic`] writes, so a crash or a full disk
 /// leaves `to` whole. `to` gets the permissions and modification time of `from`, as `cp`
 /// copies: a file replaced keeps its owner and group where this user may give them, and its
@@ -993,39 +1425,55 @@ pub(crate) fn writable_for_owner(path: &Path) {
 /// of `from` is dropped where the copy has another. With `backup`, the file it replaces is
 /// kept as `<name>.bak`. `to` itself is replaced, not a file a symbolic link there points to.
 pub fn copy_atomic(from: &Path, to: &Path, backup: bool) -> Result<()> {
+    copy_atomic_with_backup_warning(from, to, backup)?.map_or(Ok(()), |e| Err(e.into()))
+}
+
+/// [`copy_atomic`]. A backup that cannot be published after the copy is committed is
+/// `Ok(Some(error))`, and the original bytes stay in the staged backup.
+pub(super) fn copy_atomic_with_backup_warning(
+    from: &Path,
+    to: &Path,
+    backup: bool,
+) -> Result<Option<std::io::Error>> {
+    copy_file_atomic(from, to, backup, CopyPlacement::Replace)
+}
+
+pub(super) fn copy_atomic_new(from: &Path, to: &Path) -> Result<()> {
+    copy_file_atomic(from, to, false, CopyPlacement::New).map(|_| ())
+}
+
+enum CopyPlacement {
+    Replace,
+    New,
+}
+
+fn copy_file_atomic(
+    from: &Path,
+    to: &Path,
+    backup: bool,
+    place: CopyPlacement,
+) -> Result<Option<std::io::Error>> {
     let copying = || format!("copy {} -> {}", from.display(), to.display());
-    if backs_up(to, backup) && to.is_file() {
-        keep_backup(to)?;
-    }
-    let dir = match to.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d,
-        _ => Path::new("."),
-    };
-    std::fs::create_dir_all(dir).with_context(copying)?;
-    let mut src = std::fs::File::open(from).with_context(copying)?;
-    let md = src.metadata().with_context(copying)?;
-    let modified = md.modified().ok();
-    let mut tmp = tempfile::Builder::new()
-        .prefix(".oxidemerge-")
-        .tempfile_in(dir)
-        .with_context(copying)?;
-    std::io::copy(&mut src, tmp.as_file_mut()).with_context(copying)?;
-    if let Some(t) = modified {
-        let _ = tmp.as_file().set_modified(t);
-    }
-    copy_mac_metadata(&src, tmp.as_file());
-    // `to` itself is replaced, so a file there keeps its owner and group where this user may
-    // give them, and who may use it; a new one has the group new files get there. The copy
-    // does not run as an owner or a group other than `from`'s. Set before the rename: after
-    // it, the name could lead elsewhere.
+    let src = open_regular(from).with_context(copying)?;
+    let (tmp, md) = stage_copy(src, from, to, false)?;
     #[cfg(unix)]
-    {
-        let old = std::fs::symlink_metadata(to).ok().filter(|m| m.is_file());
-        let acl = old.is_some() && copy_linux_xattrs(to, tmp.as_file(), Xattrs::Access);
-        // Some drives, such as FAT ones, refuse to change them; the copy is made all the same.
-        let _ = give_copy_access(tmp.as_file(), &md, old.as_ref(), acl);
+    let _ = md;
+    let backup = (backs_up(to, backup) && to.is_file())
+        .then(|| StagedBackup::prepare(to))
+        .transpose()?;
+    if matches!(place, CopyPlacement::New) {
+        let placed = tmp
+            .persist_noclobber(long_path(to))
+            .map_err(|e| e.error)
+            .with_context(copying)?;
+        #[cfg(windows)]
+        placed
+            .set_permissions(md.permissions())
+            .with_context(copying)?;
+        #[cfg(not(windows))]
+        let _ = placed;
+        return Ok(None);
     }
-    tmp.as_file().sync_all().with_context(copying)?;
     // Windows can neither remove a read-only temporary file nor rename over a read-only
     // file, so there the permissions are set after the rename, with a read-only file made
     // writable for it.
@@ -1048,7 +1496,80 @@ pub fn copy_atomic(from: &Path, to: &Path, backup: bool) -> Result<()> {
     };
     #[cfg(unix)]
     let placed = persist(tmp, to);
-    placed.with_context(copying)
+    placed.with_context(copying)?;
+    if let Some(backup) = backup {
+        if let Err(e) = backup.publish() {
+            return Ok(Some(std::io::Error::other(format!("{}: {e}", copying()))));
+        }
+    }
+    Ok(None)
+}
+
+fn stage_copy(
+    mut src: std::fs::File,
+    from: &Path,
+    to: &Path,
+    source_access: bool,
+) -> Result<(tempfile::NamedTempFile, std::fs::Metadata)> {
+    let copying = || format!("copy {} -> {}", from.display(), to.display());
+    let dir = match to.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(dir).with_context(copying)?;
+    let md = src.metadata().with_context(copying)?;
+    let modified = md.modified().ok();
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".oxidemerge-")
+        .tempfile_in(dir)
+        .with_context(copying)?;
+    #[cfg(windows)]
+    if source_access {
+        if let Some(acl) = windows_dacl_of(&src).with_context(copying)? {
+            set_windows_dacl(tmp.path(), &acl).with_context(copying)?;
+        }
+    } else {
+        protect_windows_stage(to, tmp.path()).with_context(copying)?;
+    }
+    std::io::copy(&mut src, tmp.as_file_mut()).with_context(copying)?;
+    if let Some(t) = modified {
+        let _ = tmp.as_file().set_modified(t);
+    }
+    copy_mac_metadata(&src, tmp.as_file());
+    // `to` itself is replaced, so a file there keeps its owner and group where this user may
+    // give them, and who may use it; a new one has the group new files get there. The copy
+    // does not run as an owner or a group other than `from`'s. Set before the rename: after
+    // it, the name could lead elsewhere.
+    #[cfg(unix)]
+    {
+        if source_access {
+            // A backup of a file owned by someone else still goes through: keep the owner and
+            // group where allowed, and drop set-id bits that would apply to the wrong user.
+            use std::os::unix::fs::PermissionsExt;
+            let (owner, group) = keep_owner(tmp.as_file(), &md);
+            let mode = kept_mode(md.permissions().mode(), owner, group);
+            tmp.as_file()
+                .set_permissions(std::fs::Permissions::from_mode(mode))
+                .with_context(copying)?;
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            linux_xattrs::copy_backup_access(&src, tmp.as_file()).with_context(copying)?;
+            #[cfg(target_os = "macos")]
+            match mac::read_acl(&src).with_context(copying)? {
+                Some(acl) => set_mac_acl(tmp.path(), &acl).with_context(copying)?,
+                None if mac::acl_at(tmp.path()).with_context(copying)?.is_some() => {
+                    set_mac_acl(tmp.path(), "!#acl 1\n").with_context(copying)?;
+                }
+                None => {}
+            }
+        } else {
+            let old = std::fs::symlink_metadata(to).ok().filter(|m| m.is_file());
+            let acl = old.is_some() && copy_linux_xattrs(to, tmp.as_file(), Xattrs::Access);
+            // Some drives, such as FAT ones, refuse to change them.
+            let _ = give_copy_access(tmp.as_file(), &md, old.as_ref(), acl);
+        }
+    }
+    tmp.as_file().sync_all().with_context(copying)?;
+    Ok((tmp, md))
 }
 
 /// Deletes a file, or with backups on, renames it to `<name>.bak`.
@@ -1058,8 +1579,15 @@ pub fn remove(path: &Path) -> Result<()> {
 
 fn remove_with(path: &Path, backup: bool) -> Result<()> {
     if backs_up(path, backup) {
-        let bak = clear_backup(path)?;
-        std::fs::rename(path, &bak).with_context(|| writing(&bak))
+        std::fs::symlink_metadata(path).with_context(|| writing(path))?;
+        let bak = backup_path(path);
+        let permissions = std::fs::symlink_metadata(&bak).map(|m| m.permissions());
+        let unlocked = cfg!(windows) && make_writable(&bak);
+        let renamed = std::fs::rename(path, &bak);
+        if let (true, Err(_), Ok(p)) = (unlocked, &renamed, permissions) {
+            let _ = std::fs::set_permissions(&bak, p);
+        }
+        renamed.with_context(|| writing(&bak))
     } else {
         std::fs::remove_file(path).with_context(|| {
             crate::i18n::trf("msg.cannot_delete", &[("file", path.display().to_string())])
@@ -1400,16 +1928,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn inherited_acl_entries_are_told_from_the_files_own() {
-        let inherited = "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow,inherited:read\n";
-        assert!(!acl_has_own_entries(inherited));
-        let own = "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000014:staff:20:allow:write\n";
-        assert!(acl_has_own_entries(own));
-        assert!(acl_has_own_entries(&format!("{inherited}{}", &own[8..])));
-        assert!(!acl_has_own_entries("!#acl 1\n"));
-    }
-
-    #[test]
     fn ignores_case_tells_by_the_folders_entries() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("Probe.txt"), "").unwrap();
@@ -1660,6 +2178,28 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn recovery_copy_requires_a_vacant_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("copy");
+        let target = dir.path().join("target");
+        std::fs::write(&copy, "saved").unwrap();
+        std::fs::write(&target, "another writer").unwrap();
+        assert!(copy_atomic_new(&copy, &target).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "another writer");
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "saved");
+    }
+
+    #[test]
+    fn a_new_save_keeps_a_file_created_after_it_checked_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("result.txt");
+        std::fs::write(&target, "other writer").unwrap();
+        let e = write_staged(&target, dir.path(), b"new contents", None, true).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "other writer");
+    }
+
+    #[test]
     fn new_files_are_not_made_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -1828,7 +2368,7 @@ pub(crate) mod tests {
         let copying = copy_atomic(&source, &target, false);
         let after_copying = std::fs::read(&target).unwrap();
         // Stage outside the protected directory to reach the failed rename independently.
-        let replacing = write_staged(&target, dir.path(), b"replacement", Some(&old));
+        let replacing = write_staged(&target, dir.path(), b"replacement", Some(&old), true);
         let after_replacing = std::fs::read(&target).unwrap();
         std::fs::set_permissions(&protected, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -1857,6 +2397,131 @@ pub(crate) mod tests {
         assert!(!file.exists());
         assert_eq!(std::fs::read_to_string(backup_path(&file)).unwrap(), "kept");
         assert!(remove_with(&file, false).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn backups_keep_the_original_acl_even_when_replacing_an_older_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("restricted.txt");
+        let backup = backup_path(&file);
+        std::fs::write(&file, "private").unwrap();
+        std::fs::write(&backup, "earlier").unwrap();
+        assert!(std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone deny write"])
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow read"])
+            .arg(&backup)
+            .status()
+            .unwrap()
+            .success());
+        let original = mac::acl_at(&file).unwrap().unwrap();
+        keep_backup(&file).unwrap();
+        assert_eq!(mac::acl_at(&backup).unwrap(), Some(original));
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "private");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn backups_keep_the_original_posix_access_acl() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("restricted.txt");
+        std::fs::write(&file, "private").unwrap();
+        let name = "system.posix_acl_access";
+        let acl = acl_for_4242();
+        if !set_xattr(&file, name, &acl) {
+            return; // The test directory's filesystem does not support POSIX ACLs.
+        }
+        keep_backup(&file).unwrap();
+        assert_eq!(get_xattr(&backup_path(&file), name), Some(acl));
+    }
+
+    #[test]
+    fn a_backup_publication_failure_reports_a_committed_save_and_keeps_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("result.txt");
+        std::fs::write(&target, b"original").unwrap();
+        let backup = StagedBackup::prepare(&target).unwrap();
+        let kept = backup.temp.path().to_owned();
+        let mut staged = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        staged.write_all(b"new contents").unwrap();
+        std::fs::create_dir(backup_path(&target)).unwrap();
+
+        let warning = publish_staged_write(staged, &target, None, Some(backup)).unwrap();
+        assert!(warning
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains(kept.to_str().unwrap()));
+        assert_eq!(std::fs::read(&target).unwrap(), b"new contents");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"original");
+        assert!(backup_path(&target).is_dir());
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_previous_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("result.txt");
+        std::fs::write(&target, "current").unwrap();
+        let backup = backup_path(&target);
+        std::fs::write(&backup, "previous revision").unwrap();
+        let staged_backup = StagedBackup::prepare(&target).unwrap();
+
+        let mut staged = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        staged.write_all(b"new contents").unwrap();
+        let old = std::fs::metadata(&target).unwrap().permissions();
+        let current = dir.path().join("moved.txt");
+        std::fs::rename(&target, &current).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        assert!(publish_staged_write(staged, &target, Some(old), Some(staged_backup)).is_err());
+        assert_eq!(std::fs::read_to_string(&current).unwrap(), "current");
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            "previous revision"
+        );
+    }
+
+    #[test]
+    fn a_missing_source_does_not_remove_the_existing_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("gone.txt");
+        let backup = backup_path(&missing);
+        std::fs::write(&backup, "last copy").unwrap();
+        assert!(remove_with(&missing, true).is_err());
+        assert!(keep_backup(&missing).is_err());
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "last copy");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replacing_a_file_preserves_explicit_access_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rules.txt");
+        std::fs::write(&path, "old").unwrap();
+        let acl = |args: &[&str]| {
+            let out = std::process::Command::new("icacls")
+                .arg(&path)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out.stdout
+        };
+        // Convert inherited rules to explicit rules and add a distinct read grant.
+        acl(&["/inheritance:d"]);
+        acl(&["/grant", "*S-1-5-32-545:(R)"]);
+        let before = acl(&[]);
+        write_atomic_with(&path, b"new", false).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(acl(&[]), before);
     }
 
     #[test]

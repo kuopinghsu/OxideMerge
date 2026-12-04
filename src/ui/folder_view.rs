@@ -28,6 +28,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 pub enum FolderAction {
+    OpenPair {
+        paths: [PathBuf; 2],
+        rules: String,
+    },
     OpenCaptured {
         comparison: super::baseline_panel::CapturedComparison,
     },
@@ -290,6 +294,9 @@ struct PendingOp {
 
 enum MenuCmd {
     Open(usize, Option<FileKind>),
+    Pair([String; 2]),
+    OpenPair([String; 2]),
+    RemovePair([String; 2]),
     Op(OpKind),
     SystemOpen(usize, usize),
     Reveal(usize, usize),
@@ -337,6 +344,7 @@ pub struct FolderView {
     review_resume: Option<String>,
 
     pub roots: Vec<PathBuf>,
+    pub file_pairs: Vec<[String; 2]>,
     pub notes: BTreeMap<String, String>,
     note_edit: Option<(String, String)>,
     snapshot_options: Option<DiffOptions>,
@@ -859,6 +867,7 @@ impl FolderView {
             temps: temps.into_iter().map(std::sync::Arc::new).collect(),
             items: Vec::new(),
             filter_spec: filter_spec.to_string(),
+            file_pairs: Vec::new(),
             filter: FileFilter::resolve(filter_spec, named),
             revision: None,
             only: None,
@@ -982,7 +991,11 @@ impl FolderView {
         self.list_gen += 1;
     }
 
-    pub fn save_review(&self, path: &Path, selected_only: bool) -> anyhow::Result<()> {
+    pub fn save_review(
+        &self,
+        path: &Path,
+        selected_only: bool,
+    ) -> anyhow::Result<Option<std::io::Error>> {
         if self.running.is_some()
             || self.file_job.is_some()
             || self.review_fingerprints.is_some()
@@ -2198,6 +2211,10 @@ impl FolderView {
             .iter()
             .copied()
             .filter(|&i| {
+                let item = &self.items[i];
+                if item.is_dir && item.status == CmpStatus::Error && item.error.is_some() {
+                    return false;
+                }
                 let mut p = self.items[i].parent;
                 while let Some(pi) = p {
                     if self.selected.contains(&pi) {
@@ -2280,9 +2297,14 @@ impl FolderView {
                         (fetched, it.is_dir, &self.fetched_filter)
                     {
                         // What the server's side was fetched without is not copied to it either.
-                        folder::copy_filtered(&src, &dest, filter, &it.rel_path())
+                        folder::copy_under(
+                            &src,
+                            &dest,
+                            &self.roots[to],
+                            Some((filter, &it.rel_path())),
+                        )
                     } else {
-                        folder::copy_recursive(&src, &dest)
+                        folder::copy_under(&src, &dest, &self.roots[to], None)
                     }
                 }
                 OpKind::Delete { side } => {
@@ -2292,7 +2314,11 @@ impl FolderView {
                     };
                     let sides = sides.into_iter().filter(|&s| !self.read_only[s]);
                     sides.filter(|&s| it.exists[s]).try_for_each(|s| {
-                        folder::delete_path(&it.path(&self.roots[s]), cfg.use_recycle_bin)
+                        folder::delete_under(
+                            &it.path(&self.roots[s]),
+                            &self.roots[s],
+                            cfg.use_recycle_bin,
+                        )
                     })
                 }
             };
@@ -2372,6 +2398,52 @@ impl FolderView {
             rel: it.rel_path(),
             rules: self.rules.clone(),
             snapshot_options: self.snapshot_options.clone().map(Box::new),
+        })
+    }
+
+    fn has_two_local_folders(&self) -> bool {
+        self.n() == 2
+            && self.temps.is_empty()
+            && self.snapshot_options.is_none()
+            && self.revision.is_none()
+            && !self.remote_sides.iter().any(|&remote| remote)
+    }
+
+    fn selected_pair(&self, selected: &BTreeSet<usize>) -> Option<[String; 2]> {
+        if selected.len() != 2 {
+            return None;
+        }
+        let mut paths = [None, None];
+        for &index in selected {
+            let item = self.items.get(index)?;
+            match (item.is_dir, item.exists) {
+                (false, [true, false, false]) => paths[0] = Some(item.rel_path()),
+                (false, [false, true, false]) => paths[1] = Some(item.rel_path()),
+                _ => return None,
+            }
+        }
+        let [left, right] = paths;
+        Some([left?, right?])
+    }
+
+    fn open_pair(&self, pair: &[String; 2]) -> Option<FolderAction> {
+        if !self.has_two_local_folders() || self.running.is_some() {
+            return None;
+        }
+        let path = |side: usize| {
+            let item = self
+                .items
+                .iter()
+                .find(|it| !it.is_dir && it.exists[side] && it.rel_path() == pair[side])?;
+            let path = item.path(&self.roots[side]);
+            std::fs::symlink_metadata(&path)
+                .ok()?
+                .is_file()
+                .then_some(path)
+        };
+        Some(FolderAction::OpenPair {
+            paths: [path(0)?, path(1)?],
+            rules: self.rules.clone(),
         })
     }
 
@@ -2565,7 +2637,7 @@ impl FolderView {
                 let mut done = 0;
                 let mut errors = Vec::new();
                 for (rel, from) in jobs {
-                    match folder::copy_recursive(&from, &dest.join(&rel)) {
+                    match folder::copy_under(&from, &dest.join(&rel), &dest, None) {
                         Ok(()) => done += 1,
                         Err(e) => errors.push(format!("{rel}: {e}")),
                     }
@@ -2802,6 +2874,7 @@ impl FolderView {
             self.display_roots.clone(),
             scope,
             writable,
+            self.has_two_local_folders(),
             self.id,
         )));
     }
@@ -4932,6 +5005,27 @@ impl FolderView {
                             if ui.button(tr("cmd.compare")).clicked() {
                                 menu = Some(MenuCmd::Open(idx, None));
                             }
+                            if self.has_two_local_folders() && self.running.is_none() && !it.is_dir
+                            {
+                                if selected.contains(&idx) {
+                                    if let Some(pair) = self.selected_pair(selected) {
+                                        if ui.button(tr("folder.pair_selected")).clicked() {
+                                            menu = Some(MenuCmd::Pair(pair));
+                                        }
+                                    }
+                                }
+                                let rel = it.rel_path();
+                                if let Some(pair) = self.file_pairs.iter().find(|p| {
+                                    (it.exists[0] && p[0] == rel) || (it.exists[1] && p[1] == rel)
+                                }) {
+                                    if ui.button(tr("folder.compare_pair")).clicked() {
+                                        menu = Some(MenuCmd::OpenPair(pair.clone()));
+                                    }
+                                    if ui.button(tr("folder.remove_pair")).clicked() {
+                                        menu = Some(MenuCmd::RemovePair(pair.clone()));
+                                    }
+                                }
+                            }
                             if !it.is_dir {
                                 widgets::submenu(ui, tr("cmd.compare_as"), |ui| {
                                     for (kind, key) in [
@@ -5103,6 +5197,23 @@ impl FolderView {
         if let Some(m) = menu {
             match m {
                 MenuCmd::Open(i, kind) => result = self.open_action(i, kind),
+                MenuCmd::Pair(pair) => {
+                    result = self.open_pair(&pair);
+                    if result.is_some() {
+                        self.file_pairs
+                            .retain(|p| p[0] != pair[0] && p[1] != pair[1]);
+                        self.file_pairs.push(pair);
+                    } else {
+                        self.status = tr("folder.pair_unavailable").into();
+                    }
+                }
+                MenuCmd::OpenPair(pair) => {
+                    result = self.open_pair(&pair);
+                    if result.is_none() {
+                        self.status = tr("folder.pair_unavailable").into();
+                    }
+                }
+                MenuCmd::RemovePair(pair) => self.file_pairs.retain(|p| p != &pair),
                 MenuCmd::Op(kind) => self.request_op(kind, cfg),
                 MenuCmd::SystemOpen(i, s) => {
                     if let Err(e) = system_open(&self.items[i].path(&self.roots[s])) {
@@ -5299,6 +5410,38 @@ mod tests {
             parent: None,
             children: Vec::new(),
         }
+    }
+
+    #[test]
+    fn paired_files_resolve_independently_and_a_missing_file_disables_the_pair() {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let roots = dirs.map(|dir| (dir.path().to_owned(), dir));
+        let left = roots[0].0.join("old.txt");
+        let right = roots[1].0.join("new.txt");
+        std::fs::write(&left, "old version").unwrap();
+        std::fs::write(&right, "new version").unwrap();
+        let paths: Vec<_> = roots.iter().map(|(path, _)| path.clone()).collect();
+        let mut view = FolderView::new(
+            paths,
+            vec!["Left".into(), "Right".into()],
+            Vec::new(),
+            "",
+            &[],
+            &Config::default(),
+        );
+        while view.running.is_some() {
+            std::thread::sleep(Duration::from_millis(2));
+            view.poll();
+        }
+        let selected = (0..view.items.len()).collect();
+        let pair = view.selected_pair(&selected).unwrap();
+        assert_eq!(pair, ["old.txt", "new.txt"]);
+        let Some(FolderAction::OpenPair { paths, .. }) = view.open_pair(&pair) else {
+            panic!("the pair should open");
+        };
+        assert_eq!(paths, [left, right.clone()]);
+        std::fs::remove_file(right).unwrap();
+        assert!(view.open_pair(&pair).is_none());
     }
 
     #[test]

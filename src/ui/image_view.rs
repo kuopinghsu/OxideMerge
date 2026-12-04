@@ -237,23 +237,25 @@ impl ImageView {
     }
 
     pub fn save(&mut self) -> anyhow::Result<()> {
+        let mut saved = Vec::new();
         for i in 0..self.n() {
             if self.modified[i] {
                 anyhow::ensure!(!self.read_only[i], "{}", tr("msg.readonly"));
                 let format = image::ImageFormat::from_path(&self.paths[i])?;
                 let mut bytes = std::io::Cursor::new(Vec::new());
                 self.images[i].write_to(&mut bytes, format)?;
-                crate::core::fsutil::write_atomic(&self.paths[i], bytes.get_ref())?;
+                let warning = crate::core::fsutil::write_atomic(&self.paths[i], bytes.get_ref())?;
                 // Undo snapshots must describe dirtiness relative to this save, not the
                 // disk contents that existed when the snapshot was taken.
                 for (images, modified) in &mut self.undo {
                     modified[i] = images[i] != self.images[i];
                 }
                 self.modified[i] = false;
-                self.status = trf(
-                    "msg.saved",
-                    &[("file", self.paths[i].display().to_string())],
-                );
+                saved.push(crate::core::fsutil::saved_status(
+                    self.paths[i].display().to_string(),
+                    warning,
+                ));
+                self.status = saved.join(" · ");
             }
         }
         Ok(())

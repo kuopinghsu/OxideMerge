@@ -7,6 +7,16 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Added
 
+- In three-way Semantic view, preview and merge independent changes into the middle pane in one
+  undoable edit. Conflicts and changes that could overwrite edits in the middle pane stay open
+  for review.
+- Open a worksheet from a multi-sheet workbook in its own read-only comparison and match its
+  rows by key. Duplicate and empty keys are flagged, and reports include the key settings.
+- Two-way synchronization for writable local folders uses a separate common ancestor folder.
+  The preview shows the direction of each change and flags conflicting edits or deletions.
+  One recovery journal covers changes to both folders.
+- Pair a left-only file with a right-only file in a local folder comparison. The pair opens in a
+  read-only comparison and can be saved with the project.
 - A theme editor (*View → Theme → Edit theme colors...*, *Options → General*, or the command
   palette) changes the interface and compare-view colors of the light and dark themes in a dialog
   of its own. Each change shows in the whole application at once; *OK* saves the colors with the
@@ -152,6 +162,14 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Fixed
 
+- Three-way folder merge rollback verifies parent directories and leaves replacement files
+  alone even when their contents and timestamps match the files written by the merge.
+- A save that commits the file but cannot publish its backup reports a warning and keeps the
+  original data in the staged backup.
+- Worksheet key comparisons use a shared header, so reordering columns no longer pairs rows
+  using different fields.
+- Interrupted folder synchronization recovery can be retried after an earlier attempt removed
+  a directory created by the synchronization.
 - The Linux AppImage no longer crashes as it starts on a system that has `libxkbcommon` but not
   `libxkbcommon-x11`, such as a minimal Ubuntu with xdotool: it used the system's `libxkbcommon`
   with its own, older `libxkbcommon-x11`. The two now come from the same place.

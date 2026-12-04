@@ -233,6 +233,7 @@ impl Queue {
 struct Entry {
     name: String,
     is_dir: bool,
+    special: bool,
     size: u64,
     mtime: Option<SystemTime>,
 }
@@ -267,10 +268,17 @@ fn list_dir(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Ent
         if (skip_hidden && is_hidden(&e)) || undo_copies {
             continue;
         }
+        let name = e.file_name().into_string().map_err(|name| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("cannot represent filename as Unicode: {name:?}"),
+            )
+        })?;
         let md = e.metadata()?;
         v.push(Entry {
-            name: e.file_name().to_string_lossy().into_owned(),
+            name,
             is_dir: md.is_dir(),
+            special: !md.is_dir() && !md.is_file() && !md.file_type().is_symlink(),
             size: if md.is_dir() { 0 } else { md.len() },
             mtime: md.modified().ok(),
         });
@@ -674,6 +682,10 @@ impl<'a> Scanner<'a> {
                     item.size[side] = Some(e.size);
                 }
                 item.mtime[side] = e.mtime;
+                if e.special {
+                    item.status = CmpStatus::Error;
+                    item.error = Some(format!("{}: not a regular file", item.rel_path()));
+                }
             }
         }
         *self.progress.current.lock().unwrap() = rel.to_string();
@@ -700,7 +712,7 @@ impl<'a> Scanner<'a> {
                 } else {
                     CmpStatus::NotCompared
                 };
-            } else if !item.is_dir && all {
+            } else if !item.is_dir && all && item.status != CmpStatus::Error {
                 item.status = CmpStatus::Pending;
                 self.progress.total.fetch_add(1, Ordering::Relaxed);
                 walk.queue.push((idx, item.clone()));
@@ -817,7 +829,7 @@ pub fn aggregate(items: &mut [DirItem], panes: usize) {
 /// Reads a whole file; `size` from the scan saves asking the file system for it again.
 fn read_file(path: &Path, size: Option<u64>) -> Result<Vec<u8>> {
     let read = || -> std::io::Result<Vec<u8>> {
-        let mut f = std::fs::File::open(path)?;
+        let mut f = super::fsutil::open_regular(path)?;
         let mut bytes = Vec::with_capacity(size.map_or(0, |s| s as usize + 1));
         f.read_to_end(&mut bytes)?;
         Ok(bytes)
@@ -830,8 +842,9 @@ fn same_bytes(a: &Path, b: &Path, size_a: Option<u64>, size_b: Option<u64>) -> R
     if size_a != size_b {
         return Ok(false);
     }
-    let open =
-        |p: &Path| std::fs::File::open(p).with_context(|| format!("cannot read {}", p.display()));
+    let open = |p: &Path| {
+        super::fsutil::open_regular(p).with_context(|| format!("cannot read {}", p.display()))
+    };
     let (mut fa, mut fb) = (open(a)?, open(b)?);
     // One spare byte, so a small file is done after a single read.
     let chunk = size_a.map_or(CHUNK, |s| (s as usize).saturating_add(1).min(CHUNK));
@@ -850,8 +863,8 @@ fn same_bytes(a: &Path, b: &Path, size_a: Option<u64>, size_b: Option<u64>) -> R
 
 /// Binary detection from the start of a file, without reading all of it.
 fn head_is_binary(path: &Path) -> Result<bool> {
-    let mut f =
-        std::fs::File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut f = super::fsutil::open_regular(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
     let mut head = vec![0u8; 8192];
     let n = read_full(&mut f, &mut head)?;
     Ok(text::looks_binary(&head[..n]))
@@ -1202,24 +1215,36 @@ pub fn refresh_file_item(
 
 /// Copies a file or folder over `to`. Refuses to copy a file onto itself (also through a link),
 /// which would empty it, and a folder into itself, which would never end.
+#[cfg(test)]
 pub fn copy_recursive(from: &Path, to: &Path) -> Result<()> {
-    copy_kept(from, to, None)
+    copy_under(
+        from,
+        to,
+        to.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+        None,
+    )
 }
 
-/// [`copy_recursive`], copying of a folder only what `filter` keeps, at paths relative to the
-/// compared root, of which `from` is at `rel`: what a comparison with that filter shows of it.
-pub fn copy_filtered(from: &Path, to: &Path, filter: &FileFilter, rel: &str) -> Result<()> {
-    // Chosen names matched as the folder copied matches them, as its compare did: on a
-    // case-sensitive volume `a.txt` is not the `A.txt` chosen.
-    if from.is_dir() {
-        let filter = filter.with_name_fold(NameFold::of(&[from.to_path_buf()]));
-        return copy_kept(from, to, Some((&filter, rel)));
-    }
-    copy_kept(from, to, Some((filter, rel)))
-}
-
-fn copy_kept(from: &Path, to: &Path, keep: Option<(&FileFilter, &str)>) -> Result<()> {
+/// Copies below the chosen destination root, optionally keeping only files selected by the filter.
+pub fn copy_under(
+    from: &Path,
+    to: &Path,
+    destination: &Path,
+    keep: Option<(&FileFilter, &str)>,
+) -> Result<()> {
+    // Match chosen names as the source folder's filesystem does.
+    let filter = keep
+        .filter(|_| from.is_dir())
+        .map(|(filter, _)| filter.with_name_fold(NameFold::of(&[from.to_path_buf()])));
+    let keep = keep.map(|(original, rel)| (filter.as_ref().unwrap_or(original), rel));
+    check_below(to, destination)?;
     let src = std::fs::canonicalize(from).with_context(|| format!("{}", from.display()))?;
+    let source = std::fs::metadata(&src)?;
+    if !source.is_dir() && !source.is_file() {
+        bail!("{}: not a regular file", from.display());
+    }
     let mut dest = to.to_path_buf();
     let mut missing = Vec::new();
     let dest = loop {
@@ -1234,9 +1259,15 @@ fn copy_kept(from: &Path, to: &Path, keep: Option<(&FileFilter, &str)>) -> Resul
             },
         }
     };
+    let file_identity = |path: &Path| {
+        super::fsutil::open_regular(path)
+            .and_then(same_file::Handle::from_file)
+            .ok()
+    };
     if dest == src
-        || (src.is_dir() && dest.starts_with(&src))
-        || same_file::is_same_file(from, to).unwrap_or(false)
+        || (source.is_dir() && dest.starts_with(&src))
+        || (source.is_file()
+            && file_identity(from).is_some_and(|src| Some(src) == file_identity(to)))
     {
         bail!(
             "{}: {} -> {}",
@@ -1249,9 +1280,68 @@ fn copy_kept(from: &Path, to: &Path, keep: Option<(&FileFilter, &str)>) -> Resul
     copy_tree(
         from,
         to,
+        destination,
+        &dest,
         &mut Vec::new(),
         keep.as_ref().map(|(f, r)| (*f, r.as_str())),
     )
+}
+
+fn check_below(path: &Path, root: &Path) -> Result<()> {
+    if !path
+        .strip_prefix(root)
+        .or_else(|err| {
+            if root == Path::new(".") && path.is_relative() {
+                Ok(path)
+            } else {
+                Err(err)
+            }
+        })
+        .is_ok_and(|rel| {
+            !rel.as_os_str().is_empty()
+                && rel
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+        })
+    {
+        bail!("{}: {}", tr("msg.outside_folder"), path.display());
+    }
+    Ok(())
+}
+
+fn check_destination_dirs(start: &Path, root: &Path) -> Result<()> {
+    let relative;
+    let start = if root == Path::new(".") {
+        relative = root.join(start.strip_prefix(root).unwrap_or(start));
+        relative.as_path()
+    } else {
+        start
+    };
+    // The compare root itself may be a symlink or junction the user opened; only parents
+    // created under it are refused when they are links.
+    for dir in start
+        .ancestors()
+        .take_while(|p| p.starts_with(root) && *p != root)
+    {
+        match std::fs::symlink_metadata(dir) {
+            Ok(m) if m.is_dir() && !destination_link(&m) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+            Ok(_) => bail!("{}: {}", tr("msg.outside_folder"), dir.display()),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn destination_link(md: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT includes directory junctions.
+        md.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    md.file_type().is_symlink()
 }
 
 /// `inside` holds the folders being copied around `from`, so a link back to one of them stops
@@ -1260,13 +1350,22 @@ fn copy_kept(from: &Path, to: &Path, keep: Option<(&FileFilter, &str)>) -> Resul
 fn copy_tree(
     from: &Path,
     to: &Path,
+    destination: &Path,
+    output: &Path,
     inside: &mut Vec<PathBuf>,
     keep: Option<(&FileFilter, &str)>,
 ) -> Result<()> {
     let md = std::fs::metadata(from).with_context(|| format!("{}", from.display()))?;
+    // Check every destination directory from the selected path down, including junctions.
+    let dir = if md.is_dir() {
+        to
+    } else {
+        to.parent().unwrap_or(destination)
+    };
+    check_destination_dirs(dir, destination)?;
     if md.is_dir() {
         let real = std::fs::canonicalize(from)?;
-        if inside.contains(&real) {
+        if inside.contains(&real) || real.starts_with(output) || output.starts_with(&real) {
             bail!("{}: {}", tr("msg.copy_into_itself"), from.display());
         }
         std::fs::create_dir_all(to)?;
@@ -1295,13 +1394,26 @@ fn copy_tree(
             let keep = keep
                 .zip(rel.as_deref())
                 .map(|((filter, _), rel)| (filter, rel));
-            copy_tree(&e.path(), &to.join(e.file_name()), inside, keep)?;
+            copy_tree(
+                &e.path(),
+                &to.join(e.file_name()),
+                destination,
+                output,
+                inside,
+                keep,
+            )?;
         }
         inside.pop();
     } else {
         super::fsutil::copy_atomic(from, to, false)?;
     }
     Ok(())
+}
+
+pub fn delete_under(path: &Path, root: &Path, use_recycle_bin: bool) -> Result<()> {
+    check_below(path, root)?;
+    check_destination_dirs(path.parent().unwrap_or(root), root)?;
+    delete_path(path, use_recycle_bin)
 }
 
 pub fn delete_path(path: &Path, use_recycle_bin: bool) -> Result<()> {
@@ -1525,12 +1637,148 @@ mod tests {
             &super::super::filter::builtin_filters(),
         );
         let (from, to) = (root.join("left/lib"), root.join("right/lib"));
-        copy_filtered(&from, &to, &filter, "lib").unwrap();
+        copy_under(&from, &to, &root.join("right"), Some((&filter, "lib"))).unwrap();
         assert!(to.join("util.c").is_file() && to.join("deep/x.c").is_file());
         assert!(!to.join(".svn").exists() && !to.join(".gitignore").exists());
         // Without a filter, all of it, as before.
         copy_recursive(&from, &root.join("all/lib")).unwrap();
         assert!(root.join("all/lib/.svn/entries").is_file());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_non_unicode_filename_cannot_alias_a_different_file() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let invalid = std::ffi::OsStr::from_bytes(b"item-\xff.txt");
+        std::fs::write(dir.path().join(invalid), "native").unwrap();
+        std::fs::write(dir.path().join("item-�.txt"), "unicode").unwrap();
+        let error = list_dir(dir.path(), false, true).err().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn recursive_copy_refuses_a_linked_destination_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        let to = dir.path().join("to");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(from.join("nested")).unwrap();
+        std::fs::create_dir(&to).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(from.join("nested/a.txt"), "source").unwrap();
+        std::fs::write(outside.join("a.txt"), "keep").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, to.join("nested")).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .current_dir(dir.path())
+            .args(["/C", "mklink", "/J", r"to\nested", "outside"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(copy_recursive(&from, &to).is_err());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("a.txt")).unwrap(),
+            "keep"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_source_link_into_the_output_is_never_copied_recursively() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let output = dir.path().join("output");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&output).unwrap();
+        std::os::unix::fs::symlink(&output, source.join("loop")).unwrap();
+        assert!(copy_under(&source, &output, dir.path(), None).is_err());
+        assert!(!output.join("loop").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_selected_path_refuses_a_linked_parent() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("destination");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), "keep").unwrap();
+        let link = root.join("nested");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(delete_under(&link.join("keep.txt"), &root, false).is_err());
+        delete_under(&link, &root, false).unwrap();
+        assert!(outside.join("keep.txt").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_compare_root_that_is_itself_a_symlink_still_accepts_copy_and_delete() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        let root = temp.path().join("link-root");
+        let source = temp.path().join("source.txt");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("old.txt"), "old").unwrap();
+        std::fs::write(&source, "new").unwrap();
+        std::os::unix::fs::symlink(&real, &root).unwrap();
+        copy_under(&source, &root.join("copied.txt"), &root, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(real.join("copied.txt")).unwrap(),
+            "new"
+        );
+        delete_under(&root.join("old.txt"), &root, false).unwrap();
+        assert!(!real.join("old.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copying_a_single_file_refuses_a_linked_destination_parent() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("destination");
+        let outside = temp.path().join("outside");
+        let source = temp.path().join("source.txt");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(&source, "new").unwrap();
+        std::fs::write(outside.join("target.txt"), "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("nested")).unwrap();
+        assert!(copy_under(&source, &root.join("nested/target.txt"), &root, None).is_err());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("target.txt")).unwrap(),
+            "keep"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn named_pipes_are_reported_without_opening_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = vec![dir.path().join("left"), dir.path().join("right")];
+        for root in &roots {
+            std::fs::create_dir(root).unwrap();
+            assert!(std::process::Command::new("mkfifo")
+                .arg(root.join("pipe"))
+                .status()
+                .unwrap()
+                .success());
+        }
+        let items = Scanner {
+            roots: &roots,
+            filter: &FileFilter::parse_mask("*.*"),
+            fopts: &FolderOptions::default(),
+            dopts: &DiffOptions::default(),
+            progress: &Progress::default(),
+        }
+        .run();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].status, CmpStatus::Error);
+        let out = dir.path().join("output");
+        assert!(copy_recursive(&roots[0].join("pipe"), &out).is_err());
+        assert!(!out.exists());
     }
 
     #[test]
@@ -1814,7 +2062,7 @@ mod tests {
             Box::new(FileFilter::parse_mask("*.*")),
             std::sync::Arc::new(crate::core::filter::Chosen::new(["src/A.txt".to_string()])),
         );
-        copy_filtered(&from, &to, &filter, "src").unwrap();
+        copy_under(&from, &to, to.parent().unwrap(), Some((&filter, "src"))).unwrap();
         let mut copied: Vec<String> = std::fs::read_dir(&to)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

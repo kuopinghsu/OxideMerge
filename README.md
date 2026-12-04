@@ -41,6 +41,8 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   with the original version that both edited versions came from.
 - Compare folders with their subfolders, filter items
   by name, and copy items from one folder to the other.
+- Select one left-only file and one right-only file in a local folder comparison, then choose
+  **Pair selected files** to compare them. Save the project to keep the pair.
 - See all changed text files of a folder comparison in one list with **All differences**.
 - **Next difference** and **Previous difference** go through the file shown below the folder list
   and then on to the next changed file. The status bar shows where you are, for example *File
@@ -50,6 +52,8 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   other, or only brought up to date from it, then apply the changes after you
   confirm. If applying fails or you stop it, OxideMerge attempts to undo the changes made so far;
   if recovery is incomplete, it keeps the journal and reports which files need attention.
+  For two local folders, **Two-way sync** detects changes on either side using a separate
+  common ancestor folder.
 - Open ZIP, TAR, 7z, RAR and other supported archives as folders, including password-protected
   ZIP, 7z and RAR archives and ZIP entries compressed with any common method. Edit, copy, merge or
   delete their files and save to write the changes back into the archive, which stays encrypted
@@ -110,8 +114,9 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) and OpenDocument spreadsheets (`.ods`). ELF programs,
   shared libraries and object files are compared by their headers, sections and symbols.
   No extra software is needed. These comparisons are read-only.
-  Workbooks open in **Table** view, with a tab for each sheet. Single-sheet workbooks can match
-  rows by key. Excel merged cells show their range; differences depend on cell values.
+  Workbooks open in **Table** view, with a tab for each sheet. To match rows by key in a
+  multi-sheet workbook, choose **Compare this sheet by key** on the worksheet tab bar.
+  Excel merged cells show their range, and differences depend on cell values.
 - **Jupyter notebooks (`.ipynb`):** compared cell by cell, each one labeled
   as a code cell, a Markdown cell or a raw cell, with that cell's own source
   and nothing else; outputs, execution counts and other run metadata are
@@ -154,7 +159,8 @@ copy commands can change the text in a pane; those changes reach the file only w
   Changes appear in a tree of paths. Moved array items are marked, and you
   can choose a key that matches array items. Copy a single value to the other side without
   touching the rest of the file, or compare three files and take the left or right value
-  for each conflict. A folder option counts files with the same structure as identical.
+  for each conflict. **Preview non-conflicting merge** shows how many changes can be applied
+  together. A folder option counts files with the same structure as identical.
 - **Tree view:** **Tree** shows two JSON, YAML, TOML or XML files as one aligned tree, with matching
   nodes on the same row and placeholders where a node exists on one side only. Object members and
   attributes share a row whatever their order or style, an inserted array element or XML element
@@ -309,9 +315,10 @@ or the **Merge** menu. The comparison must include subfolders and must be finish
 
 1. Choose a mode: **Mirror** makes the destination match the source and deletes what
    only the destination has. **Update** copies new and changed files and deletes nothing.
+   **Two-way sync** asks for a common ancestor folder and previews changes in both directions.
 2. Review the preview. Nothing has changed yet. Each item shows what
    would happen and why. A file that was renamed or moved in the source
-   is also listed under **Rename**. You can export the plan as JSON.
+   is also listed under **Rename** in a mirror plan. You can export Mirror and Update plans as JSON.
 3. Choose **Apply changes...** and confirm. Large deletions ask a second time.
    While the changes are applied, the dialog shows the file that is being changed.
 

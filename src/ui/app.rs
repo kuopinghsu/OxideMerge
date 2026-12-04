@@ -56,6 +56,7 @@ pub struct OpenRequest {
     pub snapshot_options: Option<Box<DiffOptions>>,
     /// How a table compare matches records.
     pub table: Option<crate::core::table_match::TableMatch>,
+    pub file_pairs: Vec<[String; 2]>,
     /// Loads and compares on this thread even when the files are large, so that the tab is
     /// there when the call returns: for callers that go on to use it (a restored session or
     /// recovery snapshot, which put state back into the tab).
@@ -376,6 +377,7 @@ impl Tab {
                 proj.recursive = Some(recursive);
                 proj.method = Some(method);
                 proj.rules = Some(v.rules.clone());
+                proj.file_pairs = v.file_pairs.clone();
             }
             Content::Text(v) => {
                 proj.paths = v
@@ -3944,6 +3946,7 @@ fn project_request(path: &Path) -> anyhow::Result<OpenRequest> {
         method: p.method,
         rules: p.rules.as_deref().map(|r| rules::absolute_spec(r, base)),
         table: p.table.clone(),
+        file_pairs: p.file_pairs,
         ..Default::default()
     })
 }
@@ -6057,6 +6060,7 @@ impl OxideMergeApp {
                 &app.named_filters,
                 &app.cfg,
             );
+            v.file_pairs = req.file_pairs.clone();
             for (i, ro) in req.read_only.iter().enumerate().take(v.read_only.len()) {
                 v.read_only[i] |= *ro;
             }
@@ -10724,7 +10728,10 @@ impl OxideMergeApp {
             path.set_extension(saved::EXT);
         }
         match v.saved_compare().save(&path) {
-            Ok(()) => self.notify(trf("msg.saved", &[("file", path.display().to_string())])),
+            Ok(warning) => self.notify(crate::core::fsutil::saved_status(
+                path.display().to_string(),
+                warning,
+            )),
             Err(e) => self.error(e.to_string()),
         }
     }
@@ -10743,7 +10750,10 @@ impl OxideMergeApp {
         };
         path.set_extension(crate::core::review::EXT);
         match view.save_review(&path, selected_only) {
-            Ok(()) => self.notify(trf("msg.saved", &[("file", path.display().to_string())])),
+            Ok(warning) => self.notify(crate::core::fsutil::saved_status(
+                path.display().to_string(),
+                warning,
+            )),
             Err(e) => self.error(format!("{e:#}")),
         }
     }
@@ -10830,9 +10840,12 @@ impl OxideMergeApp {
                     return;
                 };
                 match d.write(&path) {
-                    Ok(()) => {
+                    Ok(warning) => {
                         self.save_job = None;
-                        self.notify(trf("msg.saved", &[("file", path.display().to_string())]));
+                        self.notify(crate::core::fsutil::saved_status(
+                            path.display().to_string(),
+                            warning,
+                        ));
                     }
                     Err(e) => d.failed(e),
                 }
@@ -11140,7 +11153,10 @@ impl OxideMergeApp {
             path.set_extension(project::EXT);
         }
         match proj.relative_to(&path).and_then(|p| p.save(&path)) {
-            Ok(()) => self.notify(trf("msg.saved", &[("file", path.display().to_string())])),
+            Ok(warning) => self.notify(crate::core::fsutil::saved_status(
+                path.display().to_string(),
+                warning,
+            )),
             Err(e) => self.error(e.to_string()),
         }
     }
@@ -14965,6 +14981,13 @@ impl eframe::App for OxideMergeApp {
         if let Some(a) = folder_action {
             match a {
                 FolderAction::OpenCaptured { comparison } => self.open_captured(comparison),
+                FolderAction::OpenPair { paths, rules } => self.open(OpenRequest {
+                    paths: paths.into(),
+                    read_only: vec![true; 2],
+                    rules: Some(rules),
+                    skip_recent: true,
+                    ..Default::default()
+                }),
                 FolderAction::OpenFiles {
                     paths,
                     missing,
@@ -15070,14 +15093,20 @@ impl eframe::App for OxideMergeApp {
                 }
             }
         }
-        let (request, export) = match self.tabs.get_mut(self.active).map(|t| t.content.view_mut()) {
-            Some(Content::Text(v)) => {
-                (v.rule_request.take(), std::mem::take(&mut v.export_request))
-            }
-            _ => (None, false),
-        };
+        let (request, export, sheet) =
+            match self.tabs.get_mut(self.active).map(|t| t.content.view_mut()) {
+                Some(Content::Text(v)) => (
+                    v.rule_request.take(),
+                    std::mem::take(&mut v.export_request),
+                    v.take_sheet_request(&self.cfg),
+                ),
+                _ => (None, false, None),
+            };
         if let Some(draft) = request {
             self.open_rule_dialog(self.active, draft);
+        }
+        if let Some(sheet) = sheet {
+            self.push_tab(Content::Text(sheet), Vec::new());
         }
         if export {
             self.save_html_report();

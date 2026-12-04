@@ -915,6 +915,7 @@ impl DiffsView {
     pub fn save_modified(&mut self) -> anyhow::Result<()> {
         let mut saved = Vec::new();
         let mut errors = Vec::new();
+        let mut warnings = Vec::new();
         // Files whose mixed line endings were written as one kind.
         let mut unified = Vec::new();
         let writing: Vec<usize> = (0..self.cards.len())
@@ -953,16 +954,21 @@ impl DiffsView {
                 let done = if !d.absent[side] {
                     d.docs[side].save()
                 } else if path.exists() {
-                    fsutil::remove(&path).inspect(|()| {
+                    fsutil::remove(&path).map(|()| {
                         if let Some(dir) = path.parent() {
                             fsutil::remove_empty_dirs(dir, &self.roots[side]);
                         }
+                        None
                     })
                 } else {
-                    Ok(())
+                    Ok(None)
                 };
                 match done {
-                    Ok(()) => {
+                    Ok(warning) => {
+                        if let Some(warning) = warning {
+                            warnings
+                                .push(trf("msg.backup_warning", &[("error", warning.to_string())]));
+                        }
                         if mixed {
                             let eol = d.docs[side].eol.label();
                             unified.push(format!("{} ({eol})", card.item.rel_path()));
@@ -995,6 +1001,9 @@ impl DiffsView {
                 let files = unified.join(", ");
                 let note = trf("diffs.eol_unified", &[("files", files)]);
                 self.status = format!("{} · {note}", self.status);
+            }
+            if !warnings.is_empty() {
+                self.status = format!("{} · {}", self.status, warnings.join(" · "));
             }
         }
         if errors.is_empty() {

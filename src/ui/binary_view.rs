@@ -1150,6 +1150,7 @@ impl BinaryView {
     pub fn save(&mut self) -> anyhow::Result<()> {
         self.run = None;
         let mut error = None;
+        let mut saved = Vec::new();
         for i in 0..self.n() {
             if !self.modified[i] {
                 continue;
@@ -1160,18 +1161,21 @@ impl BinaryView {
                 crate::core::fsutil::write_atomic(&self.paths[i], &self.data[i])
             };
             match written {
-                Ok(()) => {
+                Ok(warning) => {
                     self.saved[i] = self.state[i];
                     self.modified[i] = false;
-                    self.status = trf(
-                        "msg.saved",
-                        &[("file", self.paths[i].display().to_string())],
-                    );
+                    saved.push(crate::core::fsutil::saved_status(
+                        self.paths[i].display().to_string(),
+                        warning,
+                    ));
                 }
                 Err(e) => {
                     error.get_or_insert(e);
                 }
             }
+        }
+        if !saved.is_empty() {
+            self.status = saved.join(" · ");
         }
         error.map_or(Ok(()), Err)
     }

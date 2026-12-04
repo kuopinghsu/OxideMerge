@@ -206,22 +206,24 @@ impl TextDoc {
         text
     }
 
-    pub fn save(&mut self) -> Result<()> {
+    pub fn save(&mut self) -> Result<Option<std::io::Error>> {
         let path = self.path.clone().context("no file name")?;
         self.save_as(&path)
     }
 
-    pub fn save_as(&mut self, path: &Path) -> Result<()> {
+    pub fn save_as(&mut self, path: &Path) -> Result<Option<std::io::Error>> {
         self.write(path, super::fsutil::backup_on())
     }
 
     /// [`Self::save`], keeping the file it replaces as `<name>.bak` with `backup`.
-    pub fn save_with(&mut self, backup: bool) -> Result<()> {
+    /// The new contents are committed even when the backup cannot be published; that failure
+    /// is the `Ok(Some)` warning, and the original bytes stay in the staged backup.
+    pub fn save_with(&mut self, backup: bool) -> Result<Option<std::io::Error>> {
         let path = self.path.clone().context("no file name")?;
         self.write(&path, backup)
     }
 
-    fn write(&mut self, path: &Path, backup: bool) -> Result<()> {
+    fn write(&mut self, path: &Path, backup: bool) -> Result<Option<std::io::Error>> {
         let text = self.text();
         // encoding_rs writes characters a legacy encoding can't hold as HTML entities.
         if let TextEncoding::Other(e) = self.encoding {
@@ -241,13 +243,13 @@ impl TextDoc {
                 std::fs::create_dir_all(parent).ok();
             }
         }
-        super::fsutil::write_atomic_with(path, &bytes, backup)?;
+        let warning = super::fsutil::write_atomic_with_backup_warning(path, &bytes, backup)?;
         self.path = Some(path.to_path_buf());
         self.modified = false;
         if !self.preserve_eols {
             self.mixed_eol = false;
         }
-        Ok(())
+        Ok(warning)
     }
 }
 

@@ -597,6 +597,29 @@ pub struct TableMerges {
 }
 
 impl TableMerges {
+    /// Rebase the merges of an extracted worksheet to a table starting at record zero.
+    pub fn for_sheet(&self, records: std::ops::Range<usize>) -> Self {
+        let ranges = self
+            .ranges
+            .iter()
+            .filter(|m| m.sheet_start == records.start)
+            .map(|m| TableMerge {
+                sheet_start: 0,
+                ..*m
+            })
+            .collect();
+        let padding = self
+            .padding
+            .iter()
+            .filter_map(|r| {
+                let start = r.start.max(records.start);
+                let end = r.end.min(records.end);
+                (start < end).then(|| start - records.start..end - records.start)
+            })
+            .collect();
+        Self::new(ranges, padding)
+    }
+
     pub fn new(mut ranges: Vec<TableMerge>, padding: Vec<std::ops::Range<usize>>) -> Self {
         ranges.sort_unstable_by_key(|m| (m.first_record(), m.first.1));
         let leaves = ranges.len().next_power_of_two();

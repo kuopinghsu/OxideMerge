@@ -131,7 +131,7 @@ impl SaveJob {
     }
 
     /// Writes the job to `path`.
-    pub fn write(&self, path: &Path) -> Result<(), String> {
+    pub fn write(&self, path: &Path) -> Result<Option<std::io::Error>, String> {
         let job = self.job(path)?;
         crate::core::fsutil::write_atomic(path, JobFile::single(job).to_text().as_bytes())
             .map_err(|e| format!("{}: {e:#}", path.display()))

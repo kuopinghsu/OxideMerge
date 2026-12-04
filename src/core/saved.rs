@@ -59,7 +59,7 @@ impl SavedCompare {
         Ok(s)
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
+    pub fn save(&self, path: &Path) -> Result<Option<std::io::Error>> {
         let text = serde_json::to_string_pretty(self)? + "\n";
         super::fsutil::write_atomic(path, text.as_bytes())
     }
