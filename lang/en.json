@@ -1654,7 +1654,7 @@
   "help.context_current": "This view",
   "help.search": "Search shortcuts",
   "cmd.focus_diff": "Focus on differences",
-  "cmd.focus_diff_tip": "Hide the location pane and shrink chrome while comparing",
+  "cmd.focus_diff_tip": "Hides the tab bar and location pane. Esc shows them again.",
   "cmd.switch_tabs": "Switch tab…",
   "folder.empty_filters": "Widen filters",
   "folder.empty_sync": "Preview sync",

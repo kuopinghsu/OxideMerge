@@ -850,7 +850,9 @@ Name=Oxygen Dark
         assert!(c.added_line.g() > c.added_line.r() && c.added_line.g() > c.text_background.g());
         // A bright red already tints a dark view: the removed line stays redder than the page,
         // without washing the ink toward white.
-        assert!(c.removed_line.r() > c.removed_line.g() && c.removed_line.r() > c.text_background.r());
+        assert!(
+            c.removed_line.r() > c.removed_line.g() && c.removed_line.r() > c.text_background.r()
+        );
         // The same gold, on a light page, is too pale to read as a warning.
         let light = text
             .replace("BackgroundNormal=30,29,29", "BackgroundNormal=255,255,255")
@@ -957,7 +959,11 @@ BackgroundNormal=24,21,19
         let kept = text.replace("BackgroundNormal=24,21,19", "BackgroundNormal=222,224,226");
         let kept = crate::ui::theme::custom_colors(false, theme(&kde(&kept).unwrap()));
         assert_eq!(
-            (kept.ui.bar_background.r(), kept.ui.bar_background.g(), kept.ui.bar_background.b()),
+            (
+                kept.ui.bar_background.r(),
+                kept.ui.bar_background.g(),
+                kept.ui.bar_background.b()
+            ),
             (0xDE, 0xE0, 0xE2)
         );
     }

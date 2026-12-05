@@ -789,7 +789,7 @@ fn three_way_conflicts_are_resolved_and_the_middle_saved() {
 fn the_first_start_offers_a_sample_that_leaves_no_trace() {
     let mut gui = Gui::start("start_sample", None);
     assert!(gui.app.cfg.recent_compares.is_empty());
-    gui.click(tr("start.try_button"));
+    gui.click(tr("start.task_sample"));
     assert_eq!(gui.app.tabs.len(), 1);
     assert!(gui.shows("README.md") && gui.shows("src"));
     assert!(gui.app.cfg.recent_compares.is_empty());
@@ -817,7 +817,7 @@ fn the_recent_comparisons_are_cleared_from_the_start_page_and_the_file_menu() {
     gui.click(tr("menu.clear_recent"));
     assert!(gui.app.cfg.recent_compares.is_empty());
     assert!(!gui.shows_text("old.txt"));
-    assert!(gui.shows(tr("start.try_title")));
+    assert!(gui.shows(tr("start.tasks")));
     assert_eq!(gui.toasts(), [(false, tr("msg.recent_cleared").to_owned())]);
 
     gui.click(tr("cmd.undo"));
@@ -6226,7 +6226,7 @@ fn start_page_tasks_stay_on_one_line_in_every_language() {
             let Some(btn) = gui
                 .widgets
                 .iter()
-                .find(|w| w.role == Role::Button && named(w, label))
+                .find(|w| (w.role == Role::Button || w.role == Role::CheckBox) && named(w, label))
             else {
                 failed.push(format!("{lang}: missing {label:?}"));
                 ys.clear();
@@ -6943,10 +6943,7 @@ fn theme_and_language_follow_the_settings() {
     // The draft language is shown before OK; the saved setting is unchanged.
     assert_eq!(i18n::current_language(), "de");
     assert_eq!(gui.app.cfg.language, "en");
-    assert_eq!(
-        gui.app.options_dlg.as_ref().unwrap().cfg.language,
-        "de"
-    );
+    assert_eq!(gui.app.options_dlg.as_ref().unwrap().cfg.language, "de");
     assert!(gui.shows(tr("menu.file")));
     assert_ne!(tr("menu.file"), "File");
     gui.click(tr("btn.cancel"));
@@ -9392,10 +9389,7 @@ fn a_font_size_is_typed_or_picked_from_the_scale_stops() {
     let show_scale = |gui: &mut Gui| {
         open(gui);
         let ok_top = gui.widget(tr("btn.ok")).rect.top();
-        let pane = egui::pos2(
-            gui.widget(tr("btn.ok")).rect.left() - 300.0,
-            ok_top - 120.0,
-        );
+        let pane = egui::pos2(gui.widget(tr("btn.ok")).rect.left() - 300.0, ok_top - 120.0);
         for _ in 0..12 {
             let rail = gui
                 .widgets

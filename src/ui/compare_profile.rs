@@ -95,10 +95,7 @@ pub fn menu(ui: &mut Ui, opts: &mut DiffOptions) -> MenuOutcome {
     let more_label = if extras.is_empty() {
         tr("view.more_compare").to_string()
     } else {
-        trf(
-            "compare.menu_more_n",
-            &[("n", extras.len().to_string())],
-        )
+        trf("compare.menu_more_n", &[("n", extras.len().to_string())])
     };
     let labels = [
         tr("opt.ws_compare"),
@@ -132,19 +129,9 @@ pub fn menu(ui: &mut Ui, opts: &mut DiffOptions) -> MenuOutcome {
         }
         widgets::pick_sep(ui);
         widgets::pick_caption(ui, tr("compare.menu_ignore"));
-        out.changed |= toggle_row(
-            ui,
-            &mut opts.ignore_blank_lines,
-            tr("opt.ignore_blank"),
-            "",
-        );
+        out.changed |= toggle_row(ui, &mut opts.ignore_blank_lines, tr("opt.ignore_blank"), "");
         out.changed |= toggle_row(ui, &mut opts.ignore_case, tr("opt.ignore_case"), "");
-        out.changed |= toggle_row(
-            ui,
-            &mut opts.ignore_numbers,
-            tr("opt.ignore_numbers"),
-            "",
-        );
+        out.changed |= toggle_row(ui, &mut opts.ignore_numbers, tr("opt.ignore_numbers"), "");
         out.changed |= toggle_row(
             ui,
             &mut opts.ignore_comments,
@@ -378,7 +365,10 @@ mod tests {
             ignore_eol: false,
             ..DiffOptions::default()
         };
-        assert_eq!(parts(&opts), vec![tr("compare.profile_eol_off").to_string()]);
+        assert_eq!(
+            parts(&opts),
+            vec![tr("compare.profile_eol_off").to_string()]
+        );
     }
 
     #[test]
@@ -387,9 +377,7 @@ mod tests {
             ignore_case: true,
             ..DiffOptions::default()
         };
-        assert!(parts(&opts)
-            .iter()
-            .any(|p| p == tr("compare.profile_case")));
+        assert!(parts(&opts).iter().any(|p| p == tr("compare.profile_case")));
         assert!(tip(&opts, false).contains(tr("compare.profile_case")));
         assert_eq!(summary(&opts), tr("compare.profile_case"));
     }
@@ -480,8 +468,14 @@ mod tests {
 
     #[test]
     fn tip_does_not_repeat_the_defaults_chip_label() {
-        assert_eq!(tip(&DiffOptions::default(), true), tr("compare.profile_frozen_tip"));
-        assert_eq!(tip(&DiffOptions::default(), false), tr("compare.profile_tip"));
+        assert_eq!(
+            tip(&DiffOptions::default(), true),
+            tr("compare.profile_frozen_tip")
+        );
+        assert_eq!(
+            tip(&DiffOptions::default(), false),
+            tr("compare.profile_tip")
+        );
     }
 
     #[test]

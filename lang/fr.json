@@ -1654,7 +1654,7 @@
   "help.context_current": "Cette vue",
   "help.search": "Rechercher des raccourcis",
   "cmd.focus_diff": "Se concentrer sur les différences",
-  "cmd.focus_diff_tip": "Masquer le volet d’emplacement et réduire l’interface pendant la comparaison",
+  "cmd.focus_diff_tip": "Masque la barre d’onglets et le volet d’emplacement. Échap les réaffiche.",
   "cmd.switch_tabs": "Changer d’onglet…",
   "folder.empty_filters": "Élargir les filtres",
   "folder.empty_sync": "Aperçu de la synchronisation",

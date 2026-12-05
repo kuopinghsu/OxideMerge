@@ -1392,10 +1392,7 @@ mod tests {
             size: 15.0,
             ..system.clone()
         };
-        assert_eq!(
-            FontChoice::scale_stops(&large, &ui, min),
-            [0, 1, 2, 3, 4]
-        );
+        assert_eq!(FontChoice::scale_stops(&large, &ui, min), [0, 1, 2, 3, 4]);
         let mut font = FontChoice::default();
         font.set_scale(&large, 4, &ui, min);
         assert_eq!(font.size, 18.0);

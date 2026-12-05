@@ -1654,7 +1654,7 @@
   "help.context_current": "Questa vista",
   "help.search": "Cerca scorciatoie",
   "cmd.focus_diff": "Concentrati sulle differenze",
-  "cmd.focus_diff_tip": "Nascondi il riquadro posizione e riduci l’interfaccia durante il confronto",
+  "cmd.focus_diff_tip": "Nasconde la barra delle schede e il riquadro posizione. Esc li mostra di nuovo.",
   "cmd.switch_tabs": "Cambia scheda…",
   "folder.empty_filters": "Allarga i filtri",
   "folder.empty_sync": "Anteprima sincronizzazione",

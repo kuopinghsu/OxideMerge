@@ -1654,7 +1654,7 @@
   "help.context_current": "Esta vista",
   "help.search": "Buscar atajos",
   "cmd.focus_diff": "Enfocar diferencias",
-  "cmd.focus_diff_tip": "Ocultar el panel de ubicación y reducir la interfaz al comparar",
+  "cmd.focus_diff_tip": "Oculta la barra de pestañas y el panel de ubicación. Esc los vuelve a mostrar.",
   "cmd.switch_tabs": "Cambiar de pestaña…",
   "folder.empty_filters": "Ampliar filtros",
   "folder.empty_sync": "Vista previa de sincronización",

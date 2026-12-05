@@ -1654,7 +1654,7 @@
   "help.context_current": "Diese Ansicht",
   "help.search": "Tastenkürzel suchen",
   "cmd.focus_diff": "Auf Unterschiede fokussieren",
-  "cmd.focus_diff_tip": "Ort-Bereich ausblenden und Chrome verkleinern beim Vergleich",
+  "cmd.focus_diff_tip": "Blendet die Tab-Leiste und den Ort-Bereich aus. Esc blendet sie wieder ein.",
   "cmd.switch_tabs": "Tab wechseln…",
   "folder.empty_filters": "Filter erweitern",
   "folder.empty_sync": "Sync-Vorschau",

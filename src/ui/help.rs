@@ -34,6 +34,8 @@ const KEYBOARD: &[Section] = &[
             (&["Ctrl+Shift+E"], "menu.export_html"),
             (&["Ctrl+W", "Ctrl+F4", "Esc"], "help.close_tab"),
             (&["Control+Tab", "Control+Shift+Tab"], "help.next_prev_tab"),
+            (&["Ctrl+Shift+A"], "cmd.switch_tabs"),
+            (&["Alt+F"], "cmd.focus_diff"),
             (&["F5"], "cmd.refresh"),
             (&["Ctrl++", "Ctrl+−"], "help.zoom"),
             (&["Ctrl+0"], "cmd.zoom_reset"),
@@ -182,20 +184,87 @@ pub enum HelpFocus {
     Folder,
     Binary,
     Image,
-    All,
+    /// Formatted web compare: difference navigation, not the text editor.
+    Web,
+    /// All-differences list: stepping, copying and find, not line editing.
+    Diffs,
 }
 
 impl HelpFocus {
     /// Whether the section with this heading key applies to the view.
-    fn includes(self, heading: &str) -> bool {
-        let own: &[&str] = match self {
-            HelpFocus::All => return true,
-            HelpFocus::Text => &["help.differences", "help.text_compare"],
-            HelpFocus::Folder => &["help.differences", "help.folder_compare"],
-            HelpFocus::Binary => &["help.binary_compare"],
-            HelpFocus::Image => &["help.image_compare"],
-        };
-        matches!(heading, "help.general" | "help.window") || own.contains(&heading)
+    fn includes_heading(self, heading: &str) -> bool {
+        match self {
+            HelpFocus::Text => matches!(
+                heading,
+                "help.general" | "help.window" | "help.differences" | "help.text_compare"
+            ),
+            HelpFocus::Folder => matches!(
+                heading,
+                "help.general" | "help.window" | "help.differences" | "help.folder_compare"
+            ),
+            HelpFocus::Binary => matches!(
+                heading,
+                "help.general" | "help.window" | "help.differences" | "help.binary_compare"
+            ),
+            HelpFocus::Image => matches!(
+                heading,
+                "help.general" | "help.window" | "help.differences" | "help.image_compare"
+            ),
+            HelpFocus::Web => {
+                matches!(heading, "help.general" | "help.window" | "help.differences")
+            }
+            HelpFocus::Diffs => matches!(
+                heading,
+                "help.general" | "help.window" | "help.differences" | "help.text_compare"
+            ),
+        }
+    }
+
+    /// Whether this row's action is available in the view. Whole sections are already filtered
+    /// by [`Self::includes_heading`]; this drops shortcuts a shared section still lists.
+    fn includes_action(self, heading: &str, action: &str) -> bool {
+        if heading == "help.differences" {
+            return match self {
+                HelpFocus::Text => true,
+                HelpFocus::Folder => matches!(
+                    action,
+                    "help.next_prev_diff"
+                        | "help.first_last_diff"
+                        | "help.next_prev_conflict"
+                        | "help.copy_right_left"
+                ),
+                HelpFocus::Binary => matches!(
+                    action,
+                    "help.next_prev_diff"
+                        | "help.first_last_diff"
+                        | "help.copy_right_left"
+                        | "help.copy_all_right_left"
+                        | "cmd.undo"
+                        | "cmd.redo"
+                ),
+                HelpFocus::Image => matches!(
+                    action,
+                    "help.next_prev_diff"
+                        | "help.first_last_diff"
+                        | "help.copy_right_left"
+                        | "cmd.undo"
+                ),
+                HelpFocus::Web => {
+                    matches!(action, "help.next_prev_diff" | "help.first_last_diff")
+                }
+                HelpFocus::Diffs => matches!(
+                    action,
+                    "help.next_prev_diff"
+                        | "help.first_last_diff"
+                        | "help.copy_right_left"
+                        | "cmd.undo"
+                ),
+            };
+        }
+        if heading == "help.text_compare" && self == HelpFocus::Diffs {
+            return matches!(action, "cmd.find" | "help.find_next_prev");
+        }
+        true
     }
 }
 
@@ -218,16 +287,17 @@ fn visible(
     let query = query.trim().to_lowercase();
     sections
         .iter()
-        .filter(|(heading, _)| focus.is_none_or(|f| f.includes(heading)))
+        .filter(|(heading, _)| focus.is_none_or(|f| f.includes_heading(heading)))
         .filter_map(|(heading, rows)| {
             let heading_hit = !query.is_empty() && tr(heading).to_lowercase().contains(&query);
             let rows: Vec<&'static Shortcut> = rows
                 .iter()
                 .filter(|(inputs, action)| {
-                    query.is_empty()
-                        || heading_hit
-                        || tr(action).to_lowercase().contains(&query)
-                        || input_text(inputs, mouse).to_lowercase().contains(&query)
+                    focus.is_none_or(|f| f.includes_action(heading, action))
+                        && (query.is_empty()
+                            || heading_hit
+                            || tr(action).to_lowercase().contains(&query)
+                            || input_text(inputs, mouse).to_lowercase().contains(&query))
                 })
                 .collect();
             (!rows.is_empty()).then_some((*heading, rows))
@@ -247,11 +317,14 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocu
         });
     let screen = ctx.content_rect();
     let side_by_side = screen.width() >= 2.0 * PANEL + GAP + 120.0;
-    let content = if side_by_side {
-        2.0 * PANEL + GAP
-    } else {
-        PANEL
-    };
+    // Width follows the lists as they were at the start of the frame (the title is laid out
+    // before the search field can change them). A search that drops a column repaints once.
+    let preview_view = state.this_view.unwrap_or(focus.is_some());
+    let preview_scope = focus.filter(|_| preview_view);
+    let preview_keyboard = visible(KEYBOARD, false, preview_scope, &state.search);
+    let preview_mouse = visible(MOUSE, true, preview_scope, &state.search);
+    let paired = side_by_side && !preview_keyboard.is_empty() && !preview_mouse.is_empty();
+    let content = if paired { 2.0 * PANEL + GAP } else { PANEL };
     let max_height = (screen.height() - 160.0).max(200.0);
     let response = widgets::modal(ctx, egui::Id::unique("help_dialog")).show(ctx, |ui| {
         // The scroll bar takes room of its own beside the panels; the title bar, laid out
@@ -266,7 +339,10 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocu
                 && widgets::segmented(
                     ui,
                     &mut this_view,
-                    &[(false, tr("help.context_all")), (true, tr("help.context_current"))],
+                    &[
+                        (false, tr("help.context_all")),
+                        (true, tr("help.context_current")),
+                    ],
                 )
             {
                 state.this_view = Some(this_view);
@@ -283,6 +359,10 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocu
         let scope = focus.filter(|_| this_view);
         let keyboard = visible(KEYBOARD, false, scope, &state.search);
         let mouse = visible(MOUSE, true, scope, &state.search);
+        let paired_now = side_by_side && !keyboard.is_empty() && !mouse.is_empty();
+        if paired_now != paired {
+            ui.ctx().request_repaint();
+        }
         egui::Frame::new().show(ui, |ui| {
             // A modal is laid out in the size it had the frame before, so without a
             // minimum it would grow a little each frame instead of opening at full size.
@@ -493,6 +573,35 @@ mod tests {
     }
 
     #[test]
+    fn this_view_omits_shortcuts_the_view_cannot_run() {
+        let actions = |focus, mouse| {
+            visible(if mouse { MOUSE } else { KEYBOARD }, mouse, Some(focus), "")
+                .into_iter()
+                .flat_map(|(_, rows)| rows.into_iter().map(|(_, action)| *action))
+                .collect::<Vec<_>>()
+        };
+        let image = actions(HelpFocus::Image, false);
+        assert!(image.contains(&"help.next_prev_diff"));
+        assert!(image.contains(&"cmd.undo"));
+        assert!(!image.contains(&"help.next_prev_conflict"));
+        assert!(!image.contains(&"cmd.redo"));
+        assert!(!image.contains(&"help.type_bytes"));
+        let web = actions(HelpFocus::Web, false);
+        assert!(web.contains(&"help.next_prev_diff"));
+        assert!(!web.contains(&"help.copy_right_left"));
+        assert!(!web.contains(&"cmd.edit_line"));
+        assert!(!web.iter().any(|a| a.starts_with("help.type")));
+        let diffs = actions(HelpFocus::Diffs, false);
+        assert!(diffs.contains(&"cmd.find"));
+        assert!(!diffs.contains(&"cmd.edit_line"));
+        assert!(!diffs.contains(&"cmd.redo"));
+        let folder = actions(HelpFocus::Folder, false);
+        assert!(folder.contains(&"help.next_prev_conflict"));
+        assert!(!folder.contains(&"help.copy_all_right_left"));
+        assert!(!folder.contains(&"cmd.undo"));
+    }
+
+    #[test]
     fn every_entry_is_translated() {
         let keys = KEYBOARD
             .iter()
@@ -514,6 +623,10 @@ mod tests {
             "help.keyboard",
             "help.mouse",
             "help.settings_file",
+            "help.context_all",
+            "help.context_current",
+            "cmd.switch_tabs",
+            "cmd.focus_diff",
         ]) {
             assert!(en.get(k).is_some(), "missing translation key {k}");
         }

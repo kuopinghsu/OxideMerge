@@ -3963,8 +3963,13 @@ impl FolderView {
                         widgets::pick_sep(ui);
                         // Apart from the methods: it is on or off with any of them.
                         let recursive = self.fopts.recursive;
-                        if widgets::pick_switch(ui, recursive, Some(Icon::Folder), tr("label.recursive"))
-                            .clicked()
+                        if widgets::pick_switch(
+                            ui,
+                            recursive,
+                            Some(Icon::Folder),
+                            tr("label.recursive"),
+                        )
+                        .clicked()
                         {
                             new_options = Some((self.fopts.method, !recursive));
                         }

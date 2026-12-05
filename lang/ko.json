@@ -1654,7 +1654,7 @@
   "help.context_current": "이 보기",
   "help.search": "단축키 검색",
   "cmd.focus_diff": "차이에 집중",
-  "cmd.focus_diff_tip": "비교 중 위치 창을 숨기고 크롬을 줄입니다",
+  "cmd.focus_diff_tip": "탭 표시줄과 위치 창을 숨깁니다. Esc 키로 다시 표시합니다.",
   "cmd.switch_tabs": "탭 전환…",
   "folder.empty_filters": "필터 넓히기",
   "folder.empty_sync": "동기화 미리보기",

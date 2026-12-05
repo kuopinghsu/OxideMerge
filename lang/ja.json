@@ -1654,7 +1654,7 @@
   "help.context_current": "このビュー",
   "help.search": "ショートカットを検索",
   "cmd.focus_diff": "差分にフォーカス",
-  "cmd.focus_diff_tip": "比較中は場所ペインを隠し、枠を縮小",
+  "cmd.focus_diff_tip": "タブバーと場所ペインを隠します。Esc で元に戻します。",
   "cmd.switch_tabs": "タブを切り替え…",
   "folder.empty_filters": "フィルターを広げる",
   "folder.empty_sync": "同期をプレビュー",

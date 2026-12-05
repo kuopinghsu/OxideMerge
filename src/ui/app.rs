@@ -704,13 +704,14 @@ fn font_settings(ui: &mut egui::Ui, c: &mut Config) {
             font_family_pick(ui, id, choice, system, mono, width);
             ui.horizontal(|ui| {
                 font_size_field(ui, id, choice, system, &range);
-                let reset = ui
-                    .add_enabled_ui(*choice != crate::config::FontChoice::default(), |ui| {
-                        widgets::ghost_icon_button(ui, Icon::Undo, "")
-                    })
-                    .inner
-                    .on_hover_text(tr("opt.font_reset"));
-                if reset.clicked() {
+                if widgets::icon_button_enabled(
+                    ui,
+                    *choice != crate::config::FontChoice::default(),
+                    Icon::Undo,
+                    tr("opt.font_reset"),
+                )
+                .clicked()
+                {
                     *choice = crate::config::FontChoice::default();
                 }
             });
@@ -737,7 +738,10 @@ fn font_settings(ui: &mut egui::Ui, c: &mut Config) {
                 .iter()
                 .map(|&i| {
                     let scale = FontChoice::format_scale(FontChoice::SCALES[i], decimal);
-                    let pt = points(f64::from(FontChoice::scale_size(system, i, &range)));
+                    let mut pt = points(f64::from(FontChoice::scale_size(system, i, &range)));
+                    if decimal == ',' {
+                        pt = pt.replace('.', ",");
+                    }
                     format!("{scale} ({pt} pt)")
                 })
                 .collect();
@@ -4210,6 +4214,8 @@ struct Menus {
     /// The web page tab shows the pages formatted, with its own differences to step through.
     formatted: bool,
     tabs: usize,
+    /// Focus mode is on, so it can be left from a view that cannot enter it.
+    focus_diff: bool,
     picked: Option<Cmd>,
     /// Compare rules file picked for the active tab ("" = none).
     rules: Option<String>,
@@ -4236,6 +4242,8 @@ impl Menus {
             (Refresh, _) if self.web => true,
             (NextTab | PrevTab | SwitchTabs, _) => self.tabs > 1,
             (FocusDiff, Text | Binary | Image | Folder | Diffs) => true,
+            // Already in focus mode: allow leaving it from a view that cannot enter it.
+            (FocusDiff, _) => self.focus_diff,
             (CloseTab | CloseAllTabs | SaveAll, _) => self.tabs > 0,
             (CompareAs(_), Text | Binary | Image | Web) => self.has_source,
             (
@@ -5097,16 +5105,18 @@ fn show_tab_menu(
 /// jump as tabs scroll in and out of view. The accessible name stays "Open tabs".
 /// Slot for the shared Switch Tab control. The count / icon is painted later
 /// once this frame knows how many tabs are clipped. `height` matches the tab row.
-fn switch_tabs_button(ui: &mut egui::Ui, n_tabs: usize, height: f32) -> (egui::Response, egui::Rect) {
+fn switch_tabs_button(
+    ui: &mut egui::Ui,
+    n_tabs: usize,
+    height: f32,
+) -> (egui::Response, egui::Rect) {
     let font = FontId::proportional(theme::size::control());
     let sample = format!("+{n_tabs}");
     let text_w = tab_text_width(ui, &sample, &font);
     let slot = (text_w + 22.0).max(30.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(slot, height), Sense::click());
     let label = widgets::with_key(tr("tab.switcher"), Cmd::SwitchTabs.key());
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone())
-    });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
     if ui.is_rect_visible(rect) && (resp.hovered() || resp.has_focus()) {
         ui.painter()
             .rect_filled(rect, theme::radius::SM, pal(ui).control_hover);
@@ -5218,9 +5228,9 @@ fn paint_switch_tabs_chip(
 fn jump_active_chip(ui: &mut egui::Ui, label: &str, tip: &str) -> egui::Response {
     let p = pal(ui);
     let font = FontId::proportional(theme::size::caption());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::PLACEHOLDER);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::PLACEHOLDER);
     let pad = vec2(8.0, 4.0);
     let (rect, resp) = ui.allocate_exact_size(galley.size() + 2.0 * pad, Sense::click());
     if ui.is_rect_visible(rect) {
@@ -5234,7 +5244,8 @@ fn jump_active_chip(ui: &mut egui::Ui, label: &str, tip: &str) -> egui::Response
         );
         ui.painter().galley(
             rect.min + pad,
-            ui.painter().layout_no_wrap(label.to_owned(), font, p.accent),
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font, p.accent),
             p.accent,
         );
     }
@@ -6863,11 +6874,7 @@ impl OxideMergeApp {
                             SignIn::Agent => true,
                         };
                         let step = |ui: &mut egui::Ui, label: &str, on: bool| {
-                            let color = if on {
-                                pal(ui).accent
-                            } else {
-                                pal(ui).text_dim
-                            };
+                            let color = if on { pal(ui).accent } else { pal(ui).text_dim };
                             ui.label(
                                 egui::RichText::new(label)
                                     .size(theme::size::caption())
@@ -8787,6 +8794,11 @@ impl OxideMergeApp {
         if self.active >= self.tabs.len() {
             self.active = self.tabs.len().saturating_sub(1);
         }
+        // Focus mode hides the tab bar. With no tabs left, leave it so the next compare
+        // does not open with the bar still hidden.
+        if self.tabs.is_empty() && self.focus_diff {
+            self.toggle_focus_diff();
+        }
     }
 
     /// After the folder compare `closed` closed: gives each tab still open from it, for its
@@ -9612,13 +9624,7 @@ impl OxideMergeApp {
                 }
             }
             Cmd::FocusDiff => self.toggle_focus_diff(),
-            Cmd::CloseTab => {
-                if self.focus_diff {
-                    self.toggle_focus_diff();
-                } else {
-                    self.close_tab(self.active, false);
-                }
-            }
+            Cmd::CloseTab => self.close_tab(self.active, false),
             Cmd::CloseTabAt(i) => self.close_tab(i, false),
             Cmd::CloseOtherTabs(keep) => self.close_tabs(|i| i != keep),
             Cmd::CloseTabsToRight(keep) => self.close_tabs(|i| i > keep),
@@ -11908,6 +11914,8 @@ impl OxideMergeApp {
         };
         let reserved: Vec<bool> = BINDINGS.iter().map(caret_takes).collect();
         let menus = self.menus();
+        let focus_diff = self.focus_diff;
+        let mut exit_focus = false;
         let mut cmds = std::mem::take(&mut self.tab_keys);
         ctx.input_mut(|i| {
             for (b, &reserved) in BINDINGS.iter().zip(&reserved) {
@@ -11926,10 +11934,21 @@ impl OxideMergeApp {
                 // A key whose command does nothing here is still taken: left in, Ctrl+Shift+Z of a
                 // disabled Redo would go on to match Ctrl+Z (Undo), which ignores Shift.
                 if active && commands::consume(i, b) && menus.enabled(b.cmd) {
-                    cmds.push(b.cmd);
+                    // Esc leaves focus mode. Ctrl+W and Ctrl+F4 still close the tab.
+                    if focus_diff
+                        && matches!(b.cmd, Cmd::CloseTab)
+                        && b.key.logical_key == Key::Escape
+                    {
+                        exit_focus = true;
+                    } else {
+                        cmds.push(b.cmd);
+                    }
                 }
             }
         });
+        if exit_focus {
+            self.toggle_focus_diff();
+        }
         for c in cmds {
             self.run(c, ctx);
         }
@@ -11971,6 +11990,7 @@ impl OxideMergeApp {
             web: matches!(tab.map(|t| &t.content), Some(Content::Web(_))),
             formatted: matches!(view, Some(Content::Web(w)) if w.formatted.is_some()),
             tabs: self.tabs.len(),
+            focus_diff: self.focus_diff,
             picked: None,
             rules: None,
             recent: None,
@@ -12374,7 +12394,20 @@ impl OxideMergeApp {
         m.item(ui, Cmd::NextTab);
         m.item(ui, Cmd::PrevTab);
         m.item(ui, Cmd::SwitchTabs);
-        m.item(ui, Cmd::FocusDiff);
+        let focus_on = self.focus_diff;
+        ui.add_enabled_ui(m.enabled(Cmd::FocusDiff), |ui| {
+            if widgets::menu_check(
+                ui,
+                focus_on,
+                tr(Cmd::FocusDiff.label()),
+                &Cmd::FocusDiff.shown_key(),
+            )
+            .clicked()
+            {
+                m.picked = Some(Cmd::FocusDiff);
+                ui.close();
+            }
+        });
     }
 
     fn compare_menu(&mut self, ui: &mut egui::Ui, m: &mut Menus) {
@@ -13203,10 +13236,7 @@ impl OxideMergeApp {
                     if is_active { p.accent } else { p.text_dim },
                 );
                 painter.galley(
-                    egui::pos2(
-                        text_left,
-                        rect.center().y - title_galley.size().y / 2.0,
-                    ),
+                    egui::pos2(text_left, rect.center().y - title_galley.size().y / 2.0),
                     title_galley,
                     if is_active { p.text } else { p.text_dim },
                 );
@@ -13257,10 +13287,7 @@ impl OxideMergeApp {
                 });
                 if row == cursor && keys.moved {
                     ui.scroll_to_rect(rect, Some(Align::Center));
-                } else if is_active
-                    && reveal
-                    && !ui.input(|i| i.pointer.is_decidedly_dragging())
-                {
+                } else if is_active && reveal && !ui.input(|i| i.pointer.is_decidedly_dragging()) {
                     // Match the horizontal strip: only finish reveal once the
                     // row sits in the clip. Calling scroll_to_rect alone is not
                     // enough — centering can take another frame. A row taller
@@ -13363,8 +13390,7 @@ impl OxideMergeApp {
             ),
         );
         if edges.before {
-            let band =
-                egui::Rect::from_min_size(fade_rect.min, vec2(fade_rect.width(), fade));
+            let band = egui::Rect::from_min_size(fade_rect.min, vec2(fade_rect.width(), fade));
             paint_overflow_fade(ui.painter(), band, p.bar_background, false, true);
             if overflow_fade_hit(
                 ui,
@@ -13756,10 +13782,7 @@ impl OxideMergeApp {
                                     );
                                     let text_x = rect.left() + 14.0 + icon_w;
                                     painter.galley(
-                                        egui::pos2(
-                                            text_x,
-                                            rect.center().y - galley.size().y / 2.0,
-                                        ),
+                                        egui::pos2(text_x, rect.center().y - galley.size().y / 2.0),
                                         galley,
                                         if active { p.text } else { p.text_dim },
                                     );
@@ -13812,7 +13835,8 @@ impl OxideMergeApp {
                                     let newly_active = active && self.shown_active != Some(i);
                                     // Skip auto-reveal while a tab is being dragged so
                                     // edge auto-scroll can move the strip freely.
-                                    let drag_scroll = ui.input(|i| i.pointer.is_decidedly_dragging())
+                                    let drag_scroll = ui
+                                        .input(|i| i.pointer.is_decidedly_dragging())
                                         && !focused
                                         && !force_reveal_active;
                                     if !drag_scroll
@@ -13974,8 +13998,7 @@ impl OxideMergeApp {
                 // Edge fades follow the same clipped-tab geometry as +N.
                 let fade = 18.0;
                 if clip_before {
-                    let fade_rect =
-                        egui::Rect::from_min_size(slot.min, vec2(fade, slot.height()));
+                    let fade_rect = egui::Rect::from_min_size(slot.min, vec2(fade, slot.height()));
                     paint_overflow_fade(ui.painter(), fade_rect, p.bar_background, true, true);
                     if overflow_fade_hit(
                         ui,
@@ -14100,8 +14123,11 @@ impl OxideMergeApp {
         Some(label)
     }
 
-    fn status_bar(&self, ui: &mut egui::Ui) {
+    /// Status line. Returns whether to leave focus mode, and whether to open the tab switcher.
+    fn status_bar(&self, ui: &mut egui::Ui) -> (bool, bool) {
         let p = pal(ui);
+        let mut leave_focus = false;
+        let mut open_switch = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let s = self
@@ -14157,8 +14183,22 @@ impl OxideMergeApp {
                 );
                 let (r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
                 crate::ui::icons::paint(ui.painter(), r, Icon::Globe, p.text_dim);
+                // Focus mode hides the tab bar, so the way out and the tab switcher live here.
+                if self.focus_diff {
+                    if self.tabs.len() > 1 {
+                        let tip = widgets::with_key(tr("tab.switcher_tip"), Cmd::SwitchTabs.key());
+                        if widgets::icon_button(ui, Icon::TabsVertical, &tip).clicked() {
+                            open_switch = true;
+                        }
+                    }
+                    let tip = widgets::with_key(tr("cmd.focus_diff_tip"), Cmd::FocusDiff.key());
+                    if widgets::icon_button(ui, Icon::Fold, &tip).clicked() {
+                        leave_focus = true;
+                    }
+                }
             });
         });
+        (leave_focus, open_switch)
     }
 
     fn start_page(&mut self, ui: &mut egui::Ui) {
@@ -14202,33 +14242,34 @@ impl OxideMergeApp {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                        if widgets::ghost_icon_button(
+                        // Selected state: these pick the form below, they do not open a dialog.
+                        let mut two_way = !self.start_three_way;
+                        if widgets::toggle_icon_button(
                             ui,
-                            Icon::Compare,
+                            &mut two_way,
+                            Some(Icon::Compare),
                             tr("start.task_two_way"),
+                            tr("start.compare"),
                         )
-                        .on_hover_text(tr("start.compare"))
                         .clicked()
                         {
                             self.start_three_way = false;
                         }
-                        if widgets::ghost_icon_button(
+                        let mut three_way = self.start_three_way;
+                        if widgets::toggle_icon_button(
                             ui,
-                            Icon::Compare,
+                            &mut three_way,
+                            Some(Icon::Compare),
                             tr("start.task_three_way"),
+                            tr("start.three_way_tip"),
                         )
-                        .on_hover_text(tr("start.three_way_tip"))
                         .clicked()
                         {
                             self.start_three_way = true;
                         }
-                        if widgets::ghost_icon_button(
-                            ui,
-                            Icon::Warning,
-                            tr("start.task_conflict"),
-                        )
-                        .on_hover_text(tr("start.conflict_desc"))
-                        .clicked()
+                        if widgets::ghost_icon_button(ui, Icon::Warning, tr("start.task_conflict"))
+                            .on_hover_text(tr("start.conflict_desc"))
+                            .clicked()
                         {
                             conflict = true;
                         }
@@ -14238,13 +14279,9 @@ impl OxideMergeApp {
                         {
                             self.start_remote_connect(RemoteTarget::Open(0));
                         }
-                        if widgets::ghost_icon_button(
-                            ui,
-                            Icon::Text,
-                            tr("start.task_clipboard"),
-                        )
-                        .on_hover_text(tr("menu.compare_clipboard"))
-                        .clicked()
+                        if widgets::ghost_icon_button(ui, Icon::Text, tr("start.task_clipboard"))
+                            .on_hover_text(tr("menu.compare_clipboard"))
+                            .clicked()
                         {
                             self.start_clipboard_read();
                         }
@@ -14265,22 +14302,6 @@ impl OxideMergeApp {
                         open = Some(None);
                     }
                     ui.add_space(4.0);
-                    widgets::card(ui)
-                        .inner_margin(Margin::symmetric(theme::space::CONTROL, theme::space::SM))
-                        .show(ui, |ui| {
-                            ui.set_width(w - 22.0);
-                            ui.horizontal(|ui| {
-                                let title = tr("menu.open_conflict").trim_end_matches(['.', '…']);
-                                if widgets::ghost_icon_button(ui, Icon::Warning, title).clicked() {
-                                    conflict = true;
-                                }
-                                ui.label(
-                                    egui::RichText::new(tr("start.conflict_desc"))
-                                        .size(theme::size::small())
-                                        .color(p.text_dim),
-                                );
-                            });
-                        });
                     let mut captured = None;
                     widgets::card(ui)
                         .inner_margin(Margin::symmetric(theme::space::CONTROL, theme::space::SM))
@@ -14315,41 +14336,6 @@ impl OxideMergeApp {
                         self.open_captured(comparison);
                     }
 
-                    // Sample stays available even when recent comparisons fill the page.
-                    ui.add_space(16.0);
-                    widgets::card(ui)
-                        .inner_margin(Margin::same(theme::space::XL))
-                        .show(ui, |ui| {
-                            ui.set_width(w - 34.0);
-                            ui.horizontal(|ui| {
-                                widgets::inline_icon(ui, Icon::Bolt, p.accent);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.label(
-                                        egui::RichText::new(tr("start.try_title"))
-                                            .font(theme::semibold(theme::size::subtitle())),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(tr("start.try_desc"))
-                                            .size(theme::size::small())
-                                            .color(p.text_dim),
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if widgets::bar_button(
-                                        ui,
-                                        true,
-                                        None,
-                                        tr("start.try_button"),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        sample = true;
-                                    }
-                                });
-                            });
-                        });
                     if !self.cfg.recent_compares.is_empty() {
                         ui.add_space(16.0);
                         ui.horizontal(|ui| {
@@ -14425,8 +14411,7 @@ impl OxideMergeApp {
         }
     }
 
-    /// Empties the recent comparisons, with a toast that can put them back, together with any
-    /// cleared just before whose toast this one replaces.
+    /// Hides the tab bar and location pane, or brings them back.
     fn toggle_focus_diff(&mut self) {
         if self.focus_diff {
             self.focus_diff = false;
@@ -14470,6 +14455,8 @@ impl OxideMergeApp {
         }
     }
 
+    /// Empties the recent comparisons, with a toast that can put them back, together with any
+    /// cleared just before whose toast this one replaces.
     fn clear_recent(&mut self) {
         let mut cleared = std::mem::take(&mut self.cfg.recent_compares);
         let earlier = self.toasts.iter().find_map(|t| match &t.undo {
@@ -15187,7 +15174,9 @@ impl OxideMergeApp {
                                                         .iter()
                                                         .find(|l| l.code == c.language)
                                                         .map(|l| l.name.clone())
-                                                        .unwrap_or_else(|| tr("lang.system").into()),
+                                                        .unwrap_or_else(|| {
+                                                            tr("lang.system").into()
+                                                        }),
                                                 )
                                                 .show_ui(ui, |ui| {
                                                     widgets::combo_value(
@@ -15288,8 +15277,7 @@ impl OxideMergeApp {
                                             });
                                             ui.small(tr(c.tab_layout.description_key()));
                                             if c.tab_layout == TabLayoutMode::Vertical {
-                                                let mut width =
-                                                    c.vertical_tab_width.round() as i32;
+                                                let mut width = c.vertical_tab_width.round() as i32;
                                                 let range = VERTICAL_TAB_MIN as i32
                                                     ..=VERTICAL_TAB_MAX as i32;
                                                 if widgets::slider(
@@ -16292,16 +16280,14 @@ impl OxideMergeApp {
             self.about = false;
         }
         if self.help {
-            let focus = self
-                .tabs
-                .get(self.active)
-                .map(|t| match t.content.view() {
-                    Content::Text(_) | Content::Diffs(_) => help::HelpFocus::Text,
-                    Content::Folder(_) | Content::RemoteFolder(_) => help::HelpFocus::Folder,
-                    Content::Binary(_) => help::HelpFocus::Binary,
-                    Content::Image(_) => help::HelpFocus::Image,
-                    Content::Web(_) => help::HelpFocus::All,
-                });
+            let focus = self.tabs.get(self.active).map(|t| match t.content.view() {
+                Content::Text(_) => help::HelpFocus::Text,
+                Content::Diffs(_) => help::HelpFocus::Diffs,
+                Content::Folder(_) | Content::RemoteFolder(_) => help::HelpFocus::Folder,
+                Content::Binary(_) => help::HelpFocus::Binary,
+                Content::Image(_) => help::HelpFocus::Image,
+                Content::Web(_) => help::HelpFocus::Web,
+            });
             if help::show(ctx, crate::config::config_path().as_deref(), focus) {
                 self.help = false;
             }
@@ -16827,9 +16813,8 @@ impl eframe::App for OxideMergeApp {
             .show_separator_line(false)
             .show(root, |ui| self.menu_bar(ui, ctx));
         let tabs_at = self.tab_presentation();
-        let vertical_tabs = tabs_at.layout == TabLayoutMode::Vertical
-            && !self.tabs.is_empty()
-            && !self.focus_diff;
+        let vertical_tabs =
+            tabs_at.layout == TabLayoutMode::Vertical && !self.tabs.is_empty() && !self.focus_diff;
         let seen_layout = root
             .ctx()
             .data(|d| d.get_temp::<TabLayoutMode>(egui::Id::unique("tab_layout_drawn")));
@@ -16850,9 +16835,19 @@ impl eframe::App for OxideMergeApp {
                 .show_separator_line(false)
                 .show(root, |ui| self.tab_bar(ui));
         }
+        let mut leave_focus = false;
+        let mut open_switch = false;
         egui::Panel::bottom("status")
             .frame(chrome.inner_margin(Margin::symmetric(theme::space::LG, theme::space::XXS)))
-            .show(root, |ui| self.status_bar(ui));
+            .show(root, |ui| {
+                (leave_focus, open_switch) = self.status_bar(ui);
+            });
+        if leave_focus {
+            self.toggle_focus_diff();
+        }
+        if open_switch {
+            self.switch_tabs = true;
+        }
 
         let colors = theme::colors(self.cfg.dark_mode);
         let mut folder_action: Option<FolderAction> = None;
@@ -17066,14 +17061,14 @@ impl eframe::App for OxideMergeApp {
         if let Some(draft) = request {
             self.open_rule_dialog(self.active, draft);
         }
-        let (text_pending, text_open) = match self
-            .tabs
-            .get_mut(self.active)
-            .map(|t| t.content.view_mut())
-        {
-            Some(Content::Text(v)) => (v.pending_diff.take(), std::mem::take(&mut v.open_compare_options)),
-            _ => (None, false),
-        };
+        let (text_pending, text_open) =
+            match self.tabs.get_mut(self.active).map(|t| t.content.view_mut()) {
+                Some(Content::Text(v)) => (
+                    v.pending_diff.take(),
+                    std::mem::take(&mut v.open_compare_options),
+                ),
+                _ => (None, false),
+            };
         if let Some(opts) = text_pending {
             // Before open_options so the dialog sees the chip edits.
             self.apply_chip_diff_options(&opts);

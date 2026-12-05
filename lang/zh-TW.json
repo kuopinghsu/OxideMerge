@@ -1654,7 +1654,7 @@
   "help.context_current": "此檢視",
   "help.search": "搜尋快捷鍵",
   "cmd.focus_diff": "專注於差異",
-  "cmd.focus_diff_tip": "比較時隱藏位置窗格並精簡介面",
+  "cmd.focus_diff_tip": "隱藏分頁列和位置窗格。按 Esc 可再顯示。",
   "cmd.switch_tabs": "切換分頁…",
   "folder.empty_filters": "放寬篩選",
   "folder.empty_sync": "預覽同步",

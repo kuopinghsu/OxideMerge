@@ -1654,7 +1654,7 @@
   "help.context_current": "Esta visualização",
   "help.search": "Pesquisar atalhos",
   "cmd.focus_diff": "Focar nas diferenças",
-  "cmd.focus_diff_tip": "Ocultar o painel de localização e reduzir a interface ao comparar",
+  "cmd.focus_diff_tip": "Oculta a barra de abas e o painel de localização. Esc os mostra de novo.",
   "cmd.switch_tabs": "Alternar aba…",
   "folder.empty_filters": "Ampliar filtros",
   "folder.empty_sync": "Visualizar sincronização",
