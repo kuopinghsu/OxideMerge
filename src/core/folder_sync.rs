@@ -6234,7 +6234,15 @@ mod tests {
             })
             .unwrap();
         journal.confirm_object(&file).unwrap();
-        let text = std::fs::read_to_string(journal.dir.join(JOURNAL_FILE)).unwrap();
+        // Read through the handle we already lock: on Windows another open of the journal
+        // fails while that exclusive lock is held.
+        let text = {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut text = String::new();
+            journal.file.seek(SeekFrom::Start(0)).unwrap();
+            journal.file.read_to_string(&mut text).unwrap();
+            text
+        };
         let mut lines = text.lines();
         let recorded = lines.next().unwrap();
         let confirm = lines.next().unwrap();
