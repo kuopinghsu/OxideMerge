@@ -67,6 +67,13 @@ fn in_group(ui: &Ui) -> bool {
     ui.stack().iter().any(|s| s.info.tags.contains(GROUP_TAG))
 }
 
+/// The fill of a button on a group's track: inset from the track's edge, as segments are,
+/// since a tool group's track has no room above and below its buttons.
+fn track_fill(rect: Rect) -> (Rect, u8) {
+    let inset = Vec2::new(1.0, f32::from(theme::space::XXS));
+    (rect.shrink2(inset), theme::radius::SM)
+}
+
 /// Formats a tooltip with the keyboard shortcut that does the same thing, written like the
 /// Help & Shortcuts dialog writes it.
 pub fn with_key(tip: &str, key: &str) -> String {
@@ -214,8 +221,7 @@ fn paint_button(
         // A tool group's track has no room above and below its buttons, so their fill keeps a
         // margin to its edge, as segments do; segments have it from their own track.
         let (fill_rect, radius) = if grouped && !matches!(look, Look::Segment(_)) {
-            let inset = Vec2::new(1.0, f32::from(theme::space::XXS));
-            (rect.shrink2(inset), theme::radius::SM)
+            track_fill(rect)
         } else {
             (rect, theme::radius::MD)
         };
@@ -1376,6 +1382,7 @@ pub fn chip_button_named(
     if ui.is_rect_visible(rect) {
         let pressed = opts.openable && resp.is_pointer_button_down_on();
         let hovered = opts.openable && (resp.hovered() || resp.has_focus());
+        let on_track = !opts.filled && in_group(ui);
         // A filled chip is a raised control; an unfilled one is a flat button on its surface.
         let (fill, stroke) = if opts.filled {
             let border = if opts.openable && resp.hovered() {
@@ -1385,7 +1392,7 @@ pub fn chip_button_named(
             };
             (raised_fill(&p, pressed, hovered), border)
         } else {
-            let (hover, press) = if in_group(ui) {
+            let (hover, press) = if on_track {
                 (p.control_group_hover, p.control_group_pressed)
             } else {
                 (p.item_hover, p.item_pressed)
@@ -1401,8 +1408,13 @@ pub fn chip_button_named(
         };
         let painter = ui.painter();
         // Same radius as [`outlined_group`] / toolbar buttons so a chip in a tool outline
-        // shares one shape instead of a pill inside a squarer frame.
-        painter.rect(rect, theme::radius::MD, fill, stroke, StrokeKind::Inside);
+        // shares one shape instead of a pill inside a squarer frame; on a track, inset.
+        let (fill_rect, radius) = if on_track {
+            track_fill(rect)
+        } else {
+            (rect, theme::radius::MD)
+        };
+        painter.rect(fill_rect, radius, fill, stroke, StrokeKind::Inside);
         let mut x = rect.left() + 8.0;
         let icon_rect = Rect::from_min_size(
             egui::pos2(x, rect.center().y - icon_w / 2.0),
