@@ -298,6 +298,21 @@ mod tests {
         }
     }
 
+    /// Tab strip placement and compact/aligned line layout must keep distinct titles: Options
+    /// search and the View menu list both, and a shared label would mix them up.
+    #[test]
+    fn tab_layout_and_view_layout_titles_differ_in_every_language() {
+        for (code, text) in EMBEDDED {
+            let t = parse(text);
+            let tab = t.get("tab.layout").copied().unwrap_or_default();
+            let view = t.get("view.layout").copied().unwrap_or_default();
+            assert_ne!(
+                tab, view,
+                "{code}: tab.layout and view.layout are both {tab:?}"
+            );
+        }
+    }
+
     #[test]
     fn translations_keep_placeholders() {
         let en = english();

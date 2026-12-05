@@ -14697,14 +14697,21 @@ impl OxideMergeApp {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label(egui::RichText::new(tr("tab.layout")).strong());
                                         for mode in TabLayoutMode::ALL {
-                                            widgets::radio_value(
-                                                ui,
-                                                &mut c.tab_layout,
-                                                mode,
-                                                tr(mode.label_key()),
-                                            )
-                                            .on_hover_text(tr(mode.description_key()));
-                                            tab_layout_preview(ui, mode == TabLayoutMode::Vertical);
+                                            // One wrap unit per choice, so the preview never
+                                            // lands alone on the next line.
+                                            ui.horizontal(|ui| {
+                                                widgets::radio_value(
+                                                    ui,
+                                                    &mut c.tab_layout,
+                                                    mode,
+                                                    tr(mode.label_key()),
+                                                )
+                                                .on_hover_text(tr(mode.description_key()));
+                                                tab_layout_preview(
+                                                    ui,
+                                                    mode == TabLayoutMode::Vertical,
+                                                );
+                                            });
                                         }
                                     });
                                     ui.small(tr(c.tab_layout.description_key()));
@@ -15992,8 +15999,9 @@ impl eframe::App for OxideMergeApp {
         if pass0 {
             widgets::note_start_focus(ctx);
         }
-        // While the Options dialog is open, its theme mode, KDE setting and colors are shown, so
-        // theme editor changes are seen at once, and Cancel restores the previous appearance.
+        // While the Options dialog is open, its theme mode, KDE setting, colors and language are
+        // shown, so theme editor changes and a language pick are seen at once, and Cancel restores
+        // the previous appearance and language.
         let (mode, kde_on) = match &self.options_dlg {
             Some(d) => (d.cfg.theme, d.cfg.kde_colors),
             None => (self.cfg.theme, self.cfg.kde_colors),
@@ -16077,9 +16085,14 @@ impl eframe::App for OxideMergeApp {
             self.visuals_dark = Some(look);
             theme::apply(ctx, look.0, look.1);
         }
-        if self.applied_lang != self.cfg.language {
-            i18n::set_language(&self.cfg.language);
-            self.applied_lang = self.cfg.language.clone();
+        // While Options is open, its language is shown at once; Cancel leaves the saved one.
+        let language = self
+            .options_dlg
+            .as_ref()
+            .map_or(&self.cfg.language, |d| &d.cfg.language);
+        if &self.applied_lang != language {
+            i18n::set_language(language);
+            self.applied_lang = language.clone();
         }
         // Fonts installed or removed while running may be the ones chosen.
         let generation = crate::ui::system_fonts::generation();

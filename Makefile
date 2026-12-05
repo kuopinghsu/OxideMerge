@@ -176,12 +176,12 @@ languages: build
 
 dist: opt-size
 ifeq ($(OS),Windows_NT)
-	powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '$(DIST_DIR)' | Out-Null; Copy-Item -Force '$(SIZE_BIN)', 'README.md', 'LICENSE' '$(DIST_DIR)'; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '$(DIST_DIR)/themes'; Copy-Item -Recurse 'assets/themes' '$(DIST_DIR)/themes'; Remove-Item -Force -ErrorAction SilentlyContinue '$(DIST_DIR).zip'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory('$(DIST_DIR)', '$(DIST_DIR).zip')"
+	powershell -NoProfile -Command "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '$(DIST_DIR)'; New-Item -ItemType Directory -Force -Path '$(DIST_DIR)' | Out-Null; Copy-Item -Force '$(SIZE_BIN)', 'LICENSE' '$(DIST_DIR)'; Copy-Item -Recurse 'assets/themes' '$(DIST_DIR)/themes'; Remove-Item -Force -ErrorAction SilentlyContinue '$(DIST_DIR).zip'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory('$(DIST_DIR)', '$(DIST_DIR).zip')"
 	@echo Created $(DIST_DIR).zip
 else
+	rm -rf $(DIST_DIR)
 	mkdir -p $(DIST_DIR)
-	cp $(SIZE_BIN) README.md LICENSE $(DIST_DIR)/
-	rm -rf $(DIST_DIR)/themes
+	cp $(SIZE_BIN) LICENSE $(DIST_DIR)/
 	cp -R assets/themes $(DIST_DIR)/themes
 	tar -C dist -czf $(DIST_DIR).tar.gz $(DIST_NAME)
 	@echo Created $(DIST_DIR).tar.gz

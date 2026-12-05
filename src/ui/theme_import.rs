@@ -1046,4 +1046,195 @@ ForegroundPositive=140,140,140
         assert!(crate::ui::theme::contrast_ratio(c.ui.success, c.ui.background) >= 4.5);
         assert!(crate::ui::theme::contrast_ratio(c.text, c.added_line) >= 4.5);
     }
+
+    /// Every official scheme that feeds a shipped theme: name, appearance, and readable
+    /// status and diff colors.
+    #[test]
+    fn every_shipped_kde_scheme_source_maps_with_readable_colors() {
+        let cases: &[(&str, &str, bool)] = &[
+            (
+                "Breeze Light",
+                include_str!("../../tests/fixtures/kde/BreezeLight.colors"),
+                false,
+            ),
+            (
+                "Breeze Dark",
+                include_str!("../../tests/fixtures/kde/BreezeDark.colors"),
+                true,
+            ),
+            (
+                "Breeze Classic",
+                include_str!("../../tests/fixtures/kde/BreezeClassic.colors"),
+                false,
+            ),
+            (
+                "Oxygen",
+                include_str!("../../tests/fixtures/kde/Oxygen.colors"),
+                false,
+            ),
+            (
+                "Oxygen Cold",
+                include_str!("../../tests/fixtures/kde/OxygenCold.colors"),
+                false,
+            ),
+            (
+                "Oxygen Dark",
+                include_str!("../../tests/fixtures/kde/OxygenDark.colors"),
+                true,
+            ),
+            (
+                "Zion",
+                include_str!("../../tests/fixtures/kde/Zion.colors"),
+                false,
+            ),
+            (
+                "Zion (Reversed)",
+                include_str!("../../tests/fixtures/kde/ZionReversed.colors"),
+                true,
+            ),
+        ];
+        for (name, text, dark) in cases {
+            let t = kde(text).unwrap_or_else(|| panic!("{name} should map"));
+            assert_eq!(theme(&t).name, *name, "{name}");
+            assert_eq!(t.dark.is_some(), *dark, "{name} appearance");
+            assert_eq!(t.light.is_some(), !*dark, "{name} appearance");
+            let c = crate::ui::theme::custom_colors(*dark, theme(&t));
+            assert!(
+                crate::ui::theme::contrast_ratio(c.ui.success, c.ui.background) >= 4.5,
+                "{name} success {:?} on {:?}",
+                c.ui.success,
+                c.ui.background
+            );
+            assert!(
+                crate::ui::theme::contrast_ratio(c.ui.danger, c.ui.background) >= 4.5,
+                "{name} danger {:?} on {:?}",
+                c.ui.danger,
+                c.ui.background
+            );
+            assert!(
+                crate::ui::theme::contrast_ratio(c.ui.text, c.ui.bar_background) >= 4.5,
+                "{name} text on bar {:?}",
+                c.ui.bar_background
+            );
+            for (label, line) in [
+                ("added", c.added_line),
+                ("removed", c.removed_line),
+                ("changed", c.changed_line),
+                ("conflict", c.conflict_line),
+            ] {
+                assert!(
+                    crate::ui::theme::contrast_ratio(c.text, line) >= 4.5,
+                    "{name} text on {label} {:?}",
+                    line
+                );
+            }
+        }
+    }
+
+    /// Light/dark Plasma scheme pairs that make each shipped KDE-derived theme file.
+    fn kde_theme_pairs() -> &'static [(&'static str, &'static str, &'static str, &'static str)] {
+        &[
+            (
+                "breeze.json",
+                "Breeze",
+                include_str!("../../tests/fixtures/kde/BreezeLight.colors"),
+                include_str!("../../tests/fixtures/kde/BreezeDark.colors"),
+            ),
+            (
+                "breeze-classic.json",
+                "Breeze Classic",
+                include_str!("../../tests/fixtures/kde/BreezeClassic.colors"),
+                include_str!("../../tests/fixtures/kde/BreezeDark.colors"),
+            ),
+            (
+                "oxygen.json",
+                "Oxygen",
+                include_str!("../../tests/fixtures/kde/Oxygen.colors"),
+                include_str!("../../tests/fixtures/kde/OxygenDark.colors"),
+            ),
+            (
+                "oxygen-cold.json",
+                "Oxygen Cold",
+                include_str!("../../tests/fixtures/kde/OxygenCold.colors"),
+                include_str!("../../tests/fixtures/kde/OxygenDark.colors"),
+            ),
+            (
+                "zion.json",
+                "Zion",
+                include_str!("../../tests/fixtures/kde/Zion.colors"),
+                include_str!("../../tests/fixtures/kde/ZionReversed.colors"),
+            ),
+        ]
+    }
+
+    /// Rebuilds a shipped KDE theme from its official schemes, keeping any syntax colors.
+    fn kde_theme_from_schemes(
+        name: &str,
+        light_src: &str,
+        dark_src: &str,
+        syntax_from: Option<&Imported>,
+    ) -> Imported {
+        use crate::ui::theme_file::export;
+        let mut light = kde(light_src).and_then(|t| t.light).expect("light scheme");
+        let mut dark = kde(dark_src).and_then(|t| t.dark).expect("dark scheme");
+        // Scheme names (Breeze Light, …) are not the file's theme name.
+        light.name.clear();
+        dark.name.clear();
+        if let Some(shipped) = syntax_from {
+            if let (Some(sl), Some(sd)) = (&shipped.light, &shipped.dark) {
+                light.syntax = sl.syntax.clone();
+                dark.syntax = sd.syntax.clone();
+            }
+        }
+        import(&export(name, &light, &dark)).unwrap()
+    }
+
+    /// The five KDE-derived themes in `assets/themes/` are the current importer applied to the
+    /// official scheme pairs in `tests/fixtures/kde/` (Breeze keeps its Kate syntax colors).
+    #[test]
+    fn shipped_kde_themes_match_official_scheme_import() {
+        use crate::ui::theme_file::read_file;
+
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes");
+        for (file, name, light_src, dark_src) in kde_theme_pairs() {
+            let path = dir.join(file);
+            let shipped = read_file(&path).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let expected = kde_theme_from_schemes(name, light_src, dark_src, Some(&shipped));
+            assert_eq!(
+                expected.light.as_ref(),
+                shipped.light.as_ref(),
+                "{file} light drifted from kde() of its scheme"
+            );
+            assert_eq!(
+                expected.dark.as_ref(),
+                shipped.dark.as_ref(),
+                "{file} dark drifted from kde() of its scheme"
+            );
+        }
+    }
+
+    /// Writes the five KDE theme files from the fixtures. Run with
+    /// `OXIDEMERGE_WRITE_KDE_THEMES=1 cargo test write_shipped_kde_themes_from_fixtures -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_shipped_kde_themes_from_fixtures() {
+        use crate::ui::theme_file::{export, read_file};
+
+        if std::env::var_os("OXIDEMERGE_WRITE_KDE_THEMES").is_none() {
+            return;
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes");
+        for (file, name, light_src, dark_src) in kde_theme_pairs() {
+            let path = dir.join(file);
+            let syntax = read_file(&path).ok();
+            let rebuilt = kde_theme_from_schemes(name, light_src, dark_src, syntax.as_ref());
+            let text = export(
+                name,
+                rebuilt.light.as_ref().unwrap(),
+                rebuilt.dark.as_ref().unwrap(),
+            );
+            std::fs::write(&path, text).unwrap();
+            eprintln!("wrote {}", path.display());
+        }
+    }
 }

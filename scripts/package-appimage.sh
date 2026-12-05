@@ -113,7 +113,6 @@ sed -i -e "s|^\( *\)<releases/>$|\1<releases><release version=\"$VERSION\" date=
 install -Dm 644 assets/oxidemerge.png "$app/oxidemerge.png"
 install -Dm 644 assets/oxidemerge.png "$app/usr/share/icons/hicolor/256x256/apps/oxidemerge.png"
 install -Dm 644 LICENSE "$app/usr/share/doc/oxidemerge/LICENSE"
-install -Dm 644 README.md "$app/usr/share/doc/oxidemerge/README.md"
 install -d "$app/usr/share/oxidemerge/themes"
 install -m 644 assets/themes/* "$app/usr/share/oxidemerge/themes/"
 ln -s oxidemerge.png "$app/.DirIcon"

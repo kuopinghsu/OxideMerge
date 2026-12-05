@@ -324,8 +324,9 @@ Some more details:
 
 Release tags and manual runs with `packages` build and check these packages:
 
-- **Windows x64 and Arm64:** ZIP packages with only `oxidemerge.exe`. Each program is checked for
-  the right processor and is started.
+- **Windows x64 and Arm64:** ZIP packages with `oxidemerge.exe`, `LICENSE` and the theme files of
+  `assets/themes` in a `themes` folder. Each program is checked for the right processor and is
+  started.
 - **Linux x64 and Arm64:** TAR.GZ packages built on Ubuntu 22.04. The program is started, and the
   check confirms that it does not change the settings.
 - **Linux AppImage:** packages built on AlmaLinux 8 with glibc 2.28. They include the X11 extension,

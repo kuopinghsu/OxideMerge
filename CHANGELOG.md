@@ -167,6 +167,12 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Fixed
 
+- Windows release ZIP packages (x64 and Arm64) include `LICENSE` beside the program and
+  `themes` folder, as the Linux `.tar.gz` packages already do. Release packages no longer
+  ship `README.md`.
+- The five KDE-derived theme files (`breeze`, `breeze-classic`, `oxygen`, `oxygen-cold`,
+  `zion`) match the current Plasma scheme importer again, including status-color and marker
+  contrast lifts. Tests cover every official scheme those files come from.
 - Three-way folder merge rollback verifies parent directories and leaves replacement files
   alone even when their contents and timestamps match the files written by the merge.
 - A save that commits the file but cannot publish its backup reports a warning and keeps the
@@ -1718,7 +1724,7 @@ release on GitHub uses its section of this file as the release notes.
 - **Dependency checks** with `cargo deny` (`deny.toml`) for known vulnerabilities,
   licenses and sources, in CI and before every release, and `SECURITY.md` on
   reporting vulnerabilities and on which inputs OxideMerge treats as untrusted.
-- **CI checks the packages:** the Windows `.zip` must hold the program, README and license; the
+- **CI checks the packages:** the Windows `.zip` must hold the program and license; the
   Linux `.deb` is installed, run and removed, leaving the user's settings alone; the macOS app
   must hold both architectures. Before publishing, the release job checks that every package is
   there and that the version was not released before, and the release notes name the commit built.

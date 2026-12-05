@@ -297,8 +297,8 @@ gh workflow run ci.yml --ref <branch>
 
 推送發行標籤，以及開啟 `packages` 的手動執行，都會產生並驗證下列套件：
 
-- **Windows x64 與 Arm64：** 只包含 `oxidemerge.exe` 的 ZIP 套件。會檢查每個程式的處理器架構，
-  並實際啟動。
+- **Windows x64 與 Arm64：** ZIP 套件包含 `oxidemerge.exe`、`LICENSE`，以及 `assets/themes`
+  中的主題檔（放在 `themes` 資料夾）。會檢查每個程式的處理器架構，並實際啟動。
 - **Linux x64 與 Arm64：** 在 Ubuntu 22.04 上建置的 TAR.GZ 套件。會實際啟動程式，
   並確認不會變更設定。
 - **Linux AppImage：** 在使用 glibc 2.28 的 AlmaLinux 8 上建置。套件內含 X11 擴充、Wayland 游標與鍵盤函式庫，

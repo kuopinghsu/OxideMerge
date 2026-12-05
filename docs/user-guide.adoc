@@ -333,7 +333,7 @@ If both sides have the same file name, the tab shows the name once, followed by 
 different. A dot in place of the close button means that the tab has unsaved changes. Move the
 pointer over the dot to close the tab.
 *Tab layout* in *View* or in *Options → General* puts the tabs in one row above the comparison
-(*Horizontal tabs*, the default) or in a list on the left (*Vertical tabs*). The icon at the
+(*Horizontal*, the default) or in a list on the left (*Vertical*). The icon at the
 right of either bar switches to the other layout. Horizontal tabs stay
 as wide as their names, up to a limit, and scroll sideways. *Open tabs* lists every tab and can
 search titles and paths. The vertical list can be resized or collapsed to a narrow rail. When the
@@ -5082,7 +5082,7 @@ The options are grouped as follows.
 
 General::
 * *Language*, *Theme* (*Light*, *Dark* or *Match system*), *Tab layout* and *Tab size*.
-* *Tab layout* is *Horizontal tabs* or *Vertical tabs*. *Sidebar width* sets the vertical list,
+* *Tab layout* is *Horizontal* or *Vertical*. *Sidebar width* sets the vertical list,
   from 180 to 360. *OK* keeps the choice and the width; *Cancel* restores both as they were when
   Options opened. The same choice is in *View → Tab layout*.
 * *Interface font* (menus, dialogs, lists and toolbars) and *Code font* (the text, diff and binary
@@ -5452,7 +5452,7 @@ field.
 |kbd:[Ctrl+{plus}], kbd:[Ctrl+-], kbd:[Ctrl+0] |Zoom in, zoom out, reset the zoom
 |===
 
-With *Vertical tabs*, focus the divider between the tab list and the comparison, then press
+With *Vertical*, focus the divider between the tab list and the comparison, then press
 kbd:[←] or kbd:[→] to change its width. kbd:[Shift] moves it further. The *Sidebar width* slider
 in *Options → General* uses the same keys while it has the focus. These are not shortcuts of
 their own: in a text comparison, kbd:[←] and kbd:[→] still move the caret.

@@ -47,7 +47,7 @@
       "removed_line_current": "#F1CACA",
       "removed_text": "#E9A7A7",
       "added_text": "#A6CCB4",
-      "change_marker": "#3AA7DD",
+      "change_marker": "#3089B5",
       "conflict_marker": "#BF0303",
       "gutter_background": "#F8F8F8",
       "gutter_text": "#8F8E8D",
@@ -59,7 +59,7 @@
       "text_occurrence": "#F9E0A1",
       "folder_error_row": "#FFEDED",
       "overview_background": "#FFFFFF",
-      "overview_viewport": "#3AA7DD",
+      "overview_viewport": "#3089B5",
       "table_grid_line": "#DDDDDD"
     }
   },
@@ -98,7 +98,7 @@
       "added_line": "#313733",
       "added_line_current": "#39413B",
       "changed_text": "#685D57",
-      "changed_text_current": "#3D6C96",
+      "changed_text_current": "#4075A4",
       "missing_line": "#292727",
       "missing_line_current": "#343130",
       "moved_line": "#2F2C2A",

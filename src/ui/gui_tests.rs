@@ -6158,6 +6158,50 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
     );
 }
 
+/// In every language, Options → General keeps the tab-layout choices on one row: the two
+/// radios share a baseline, and neither preview is orphaned below the label.
+#[test]
+fn tab_layout_choices_stay_on_one_line_in_every_language() {
+    use accesskit::Role;
+    let mut failed = Vec::new();
+    for lang in i18n::languages().iter().map(|l| l.code.clone()) {
+        let cfg = Config {
+            language: lang.clone(),
+            ..config()
+        };
+        let mut gui = Gui::with_config("tab_layout_one_line", cfg, None);
+        gui.app.open_options(OptTab::General);
+        gui.frames(4);
+        let h = tr("tab.layout_horizontal");
+        let v = tr("tab.layout_vertical");
+        let Some(horiz) = gui
+            .controls
+            .iter()
+            .find(|w| w.role == Role::RadioButton && named(w, h))
+        else {
+            failed.push(format!("{lang}: missing {h:?}"));
+            continue;
+        };
+        let Some(vert) = gui
+            .controls
+            .iter()
+            .find(|w| w.role == Role::RadioButton && named(w, v))
+        else {
+            failed.push(format!("{lang}: missing {v:?}"));
+            continue;
+        };
+        let dy = (horiz.rect.center().y - vert.rect.center().y).abs();
+        if dy > 8.0 {
+            failed.push(format!(
+                "{lang}: {h:?} at y={} and {v:?} at y={} (Δ={dy:.1})",
+                horiz.rect.center().y,
+                vert.rect.center().y
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 #[test]
 fn tab_layout_switch_keeps_the_comparison_and_options_cancel_restores_it() {
     use crate::config::TabLayoutMode;
@@ -6798,6 +6842,26 @@ fn theme_and_language_follow_the_settings() {
     assert!(!gui.ctx.global_style().visuals.dark_mode);
     gui.click(tr("view.dark_mode"));
     assert!(gui.ctx.global_style().visuals.dark_mode);
+
+    gui.click(tr("menu.options").trim_end_matches(['.', '…']));
+    gui.click_a(accesskit::Role::ComboBox, tr("menu.language"));
+    gui.click("Deutsch");
+    gui.frames(2);
+    // The draft language is shown before OK; the saved setting is unchanged.
+    assert_eq!(i18n::current_language(), "de");
+    assert_eq!(gui.app.cfg.language, "en");
+    assert_eq!(
+        gui.app.options_dlg.as_ref().unwrap().cfg.language,
+        "de"
+    );
+    assert!(gui.shows(tr("menu.file")));
+    assert_ne!(tr("menu.file"), "File");
+    gui.click(tr("btn.cancel"));
+    gui.frames(2);
+    assert!(gui.app.options_dlg.is_none());
+    assert_eq!(i18n::current_language(), "en");
+    assert_eq!(gui.app.cfg.language, "en");
+    assert_eq!(tr("menu.file"), "File");
 
     gui.click(tr("menu.options").trim_end_matches(['.', '…']));
     gui.click_a(accesskit::Role::ComboBox, tr("menu.language"));
