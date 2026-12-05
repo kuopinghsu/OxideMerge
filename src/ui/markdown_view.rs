@@ -870,7 +870,7 @@ impl MarkdownView {
                                     } else {
                                         c.added_line
                                     },
-                                    c.ui.success,
+                                    c.added_marker,
                                 )
                             } else {
                                 (

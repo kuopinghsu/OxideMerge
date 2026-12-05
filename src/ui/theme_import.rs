@@ -595,12 +595,13 @@ pub fn kde(text: &str) -> Option<Imported> {
     }
     // These are drawn as bars and marks, so they need the non-text contrast of 3:1 on the view.
     // A dark red meant for text on white is otherwise lost on a dark page.
+    if let Some(c) = positive {
+        d.set(Diff, "added_marker", readable_on(view, over(c, view), 3.0));
+    }
     if let Some(c) = negative {
-        d.set(
-            Diff,
-            "conflict_marker",
-            readable_on(view, over(c, view), 3.0),
-        );
+        let c = readable_on(view, over(c, view), 3.0);
+        d.set(Diff, "conflict_marker", c);
+        d.set(Diff, "removed_marker", c);
     }
     if let Some(c) = focus {
         let c = readable_on(view, over(c, view), 3.0);

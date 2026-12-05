@@ -1685,7 +1685,9 @@ impl DiffsView {
                         Sense::click(),
                     );
                     let painter = ui.painter_at(rect);
-                    if current_file == Some(f) {
+                    let selected = current_file == Some(f);
+                    let fg = if selected { p.text_selected } else { p.text };
+                    if selected {
                         painter.rect_filled(rect, theme::radius::SM, p.item_selected);
                     } else if resp.hovered() {
                         painter.rect_filled(rect, theme::radius::SM, p.item_hover);
@@ -1720,7 +1722,7 @@ impl DiffsView {
                     job.append(
                         &name,
                         0.0,
-                        TextFormat::simple(FontId::proportional(theme::size::dense()), p.text),
+                        TextFormat::simple(FontId::proportional(theme::size::dense()), fg),
                     );
                     if !card.item.rel_dir.is_empty() {
                         job.append(
@@ -1737,7 +1739,7 @@ impl DiffsView {
                     painter.galley(
                         pos2(name_rect.left(), rect.center().y - g.size().y / 2.0),
                         g,
-                        p.text,
+                        fg,
                     );
                     if resp
                         .on_hover_text(card.item.rel_path())
@@ -2058,6 +2060,7 @@ impl DiffsView {
         let &(b, _) = d.hunks.get(h)?;
         let n = self.n();
         let current = self.current == Some((f, h));
+        let fg = if current { p.text_selected } else { p.text };
         let resp = ui.interact(rect, self.id.with(("hunk", f, h)), Sense::click());
         let painter = ui.painter();
         painter.rect_filled(
@@ -2094,7 +2097,7 @@ impl DiffsView {
                 &[("i", (h + 1).to_string()), ("n", d.hunks.len().to_string())],
             ),
             0.0,
-            TextFormat::simple(theme::semibold(theme::size::small()), p.text),
+            TextFormat::simple(theme::semibold(theme::size::small()), fg),
         );
         job.append(
             kind,
@@ -2111,7 +2114,7 @@ impl DiffsView {
         painter.galley(
             pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0),
             g,
-            p.text,
+            fg,
         );
 
         let buttons = Rect::from_min_max(

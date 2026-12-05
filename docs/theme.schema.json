@@ -115,6 +115,9 @@
             "text_disabled": {
               "$ref": "#/$defs/color"
             },
+            "text_selected": {
+              "$ref": "#/$defs/color"
+            },
             "accent": {
               "$ref": "#/$defs/color"
             },
@@ -213,6 +216,12 @@
               "$ref": "#/$defs/color"
             },
             "conflict_marker": {
+              "$ref": "#/$defs/color"
+            },
+            "added_marker": {
+              "$ref": "#/$defs/color"
+            },
+            "removed_marker": {
               "$ref": "#/$defs/color"
             },
             "gutter_background": {

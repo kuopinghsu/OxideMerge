@@ -6997,7 +6997,7 @@ impl TextView {
         Some(if self.is_open_conflict(b) {
             c.conflict_marker
         } else if self.n() == 2 && blk.ranges[..2].iter().any(Range::is_empty) {
-            c.ui.success
+            c.added_marker
         } else {
             c.change_marker
         })
@@ -7975,7 +7975,11 @@ impl TextView {
                     painter.rect_filled(gutter, 0.0, c.gutter_background);
                     if let Some(bg) = bg {
                         painter.rect_filled(rect.with_min_x(gutter.right()), 0.0, bg);
-                        let bar = if pane == 0 { c.ui.danger } else { c.ui.success };
+                        let bar = if pane == 0 {
+                            c.removed_marker
+                        } else {
+                            c.added_marker
+                        };
                         let edge = Rect::from_min_size(
                             pos2(gutter.right() - 3.0, rect.top()),
                             vec2(3.0, row_h),
@@ -13827,7 +13831,7 @@ impl TextView {
                         } else {
                             c.added_line
                         },
-                        c.ui.success,
+                        c.added_marker,
                     )
                 } else {
                     (

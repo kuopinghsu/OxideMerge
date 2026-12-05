@@ -34,7 +34,7 @@ pub const EXT: &str = "json";
 const MAX_FILE: u64 = 1 << 20;
 
 /// The application colors, by their key under `ui`, in the order of [`ui_slots`].
-pub const UI_KEYS: [&str; 35] = [
+pub const UI_KEYS: [&str; 36] = [
     "bar_background",
     "background",
     "frame_background",
@@ -57,6 +57,7 @@ pub const UI_KEYS: [&str; 35] = [
     "text",
     "text_dim",
     "text_disabled",
+    "text_selected",
     "accent",
     "accent_hover",
     "accent_pressed",
@@ -73,7 +74,7 @@ pub const UI_KEYS: [&str; 35] = [
 ];
 
 /// The compare-view colors, by their key under `diff`, in the order of [`diff_slots`].
-pub const DIFF_KEYS: [&str; 30] = [
+pub const DIFF_KEYS: [&str; 32] = [
     "changed_line",
     "changed_line_current",
     "added_line",
@@ -92,6 +93,8 @@ pub const DIFF_KEYS: [&str; 30] = [
     "added_text",
     "change_marker",
     "conflict_marker",
+    "added_marker",
+    "removed_marker",
     "gutter_background",
     "gutter_text",
     "text",
@@ -107,7 +110,7 @@ pub const DIFF_KEYS: [&str; 30] = [
 ];
 
 /// The colors of `p`, in the order of [`UI_KEYS`].
-pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 35] {
+pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 36] {
     let [left, middle, right] = &mut p.sides;
     let [checker_1, checker_2] = &mut p.transparency_checker;
     [
@@ -133,6 +136,7 @@ pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 35] {
         &mut p.text,
         &mut p.text_dim,
         &mut p.text_disabled,
+        &mut p.text_selected,
         &mut p.accent,
         &mut p.accent_hover,
         &mut p.accent_pressed,
@@ -150,7 +154,7 @@ pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 35] {
 }
 
 /// The compare-view colors of `c`, in the order of [`DIFF_KEYS`].
-pub fn diff_slots(c: &mut Colors) -> [&mut Color32; 30] {
+pub fn diff_slots(c: &mut Colors) -> [&mut Color32; 32] {
     [
         &mut c.changed_line,
         &mut c.changed_line_current,
@@ -170,6 +174,8 @@ pub fn diff_slots(c: &mut Colors) -> [&mut Color32; 30] {
         &mut c.added_text,
         &mut c.change_marker,
         &mut c.conflict_marker,
+        &mut c.added_marker,
+        &mut c.removed_marker,
         &mut c.gutter_background,
         &mut c.gutter_text,
         &mut c.text,
@@ -360,6 +366,14 @@ impl Overrides {
                 *slot = c;
             }
         }
+    }
+
+    /// Whether the application color `key` is changed.
+    pub fn sets_ui(&self, key: &str) -> bool {
+        UI_KEYS
+            .iter()
+            .zip(self.ui)
+            .any(|(k, c)| *k == key && c.is_some())
     }
 
     /// Whether the compare-view color `key` is changed.
@@ -628,12 +642,20 @@ fn drop_built_in(theme: &mut CustomTheme, dark: bool) {
     let plain = CustomTheme::default();
     let mut p = crate::ui::theme::custom_palette(dark, &plain);
     let built_in: Vec<String> = ui_slots(&mut p).map(|c| hex(rgba(*c))).into();
+    // Unset, the selected text follows the theme's own text: looked at once that is known.
+    let selected_text = theme.ui.remove("text_selected");
     theme.ui.retain(|k, v| {
         UI_KEYS
             .iter()
             .position(|u| u == k)
             .is_none_or(|i| built_in[i] != *v)
     });
+    if let Some(given) = selected_text {
+        let follows = crate::ui::theme::custom_palette(dark, theme).text_selected;
+        if parse_color(&given) != Some(rgba(follows)) {
+            theme.ui.insert("text_selected".into(), given);
+        }
+    }
     // Looked at last: what it is without being set depends on the theme's other colors.
     let derived: Vec<(&str, String)> = ["text_selection", "text_occurrence"]
         .into_iter()

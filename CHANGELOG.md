@@ -181,6 +181,13 @@ release on GitHub uses its section of this file as the release notes.
   the pointer, as in KDE Plasma. The built-in and shipped themes make the item and group colors a
   tint of the text (`#RRGGBBAA`), so they show on menus, lists, the bars and the darker track alike;
   a theme that leaves them out gets that tint too.
+- Every difference marker has a theme color of its own: beside `change_marker` and
+  `conflict_marker`, `added_marker` colors the bars of lines only one side has and of added lines
+  in the inline view, and `removed_marker` those of removed lines; without them, they take
+  `success` and `danger` as before. `text_selected` colors the text of selected rows and of the
+  selected entry in lists instead of a fixed color; without it, `text`. The KDE import takes the
+  markers from the scheme's positive and negative colors at the 3:1 contrast bars need, rather than
+  the darker text colors, and the Solarized theme takes all its colors from the Solarized palette.
 - *Use the KDE Plasma color scheme* follows Breeze more closely: the menu bar takes the Header
   color, or the window color in schemes without one; menus and frames are the window color moved
   30 % toward the view color; borders follow the *Frames and outlines* contrast

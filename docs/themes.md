@@ -76,11 +76,12 @@ The item and flat-button states of the built-in themes are the text color as a t
 
 ### Text
 
-| Key             | Paints                                                                               |
-| --------------- | ------------------------------------------------------------------------------------ |
-| `text`          | Labels and other interface text; made faint, the scroll bar thumbs and slider rails. |
-| `text_dim`      | Secondary text: hints, captions, column headings and inactive icons.                 |
-| `text_disabled` | Labels of controls that can't be used.                                               |
+| Key             | Paints                                                                                       |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| `text`          | Labels and other interface text; made faint, the scroll bar thumbs and slider rails.         |
+| `text_dim`      | Secondary text: hints, captions, column headings and inactive icons.                         |
+| `text_disabled` | Labels of controls that can't be used.                                                       |
+| `text_selected` | Text on `item_selected`: selected rows and the selected entry of a list. Without it, `text`. |
 
 ### Accent
 
@@ -143,12 +144,14 @@ The word colors are drawn on top of the line colors, so they need to stand out f
 
 ### Markers and overview
 
-| Key                   | Paints                                                                          |
-| --------------------- | ------------------------------------------------------------------------------- |
-| `change_marker`       | The bars that mark differences beside the lines and in the location pane.       |
-| `conflict_marker`     | The same bars for conflicts.                                                    |
-| `overview_background` | The location pane beside the scroll bar, which shows where the differences are. |
-| `overview_viewport`   | The part of the location pane that is in view.                                  |
+| Key                   | Paints                                                                                                |
+| --------------------- | ----------------------------------------------------------------------------------------------------- |
+| `change_marker`       | The bars that mark differences beside the lines and in the location pane.                             |
+| `conflict_marker`     | The same bars for conflicts.                                                                          |
+| `added_marker`        | The bars of lines only one side has, and of added lines in the inline view. Without it, `ui.success`. |
+| `removed_marker`      | The bars of removed lines in the inline view. Without it, `ui.danger`.                                |
+| `overview_background` | The location pane beside the scroll bar, which shows where the differences are.                       |
+| `overview_viewport`   | The part of the location pane that is in view.                                                        |
 
 ### Selection and search
 
@@ -241,6 +244,7 @@ Names used in the tables:
 | `ui.text`                                                           | `text`                                                                                 |                                                                                                                                 |
 | `ui.text_dim`                                                       | `Window.ForegroundInactive`                                                            |                                                                                                                                 |
 | `ui.text_disabled`                                                  | `mix(ui.text_dim, window, 0.45)`                                                       |                                                                                                                                 |
+| `ui.text_selected`                                                  | Not set: `ui.text`                                                                     |                                                                                                                                 |
 | `ui.accent`                                                         | `accent`                                                                               |                                                                                                                                 |
 | `ui.accent_hover`                                                   | `mix(accent, text, 0.15)`                                                              |                                                                                                                                 |
 | `ui.accent_pressed`                                                 | `mix(accent, text, 0.3)`                                                               |                                                                                                                                 |
@@ -276,6 +280,8 @@ Names used in the tables:
 | `diff.conflict_line`                          | `mix(view, negative, 0.22)`                          |                                                      |
 | `diff.conflict_line_current`                  | `mix(diff.conflict_line, diff.conflict_marker, 0.3)` |                                                      |
 | `diff.conflict_marker`                        | `negative`                                           |                                                      |
+| `diff.added_marker`                           | `positive`, at 3:1 on the view                       |                                                      |
+| `diff.removed_marker`                         | `negative`, at 3:1 on the view                       |                                                      |
 | `diff.change_marker`                          | `focus`                                              |                                                      |
 | `diff.overview_viewport`                      | `focus`                                              |                                                      |
 | `diff.missing_line`                           | `mix(view, view_text, 0.05)`                         |                                                      |

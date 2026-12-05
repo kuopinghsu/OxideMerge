@@ -1186,6 +1186,8 @@ fn preview(ui: &mut egui::Ui, c: &Colors, dark: bool) {
         if bg != c.text_background {
             let color = if bg == c.conflict_line {
                 c.conflict_marker
+            } else if bg == c.added_line || bg == c.added_line_current {
+                c.added_marker
             } else {
                 c.change_marker
             };
@@ -1249,7 +1251,10 @@ mod tests {
 
     #[test]
     fn the_filter_goes_to_the_section_that_has_what_it_finds() {
-        assert_eq!(section_for("text_sel", Section::Ui), Some(Section::Diff));
+        assert_eq!(
+            section_for("text_selection", Section::Ui),
+            Some(Section::Diff)
+        );
         assert_eq!(section_for("search", Section::Syntax), Some(Section::Diff));
         // The section shown stays while it lists some, and when no section does.
         assert_eq!(section_for("text", Section::Ui), None);

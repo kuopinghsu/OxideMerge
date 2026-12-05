@@ -303,9 +303,9 @@ pub fn mark_outline(p: &Palette) -> Color32 {
     p.border_strong.lerp_to_gamma(p.text_dim, 0.7)
 }
 
-/// Runs `add` with checkboxes and radio buttons outlined by [`mark_outline`], darker on hover.
-/// The style is changed and put back around `add`, rather than in a child `Ui`, which would lay
-/// out differently in a grid's cell.
+/// Runs `add` with checkboxes and radio buttons outlined by [`mark_outline`], in the accent
+/// color on hover like other raised controls. The style is changed and put back around `add`,
+/// rather than in a child `Ui`, which would lay out differently in a grid's cell.
 pub fn with_marks<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal(ui);
     let before = (
@@ -314,7 +314,7 @@ pub fn with_marks<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     );
     let w = &mut ui.visuals_mut().widgets;
     w.inactive.bg_stroke = Stroke::new(1.0_f32, mark_outline(&p));
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, p.text_dim);
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
     let out = add(ui);
     let w = &mut ui.visuals_mut().widgets;
     (w.inactive.bg_stroke, w.hovered.bg_stroke) = before;
@@ -2091,7 +2091,7 @@ pub fn nav_item(ui: &mut Ui, selected: bool, icon: Icon, label: &str) -> Respons
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, theme::radius::MD, fill);
-    let fg = p.text;
+    let fg = if selected { p.text_selected } else { p.text };
     icons::paint(
         ui.painter(),
         Rect::from_center_size(

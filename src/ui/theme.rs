@@ -214,6 +214,8 @@ pub struct Palette {
     pub text_dim: Color32,
     /// Labels of controls that cannot be used.
     pub text_disabled: Color32,
+    /// Text on `item_selected`: selected rows and the selected entry of a list.
+    pub text_selected: Color32,
     pub accent: Color32,
     pub accent_hover: Color32,
     pub accent_pressed: Color32,
@@ -336,6 +338,9 @@ pub fn custom_colors(dark: bool, theme: &CustomTheme) -> Colors {
 fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
     let mut p = base_palette(dark);
     custom.apply_ui(&mut p);
+    if !custom.sets_ui("text_selected") {
+        p.text_selected = p.text;
+    }
     if look.high_contrast {
         if dark {
             p.bar_background = rgb(0x000000);
@@ -369,6 +374,7 @@ fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
             p.accent_hover = rgb(0x212D93);
             p.accent_pressed = rgb(0x18216E);
         }
+        p.text_selected = p.text;
     }
     p
 }
@@ -398,6 +404,7 @@ fn base_palette(dark: bool) -> Palette {
             text: rgb(0xE4E6EA),
             text_dim: rgb(0x949AA4),
             text_disabled: rgb(0x5C616B),
+            text_selected: rgb(0xE4E6EA),
             accent: rgb(0x7B93FF),
             accent_hover: rgb(0x93A6FF),
             accent_pressed: rgb(0xAEBCFF),
@@ -433,6 +440,7 @@ fn base_palette(dark: bool) -> Palette {
             text: rgb(0x1D2128),
             text_dim: rgb(0x687080),
             text_disabled: rgb(0xAEB3BC),
+            text_selected: rgb(0x1D2128),
             accent: rgb(0x4E62E0),
             accent_hover: rgb(0x3F52CC),
             accent_pressed: rgb(0x3343AE),
@@ -470,6 +478,9 @@ pub struct Colors {
     /// Change markers in the gutter and the location pane.
     pub change_marker: Color32,
     pub conflict_marker: Color32,
+    /// Bars of added and of removed lines.
+    pub added_marker: Color32,
+    pub removed_marker: Color32,
     pub gutter_background: Color32,
     pub gutter_text: Color32,
     pub text: Color32,
@@ -550,6 +561,8 @@ fn colors_with(dark: bool, look: Look, custom: &Overrides) -> Colors {
             &mut c.removed_text,
             &mut c.change_marker,
             &mut c.conflict_marker,
+            &mut c.added_marker,
+            &mut c.removed_marker,
         ] {
             *col = more(*col, toward);
         }
@@ -829,6 +842,8 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
             added_text: rgb(0x2F6E40),
             change_marker: rgb(0x6AA8E8),
             conflict_marker: rgb(0xF2706A),
+            added_marker: ui.success,
+            removed_marker: ui.danger,
             gutter_background: rgb(0x1B1C20),
             gutter_text: rgb(0x5F646E),
             text: rgb(0xDCDFE4),
@@ -864,6 +879,8 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
             added_text: rgb(0xB5E3A0),
             change_marker: rgb(0x619BE0),
             conflict_marker: rgb(0xE05252),
+            added_marker: ui.success,
+            removed_marker: ui.danger,
             gutter_background: rgb(0xF8F9FB),
             gutter_text: rgb(0xA2A9B4),
             text: rgb(0x1D2128),
@@ -1076,7 +1093,7 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     v.error_fg_color = p.danger;
     // Selected rows and selected text in fields.
     v.selection.bg_fill = p.item_selected;
-    v.selection.stroke = Stroke::new(1.0_f32, if dark { rgb(0xDDE3FF) } else { rgb(0x2B3AA8) });
+    v.selection.stroke = Stroke::new(1.0_f32, p.text_selected);
     v.slider_trailing_fill = true;
     v.striped = false;
     v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
