@@ -2829,11 +2829,11 @@ fn remote_row(
     });
     if ui.is_rect_visible(rect) {
         let fill = if selected {
-            p.accent_soft
+            p.item_selected
         } else if resp.is_pointer_button_down_on() {
-            p.control_active
+            p.item_pressed
         } else if resp.hovered() {
-            p.control_hover
+            p.item_hover
         } else {
             egui::Color32::TRANSPARENT
         };
@@ -2905,7 +2905,7 @@ fn remote_row(
         if ui.is_rect_visible(at) {
             if arrow.hovered() {
                 ui.painter()
-                    .rect_filled(at, theme::radius::SM, p.control_hover);
+                    .rect_filled(at, theme::radius::SM, p.item_hover);
             }
             crate::ui::icons::paint(ui.painter(), at.shrink(3.0), icon, p.text_dim);
         }
@@ -2930,7 +2930,7 @@ fn remote_row(
             } else if tick.hovered() {
                 (p.control_hover, p.text_dim)
             } else {
-                (p.input_background, p.border)
+                (p.view_background, p.border)
             };
             ui.painter().rect_filled(boxed, theme::radius::SM, fill);
             ui.painter().rect_stroke(
@@ -3312,7 +3312,7 @@ fn remote_chooser(
             );
             ui.add_space(2.0);
             let frame = egui::Frame::new()
-                .fill(p.input_background)
+                .fill(p.view_background)
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .corner_radius(theme::radius::MD)
                 .inner_margin(Margin::same(theme::space::XS));
@@ -4647,9 +4647,9 @@ fn recent_card(ui: &mut egui::Ui, w: f32, paths: &[String]) -> egui::Response {
         rect,
         theme::radius::LG,
         if hovered {
-            p.background_alt
+            p.frame_background.blend(p.item_hover)
         } else {
-            p.background
+            p.frame_background
         },
         Stroke::new(1.0_f32, if hovered { p.accent } else { p.border }),
         egui::StrokeKind::Inside,
@@ -4853,7 +4853,7 @@ fn option_result_row(ui: &mut egui::Ui, icon: Icon, label: &str, tab: &str) -> e
     }
     if resp.hovered() {
         ui.painter()
-            .rect_filled(rect, theme::radius::MD, p.control_hover);
+            .rect_filled(rect, theme::radius::MD, p.item_hover);
     }
     crate::ui::icons::paint(
         ui.painter(),
@@ -4916,7 +4916,7 @@ fn drop_overlay(ctx: &egui::Context, filling_dialog: bool) {
     ));
     let c = frame.center();
     let tile = egui::Rect::from_center_size(c - vec2(0.0, 40.0), vec2(64.0, 64.0));
-    painter.rect_filled(tile, 18.0, p.accent_soft);
+    painter.rect_filled(tile, 18.0, p.item_selected);
     crate::ui::icons::paint(&painter, tile.shrink(16.0), Icon::Drop, p.accent);
     let title = if filling_dialog {
         tr("app.drop_fill")
@@ -5119,7 +5119,7 @@ fn switch_tabs_button(
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
     if ui.is_rect_visible(rect) && (resp.hovered() || resp.has_focus()) {
         ui.painter()
-            .rect_filled(rect, theme::radius::SM, pal(ui).control_hover);
+            .rect_filled(rect, theme::radius::SM, pal(ui).item_hover);
     }
     widgets::focus_ring(ui, &resp, rect, theme::radius::SM);
     (resp, rect)
@@ -5309,13 +5309,13 @@ fn tab_layout_preview(ui: &mut egui::Ui, vertical: bool) {
             rect.min + vec2(3.0, 3.0),
             egui::pos2(rect.left() + 16.0, rect.bottom() - 3.0),
         );
-        ui.painter().rect_filled(bar, 2.0, p.control_hover);
+        ui.painter().rect_filled(bar, 2.0, p.accent);
     } else {
         let bar = egui::Rect::from_min_max(
             rect.min + vec2(3.0, 3.0),
             egui::pos2(rect.right() - 3.0, rect.top() + 12.0),
         );
-        ui.painter().rect_filled(bar, 2.0, p.control_hover);
+        ui.painter().rect_filled(bar, 2.0, p.accent);
     }
 }
 
@@ -7076,7 +7076,7 @@ impl OxideMergeApp {
                                         ui.painter().rect_filled(
                                             hit,
                                             theme::radius::XS,
-                                            colors.control_hover,
+                                            colors.item_hover,
                                         );
                                     }
                                     crate::ui::icons::paint(
@@ -12023,6 +12023,9 @@ impl OxideMergeApp {
         let width = self.menu_width(ctx, &mut m);
         widgets::set_menu_width(ctx, width);
         egui::MenuBar::new().ui(ui, |ui| {
+            // The menu titles are items on the bar, like the items in their menus.
+            let colors = widgets::pal(ui);
+            theme::item_states(ui.visuals_mut(), &colors);
             ui.spacing_mut().button_padding = vec2(9.0, 4.0);
             let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             if cfg!(target_os = "macos") && !fullscreen {
@@ -12075,9 +12078,21 @@ impl OxideMergeApp {
             ui.add_space(12.0);
             let bar_bottom = ui.max_rect().bottom();
             for (i, key) in MENUS.into_iter().enumerate() {
-                ui.menu_button(tr(key), |ui| {
+                // egui draws a menu bar button as idle once the pointer moves into its menu,
+                // so the open menu's highlight is painted under the button here.
+                let highlight = ui.painter().add(egui::Shape::Noop);
+                let shown = ui.menu_button(tr(key), |ui| {
                     widgets::bar_menu(ui, bar_bottom, |ui| self.menu(ui, &mut m, i));
                 });
+                if shown.inner.is_some() {
+                    let open = &ui.visuals().widgets.open;
+                    let fill = egui::epaint::RectShape::filled(
+                        shown.response.rect,
+                        open.corner_radius,
+                        open.weak_bg_fill,
+                    );
+                    ui.painter().set(highlight, fill);
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.available_width() >= 36.0
@@ -13195,14 +13210,16 @@ impl OxideMergeApp {
                     || row == cursor;
                 let painter = ui.painter();
                 if is_active || row == cursor {
-                    painter.rect_filled(rect, theme::radius::SM, p.control_hover);
+                    // The active tab is raised like the buttons; the keyboard's row only tinted.
+                    let fill = if is_active { p.control } else { p.item_hover };
+                    painter.rect_filled(rect, theme::radius::SM, fill);
                     painter.vline(
                         rect.left() + 1.5,
                         rect.y_range().shrink(4.0),
                         Stroke::new(2.0, p.accent),
                     );
                 } else if resp.hovered() || close_resp.hovered() {
-                    painter.rect_filled(rect, theme::radius::SM, p.control_hover);
+                    painter.rect_filled(rect, theme::radius::SM, p.item_hover);
                 }
                 let icon_w = theme::icon_px(14.0);
                 let text_left = rect.left() + 16.0 + icon_w;
@@ -13249,7 +13266,7 @@ impl OxideMergeApp {
                 }
                 if show_close {
                     if close_resp.hovered() {
-                        painter.rect_filled(close_rect, theme::radius::SM, p.control_active);
+                        painter.rect_filled(close_rect, theme::radius::SM, p.item_pressed);
                     }
                     crate::ui::icons::paint(
                         painter,
@@ -13752,7 +13769,7 @@ impl OxideMergeApp {
                                         painter.rect(
                                             card,
                                             theme::radius::MD,
-                                            p.background,
+                                            p.control,
                                             Stroke::new(1.0, p.border_strong),
                                             egui::StrokeKind::Inside,
                                         );
@@ -13762,11 +13779,7 @@ impl OxideMergeApp {
                                             Stroke::new(2.0_f32, p.accent),
                                         );
                                     } else if resp.hovered() || close_resp.hovered() {
-                                        painter.rect_filled(
-                                            card,
-                                            theme::radius::MD,
-                                            p.control_hover,
-                                        );
+                                        painter.rect_filled(card, theme::radius::MD, p.item_hover);
                                     }
                                     crate::ui::icons::paint(
                                         painter,
@@ -13804,7 +13817,7 @@ impl OxideMergeApp {
                                         painter.rect_filled(
                                             close_rect,
                                             theme::radius::SM,
-                                            p.control_active,
+                                            p.item_pressed,
                                         );
                                     }
                                     if show_close {
@@ -14747,7 +14760,7 @@ impl OxideMergeApp {
                 });
             ui.add_space(10.0);
             egui::Frame::new()
-                .fill(p.background_alt)
+                .fill(p.frame_background)
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .corner_radius(theme::radius::LG)
                 .inner_margin(Margin::same(theme::space::LG))
@@ -16187,7 +16200,7 @@ impl OxideMergeApp {
                 .show(ctx, |ui| {
                     ui.set_opacity(alpha);
                     egui::Frame::new()
-                        .fill(p.background)
+                        .fill(p.menu_background)
                         .stroke(Stroke::new(1.0_f32, p.border_strong))
                         .corner_radius(theme::radius::LG)
                         .shadow(ctx.global_style().visuals.popup_shadow)
@@ -16832,13 +16845,16 @@ impl eframe::App for OxideMergeApp {
                     top: 2,
                     bottom: 0,
                 }))
-                .show_separator_line(false)
+                // A line in the border color parts the bars from the page, as in Plasma.
+                .show_separator_line(true)
                 .show(root, |ui| self.tab_bar(ui));
         }
         let mut leave_focus = false;
         let mut open_switch = false;
+        // The status bar belongs to the window, as in Plasma, not to the bars above.
+        let status = egui::Frame::new().fill(p.background);
         egui::Panel::bottom("status")
-            .frame(chrome.inner_margin(Margin::symmetric(theme::space::LG, theme::space::XXS)))
+            .frame(status.inner_margin(Margin::symmetric(theme::space::LG, theme::space::XXS)))
             .show(root, |ui| {
                 (leave_focus, open_switch) = self.status_bar(ui);
             });
@@ -17157,6 +17173,7 @@ impl eframe::App for OxideMergeApp {
         }
         self.toasts_ui(ctx);
         drop_overlay(ctx, self.open_dlg.is_some());
+        theme::recolor_tooltips(ctx);
         self.save_session();
         if self.pass_on.is_some() {
             ctx.request_repaint();

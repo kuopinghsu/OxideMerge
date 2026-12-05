@@ -1456,10 +1456,20 @@ impl BinaryView {
         let total = end.div_ceil(bpl).max(1);
 
         let pal = widgets::pal(ui);
+        // The gaps around the bytes (header row, corners) are one frame, as in text.
+        ui.painter().rect_filled(avail, 0.0, pal.frame_background);
+        // The right column (location pane and scroll bar) is one strip down to the bottom.
+        let vtrack = if loc_w > 0.0 {
+            c.overview_background
+        } else {
+            c.text_background
+        };
+        let column = Rect::from_min_max(pos2(right, top), avail.max);
+        ui.painter().rect_filled(column, 0.0, vtrack);
         let header_rect =
             Rect::from_min_max(avail.min, pos2(avail.right(), avail.top() + header_h));
         ui.painter()
-            .rect_filled(header_rect, 0.0, pal.background_alt);
+            .rect_filled(header_rect, 0.0, pal.frame_background);
         ui.painter().hline(
             header_rect.x_range(),
             header_rect.bottom() - 0.5,
@@ -1682,7 +1692,7 @@ impl BinaryView {
             ui.painter().line_segment(
                 [
                     pos2(x0 + pane_w - 1.0, avail.top()),
-                    pos2(x0 + pane_w - 1.0, bottom),
+                    pos2(x0 + pane_w - 1.0, avail.bottom()),
                 ],
                 Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
             );
@@ -1726,14 +1736,21 @@ impl BinaryView {
             visible,
         );
         if overflow > 0.0 {
-            widgets::hscrollbar(
-                ui,
-                self.id.with("hbar"),
-                Rect::from_min_max(pos2(left, bottom), pos2(right, avail.bottom())),
-                &mut self.hscroll,
-                content_w,
-                pane_w,
-            );
+            // Each pane has its own scroll bar, as in text; all move the one shared offset.
+            for p in 0..n {
+                let x0 = left + p as f32 * pane_w;
+                let hbar =
+                    Rect::from_min_max(pos2(x0, bottom), pos2(x0 + pane_w - 1.0, avail.bottom()));
+                ui.painter().rect_filled(hbar, 0.0, c.text_background);
+                widgets::hscrollbar(
+                    ui,
+                    self.id.with(("hbar", p)),
+                    hbar,
+                    &mut self.hscroll,
+                    content_w,
+                    pane_w,
+                );
+            }
         }
         ui.allocate_rect(avail, Sense::hover());
         self.goto_dialog(ui, max_len);

@@ -165,29 +165,60 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
+/// `hex` at `alpha` (0–255): a tint over whatever it is drawn on.
+fn tint(hex: u32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, alpha)
+}
+
 /// Colors of the application chrome (panels, controls, accents).
 #[derive(Clone, Copy)]
 pub struct Palette {
-    /// Title bar, tab strip and status bar.
+    /// Title bar, menu bar and tab strip.
     pub bar_background: Color32,
-    /// Main content surface, cards and dialogs.
+    /// Window content, side panels, dialogs, toolbars and the status bar.
     pub background: Color32,
-    /// Toolbars and pane headers.
-    pub background_alt: Color32,
+    /// Grouped settings, pane and column headers, cards and drawers.
+    pub frame_background: Color32,
+    /// Menus, context menus, drop-down lists, the command palette and toasts.
+    pub menu_background: Color32,
+    pub tooltip_background: Color32,
+    pub tooltip_text: Color32,
+    /// Text fields, lists and tables.
+    pub view_background: Color32,
+    /// Striped rows of lists and tables.
+    pub view_background_alt: Color32,
     pub border: Color32,
     pub border_strong: Color32,
+    /// Raised controls: buttons, combo boxes, checkboxes, the selected segment, toggle buttons
+    /// that are on and the active tab.
     pub control: Color32,
+    /// A raised control under the pointer; its border turns `accent`.
     pub control_hover: Color32,
-    pub control_active: Color32,
-    pub input_background: Color32,
+    /// A raised control while pressed.
+    pub control_pressed: Color32,
+    /// The track behind grouped buttons: tool groups and segmented controls.
+    pub control_group: Color32,
+    /// Flat buttons under the pointer: in groups, standalone icon buttons and inactive tabs.
+    /// Usually a tint, so it shows on the track and on the bar alike.
+    pub control_group_hover: Color32,
+    /// Flat buttons while pressed.
+    pub control_group_pressed: Color32,
+    /// Menu items, list rows and the menu bar's titles under the pointer. Usually a tint, so it
+    /// shows on menus, lists and the bar alike.
+    pub item_hover: Color32,
+    /// Menu items and list rows while pressed.
+    pub item_pressed: Color32,
+    /// Selected rows and selected text in text fields.
+    pub item_selected: Color32,
     pub text: Color32,
     pub text_dim: Color32,
     /// Labels of controls that cannot be used.
     pub text_disabled: Color32,
+    /// Text on `item_selected`: selected rows and the selected entry of a list.
+    pub text_selected: Color32,
     pub accent: Color32,
     pub accent_hover: Color32,
     pub accent_pressed: Color32,
-    pub accent_soft: Color32,
     pub accent_text: Color32,
     pub success: Color32,
     pub warning: Color32,
@@ -307,11 +338,18 @@ pub fn custom_colors(dark: bool, theme: &CustomTheme) -> Colors {
 fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
     let mut p = base_palette(dark);
     custom.apply_ui(&mut p);
+    if !custom.sets_ui("text_selected") {
+        p.text_selected = p.text;
+    }
     if look.high_contrast {
         if dark {
             p.bar_background = rgb(0x000000);
             p.background = rgb(0x0B0B0D);
-            p.background_alt = rgb(0x111215);
+            p.frame_background = rgb(0x111215);
+            p.menu_background = rgb(0x0B0B0D);
+            p.tooltip_background = rgb(0x0B0B0D);
+            p.tooltip_text = rgb(0xFFFFFF);
+            p.view_background_alt = rgb(0x111215);
             p.border = rgb(0x6A6F7A);
             p.border_strong = rgb(0x9AA0AB);
             p.text = rgb(0xFFFFFF);
@@ -322,7 +360,11 @@ fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
             p.accent_pressed = rgb(0xD2DBFF);
         } else {
             p.bar_background = rgb(0xFFFFFF);
-            p.background_alt = rgb(0xFFFFFF);
+            p.frame_background = rgb(0xFFFFFF);
+            p.menu_background = rgb(0xFFFFFF);
+            p.tooltip_background = rgb(0xFFFFFF);
+            p.tooltip_text = rgb(0x000000);
+            p.view_background_alt = rgb(0xF4F5F7);
             p.border = rgb(0x8A909C);
             p.border_strong = rgb(0x505662);
             p.text = rgb(0x000000);
@@ -332,6 +374,7 @@ fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
             p.accent_hover = rgb(0x212D93);
             p.accent_pressed = rgb(0x18216E);
         }
+        p.text_selected = p.text;
     }
     p
 }
@@ -341,20 +384,30 @@ fn base_palette(dark: bool) -> Palette {
         Palette {
             bar_background: rgb(0x17181B),
             background: rgb(0x1E1F23),
-            background_alt: rgb(0x232429),
+            frame_background: rgb(0x232429),
+            menu_background: rgb(0x1E1F23),
+            tooltip_background: rgb(0x1E1F23),
+            tooltip_text: rgb(0xE4E6EA),
+            view_background: rgb(0x16171A),
+            view_background_alt: rgb(0x1B1C20),
             border: rgb(0x2F3137),
             border_strong: rgb(0x43464E),
             control: rgb(0x2A2C31),
             control_hover: rgb(0x34363C),
-            control_active: rgb(0x3D4047),
-            input_background: rgb(0x16171A),
+            control_pressed: rgb(0x3D4047),
+            control_group: rgb(0x17181B),
+            control_group_hover: tint(0xE4E6EA, 33),
+            control_group_pressed: tint(0xE4E6EA, 51),
+            item_hover: tint(0xE4E6EA, 28),
+            item_pressed: tint(0xE4E6EA, 41),
+            item_selected: rgb(0x2C3558),
             text: rgb(0xE4E6EA),
             text_dim: rgb(0x949AA4),
             text_disabled: rgb(0x5C616B),
+            text_selected: rgb(0xE4E6EA),
             accent: rgb(0x7B93FF),
             accent_hover: rgb(0x93A6FF),
             accent_pressed: rgb(0xAEBCFF),
-            accent_soft: rgb(0x2C3558),
             accent_text: rgb(0x10131F),
             success: rgb(0x4CC38A),
             warning: rgb(0xE8B04B),
@@ -367,20 +420,30 @@ fn base_palette(dark: bool) -> Palette {
         Palette {
             bar_background: rgb(0xF1F2F5),
             background: rgb(0xFFFFFF),
-            background_alt: rgb(0xF8F9FB),
+            frame_background: rgb(0xF8F9FB),
+            menu_background: rgb(0xFFFFFF),
+            tooltip_background: rgb(0xFFFFFF),
+            tooltip_text: rgb(0x1D2128),
+            view_background: rgb(0xFFFFFF),
+            view_background_alt: rgb(0xF8F9FB),
             border: rgb(0xE1E4E9),
             border_strong: rgb(0xC9CED6),
-            control: rgb(0xF0F1F4),
+            control: rgb(0xFFFFFF),
             control_hover: rgb(0xE6E8EC),
-            control_active: rgb(0xDADDE3),
-            input_background: rgb(0xFFFFFF),
+            control_pressed: rgb(0xDADDE3),
+            control_group: rgb(0xF0F1F4),
+            control_group_hover: tint(0x1D2128, 33),
+            control_group_pressed: tint(0x1D2128, 51),
+            item_hover: tint(0x1D2128, 28),
+            item_pressed: tint(0x1D2128, 41),
+            item_selected: rgb(0xE5E9FD),
             text: rgb(0x1D2128),
             text_dim: rgb(0x687080),
             text_disabled: rgb(0xAEB3BC),
+            text_selected: rgb(0x1D2128),
             accent: rgb(0x4E62E0),
             accent_hover: rgb(0x3F52CC),
             accent_pressed: rgb(0x3343AE),
-            accent_soft: rgb(0xE5E9FD),
             accent_text: rgb(0xFFFFFF),
             success: rgb(0x1F9254),
             warning: rgb(0xB7791F),
@@ -415,6 +478,9 @@ pub struct Colors {
     /// Change markers in the gutter and the location pane.
     pub change_marker: Color32,
     pub conflict_marker: Color32,
+    /// Bars of added and of removed lines.
+    pub added_marker: Color32,
+    pub removed_marker: Color32,
     pub gutter_background: Color32,
     pub gutter_text: Color32,
     pub text: Color32,
@@ -495,6 +561,8 @@ fn colors_with(dark: bool, look: Look, custom: &Overrides) -> Colors {
             &mut c.removed_text,
             &mut c.change_marker,
             &mut c.conflict_marker,
+            &mut c.added_marker,
+            &mut c.removed_marker,
         ] {
             *col = more(*col, toward);
         }
@@ -741,15 +809,6 @@ fn selection_contrast(c: &Colors) -> f32 {
 /// a compare, the matches of a search and each other), to be told apart at a glance.
 const CLEARLY_APART: i32 = 48;
 
-/// The built-in color behind selected text in the fields of the application.
-fn selection_fill(dark: bool) -> Color32 {
-    if dark {
-        rgb(0x34407A)
-    } else {
-        rgb(0xD6DCFB)
-    }
-}
-
 /// The built-in color behind selected text in the compare views: a deeper violet than the
 /// fields' selection, to tell the match find is on from the other matches, and the selection
 /// from the blue of changed lines and words.
@@ -783,6 +842,8 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
             added_text: rgb(0x2F6E40),
             change_marker: rgb(0x6AA8E8),
             conflict_marker: rgb(0xF2706A),
+            added_marker: ui.success,
+            removed_marker: ui.danger,
             gutter_background: rgb(0x1B1C20),
             gutter_text: rgb(0x5F646E),
             text: rgb(0xDCDFE4),
@@ -818,6 +879,8 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
             added_text: rgb(0xB5E3A0),
             change_marker: rgb(0x619BE0),
             conflict_marker: rgb(0xE05252),
+            added_marker: ui.success,
+            removed_marker: ui.danger,
             gutter_background: rgb(0xF8F9FB),
             gutter_text: rgb(0xA2A9B4),
             text: rgb(0x1D2128),
@@ -834,6 +897,97 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
         }
     }
 }
+
+//------------------------------------------------------------------------------
+// - egui fills tooltips like menus, with `window_fill`, and has no tooltip color of its own.
+// - Runs after the frame is laid out: a tooltip layer is one with a rectangle in the menu
+//   color, and only its default-colored text changes, so colored text keeps its color.
+// - egui groups a frame with a shadow into one `Shape::Vec`, so shapes are searched within.
+// - While a tooltip fades in, egui multiplies its colors by the opacity: colors match when
+//   they are the menu colors faded, and the tooltip colors are faded the same way.
+// - Other layers drawn above everything, such as the drop overlay, are left alone.
+//------------------------------------------------------------------------------
+/// Repaints this frame's tooltips in the tooltip colors of the palette in use.
+pub fn recolor_tooltips(ctx: &egui::Context) {
+    let style = ctx.global_style();
+    let p = palette(style.visuals.dark_mode);
+    let (menu, text) = (style.visuals.window_fill, style.visuals.text_color());
+    if (menu, text) == (p.tooltip_background, p.tooltip_text) {
+        return;
+    }
+    let layers: Vec<egui::LayerId> = ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|l| l.order == egui::Order::Tooltip)
+            .collect()
+    });
+    let is_frame =
+        |s: &egui::Shape| matches!(s, egui::Shape::Rect(r) if fade_of(r.fill, menu).is_some());
+    ctx.graphics_mut(|g| {
+        for layer in layers {
+            let Some(list) = g.get_mut(layer) else {
+                continue;
+            };
+            if !list.all_entries().any(|c| any_shape(&c.shape, &is_frame)) {
+                continue;
+            }
+            for i in 0..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |c| {
+                    swap_colors(
+                        &mut c.shape,
+                        (menu, text),
+                        (p.tooltip_background, p.tooltip_text),
+                    );
+                });
+            }
+        }
+    });
+}
+
+/// Whether `shape`, or a shape grouped within it, passes `test`.
+fn any_shape(shape: &egui::Shape, test: &dyn Fn(&egui::Shape) -> bool) -> bool {
+    match shape {
+        egui::Shape::Vec(v) => v.iter().any(|s| any_shape(s, test)),
+        s => test(s),
+    }
+}
+
+/// The opacity `c` is drawn at when it is `base` faded, as egui fades a tooltip in.
+fn fade_of(c: Color32, base: Color32) -> Option<f32> {
+    if c.a() == 0 || base.a() == 0 {
+        return None;
+    }
+    let opacity = c.a() as f32 / base.a() as f32;
+    let faded = base.gamma_multiply(opacity);
+    let near = |x: u8, y: u8| x.abs_diff(y) <= 2;
+    let same = near(faded.r(), c.r()) && near(faded.g(), c.g()) && near(faded.b(), c.b());
+    same.then_some(opacity)
+}
+
+/// Gives rectangles filled with `from.0` the fill `to.0`, and default text in `from.1` the
+/// color `to.1`, at the same opacity, in `shape` and the shapes grouped within it.
+fn swap_colors(shape: &mut egui::Shape, from: (Color32, Color32), to: (Color32, Color32)) {
+    match shape {
+        egui::Shape::Rect(r) => {
+            if let Some(opacity) = fade_of(r.fill, from.0) {
+                r.fill = to.0.gamma_multiply(opacity);
+            }
+        }
+        egui::Shape::Text(t) => {
+            if let Some(opacity) = fade_of(t.fallback_color, from.1) {
+                t.fallback_color = to.1.gamma_multiply(opacity);
+            }
+        }
+        egui::Shape::Vec(v) => v.iter_mut().for_each(|s| swap_colors(s, from, to)),
+        _ => {}
+    }
+}
+
+/// Opacity of the text color for scroll bar thumbs.
+pub const SCROLL_THUMB: f32 = 0.4;
+/// Opacity of the text color for a scroll bar thumb under the pointer or being dragged.
+pub const SCROLL_THUMB_HOVER: f32 = 0.6;
 
 /// Installs the visual style (colors, spacing, rounding, typography) for the given mode and
 /// look; the look also applies to [`palette`] and [`colors`] from now on.
@@ -870,7 +1024,26 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     s.icon_width_inner = 9.0;
     s.icon_spacing = 6.0;
     s.slider_rail_height = 4.0;
-    s.scroll = egui::style::ScrollStyle::thin();
+    // Scroll bars like the text views' (`widgets::vscrollbar`): no track, thin until hovered,
+    // the thumb in the text color at `SCROLL_THUMB`, stronger on hover.
+    s.scroll = egui::style::ScrollStyle {
+        floating: true,
+        bar_width: 8.0,
+        floating_width: 5.0,
+        floating_allocated_width: 8.0,
+        handle_min_length: 24.0,
+        foreground_color: true,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: SCROLL_THUMB,
+        active_handle_opacity: SCROLL_THUMB,
+        interact_handle_opacity: SCROLL_THUMB_HOVER,
+        ..egui::style::ScrollStyle::thin()
+    };
+    // No fade at the ends of scroll areas: egui fades into the panel color, a pale haze over a
+    // differently colored view; border lines and scroll bars already show the edges.
+    s.scroll.fade.strength = 0.0;
 
     if look.compact {
         s.item_spacing = egui::vec2(step(space::SM), 3.0);
@@ -895,7 +1068,7 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     };
     v.override_text_color = None;
     v.panel_fill = p.background;
-    v.window_fill = p.background;
+    v.window_fill = p.menu_background;
     v.window_stroke = Stroke::new(1.0_f32, p.border);
     v.window_corner_radius = CornerRadius::same(radius::XL);
     v.menu_corner_radius = CornerRadius::same(radius::LG);
@@ -912,14 +1085,15 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
         color: Color32::from_black_alpha(if dark { 100 } else { 30 }),
     };
     v.window_highlight_topmost = false;
-    v.faint_bg_color = p.background_alt;
-    v.extreme_bg_color = p.input_background;
-    v.code_bg_color = p.control;
+    v.faint_bg_color = p.view_background_alt;
+    v.extreme_bg_color = p.view_background;
+    v.code_bg_color = p.control_group;
     v.hyperlink_color = p.accent;
     v.warn_fg_color = p.warning;
     v.error_fg_color = p.danger;
-    v.selection.bg_fill = selection_fill(dark);
-    v.selection.stroke = Stroke::new(1.0_f32, if dark { rgb(0xDDE3FF) } else { rgb(0x2B3AA8) });
+    // Selected rows and selected text in fields.
+    v.selection.bg_fill = p.item_selected;
+    v.selection.stroke = Stroke::new(1.0_f32, p.text_selected);
     v.slider_trailing_fill = true;
     v.striped = false;
     v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
@@ -946,13 +1120,14 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
 
     w.hovered.bg_fill = p.control_hover;
     w.hovered.weak_bg_fill = p.control_hover;
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
+    // A raised control under the pointer shows it on its border, as Plasma does.
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
     w.hovered.fg_stroke = Stroke::new(1.5_f32, p.text);
     w.hovered.corner_radius = control;
     w.hovered.expansion = 0.0;
 
-    w.active.bg_fill = p.control_active;
-    w.active.weak_bg_fill = p.control_active;
+    w.active.bg_fill = p.control_pressed;
+    w.active.weak_bg_fill = p.control_pressed;
     w.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
     w.active.fg_stroke = Stroke::new(1.5_f32, p.text);
     w.active.corner_radius = control;
@@ -968,9 +1143,65 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     ctx.set_global_style(style);
 }
 
+/// Gives egui's flat buttons in `v` the item colors on hover and press: for menus, whose items
+/// sit on the menu color, not on raised controls.
+pub fn item_states(v: &mut egui::Visuals, p: &Palette) {
+    let w = &mut v.widgets;
+    for (state, fill) in [
+        (&mut w.hovered, p.item_hover),
+        (&mut w.active, p.item_pressed),
+        (&mut w.open, p.item_hover),
+    ] {
+        state.weak_bg_fill = fill;
+    }
+}
+
+/// Gives the rows of egui tables in `v` the item color under the pointer: tables are lists.
+pub fn list_states(v: &mut egui::Visuals, p: &Palette) {
+    v.widgets.hovered.bg_fill = p.item_hover;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tooltips_take_the_tooltip_colors_inside_their_shadowed_frame() {
+        let mut light = CustomTheme::default();
+        light
+            .ui
+            .insert("tooltip_background".into(), "#232627".into());
+        light.ui.insert("tooltip_text".into(), "#FCFCFC".into());
+        set_custom(&light, &CustomTheme::default());
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        // The first pass only measures the tooltip; later ones paint it, faded in.
+        for pass in 0..3 {
+            let input = egui::RawInput {
+                time: Some(pass as f64),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                apply(ui.ctx(), false, Look::default());
+                let (layer, at) = (ui.layer_id(), egui::pos2(50.0, 50.0));
+                egui::Tooltip::always_open(ui.ctx().clone(), layer, egui::Id::unique("tip"), at)
+                    .show(|ui| ui.label("Tip"));
+                recolor_tooltips(ui.ctx());
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        set_custom(&CustomTheme::default(), &CustomTheme::default());
+        let painted =
+            |test: &dyn Fn(&egui::Shape) -> bool| shapes.iter().any(|c| any_shape(&c.shape, test));
+        let (fill, ink) = (rgb(0x232627), rgb(0xFCFCFC));
+        assert!(painted(
+            &|s| matches!(s, egui::Shape::Rect(r) if r.fill == fill)
+        ));
+        assert!(painted(
+            &|s| matches!(s, egui::Shape::Text(t) if t.fallback_color == ink)
+        ));
+    }
 
     #[test]
     fn a_line_color_keeps_its_hue_when_no_blend_is_readable_enough() {
@@ -1290,11 +1521,11 @@ mod tests {
 
     #[test]
     fn a_theme_can_set_the_selection_color_of_the_compare_views() {
-        for (dark, built_in, fields) in [(false, 0xA99BF2, 0xD6DCFB), (true, 0x5A48B0, 0x34407A)] {
+        for (dark, built_in, fields) in [(false, 0xA99BF2, 0xE5E9FD), (true, 0x5A48B0, 0x2C3558)] {
             let plain = custom_colors(dark, &CustomTheme::default());
             assert_eq!(plain.text_selection, rgb(built_in));
-            // The fields of the application keep their lighter one.
-            assert_eq!(selection_fill(dark), rgb(fields));
+            // The fields of the application take the selected item color.
+            assert_eq!(base_palette(dark).item_selected, rgb(fields));
             let theme = CustomTheme {
                 diff: [("text_selection".to_string(), "#80A040".to_string())].into(),
                 ..Default::default()
@@ -1316,7 +1547,26 @@ mod tests {
                 let p = palette_for(dark, Look::from_bits(bits));
                 // Rest, hover and pressed differ, for neutral and accent controls.
                 assert!(dist(p.control, p.control_hover) > 10);
-                assert!(dist(p.control_hover, p.control_active) > 10);
+                assert!(dist(p.control_hover, p.control_pressed) > 10);
+                // Flat items and grouped buttons show hover and press on each surface below.
+                for (below, hover, press) in [
+                    (p.menu_background, p.item_hover, p.item_pressed),
+                    (p.view_background, p.item_hover, p.item_pressed),
+                    (p.bar_background, p.item_hover, p.item_pressed),
+                    (
+                        p.control_group,
+                        p.control_group_hover,
+                        p.control_group_pressed,
+                    ),
+                    (
+                        p.bar_background,
+                        p.control_group_hover,
+                        p.control_group_pressed,
+                    ),
+                ] {
+                    assert!(dist(below, below.blend(hover)) > 10);
+                    assert!(dist(below.blend(hover), below.blend(press)) > 10);
+                }
                 assert!(dist(p.accent, p.accent_hover) > 20);
                 assert!(dist(p.accent_hover, p.accent_pressed) > 20);
                 // Disabled labels are dimmer than secondary text but still readable.

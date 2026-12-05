@@ -59,6 +59,21 @@ fn icon_size() -> f32 {
     theme::icon_px(16.0)
 }
 
+/// Tag of the area inside a button group's track, see [`outlined_group`].
+const GROUP_TAG: &str = "oxidemerge.button_group";
+
+/// Whether `ui` is inside the track of a button group.
+fn in_group(ui: &Ui) -> bool {
+    ui.stack().iter().any(|s| s.info.tags.contains(GROUP_TAG))
+}
+
+/// The fill of a button on a group's track: inset from the track's edge, as segments are,
+/// since a tool group's track has no room above and below its buttons.
+fn track_fill(rect: Rect) -> (Rect, u8) {
+    let inset = Vec2::new(1.0, f32::from(theme::space::XXS));
+    (rect.shrink2(inset), theme::radius::SM)
+}
+
 /// Formats a tooltip with the keyboard shortcut that does the same thing, written like the
 /// Help & Shortcuts dialog writes it.
 pub fn with_key(tip: &str, key: &str) -> String {
@@ -116,6 +131,17 @@ pub fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, radius: u8) {
             Stroke::new(2.0_f32, pal(ui).accent),
             StrokeKind::Outside,
         );
+    }
+}
+
+/// The fill of a raised control: rest, under the pointer or pressed.
+fn raised_fill(p: &Palette, pressed: bool, hovered: bool) -> Color32 {
+    if pressed {
+        p.control_pressed
+    } else if hovered {
+        p.control_hover
+    } else {
+        p.control
     }
 }
 
@@ -185,11 +211,25 @@ fn paint_button(
     if ui.is_rect_visible(rect) {
         let hovered = usable && resp.hovered();
         let pressed = usable && resp.is_pointer_button_down_on();
+        let grouped = in_group(ui);
+        // Flat buttons tint like the surface below: a group's track, or the window and bars.
+        let (flat_hover, flat_pressed) = if matches!(look, Look::Segment(_)) || grouped {
+            (p.control_group_hover, p.control_group_pressed)
+        } else {
+            (p.item_hover, p.item_pressed)
+        };
+        // A tool group's track has no room above and below its buttons, so their fill keeps a
+        // margin to its edge, as segments do; segments have it from their own track.
+        let (fill_rect, radius) = if grouped && !matches!(look, Look::Segment(_)) {
+            track_fill(rect)
+        } else {
+            (rect, theme::radius::MD)
+        };
         let (fill, stroke) = match look {
             Look::Primary => (
                 // Gray rather than a faded accent, which left pale text on pale blue.
                 if drawn_disabled {
-                    p.control_active
+                    p.control_pressed
                 } else if pressed {
                     p.accent_pressed
                 } else if hovered {
@@ -201,7 +241,7 @@ fn paint_button(
             ),
             Look::Danger => (
                 if drawn_disabled {
-                    p.control_active
+                    p.control_pressed
                 } else {
                     p.danger.lerp_to_gamma(
                         p.text,
@@ -215,41 +255,23 @@ fn paint_button(
                 Stroke::NONE,
             ),
             Look::Secondary => (
-                if pressed {
-                    p.control_active
-                } else if hovered {
-                    p.control_hover
-                } else {
-                    p.background
-                },
-                Stroke::new(1.0_f32, p.border_strong),
+                raised_fill(&p, pressed, hovered),
+                Stroke::new(1.0_f32, if hovered { p.accent } else { p.border_strong }),
             ),
+            // An on toggle is raised like the selected segment, its icon in the accent.
             Look::Toggle(true) => (
-                p.accent_soft.lerp_to_gamma(
-                    p.accent,
-                    match (pressed, hovered) {
-                        (true, _) => 0.3,
-                        (_, true) => 0.15,
-                        _ => 0.0,
-                    },
-                ),
-                Stroke::NONE,
+                raised_fill(&p, pressed, hovered),
+                Stroke::new(1.0_f32, if hovered { p.accent } else { p.border }),
             ),
-            Look::Segment(true) => (
-                if ui.visuals().dark_mode {
-                    p.control_active
-                } else {
-                    p.background
-                },
-                Stroke::new(1.0_f32, p.border),
-            ),
-            _ if pressed => (p.control_active, Stroke::NONE),
-            _ if hovered => (p.control_hover, Stroke::NONE),
+            // The selected segment is a raised button on the group's track.
+            Look::Segment(true) => (p.control, Stroke::new(1.0_f32, p.border)),
+            _ if pressed => (flat_pressed, Stroke::NONE),
+            _ if hovered => (flat_hover, Stroke::NONE),
             _ => (Color32::TRANSPARENT, Stroke::NONE),
         };
         painter.rect(
-            rect,
-            CornerRadius::same(theme::radius::MD),
+            fill_rect,
+            CornerRadius::same(radius),
             fill,
             stroke,
             StrokeKind::Inside,
@@ -281,9 +303,9 @@ pub fn mark_outline(p: &Palette) -> Color32 {
     p.border_strong.lerp_to_gamma(p.text_dim, 0.7)
 }
 
-/// Runs `add` with checkboxes and radio buttons outlined by [`mark_outline`], darker on hover.
-/// The style is changed and put back around `add`, rather than in a child `Ui`, which would lay
-/// out differently in a grid's cell.
+/// Runs `add` with checkboxes and radio buttons outlined by [`mark_outline`], in the accent
+/// color on hover like other raised controls. The style is changed and put back around `add`,
+/// rather than in a child `Ui`, which would lay out differently in a grid's cell.
 pub fn with_marks<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal(ui);
     let before = (
@@ -292,7 +314,7 @@ pub fn with_marks<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     );
     let w = &mut ui.visuals_mut().widgets;
     w.inactive.bg_stroke = Stroke::new(1.0_f32, mark_outline(&p));
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, p.text_dim);
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
     let out = add(ui);
     let w = &mut ui.visuals_mut().widgets;
     (w.inactive.bg_stroke, w.hovered.bg_stroke) = before;
@@ -343,7 +365,7 @@ pub fn mini_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
         let hovered = resp.hovered();
         if hovered {
             ui.painter()
-                .rect_filled(rect, theme::radius::XS, p.control_hover);
+                .rect_filled(rect, theme::radius::XS, p.item_hover);
         }
         let fg = if hovered { p.text } else { p.text_dim };
         icons::paint(ui.painter(), rect.shrink(2.5), icon, fg);
@@ -388,8 +410,19 @@ pub fn icon_button_hint(ui: &mut Ui, icon: Icon, tip: &str, hint: &str) -> Respo
     .on_hover_ui(|ui| {
         ui.set_max_width(340.0);
         ui.label(tip);
-        ui.weak(hint);
+        tip_hint(ui, hint);
     })
+}
+
+//------------------------------------------------------------------------------
+// - Weak text gets its color when the label is built, so the tooltip recolor can't reach
+//   it; the hint takes the tooltip colors directly.
+//------------------------------------------------------------------------------
+/// Adds `hint` below a tooltip's title, in the tooltip text color muted toward its background.
+fn tip_hint(ui: &mut Ui, hint: &str) {
+    let p = pal(ui);
+    let muted = p.tooltip_text.lerp_to_gamma(p.tooltip_background, 0.3);
+    ui.label(egui::RichText::new(hint).color(muted));
 }
 
 /// Frameless text button that highlights on hover.
@@ -615,7 +648,7 @@ pub fn segmented_tips<T: PartialEq + Copy>(
     let p = pal(ui);
     let mut changed = false;
     egui::Frame::new()
-        .fill(p.control)
+        .fill(p.control_group)
         // Match [`paint_button`]'s MD so the track and the selected segment share one shape.
         .corner_radius(theme::radius::MD)
         .inner_margin(Margin::same(theme::space::XXS))
@@ -663,7 +696,8 @@ pub fn layout_choice(ui: &mut Ui, layout: &mut crate::config::TextLayout) -> boo
     );
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     // Same radius as the segment buttons inside (MD), not a rounder LG track.
-    ui.painter().rect_filled(rect, theme::radius::MD, p.control);
+    ui.painter()
+        .rect_filled(rect, theme::radius::MD, p.control_group);
     let mut row = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink(pad))
@@ -693,7 +727,7 @@ pub fn layout_choice(ui: &mut Ui, layout: &mut crate::config::TextLayout) -> boo
             .on_hover_ui(|ui| {
                 ui.set_max_width(340.0);
                 ui.label(name);
-                ui.weak(tr("view.layout_help"));
+                tip_hint(ui, tr("view.layout_help"));
             })
             .clicked()
                 && !sel
@@ -717,14 +751,8 @@ pub fn search_button(ui: &mut Ui, width: f32, hint: &str, keys: &str, label: &st
     painter.rect(
         rect,
         theme::radius::MD,
-        if resp.is_pointer_button_down_on() {
-            p.control_active
-        } else if hovered {
-            p.control_hover
-        } else {
-            p.control
-        },
-        Stroke::new(1.0_f32, if hovered { p.border_strong } else { p.border }),
+        raised_fill(&p, resp.is_pointer_button_down_on(), hovered),
+        Stroke::new(1.0_f32, if hovered { p.accent } else { p.border }),
         egui::StrokeKind::Inside,
     );
     let icon = Rect::from_center_size(
@@ -774,7 +802,7 @@ pub fn search_button(ui: &mut Ui, width: f32, hint: &str, keys: &str, label: &st
 pub fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal(ui);
     let r = egui::Frame::new()
-        .fill(p.background_alt)
+        .fill(p.background)
         .inner_margin(Margin::symmetric(theme::space::MD, theme::space::XS))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -898,7 +926,7 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
 pub fn outlined_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     let p = pal(ui);
     egui::Frame::new()
-        .fill(p.background)
+        .fill(p.control_group)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(theme::radius::MD)
         .inner_margin(Margin::symmetric(
@@ -912,7 +940,10 @@ pub fn outlined_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::I
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                add(ui)
+                // Marks the track, so the buttons in it hover in the group's colors.
+                let track = egui::UiStackInfo::new(egui::UiKind::GenericArea).with_tag(GROUP_TAG);
+                ui.scope_builder(egui::UiBuilder::new().ui_stack_info(track), add)
+                    .inner
             })
             .inner
         })
@@ -992,15 +1023,16 @@ pub fn secondary_controls(ui: &mut Ui) {
     let p = pal(ui);
     let w = &mut ui.visuals_mut().widgets;
     for (v, fill) in [
-        (&mut w.inactive, p.background),
+        (&mut w.inactive, p.control),
         (&mut w.hovered, p.control_hover),
-        (&mut w.active, p.control_active),
+        (&mut w.active, p.control_pressed),
         (&mut w.open, p.control_hover),
     ] {
         v.weak_bg_fill = fill;
         v.bg_fill = fill;
         v.bg_stroke = egui::Stroke::new(1.0, p.border_strong);
     }
+    w.hovered.bg_stroke = egui::Stroke::new(1.0, p.accent);
 }
 
 /// A filter in a strip of filters: a [`chip`] that can be clicked, with an optional count
@@ -1181,7 +1213,11 @@ pub fn stop_slider(
                 color,
             );
         };
-        track(x_of(0.0), x_of(last as f32), p.control_active);
+        track(
+            x_of(0.0),
+            x_of(last as f32),
+            p.text.gamma_multiply(theme::SCROLL_THUMB),
+        );
         track(x_of(0.0), hx.clamp(x_of(0.0), x_of(last as f32)), p.accent);
         for (i, g) in galleys.into_iter().enumerate() {
             let x = x_of(i as f32);
@@ -1210,7 +1246,7 @@ pub fn stop_slider(
         painter.circle(
             egui::pos2(hx, y),
             handle_r,
-            p.background,
+            p.control,
             Stroke::new(if focused { 3.0 } else { 2.0 }, p.accent),
         );
     }
@@ -1344,19 +1380,41 @@ pub fn chip_button_named(
         resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &name));
     }
     if ui.is_rect_visible(rect) {
-        let fill = if opts.openable && resp.is_pointer_button_down_on() {
-            p.control_active
-        } else if opts.openable && (resp.hovered() || resp.has_focus()) {
-            p.control_hover
-        } else if opts.filled {
-            p.control
+        let pressed = opts.openable && resp.is_pointer_button_down_on();
+        let hovered = opts.openable && (resp.hovered() || resp.has_focus());
+        let on_track = !opts.filled && in_group(ui);
+        // A filled chip is a raised control; an unfilled one is a flat button on its surface.
+        let (fill, stroke) = if opts.filled {
+            let border = if opts.openable && resp.hovered() {
+                Stroke::new(1.0_f32, p.accent)
+            } else {
+                Stroke::NONE
+            };
+            (raised_fill(&p, pressed, hovered), border)
         } else {
-            Color32::TRANSPARENT
+            let (hover, press) = if on_track {
+                (p.control_group_hover, p.control_group_pressed)
+            } else {
+                (p.item_hover, p.item_pressed)
+            };
+            let fill = if pressed {
+                press
+            } else if hovered {
+                hover
+            } else {
+                Color32::TRANSPARENT
+            };
+            (fill, Stroke::NONE)
         };
         let painter = ui.painter();
         // Same radius as [`outlined_group`] / toolbar buttons so a chip in a tool outline
-        // shares one shape instead of a pill inside a squarer frame.
-        painter.rect_filled(rect, theme::radius::MD, fill);
+        // shares one shape instead of a pill inside a squarer frame; on a track, inset.
+        let (fill_rect, radius) = if on_track {
+            track_fill(rect)
+        } else {
+            (rect, theme::radius::MD)
+        };
+        painter.rect(fill_rect, radius, fill, stroke, StrokeKind::Inside);
         let mut x = rect.left() + 8.0;
         let icon_rect = Rect::from_min_size(
             egui::pos2(x, rect.center().y - icon_w / 2.0),
@@ -1444,15 +1502,19 @@ pub fn chip_select(ui: &mut Ui, name: &str, value: &str, min_width: f32) -> Resp
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0 + theme::grow()), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{name} {value}")));
     if ui.is_rect_visible(rect) {
-        let fill = if resp.is_pointer_button_down_on() {
-            p.control_active
-        } else if resp.hovered() || resp.has_focus() {
-            p.control_hover
-        } else {
-            p.control
-        };
+        let fill = raised_fill(
+            &p,
+            resp.is_pointer_button_down_on(),
+            resp.hovered() || resp.has_focus(),
+        );
         let painter = ui.painter();
-        painter.rect_filled(rect, theme::radius::MD, fill);
+        // Under the pointer, the accent border of the other raised controls.
+        let stroke = if resp.hovered() {
+            Stroke::new(1.0_f32, p.accent)
+        } else {
+            Stroke::NONE
+        };
+        painter.rect(rect, theme::radius::MD, fill, stroke, StrokeKind::Inside);
         let y = rect.center().y;
         let value_rect = Rect::from_min_max(
             egui::pos2(rect.left(), rect.top()),
@@ -1473,6 +1535,19 @@ pub fn chip_select(ui: &mut Ui, name: &str, value: &str, min_width: f32) -> Resp
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Keeps a chip's accent border while its menu is open: once the pointer is in the menu, egui no
+/// longer reports the chip as hovered.
+pub fn chip_open(ui: &Ui, chip: &Response, open: bool) {
+    if open && ui.is_rect_visible(chip.rect) {
+        ui.painter().rect_stroke(
+            chip.rect,
+            theme::radius::MD,
+            Stroke::new(1.0_f32, pal(ui).accent),
+            StrokeKind::Inside,
+        );
+    }
+}
+
 /// The pick list a [`chip_select`] opens: one row per choice of `choices`, the one `on` checked;
 /// the index of the row clicked, which closes it.
 pub fn chip_popup(
@@ -1483,7 +1558,7 @@ pub fn chip_popup(
     mono: bool,
 ) -> Option<usize> {
     let mut picked = None;
-    egui::Popup::from_toggle_button_response(chip)
+    let shown = egui::Popup::from_toggle_button_response(chip)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(pick_frame(ui))
         .show(|ui| {
@@ -1497,6 +1572,7 @@ pub fn chip_popup(
                 }
             });
         });
+    chip_open(ui, chip, shown.is_some());
     picked
 }
 
@@ -1706,7 +1782,7 @@ pub fn side_chip(ui: &mut Ui, side: usize, panes: usize) -> Response {
 pub fn card(ui: &Ui) -> egui::Frame {
     let p = pal(ui);
     egui::Frame::new()
-        .fill(p.background)
+        .fill(p.frame_background)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(theme::radius::XL)
         .inner_margin(Margin::same(theme::space::XL))
@@ -1734,7 +1810,7 @@ pub fn drawer<T: PartialEq + Copy>(
         .size_range(280.0..=720.0)
         .frame(
             egui::Frame::new()
-                .fill(p.background)
+                .fill(p.frame_background)
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .inner_margin(Margin::symmetric(theme::space::LG, theme::space::CONTROL)),
         )
@@ -1774,6 +1850,16 @@ pub fn drawer_toggle(ui: &mut Ui, open: &mut bool) -> Response {
     )
 }
 
+/// The color of a scroll bar thumb, the same as egui's scroll areas draw it.
+fn thumb_color(p: &Palette, active: bool) -> Color32 {
+    let opacity = if active {
+        theme::SCROLL_THUMB_HOVER
+    } else {
+        theme::SCROLL_THUMB
+    };
+    p.text.gamma_multiply(opacity)
+}
+
 /// Draws a vertical scrollbar in `rect`. `scroll` is the first visible row.
 pub fn vscrollbar(
     ui: &mut Ui,
@@ -1804,11 +1890,7 @@ pub fn vscrollbar(
         egui::vec2(w, thumb_h),
     );
     if max_scroll > 0.0 {
-        painter.rect_filled(
-            thumb,
-            w / 2.0,
-            if active { p.text_dim } else { p.border_strong },
-        );
+        painter.rect_filled(thumb, w / 2.0, thumb_color(&p, active));
     }
     if resp.dragged() || resp.clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
@@ -1846,11 +1928,7 @@ pub fn hscrollbar(
         egui::pos2(thumb_left, rect.center().y - hgt / 2.0),
         egui::vec2(thumb_w, hgt),
     );
-    painter.rect_filled(
-        thumb,
-        hgt / 2.0,
-        if active { p.text_dim } else { p.border_strong },
-    );
+    painter.rect_filled(thumb, hgt / 2.0, thumb_color(&p, active));
     if resp.dragged() || resp.clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
             let f =
@@ -2004,16 +2082,16 @@ pub fn nav_item(ui: &mut Ui, selected: bool, icon: Icon, label: &str) -> Respons
     );
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
     let fill = if selected {
-        p.accent_soft
+        p.item_selected
     } else if resp.is_pointer_button_down_on() {
-        p.control_active
+        p.item_pressed
     } else if resp.hovered() {
-        p.control_hover
+        p.item_hover
     } else {
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, theme::radius::MD, fill);
-    let fg = if selected { p.accent } else { p.text };
+    let fg = if selected { p.text_selected } else { p.text };
     icons::paint(
         ui.painter(),
         Rect::from_center_size(
@@ -2041,9 +2119,10 @@ pub fn nav_item(ui: &mut Ui, selected: bool, icon: Icon, label: &str) -> Respons
 
 /// The frame of every dialog: the same margin, corners, border and shadow as a window, so
 /// modal dialogs and floating windows look alike (egui gives a modal the tighter frame of a
-/// popup menu).
+/// popup menu). Dialogs take the window's background; egui's own window fill is the menus'.
 pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
-    egui::Frame::window(&ctx.global_style())
+    let style = ctx.global_style();
+    egui::Frame::window(&style).fill(style.visuals.panel_fill)
 }
 
 /// A modal dialog in [`dialog_frame`].
@@ -2339,7 +2418,11 @@ fn slider_named<N: egui::emath::Numeric>(
                     color,
                 );
             };
-            track(left, left + span, p.control_active);
+            track(
+                left,
+                left + span,
+                p.text.gamma_multiply(theme::SCROLL_THUMB),
+            );
             track(left, hx, p.accent);
             // One circle only: focus thickens the stroke instead of drawing a second ring around it.
             let hovered = resp.hovered() || resp.dragged();
@@ -2351,7 +2434,7 @@ fn slider_named<N: egui::emath::Numeric>(
                 } else {
                     handle
                 },
-                p.background,
+                p.control,
                 Stroke::new(if focused { 3.0 } else { 2.0 }, p.accent),
             );
         }
@@ -2419,8 +2502,11 @@ pub fn menu_width(ctx: &egui::Context) -> f32 {
         .unwrap_or(MENU_MIN_WIDTH)
 }
 
-/// Styles the contents of a menu: the shared width and row padding. Called first in every menu.
+/// Styles the contents of a menu: the item colors, the shared width and row padding. Called
+/// first in every menu.
 pub fn menu_setup(ui: &mut Ui) {
+    let p = pal(ui);
+    theme::item_states(ui.visuals_mut(), &p);
     ui.spacing_mut().button_padding = MENU_ITEM_PADDING;
     ui.set_min_width(menu_width(ui.ctx()));
 }
@@ -2537,11 +2623,11 @@ fn pick_row_base(
     resp.widget_info(|| info(ui.is_enabled()));
     if ui.is_rect_visible(rect) {
         let fill = if on {
-            p.accent_soft
+            p.item_selected
         } else if resp.is_pointer_button_down_on() {
-            p.control_active
+            p.item_pressed
         } else if resp.hovered() || resp.has_focus() {
-            p.control_hover
+            p.item_hover
         } else {
             Color32::TRANSPARENT
         };
@@ -2552,7 +2638,7 @@ fn pick_row_base(
             Vec2::splat(mark_w),
         );
         if on {
-            icons::paint(ui.painter(), mark, Icon::Check, p.accent);
+            icons::paint(ui.painter(), mark, Icon::Check, p.text);
         } else if let Some(icon) = icon {
             icons::paint(ui.painter(), mark, icon, p.text_dim);
         }

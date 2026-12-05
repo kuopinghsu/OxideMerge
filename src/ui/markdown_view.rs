@@ -590,12 +590,7 @@ impl MarkdownView {
         // The location pane is the scroll bar too: its box is the part in view, and is dragged.
         let side = if location { 8.0 + 7.0 * n as f32 } else { BAR };
         let header = ui.allocate_space(vec2(ui.available_width(), HEADER)).1;
-        ui.painter().rect_filled(header, 0.0, pal.background_alt);
-        ui.painter().hline(
-            header.x_range(),
-            header.bottom() - 0.5,
-            Stroke::new(1.0_f32, pal.border),
-        );
+        ui.painter().rect_filled(header, 0.0, pal.frame_background);
         let (lefts, col) =
             self.columns(header.left() + MARGIN, header.width() - side - 2.0 * MARGIN);
         for (p, left) in lefts.iter().enumerate().take(self.labels.len()) {
@@ -610,8 +605,18 @@ impl MarkdownView {
             self.pane_header(ui, p, n, rect);
         }
 
-        let body = ui.available_rect_before_wrap();
+        // The document starts below the headers, never overlapping their strip.
+        let mut body = ui.available_rect_before_wrap();
+        body.min.y = body.min.y.max(header.bottom());
         ui.allocate_rect(body, egui::Sense::hover());
+        // Documents are shown on the text color, as in the text compare.
+        ui.painter().rect_filled(body, 0.0, c.text_background);
+        // The line under the headers comes after the fill, so the fill never covers it.
+        ui.painter().hline(
+            header.x_range(),
+            header.bottom() - 0.5,
+            Stroke::new(1.0_f32, pal.border),
+        );
         let view = Rect::from_min_max(
             pos2(body.left() + MARGIN, body.top()),
             pos2(body.right() - side - MARGIN, body.bottom()),
@@ -865,7 +870,7 @@ impl MarkdownView {
                                     } else {
                                         c.added_line
                                     },
-                                    c.ui.success,
+                                    c.added_marker,
                                 )
                             } else {
                                 (

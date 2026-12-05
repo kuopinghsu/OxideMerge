@@ -6997,7 +6997,7 @@ impl TextView {
         Some(if self.is_open_conflict(b) {
             c.conflict_marker
         } else if self.n() == 2 && blk.ranges[..2].iter().any(Range::is_empty) {
-            c.ui.success
+            c.added_marker
         } else {
             c.change_marker
         })
@@ -7887,9 +7887,9 @@ impl TextView {
                             let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                             let hovered = resp.hovered();
                             let fill = if hovered {
-                                c.ui.control_hover
+                                c.ui.frame_background.blend(c.ui.item_hover)
                             } else {
-                                c.ui.background_alt
+                                c.ui.frame_background
                             };
                             ui.painter().rect_filled(rect, 0.0, fill);
                             let fg = if hovered { c.ui.accent } else { c.ui.text_dim };
@@ -7975,7 +7975,11 @@ impl TextView {
                     painter.rect_filled(gutter, 0.0, c.gutter_background);
                     if let Some(bg) = bg {
                         painter.rect_filled(rect.with_min_x(gutter.right()), 0.0, bg);
-                        let bar = if pane == 0 { c.ui.danger } else { c.ui.success };
+                        let bar = if pane == 0 {
+                            c.removed_marker
+                        } else {
+                            c.added_marker
+                        };
                         let edge = Rect::from_min_size(
                             pos2(gutter.right() - 3.0, rect.top()),
                             vec2(3.0, row_h),
@@ -8272,7 +8276,7 @@ impl TextView {
         let n = self.n();
         let active = self.active_pane == p;
         let pal = widgets::pal(ui);
-        ui.painter().rect_filled(rect, 0.0, pal.background_alt);
+        ui.painter().rect_filled(rect, 0.0, pal.frame_background);
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
@@ -8313,7 +8317,7 @@ impl TextView {
 
     fn pane_footer(&mut self, ui: &mut Ui, p: usize, rect: Rect) {
         let pal = widgets::pal(ui);
-        ui.painter().rect_filled(rect, 0.0, pal.background_alt);
+        ui.painter().rect_filled(rect, 0.0, pal.frame_background);
         ui.painter()
             .hline(rect.x_range(), rect.top(), Stroke::new(1.0_f32, pal.border));
         let mut enc_choice = None;
@@ -8850,7 +8854,7 @@ impl TextView {
     /// The cursor row of every side one above the other, wrapped to the full width.
     fn line_detail(&mut self, ui: &Ui, rect: Rect, cfg: &Config, c: &Colors) {
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, c.ui.background_alt);
+        painter.rect_filled(rect, 0.0, c.ui.frame_background);
         painter.line_segment(
             [rect.left_top(), rect.right_top()],
             Stroke::new(1.0_f32, c.ui.border),
@@ -9912,7 +9916,7 @@ impl TextView {
                     true,
                 )
             });
-            egui::Popup::from_toggle_button_response(&chip.inner)
+            let shown = egui::Popup::from_toggle_button_response(&chip.inner)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .frame(widgets::pick_frame(ui))
                 .show(|ui| {
@@ -9940,11 +9944,12 @@ impl TextView {
                         }
                     })
                 });
+            widgets::chip_open(ui, &chip.inner, shown.is_some());
             // The settings seldom changed are a click away, so the bar stays on one line.
             let chip = ui.push_id(self.id.with("match_options"), |ui| {
                 widgets::chip_button(ui, Icon::Settings, tr("table.options"), "", true)
             });
-            egui::Popup::from_toggle_button_response(&chip.inner)
+            let shown = egui::Popup::from_toggle_button_response(&chip.inner)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .frame(widgets::pick_frame(ui))
                 .show(|ui| {
@@ -10019,6 +10024,7 @@ impl TextView {
                         }
                     });
                 });
+            widgets::chip_open(ui, &chip.inner, shown.is_some());
         });
         if self.table_match != before {
             self.rediff();
@@ -10685,8 +10691,8 @@ impl TextView {
         let changed = row.is_some_and(|(i, _)| self.cell_changed(i, p, column, &normalizer));
         let font = egui::TextStyle::Body.resolve(ui.style());
         let ink = ui.visuals().text_color();
-        egui::Frame::new()
-            .fill(pal.background_alt)
+        let bar = egui::Frame::new()
+            .fill(pal.frame_background)
             .inner_margin(egui::Margin::symmetric(6, 3))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -10738,6 +10744,13 @@ impl TextView {
                     });
                 });
             });
+        // A line parts the cell bar from the table's header row below it.
+        let r = bar.response.rect;
+        ui.painter().hline(
+            r.x_range(),
+            r.bottom() - 0.5,
+            Stroke::new(1.0_f32, pal.border),
+        );
     }
 
     /// The sheets of a workbook as tabs below the table, each with how many rows differ.
@@ -11017,6 +11030,9 @@ impl TextView {
         let mut edit_cell = None;
         let mut copy = None;
         let mut hide = None;
+        // The cells sit on the text color, as in the text compare.
+        let area = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(area, 0.0, c.text_background);
         egui::ScrollArea::horizontal()
             .id_salt(self.id.with("table_horizontal"))
             .show(ui, |ui| {
@@ -11049,6 +11065,7 @@ impl TextView {
                     + 6.0)
                     .max(40.0)
                     .ceil();
+                theme::list_states(ui.visuals_mut(), &pal);
                 let mut builder = egui_extras::TableBuilder::new(ui)
                     // Fitted widths are kept apart from those set by hand, which come back.
                     .id_salt(self.id.with((
@@ -11095,7 +11112,7 @@ impl TextView {
                                     if header_row.is_some_and(|m| m.changed[p].contains(&column)) {
                                         c.changed_text
                                     } else if cursor.is_some() && focus == (p, column) {
-                                        pal.accent_soft
+                                        pal.item_selected
                                     } else {
                                         c.gutter_background
                                     },
@@ -11163,7 +11180,7 @@ impl TextView {
                                 fill_cell(
                                     ui,
                                     if on {
-                                        pal.accent_soft
+                                        pal.item_selected
                                     } else {
                                         c.gutter_background
                                     },
@@ -11411,7 +11428,7 @@ impl TextView {
                         gutter,
                         0.0,
                         if on {
-                            pal.accent_soft
+                            pal.item_selected
                         } else {
                             c.gutter_background
                         },
@@ -12857,6 +12874,26 @@ impl TextView {
         let visible = body_h / row_h;
         self.page_rows = (visible as usize).saturating_sub(1).max(1);
 
+        // The gaps around the files (header and footer rows, link column ends) are one frame.
+        ui.painter().rect_filled(avail, 0.0, c.ui.frame_background);
+        // The right column (location pane and scroll bar) is one strip down to the footer.
+        let vtrack = if loc_w > 0.0 {
+            c.overview_background
+        } else {
+            c.text_background
+        };
+        let column = Rect::from_min_max(
+            pos2(content_right, body_top),
+            pos2(avail.right(), body_bottom + hbar_h),
+        );
+        ui.painter().rect_filled(column, 0.0, vtrack);
+        // The lines under the headers and over the footers also close the right column; the
+        // link column stays open to the header and footer rows, so the panes read apart.
+        let border = Stroke::new(1.0_f32, c.ui.border);
+        let right = content_right..=avail.right();
+        ui.painter().hline(right.clone(), body_top - 0.5, border);
+        ui.painter().hline(right, avail.bottom() - footer_h, border);
+
         // headers
         for p in 0..n {
             let r = Rect::from_min_size(
@@ -13349,7 +13386,7 @@ impl TextView {
                 pos2(x0 + pane_w - 2.0, body_bottom),
             );
             painter.rect_filled(gutter_rect, 0.0, c.gutter_background);
-            painter.rect_filled(text_rect, 0.0, c.text_background);
+            painter.rect_filled(text_rect.with_max_x(x0 + pane_w), 0.0, c.text_background);
             let gp = ui.painter_at(gutter_rect);
             let tp = ui.painter_at(text_rect);
             let pane = &self.panes[p];
@@ -13687,13 +13724,6 @@ impl TextView {
                     .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &hint));
                 tp.galley(at, galley, c.ui.text_dim);
             }
-            painter.line_segment(
-                [
-                    pos2(x0 + pane_w - 1.0, avail.top()),
-                    pos2(x0 + pane_w - 1.0, body_bottom),
-                ],
-                Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
-            );
         }
 
         // folded runs of unchanged lines
@@ -13710,9 +13740,9 @@ impl TextView {
                     rect,
                     0.0,
                     if hovered {
-                        c.ui.control_hover
+                        c.ui.frame_background.blend(c.ui.item_hover)
                     } else {
-                        c.ui.background_alt
+                        c.ui.frame_background
                     },
                 );
                 for edge in [rect.top() + 0.5, rect.bottom() - 0.5] {
@@ -13754,7 +13784,11 @@ impl TextView {
             let x = content_left + div as f32 * pane_step + pane_w;
             let gap = Rect::from_min_max(pos2(x, body_top), pos2(x + link_w, body_bottom));
             let painter = ui.painter_at(gap);
-            painter.rect_filled(gap, 0.0, c.ui.background_alt);
+            painter.rect_filled(gap, 0.0, c.ui.frame_background);
+            // Both edges of the link column are bordered, down through the scroll bar row.
+            let rows = body_top..=body_bottom + hbar_h;
+            ui.painter().vline(gap.left() + 0.5, rows.clone(), border);
+            ui.painter().vline(gap.right() - 0.5, rows, border);
             for &b in &blocks {
                 let blk = &self.diff.blocks[b];
                 if blk.ignored {
@@ -13797,7 +13831,7 @@ impl TextView {
                         } else {
                             c.added_line
                         },
-                        c.ui.success,
+                        c.added_marker,
                     )
                 } else {
                     (
@@ -14144,6 +14178,11 @@ impl TextView {
                 self.scroll = (target - visible / 2.0).clamp(0.0, max_scroll);
             }
         }
+        // The right column is bordered from the text, as the link column is.
+        if loc_w > 0.0 {
+            ui.painter()
+                .vline(content_right + 0.5, body_top..=body_bottom + hbar_h, border);
+        }
         let vbar = Rect::from_min_max(
             pos2(content_right + loc_w, body_top),
             pos2(avail.right(), body_bottom),
@@ -14160,18 +14199,24 @@ impl TextView {
             self.scroll_anim = None;
         }
         if !wrap {
-            let hbar = Rect::from_min_max(
-                pos2(content_left, body_bottom),
-                pos2(content_right, avail.bottom() - footer_h),
-            );
-            widgets::hscrollbar(
-                ui,
-                self.id.with("hbar"),
-                hbar,
-                &mut self.hscroll,
-                content_w,
-                text_w,
-            );
+            // Each pane has its own scroll bar under its text, as in other diff tools; all move
+            // the one shared offset, so they stay in step. The gutter continues down beside it.
+            for p in 0..n {
+                let x0 = content_left + p as f32 * pane_step;
+                let row = body_bottom..=body_bottom + hbar_h;
+                let gutter = Rect::from_x_y_ranges(x0..=x0 + gutter_w, row.clone());
+                let hbar = Rect::from_x_y_ranges(x0 + gutter_w..=x0 + pane_w, row);
+                ui.painter().rect_filled(gutter, 0.0, c.gutter_background);
+                ui.painter().rect_filled(hbar, 0.0, c.text_background);
+                widgets::hscrollbar(
+                    ui,
+                    self.id.with(("hbar", p)),
+                    hbar,
+                    &mut self.hscroll,
+                    content_w,
+                    text_w,
+                );
+            }
         }
         ui.allocate_rect(avail, Sense::hover());
         if detail_h > 0.0 {

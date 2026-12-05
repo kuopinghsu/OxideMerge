@@ -1489,7 +1489,7 @@ impl DiffsView {
             .size_range(160.0..=520.0)
             .frame(
                 egui::Frame::new()
-                    .fill(pal(ui).background_alt)
+                    .fill(pal(ui).frame_background)
                     .inner_margin(egui::Margin::same(theme::space::MD)),
             )
             .show(ui, |ui| {
@@ -1685,10 +1685,12 @@ impl DiffsView {
                         Sense::click(),
                     );
                     let painter = ui.painter_at(rect);
-                    if current_file == Some(f) {
-                        painter.rect_filled(rect, theme::radius::SM, p.accent_soft);
+                    let selected = current_file == Some(f);
+                    let fg = if selected { p.text_selected } else { p.text };
+                    if selected {
+                        painter.rect_filled(rect, theme::radius::SM, p.item_selected);
                     } else if resp.hovered() {
-                        painter.rect_filled(rect, theme::radius::SM, p.control_hover);
+                        painter.rect_filled(rect, theme::radius::SM, p.item_hover);
                     }
                     let dot = card_color(&p, card, n);
                     painter.circle_filled(pos2(rect.left() + 10.0, rect.center().y), 3.5, dot);
@@ -1720,7 +1722,7 @@ impl DiffsView {
                     job.append(
                         &name,
                         0.0,
-                        TextFormat::simple(FontId::proportional(theme::size::dense()), p.text),
+                        TextFormat::simple(FontId::proportional(theme::size::dense()), fg),
                     );
                     if !card.item.rel_dir.is_empty() {
                         job.append(
@@ -1737,7 +1739,7 @@ impl DiffsView {
                     painter.galley(
                         pos2(name_rect.left(), rect.center().y - g.size().y / 2.0),
                         g,
-                        p.text,
+                        fg,
                     );
                     if resp
                         .on_hover_text(card.item.rel_path())
@@ -1772,7 +1774,7 @@ impl DiffsView {
         // A side chip and the root, as the folder compare heads its sides.
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
         let painter = ui.painter_at(head);
-        painter.rect_filled(head, 0.0, p.background_alt);
+        painter.rect_filled(head, 0.0, p.frame_background);
         painter.hline(
             head.x_range(),
             head.bottom() - 0.5,
@@ -1902,9 +1904,9 @@ impl DiffsView {
         let resp = ui.interact(rect, self.id.with(("file", f)), Sense::click());
         let painter = ui.painter();
         let fill = if resp.hovered() {
-            p.control_hover
+            p.frame_background.blend(p.item_hover)
         } else {
-            p.background_alt
+            p.frame_background
         };
         painter.rect(
             rect,
@@ -2058,12 +2060,17 @@ impl DiffsView {
         let &(b, _) = d.hunks.get(h)?;
         let n = self.n();
         let current = self.current == Some((f, h));
+        let fg = if current { p.text_selected } else { p.text };
         let resp = ui.interact(rect, self.id.with(("hunk", f, h)), Sense::click());
         let painter = ui.painter();
         painter.rect_filled(
             rect,
             0.0,
-            if current { p.accent_soft } else { p.background },
+            if current {
+                p.item_selected
+            } else {
+                p.frame_background
+            },
         );
         let border = Stroke::new(1.0_f32, p.border);
         painter.vline(rect.left() + 0.5, rect.y_range(), border);
@@ -2090,7 +2097,7 @@ impl DiffsView {
                 &[("i", (h + 1).to_string()), ("n", d.hunks.len().to_string())],
             ),
             0.0,
-            TextFormat::simple(theme::semibold(theme::size::small()), p.text),
+            TextFormat::simple(theme::semibold(theme::size::small()), fg),
         );
         job.append(
             kind,
@@ -2107,7 +2114,7 @@ impl DiffsView {
         painter.galley(
             pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0),
             g,
-            p.text,
+            fg,
         );
 
         let buttons = Rect::from_min_max(
@@ -2253,7 +2260,7 @@ impl DiffsView {
                 sw: 8,
                 se: 8,
             },
-            p.background,
+            p.frame_background,
             Stroke::new(1.0_f32, p.border),
             egui::StrokeKind::Inside,
         );

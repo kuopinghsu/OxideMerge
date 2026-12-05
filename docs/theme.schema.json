@@ -55,7 +55,22 @@
             "background": {
               "$ref": "#/$defs/color"
             },
-            "background_alt": {
+            "frame_background": {
+              "$ref": "#/$defs/color"
+            },
+            "menu_background": {
+              "$ref": "#/$defs/color"
+            },
+            "tooltip_background": {
+              "$ref": "#/$defs/color"
+            },
+            "tooltip_text": {
+              "$ref": "#/$defs/color"
+            },
+            "view_background": {
+              "$ref": "#/$defs/color"
+            },
+            "view_background_alt": {
               "$ref": "#/$defs/color"
             },
             "border": {
@@ -70,10 +85,25 @@
             "control_hover": {
               "$ref": "#/$defs/color"
             },
-            "control_active": {
+            "control_pressed": {
               "$ref": "#/$defs/color"
             },
-            "input_background": {
+            "control_group": {
+              "$ref": "#/$defs/color"
+            },
+            "control_group_hover": {
+              "$ref": "#/$defs/color"
+            },
+            "control_group_pressed": {
+              "$ref": "#/$defs/color"
+            },
+            "item_hover": {
+              "$ref": "#/$defs/color"
+            },
+            "item_pressed": {
+              "$ref": "#/$defs/color"
+            },
+            "item_selected": {
               "$ref": "#/$defs/color"
             },
             "text": {
@@ -85,6 +115,9 @@
             "text_disabled": {
               "$ref": "#/$defs/color"
             },
+            "text_selected": {
+              "$ref": "#/$defs/color"
+            },
             "accent": {
               "$ref": "#/$defs/color"
             },
@@ -92,9 +125,6 @@
               "$ref": "#/$defs/color"
             },
             "accent_pressed": {
-              "$ref": "#/$defs/color"
-            },
-            "accent_soft": {
               "$ref": "#/$defs/color"
             },
             "accent_text": {
@@ -186,6 +216,12 @@
               "$ref": "#/$defs/color"
             },
             "conflict_marker": {
+              "$ref": "#/$defs/color"
+            },
+            "added_marker": {
+              "$ref": "#/$defs/color"
+            },
+            "removed_marker": {
               "$ref": "#/$defs/color"
             },
             "gutter_background": {

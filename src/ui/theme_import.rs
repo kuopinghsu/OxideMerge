@@ -40,6 +40,12 @@ fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     [ch(a[0], b[0]), ch(a[1], b[1]), ch(a[2], b[2]), 255]
 }
 
+/// `c` at `strength` (0–1) opacity: a tint over whatever it is drawn on.
+fn tint(c: Rgba, strength: f32) -> Rgba {
+    let alpha = (strength * 255.0).round().clamp(0.0, 255.0) as u8;
+    [c[0], c[1], c[2], alpha]
+}
+
 /// `c` drawn over the opaque `bg`: the opaque color it shows as.
 fn over(c: Rgba, bg: Rgba) -> Rgba {
     mix(bg, [c[0], c[1], c[2], 255], c[3] as f32 / 255.0)
@@ -148,6 +154,23 @@ fn tint_of(view: Rgba, ink: Rgba, t: f32) -> Rgba {
     c
 }
 
+//------------------------------------------------------------------------------
+// - Moves the window color away from the button color by the same step, so the track is
+//   darker than both in light schemes and in dark ones, where buttons are lighter too.
+// - When the two are the same, as in Breeze Classic, the window moves 5 % toward the text.
+//------------------------------------------------------------------------------
+/// The track behind grouped buttons, from the window, button and text colors.
+fn group_track(window: Rgba, control: Rgba, text: Rgba) -> Rgba {
+    let step = (0..3)
+        .map(|i| (control[i] as i32 - window[i] as i32).abs())
+        .max();
+    if step.unwrap_or(0) < 4 {
+        return mix(window, text, 0.05);
+    }
+    let ch = |i: usize| (2 * window[i] as i32 - control[i] as i32).clamp(0, 255) as u8;
+    [ch(0), ch(1), ch(2), 255]
+}
+
 /// The colors being made, by section and key, before they become a [`CustomTheme`].
 #[derive(Default)]
 struct Draft {
@@ -193,7 +216,7 @@ impl Draft {
         self.fill(Ui, "accent_pressed", |d| {
             Some(mix(ui(d, "accent")?, ui(d, "text")?, 0.3))
         });
-        self.fill(Ui, "accent_soft", |d| {
+        self.fill(Ui, "item_selected", |d| {
             Some(mix(ui(d, "background")?, ui(d, "accent")?, 0.25))
         });
         self.fill(Ui, "accent_text", |d| Some(text_on(ui(d, "accent")?)));
@@ -203,9 +226,36 @@ impl Draft {
         self.fill(Ui, "control_hover", |d| {
             Some(mix(ui(d, "control")?, ui(d, "text")?, 0.08))
         });
-        self.fill(Ui, "control_active", |d| {
+        self.fill(Ui, "control_pressed", |d| {
             Some(mix(ui(d, "control")?, ui(d, "text")?, 0.16))
         });
+        // Items and flat buttons: the text as a tint, so they show on any surface below.
+        for (key, strength) in [
+            ("item_hover", 0.11),
+            ("item_pressed", 0.16),
+            ("control_group_hover", 0.13),
+            ("control_group_pressed", 0.2),
+        ] {
+            self.fill(Ui, key, |d| Some(tint(ui(d, "text")?, strength)));
+        }
+        self.fill(Ui, "control_group", |d| {
+            Some(group_track(
+                ui(d, "background")?,
+                ui(d, "control")?,
+                ui(d, "text")?,
+            ))
+        });
+        self.fill(Ui, "view_background", |d| ui(d, "background"));
+        self.fill(Ui, "view_background_alt", |d| {
+            Some(mix(ui(d, "view_background")?, ui(d, "text")?, 0.03))
+        });
+        // Breeze's frame color: the window moved 30 % toward the view color.
+        self.fill(Ui, "frame_background", |d| {
+            Some(mix(ui(d, "background")?, ui(d, "view_background")?, 0.3))
+        });
+        self.fill(Ui, "menu_background", |d| ui(d, "background"));
+        self.fill(Ui, "tooltip_background", |d| ui(d, "menu_background"));
+        self.fill(Ui, "tooltip_text", |d| ui(d, "text"));
         self.fill(Ui, "border", |d| {
             Some(mix(ui(d, "background")?, ui(d, "text")?, 0.15))
         });
@@ -257,14 +307,20 @@ impl Draft {
 const SOURCEGIT: &[(&str, Section, &str)] = &[
     ("Window", Section::Ui, "background"),
     ("TitleBar", Section::Ui, "bar_background"),
-    ("ToolBar", Section::Ui, "background_alt"),
-    ("Contents", Section::Ui, "input_background"),
+    ("ToolBar", Section::Ui, "frame_background"),
+    ("Popup", Section::Ui, "menu_background"),
+    ("Contents", Section::Ui, "view_background"),
     ("Contents", Section::Diff, "text_background"),
     ("Contents", Section::Diff, "overview_background"),
     ("Border0", Section::Ui, "border"),
     ("Border1", Section::Ui, "border_strong"),
     ("FlatButton.Background", Section::Ui, "control"),
     ("FlatButton.BackgroundHovered", Section::Ui, "control_hover"),
+    (
+        "FlatButton.BackgroundHovered",
+        Section::Ui,
+        "control_group_hover",
+    ),
     ("FG1", Section::Ui, "text"),
     ("FG1", Section::Diff, "text"),
     ("FG2", Section::Ui, "text_dim"),
@@ -404,6 +460,21 @@ fn kde_groups(text: &str) -> BTreeMap<String, BTreeMap<String, Rgba>> {
     groups
 }
 
+/// The "Frames and outlines" contrast of `kdeglobals`, `[KDE] frameContrast`, 0.2 by default.
+fn kde_frame_contrast(text: &str) -> f32 {
+    let mut in_kde = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_kde = line == "[KDE]";
+        } else if let Some(v) = line.strip_prefix("frameContrast=").filter(|_| in_kde) {
+            if let Ok(v) = v.trim().parse::<f32>() {
+                return v.clamp(0.0, 1.0);
+            }
+        }
+    }
+    0.2
+}
+
 /// The theme of the KDE Plasma color scheme in a `kdeglobals` file, or none when it has no
 /// window colors. The scheme's own name, from `[General] Name` or else `ColorScheme`, names
 /// the theme.
@@ -412,6 +483,7 @@ pub fn kde(text: &str) -> Option<Imported> {
     let get = |group: &str, key: &str| groups.get(group).and_then(|g| g.get(key)).copied();
     let window = over(get("Window", "BackgroundNormal")?, [0, 0, 0, 255]);
     let text_color = get("Window", "ForegroundNormal")?;
+    let fg = readable_on(window, over(text_color, window), 4.5);
     let view = get("View", "BackgroundNormal").map_or(window, |c| over(c, window));
     let view_text = get("View", "ForegroundNormal").unwrap_or(text_color);
     let accent = get("Selection", "BackgroundNormal").or(get("View", "DecorationFocus"));
@@ -419,37 +491,61 @@ pub fn kde(text: &str) -> Option<Imported> {
     let positive = get("View", "ForegroundPositive");
     let negative = get("View", "ForegroundNegative");
     let neutral = get("View", "ForegroundNeutral");
+    let frame_contrast = kde_frame_contrast(text);
     let mut d = Draft::default();
     use Section::{Diff, Ui};
     d.set(Ui, "background", window);
-    let ui_text = readable_on(window, over(text_color, window), 4.5);
-    d.set(Ui, "text", ui_text);
-    // A header of the opposite lightness would put the window's text on an unreadable bar.
-    // The scheme's own header is kept when that text still reads on it.
-    let header = get("Header", "BackgroundNormal")
+    d.set(Ui, "text", fg);
+    // Breeze paints the menu bar with Header, unless the window text would not read on it.
+    let bar = get("Header", "BackgroundNormal")
         .map(|c| over(c, window))
-        .filter(|bar| contrast(ui_text, *bar) >= 4.5);
-    d.set(
-        Ui,
-        "bar_background",
-        header.unwrap_or_else(|| mix(window, text_color, 0.04)),
-    );
-    let alt = get("Window", "BackgroundAlternate").map(|c| over(c, window));
-    d.set(
-        Ui,
-        "background_alt",
-        alt.unwrap_or_else(|| mix(window, text_color, 0.03)),
-    );
-    d.set(Ui, "input_background", view);
+        .filter(|bar| contrast(fg, *bar) >= 4.5)
+        .unwrap_or(window);
+    d.set(Ui, "bar_background", bar);
+    d.set(Ui, "view_background", view);
+    if let Some(c) = get("View", "BackgroundAlternate") {
+        d.set(Ui, "view_background_alt", over(c, view));
+    }
+    // Breeze draws frames and menus in the window color moved 30 % toward the view color.
+    d.set(Ui, "frame_background", mix(window, view, 0.3));
+    d.set(Ui, "menu_background", mix(window, view, 0.3));
+    if let Some(c) = get("Tooltip", "BackgroundNormal") {
+        let tip = over(c, window);
+        d.set(Ui, "tooltip_background", tip);
+        let tip_text = get("Tooltip", "ForegroundNormal").map_or(fg, |t| over(t, tip));
+        d.set(Ui, "tooltip_text", tip_text);
+    }
     if let Some(c) = get("Window", "ForegroundInactive") {
         d.set(Ui, "text_dim", readable_on(window, over(c, window), 3.0));
     }
     if let Some(c) = get("Button", "BackgroundNormal") {
         d.set(Ui, "control", over(c, window));
     }
+    // Borders: the window color mixed toward its text by the "Frames and outlines" contrast.
+    d.set(Ui, "border", mix(window, fg, frame_contrast));
+    d.set(
+        Ui,
+        "border_strong",
+        mix(window, fg, (frame_contrast * 1.5).min(1.0)),
+    );
+    // Hover: the hover color at 30 % (Breeze's Metrics::Blend_Value) as a tint on items, as on
+    // Breeze's menu items; raised buttons are only tinted toward it.
+    if let Some(h) = get("View", "DecorationHover").or(focus) {
+        let h = over(h, window);
+        let button = d.get(Ui, "control").unwrap_or(window);
+        d.set(Ui, "control_hover", mix(button, h, 0.15));
+        d.set(Ui, "control_pressed", mix(button, h, 0.3));
+        d.set(Ui, "item_hover", tint(h, 0.3));
+        d.set(Ui, "item_pressed", tint(h, 0.45));
+    }
+    // Flat buttons: the text as a tint, as a mid-tone hover color can match the track.
+    d.set(Ui, "control_group_hover", tint(fg, 0.13));
+    d.set(Ui, "control_group_pressed", tint(fg, 0.2));
     if let Some(c) = accent {
         d.set(Ui, "accent", over(c, window));
         d.set(Diff, "current_line", over(c, window));
+        // Selected rows: half way to the accent, clearly stronger than the 30 % hover tint.
+        d.set(Ui, "item_selected", mix(view, over(c, window), 0.5));
     }
     if let Some(c) = get("Selection", "ForegroundNormal") {
         if let Some(accent) = accent {
@@ -499,12 +595,13 @@ pub fn kde(text: &str) -> Option<Imported> {
     }
     // These are drawn as bars and marks, so they need the non-text contrast of 3:1 on the view.
     // A dark red meant for text on white is otherwise lost on a dark page.
+    if let Some(c) = positive {
+        d.set(Diff, "added_marker", readable_on(view, over(c, view), 3.0));
+    }
     if let Some(c) = negative {
-        d.set(
-            Diff,
-            "conflict_marker",
-            readable_on(view, over(c, view), 3.0),
-        );
+        let c = readable_on(view, over(c, view), 3.0);
+        d.set(Diff, "conflict_marker", c);
+        d.set(Diff, "removed_marker", c);
     }
     if let Some(c) = focus {
         let c = readable_on(view, over(c, view), 3.0);
@@ -742,7 +839,7 @@ LookAndFeelPackage=org.kde.breezedark.desktop
         let ui = |k: &str| theme(&t).ui[k].as_str();
         assert_eq!(ui("background"), "#202326");
         assert_eq!(ui("bar_background"), "#292C30");
-        assert_eq!(ui("input_background"), "#141618");
+        assert_eq!(ui("view_background"), "#141618");
         assert_eq!(ui("accent"), "#3DAEE9");
         assert_eq!(ui("success"), "#27AE60");
         // Breeze's pale selection label stays, even under 3:1 on the accent.
@@ -775,13 +872,46 @@ LookAndFeelPackage=org.kde.breezedark.desktop
     }
 
     #[test]
+    fn breeze_light_schemes_follow_breeze_for_bars_frames_and_hover() {
+        // Breeze Light: the bar takes the Header color, frames and menus lean toward the
+        // view, borders take the default 20 % contrast, and the track is darker than both.
+        let light = "[Colors:Window]\nBackgroundNormal=239,240,241\n\
+                     BackgroundAlternate=227,229,231\nForegroundNormal=35,38,41\n\
+                     [Colors:Header]\nBackgroundNormal=222,224,226\n\
+                     [Colors:Button]\nBackgroundNormal=252,252,252\n\
+                     [Colors:View]\nBackgroundNormal=255,255,255\nDecorationFocus=61,174,233\n";
+        let t = kde(light).unwrap();
+        let ui = |k: &str| theme(&t).ui[k].clone();
+        assert_eq!(ui("bar_background"), "#DEE0E2");
+        assert_eq!(ui("frame_background"), "#F4F5F5");
+        assert_eq!(ui("menu_background"), "#F4F5F5");
+        assert_eq!(ui("control_group"), "#E2E4E6");
+        assert_eq!(ui("border"), "#C6C8C9");
+        assert_eq!(ui("control_hover"), "#DFF0F9");
+        assert_eq!(ui("control_pressed"), "#C3E5F6");
+        assert_eq!(ui("item_hover"), "#3DAEE94D");
+        assert_eq!(ui("control_group_pressed"), "#23262933");
+        assert_eq!(ui("item_selected"), "#9ED7F4");
+        // A higher "Frames and outlines" contrast darkens the borders.
+        let t = kde(&format!("{light}[KDE]\nframeContrast=0.4\n")).unwrap();
+        assert_eq!(theme(&t).ui["border"], "#9D9FA1");
+        // Breeze Classic has no Header group, and its buttons are the window color.
+        let classic = "[Colors:Window]\nBackgroundNormal=239,240,241\n\
+                       BackgroundAlternate=189,195,199\nForegroundNormal=35,38,39\n\
+                       [Colors:Button]\nBackgroundNormal=239,240,241\n";
+        let t = kde(classic).unwrap();
+        assert_eq!(theme(&t).ui["bar_background"], "#EFF0F1");
+        assert_eq!(theme(&t).ui["control_group"], "#E5E6E7");
+    }
+
+    #[test]
     fn kdeglobals_without_colors_or_with_odd_lines_give_what_they_can() {
         assert!(kde("[General]\nColorScheme=X\n").is_none());
         let odd = "[Colors:Window]\nBackgroundNormal=1,2\nBackgroundNormal[$e]=10,20,30\n\
                    ForegroundNormal=200,200,200,255\nJunk\n[Colors:View]\nBackgroundNormal=300,0,0\n";
         let t = kde(odd).unwrap();
         assert_eq!(theme(&t).ui["background"], "#0A141E");
-        assert_eq!(theme(&t).ui["input_background"], "#0A141E");
+        assert_eq!(theme(&t).ui["view_background"], "#0A141E");
         assert_eq!(theme(&t).name, "KDE Plasma");
         // The disabled color does not replace the one in use, and an inactive header is not
         // the header.
