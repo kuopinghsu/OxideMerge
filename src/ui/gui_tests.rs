@@ -9295,6 +9295,42 @@ fn a_font_size_is_typed_or_picked_from_the_scale_stops() {
         gui.settle();
     };
 
+    // The code-font scale sits under the fold on the General page; bring it above OK.
+    let show_scale = |gui: &mut Gui| {
+        open(gui);
+        let ok_top = gui.widget(tr("btn.ok")).rect.top();
+        let pane = egui::pos2(
+            gui.widget(tr("btn.ok")).rect.left() - 300.0,
+            ok_top - 120.0,
+        );
+        for _ in 0..12 {
+            let rail = gui
+                .widgets
+                .iter()
+                .find(|w| w.role == accesskit::Role::Slider && named(w, &slider));
+            if rail.is_some_and(|w| w.rect.bottom() < ok_top) {
+                return;
+            }
+            gui.events.push(Event::PointerMoved(pane));
+            gui.events.push(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -120.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            });
+            gui.frames(6);
+        }
+        panic!("code font scale stays under the dialog's buttons");
+    };
+    let rail = |gui: &Gui| {
+        gui.widgets
+            .iter()
+            .find(|w| w.role == accesskit::Role::Slider && named(w, &slider))
+            .expect("code font scale")
+            .rect
+    };
+
     // Typed, and taken with Enter.
     open(&mut gui);
     gui.click(&size_box);
@@ -9305,16 +9341,16 @@ fn a_font_size_is_typed_or_picked_from_the_scale_stops() {
     assert_eq!(gui.app.cfg.code_font.size, 15.5);
 
     // The ends of the slider are its smallest and largest stops.
-    open(&mut gui);
-    let rect = gui.widget(&slider).rect;
+    show_scale(&mut gui);
+    let rect = rail(&gui);
     gui.click_at(egui::pos2(rect.left() + 2.0, rect.center().y));
     gui.click(tr("btn.ok"));
     assert_eq!(
         gui.app.cfg.code_font.size,
         FontChoice::scale_size(system, 0, &range)
     );
-    open(&mut gui);
-    let rect = gui.widget(&slider).rect;
+    show_scale(&mut gui);
+    let rect = rail(&gui);
     gui.click_at(egui::pos2(rect.right() - 2.0, rect.center().y));
     gui.click(tr("btn.ok"));
     assert_eq!(
@@ -9323,8 +9359,8 @@ fn a_font_size_is_typed_or_picked_from_the_scale_stops() {
     );
 
     // From the keyboard: three stops down from 1.5x is 1x, which follows the desktop.
-    open(&mut gui);
-    let rect = gui.widget(&slider).rect;
+    show_scale(&mut gui);
+    let rect = rail(&gui);
     gui.click_at(egui::pos2(rect.right() - 2.0, rect.center().y));
     gui.key(Modifiers::NONE, Key::ArrowLeft);
     gui.key(Modifiers::NONE, Key::ArrowLeft);

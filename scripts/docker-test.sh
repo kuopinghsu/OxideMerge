@@ -12,10 +12,71 @@
 # `cargo fetch --locked` first on a new machine); only building the image needs the network.
 # Build output is kept in Docker volumes between runs. Logs go to out/docker/linux/.
 # Set CARGO_BUILD_JOBS to build with fewer jobs when Docker has little memory.
+#
+# On Windows, `make docker-test` often runs this script under WSL bash. When Docker Desktop's
+# WSL integration is off, the `docker` shim fails and bind-mounts must use Windows paths with
+# `docker.exe` (same CLI `make appimage-docker` uses from GNU Make). The Windows cargo registry
+# is used then, because a `\\wsl$\...` mount also needs that integration.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+# Convert a path for Docker bind mounts when the CLI is the Windows binary.
+host_path() {
+  local p=$1
+  if [[ -z ${DOCKER_WIN_PATHS:-} ]]; then
+    printf '%s\n' "$p"
+    return
+  fi
+  if command -v wslpath >/dev/null 2>&1 && [[ "$(uname -r)" == *[Mm]icrosoft* ]]; then
+    wslpath -w "$p"
+  elif command -v cygpath >/dev/null 2>&1; then
+    cygpath -w "$p"
+  else
+    printf '%s\n' "$p"
+  fi
+}
+
+# Windows %USERPROFILE% as a Unix path (WSL /mnt/c/..., or Git Bash /c/...).
+windows_userprofile() {
+  local up
+  if command -v cmd.exe >/dev/null 2>&1; then
+    up=$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')
+  elif command -v powershell.exe >/dev/null 2>&1; then
+    up=$(powershell.exe -NoProfile -Command '$env:USERPROFILE' 2>/dev/null | tr -d '\r')
+  else
+    return 1
+  fi
+  [[ -n $up ]] || return 1
+  if command -v wslpath >/dev/null 2>&1 && [[ "$(uname -r)" == *[Mm]icrosoft* ]]; then
+    wslpath -u "$up"
+  elif command -v cygpath >/dev/null 2>&1; then
+    cygpath -u "$up"
+  else
+    return 1
+  fi
+}
+
+DOCKER=(docker)
+DOCKER_WIN_PATHS=
+if docker info >/dev/null 2>&1; then
+  :
+elif command -v docker.exe >/dev/null 2>&1 && docker.exe info >/dev/null 2>&1; then
+  # WSL without Docker Desktop WSL integration (or a broken shim): use the Windows CLI.
+  DOCKER=(docker.exe)
+  DOCKER_WIN_PATHS=1
+else
+  echo "docker-test: Docker is not available (is Docker Desktop running?)" >&2
+  exit 1
+fi
+
 registry=${CARGO_HOME:-$HOME/.cargo}/registry
+if [[ -n $DOCKER_WIN_PATHS ]]; then
+  # Prefer the Windows host registry so mounts do not need the WSL distro share.
+  if win_home=$(windows_userprofile 2>/dev/null); then
+    registry=${CARGO_HOME:-$win_home/.cargo}/registry
+  fi
+fi
 if [ ! -d "$registry/index" ] || [ ! -d "$registry/cache" ]; then
   echo "docker-test: no downloaded crates in $registry; run cargo fetch --locked first" >&2
   exit 1
@@ -23,11 +84,16 @@ fi
 
 rm -rf out/docker/linux
 mkdir -p out/docker/linux
-docker build -f docker/Dockerfile -t oxidemerge-test-linux docker
+
+src_mount=$(host_path "$PWD")
+out_mount=$(host_path "$PWD/out/docker/linux")
+reg_mount=$(host_path "$registry")
+
+"${DOCKER[@]}" build -f docker/Dockerfile -t oxidemerge-test-linux docker
 status=0
-docker run --rm --init -e CARGO_BUILD_JOBS \
-  -v "$PWD:/src:ro" -v "$PWD/out/docker/linux:/out" \
-  -v "$registry:/hostreg:ro" -v oxidemerge-test-cargo:/usr/local/cargo/registry \
+"${DOCKER[@]}" run --rm --init -e CARGO_BUILD_JOBS \
+  -v "${src_mount}:/src:ro" -v "${out_mount}:/out" \
+  -v "${reg_mount}:/hostreg:ro" -v oxidemerge-test-cargo:/usr/local/cargo/registry \
   -v oxidemerge-test-linux-target:/build \
   oxidemerge-test-linux bash /src/docker/linux.sh || status=1
 [ "$status" = 0 ] && echo "=== docker-test passed" || echo "=== docker-test failed; logs in out/docker/linux"

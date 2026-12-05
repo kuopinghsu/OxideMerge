@@ -14694,11 +14694,13 @@ impl OxideMergeApp {
                                         widgets::checkbox(ui, &mut c.kde_colors, tr("theme.kde"))
                                             .on_hover_text(tr("theme.kde_tip"));
                                     }
+                                    // Label on its own row so long translations (e.g. French)
+                                    // do not push the dialog past the minimum window; the two
+                                    // choices stay one wrap unit each so a preview is never
+                                    // orphaned on the next line.
+                                    ui.label(egui::RichText::new(tr("tab.layout")).strong());
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.label(egui::RichText::new(tr("tab.layout")).strong());
                                         for mode in TabLayoutMode::ALL {
-                                            // One wrap unit per choice, so the preview never
-                                            // lands alone on the next line.
                                             ui.horizontal(|ui| {
                                                 widgets::radio_value(
                                                     ui,
