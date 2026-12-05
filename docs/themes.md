@@ -38,7 +38,7 @@ The `ui` section colors the application around the compared content.
 | Key                   | Paints                                                                                                |
 | --------------------- | ----------------------------------------------------------------------------------------------------- |
 | `bar_background`      | The title bar, menu bar and tab strip.                                                                |
-| `background`          | The window content, side panels, dialogs, toolbars, the status bar and the active tab.                |
+| `background`          | The window content, side panels, dialogs, toolbars and the status bar.                                |
 | `frame_background`    | Grouped settings, pane and column headers, cards and drawers, and the area around the compared files. |
 | `menu_background`     | Menus, context menus, drop-down lists, the command palette and toasts.                                |
 | `tooltip_background`  | Tooltips.                                                                                             |
@@ -48,37 +48,48 @@ The `ui` section colors the application around the compared content.
 
 ### Borders
 
-| Key             | Paints                                                                            |
-| --------------- | --------------------------------------------------------------------------------- |
-| `border`        | Separators, outlines of panels and fields, and the lines under headers.           |
-| `border_strong` | Outlines that need more weight: hovered fields, secondary buttons and checkboxes. |
+| Key             | Paints                                                                    |
+| --------------- | ------------------------------------------------------------------------- |
+| `border`        | Separators, outlines of panels and fields, and the lines under headers.   |
+| `border_strong` | Outlines that need more weight: secondary buttons, checkboxes and fields. |
 
 ### Controls
 
-| Key              | Paints                                                                                                                            |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `control`        | Buttons, combo boxes, checkboxes, slider handles and the selected segment of grouped buttons.                                     |
-| `control_hover`  | Hovered buttons, menu items, list rows and the open menu bar item.                                                                |
-| `control_active` | Pressed controls and slider tracks.                                                                                               |
-| `control_group`  | The track behind grouped buttons: tool groups and segmented choices. Usually a shade darker than both `background` and `control`. |
+| Key                     | Paints                                                                                                                                                     |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `control`               | Raised controls: buttons, combo boxes, checkboxes, slider handles, the selected segment of grouped buttons, toggle buttons that are on and the active tab. |
+| `control_hover`         | Raised controls under the pointer. Their border turns `accent`, as in KDE Plasma.                                                                          |
+| `control_pressed`       | Pressed raised controls.                                                                                                                                   |
+| `control_group`         | The track behind grouped buttons: tool groups and segmented choices. Usually a shade darker than both `background` and `control`.                          |
+| `control_group_hover`   | Buttons on the track of a button group under the pointer, and unselected segments. Best as a tint (`#RRGGBBAA`), as the track is darker than the window.   |
+| `control_group_pressed` | Pressed buttons on the track of a button group.                                                                                                            |
+
+### Items
+
+| Key             | Paints                                                                                                                                                                                                                                          |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_hover`    | Menu items, list rows, the menu bar's titles, inactive tabs and flat buttons on the window and the bars under the pointer, and the open menu's title. Best as a tint (`#RRGGBBAA`), so it shows on menus, lists, the window and the bars alike. |
+| `item_pressed`  | Pressed menu items, list rows and flat buttons, and the close button of a tab under the pointer.                                                                                                                                                |
+| `item_selected` | Selected list rows and text selected in fields. Keep text readable on it.                                                                                                                                                                       |
+
+The item and flat-button states of the built-in themes are the text color as a tint. A theme that leaves them out gets that tint.
 
 ### Text
 
-| Key             | Paints                                                               |
-| --------------- | -------------------------------------------------------------------- |
-| `text`          | Labels and other interface text.                                     |
-| `text_dim`      | Secondary text: hints, captions, column headings and inactive icons. |
-| `text_disabled` | Labels of controls that can't be used.                               |
+| Key             | Paints                                                                               |
+| --------------- | ------------------------------------------------------------------------------------ |
+| `text`          | Labels and other interface text; made faint, the scroll bar thumbs and slider rails. |
+| `text_dim`      | Secondary text: hints, captions, column headings and inactive icons.                 |
+| `text_disabled` | Labels of controls that can't be used.                                               |
 
 ### Accent
 
-| Key              | Paints                                                                                                      |
-| ---------------- | ----------------------------------------------------------------------------------------------------------- |
-| `accent`         | Primary buttons, focus outlines, switches that are on, filled slider tracks, checkmarks and selected items. |
-| `accent_hover`   | Hovered primary buttons.                                                                                    |
-| `accent_pressed` | Pressed primary buttons.                                                                                    |
-| `accent_soft`    | Selected list rows, text selected in fields and other light accent tints. Keep text readable on it.         |
-| `accent_text`    | Text and icons drawn on `accent`.                                                                           |
+| Key              | Paints                                                                                                                                                    |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accent`         | Primary buttons, focus outlines, the borders of hovered controls, switches that are on, filled slider tracks, checkmarks and the icons of selected items. |
+| `accent_hover`   | Hovered primary buttons.                                                                                                                                  |
+| `accent_pressed` | Pressed primary buttons.                                                                                                                                  |
+| `accent_text`    | Text and icons drawn on `accent`.                                                                                                                         |
 
 ### Status and identity
 
@@ -199,6 +210,7 @@ Names used in the tables:
 | `view_text`                       | `View.ForegroundNormal`, else `text`                                                                    |
 | `accent`                          | `Selection.BackgroundNormal`, else `View.DecorationFocus`                                               |
 | `focus`                           | `View.DecorationFocus`, else `accent`                                                                   |
+| `hover`                           | `View.DecorationHover`, else `focus`                                                                    |
 | `positive`, `neutral`, `negative` | `View.ForegroundPositive`, `View.ForegroundNeutral`, `View.ForegroundNegative`                          |
 | `frameContrast`                   | `[KDE] frameContrast`, the "Frames and outlines" contrast of the Plasma colors settings; 0.2 by default |
 
@@ -219,16 +231,20 @@ Names used in the tables:
 | `ui.border`                                                         | `mix(window, text, frameContrast)`                                                     | Breeze's frame outline color.                                                                                                   |
 | `ui.border_strong`                                                  | `mix(window, text, 1.5 × frameContrast)`                                               |                                                                                                                                 |
 | `ui.control`                                                        | `Button.BackgroundNormal`                                                              |                                                                                                                                 |
-| `ui.control_hover`                                                  | `mix(window, focus, 0.3)`                                                              | Breeze's hovered menu item.                                                                                                     |
-| `ui.control_active`                                                 | `mix(ui.control, text, 0.16)`                                                          | Stays grey, as Breeze's pressed buttons do.                                                                                     |
+| `ui.control_hover`                                                  | `mix(ui.control, hover, 0.15)`                                                         | Plasma marks a hovered button by its border; the fill only leans toward the hover color.                                        |
+| `ui.control_pressed`                                                | `mix(ui.control, hover, 0.3)`                                                          |                                                                                                                                 |
 | `ui.control_group`                                                  | `window − (ui.control − window)`; when the two are the same, `mix(window, text, 0.05)` | The window color moved away from the button color by the same step, so the track is darker than both in light and dark schemes. |
+| `ui.control_group_hover`                                            | `text` at 13 % opacity                                                                 | A mid-tone hover color can match the track; the text always moves away from it.                                                 |
+| `ui.control_group_pressed`                                          | `text` at 20 % opacity                                                                 |                                                                                                                                 |
+| `ui.item_hover`                                                     | `hover` at 30 % opacity                                                                | Breeze's hovered menu item, as a tint over whatever is below.                                                                   |
+| `ui.item_pressed`                                                   | `hover` at 45 % opacity                                                                |                                                                                                                                 |
 | `ui.text`                                                           | `text`                                                                                 |                                                                                                                                 |
 | `ui.text_dim`                                                       | `Window.ForegroundInactive`                                                            |                                                                                                                                 |
 | `ui.text_disabled`                                                  | `mix(ui.text_dim, window, 0.45)`                                                       |                                                                                                                                 |
 | `ui.accent`                                                         | `accent`                                                                               |                                                                                                                                 |
 | `ui.accent_hover`                                                   | `mix(accent, text, 0.15)`                                                              |                                                                                                                                 |
 | `ui.accent_pressed`                                                 | `mix(accent, text, 0.3)`                                                               |                                                                                                                                 |
-| `ui.accent_soft`                                                    | `mix(view, accent, 0.5)`                                                               | Clearly stronger than the hover tint.                                                                                           |
+| `ui.item_selected`                                                  | `mix(view, accent, 0.5)`                                                               | Clearly stronger than the hover tint.                                                                                           |
 | `ui.accent_text`                                                    | `Selection.ForegroundNormal`, else black or white                                      | Black or white, whichever reads better on `accent`.                                                                             |
 | `ui.success`                                                        | `positive`                                                                             |                                                                                                                                 |
 | `ui.warning`                                                        | `neutral`                                                                              |                                                                                                                                 |

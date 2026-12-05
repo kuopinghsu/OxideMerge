@@ -772,9 +772,9 @@ fn theme_entry(
     let painter = ui.painter();
     if loaded || r.hovered() {
         let fill = if loaded {
-            p.accent_soft
+            p.item_selected
         } else {
-            p.control_hover
+            p.item_hover
         };
         painter.rect_filled(rect, theme::radius::SM, fill);
     }
@@ -1037,8 +1037,15 @@ fn also_found_by(key: &str) -> &'static str {
         "menu_background" => "popup context menu drop-down list command palette toast",
         "tooltip_background" | "tooltip_text" => "hint popup",
         "view_background" | "view_background_alt" => "input text field list table rows stripes",
-        "control" => "button combo box checkbox segment",
+        "control" => "button combo box checkbox segment toggle active tab",
+        "control_hover" | "control_pressed" => "button combo box checkbox",
         "control_group" => "track segmented tool group toolbar",
+        "control_group_hover" | "control_group_pressed" => {
+            "segmented tool group toolbar flat icon button inactive tab"
+        }
+        "item_hover" | "item_pressed" | "item_selected" => {
+            "menu menu bar list row drop-down selection selected text"
+        }
         _ => "",
     }
 }
@@ -1242,7 +1249,7 @@ mod tests {
 
     #[test]
     fn the_filter_goes_to_the_section_that_has_what_it_finds() {
-        assert_eq!(section_for("sel", Section::Ui), Some(Section::Diff));
+        assert_eq!(section_for("text_sel", Section::Ui), Some(Section::Diff));
         assert_eq!(section_for("search", Section::Syntax), Some(Section::Diff));
         // The section shown stays while it lists some, and when no section does.
         assert_eq!(section_for("text", Section::Ui), None);

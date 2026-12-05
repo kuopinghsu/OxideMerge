@@ -164,9 +164,9 @@ fn entry_row<A>(
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &e.label));
     let painter = ui.painter_at(rect);
     if selected {
-        painter.rect_filled(rect, crate::ui::theme::radius::SM, p.accent_soft);
+        painter.rect_filled(rect, crate::ui::theme::radius::SM, p.item_selected);
     } else if resp.hovered() {
-        painter.rect_filled(rect, crate::ui::theme::radius::SM, p.control_hover);
+        painter.rect_filled(rect, crate::ui::theme::radius::SM, p.item_hover);
     }
     let cy = rect.center().y;
     let icon_w = crate::ui::theme::icon_px(16.0);

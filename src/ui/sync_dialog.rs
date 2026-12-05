@@ -816,9 +816,9 @@ impl SyncDialog {
             return resp.clicked();
         }
         let fill = if picked {
-            pal.accent_soft
+            pal.item_selected
         } else if resp.hovered() || resp.has_focus() {
-            pal.control_hover
+            pal.item_hover
         } else {
             Color32::TRANSPARENT
         };

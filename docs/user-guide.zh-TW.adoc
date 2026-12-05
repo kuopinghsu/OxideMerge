@@ -4493,7 +4493,8 @@ image::theme-editor.png[主題編輯器，顯示範例比較與介面顏色]
   `menu_background`（選單、下拉清單與命令面板）、`tooltip_background` 與 `tooltip_text`、
   `view_background` 與 `view_background_alt`（文字欄位、清單及其條紋列）、`text`、`accent` 與
   `accent_text`（強調色上的文字）、`control`（按鈕、下拉方塊與核取方塊）及其各種狀態、
-  `control_group`（成組按鈕後方的底軌）、左側、中間與右側的識別顏色、`folder_icon`，
+  `control_group`（成組按鈕後方的底軌）及其上扁平按鈕的狀態、`item_hover`、`item_pressed` 與
+  `item_selected`（選單項目與清單列）、左側、中間與右側的識別顏色、`folder_icon`，
   以及 `transparency_checker_1` 與 `transparency_checker_2`（透明圖片後方的棋盤格）。
 * 「比較檢視」：比較檢視的顏色。各種行為 `changed_line`、`added_line`、`removed_line`、
   `moved_line`、`conflict_line`、`missing_line`（另一側有行之處）與 `ignored_line`；名稱以

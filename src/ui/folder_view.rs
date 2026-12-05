@@ -3941,7 +3941,7 @@ impl FolderView {
                 )
                 .on_hover_text(tr("tip.click_change"));
                 let frame = widgets::pick_frame(ui);
-                popup_below(&r, method_id, close).frame(frame).show(|ui| {
+                let shown = popup_below(&r, method_id, close).frame(frame).show(|ui| {
                     let width = widgets::pick_width(
                         ui,
                         folder::CompareMethod::ALL
@@ -3975,6 +3975,7 @@ impl FolderView {
                         }
                     })
                 });
+                widgets::chip_open(ui, &r, shown.is_some());
 
                 let rules_id = self.id.with("rules_popup");
                 let shown = if self.rules.is_empty() {
@@ -3988,7 +3989,7 @@ impl FolderView {
                 if r.clicked() {
                     self.rule_names = rules::list().into_iter().map(|s| s.name).collect();
                 }
-                popup_below(&r, rules_id, close).frame(frame).show(|ui| {
+                let shown = popup_below(&r, rules_id, close).frame(frame).show(|ui| {
                     let edit = plain_label(tr("cmd.edit_rules"));
                     let width = widgets::pick_width(
                         ui,
@@ -4029,6 +4030,7 @@ impl FolderView {
                         }
                     })
                 });
+                widgets::chip_open(ui, &r, shown.is_some());
 
                 let filter_id = self.id.with("filter_popup");
                 let r = widgets::chip_button(
@@ -4043,7 +4045,7 @@ impl FolderView {
                 if opened {
                     self.filter_edit = Some(self.filter_spec.clone());
                 }
-                popup_below(&r, filter_id, close).frame(frame).show(|ui| {
+                let shown = popup_below(&r, filter_id, close).frame(frame).show(|ui| {
                     // As wide as the longest filter listed, with room to type one in whatever
                     // the chip shows of it, and no wider than a menu should be: a filter
                     // longer than that is cut short.
@@ -4114,6 +4116,7 @@ impl FolderView {
                         }
                     })
                 });
+                widgets::chip_open(ui, &r, shown.is_some());
 
                 // Filled standalone chip (folder toolbar has no tool_group outline).
                 let chip = widgets::chip_button_named(
@@ -4135,7 +4138,7 @@ impl FolderView {
                 if !popup.is_open() {
                     chip.clone().on_hover_text(&profile.tip);
                 }
-                popup.show(|ui| {
+                let shown = popup.show(|ui| {
                     let mut draft = self.dopts.clone();
                     let outcome = crate::ui::compare_profile::menu(ui, &mut draft);
                     if outcome.changed {
@@ -4149,6 +4152,7 @@ impl FolderView {
                         action = Some(FolderAction::CompareOptions);
                     }
                 });
+                widgets::chip_open(ui, &chip, shown.is_some());
             });
             if !wrap {
                 let width = left_end - start_x + right.response.rect.width() + 16.0;
@@ -4181,33 +4185,6 @@ impl FolderView {
             action = Some(FolderAction::FilterChanged(spec));
         }
         let pal = widgets::pal(ui);
-        let paths = egui::Frame::new()
-            .fill(pal.frame_background)
-            .inner_margin(Margin::symmetric(theme::space::CONTROL, theme::space::SM))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.columns(n, |cols| {
-                    for (s, col) in cols.iter_mut().enumerate() {
-                        col.horizontal(|ui| {
-                            widgets::side_chip(ui, s, n);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&self.display_roots[s])
-                                        .size(theme::size::dense()),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&self.display_roots[s]);
-                        });
-                    }
-                });
-            });
-        let rect = paths.response.rect;
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom() - 0.5,
-            Stroke::new(1.0_f32, pal.border),
-        );
         let chip_action = self.status_chips(ui, cfg);
         action = action.or(chip_action);
         if let Some(r) = &self.running {
@@ -4288,6 +4265,36 @@ impl FolderView {
                 self.stop();
             }
         }
+        // The roots sit right above the list's column headings, as the file headers of a text
+        // comparison sit above its text.
+        let paths = egui::Frame::new()
+            .fill(pal.frame_background)
+            .inner_margin(Margin::symmetric(theme::space::CONTROL, theme::space::SM))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.columns(n, |cols| {
+                    for (s, col) in cols.iter_mut().enumerate() {
+                        col.horizontal(|ui| {
+                            widgets::side_chip(ui, s, n);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&self.display_roots[s])
+                                        .size(theme::size::dense()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&self.display_roots[s]);
+                        });
+                    }
+                });
+            });
+        let rect = paths.response.rect;
+        let line = Stroke::new(1.0_f32, pal.border);
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, line);
+        ui.painter()
+            .hline(rect.x_range(), rect.bottom() - 0.5, line);
+        // Joined to the column headings: their top line falls on this bottom line.
+        ui.add_space(-ui.spacing().item_spacing.y - 1.0);
         (refresh, action)
     }
 
@@ -5048,6 +5055,7 @@ impl FolderView {
         let strip = ui.painter().add(egui::Shape::Noop);
         let half_gap = 0.5 * ui.spacing().item_spacing.y;
         let mut head = egui::Rect::NOTHING;
+        theme::list_states(ui.visuals_mut(), &pal);
         let mut table = TableBuilder::new(ui)
             .id_salt(self.id.with((
                 folder_col,

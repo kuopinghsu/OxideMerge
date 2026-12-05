@@ -1686,9 +1686,9 @@ impl DiffsView {
                     );
                     let painter = ui.painter_at(rect);
                     if current_file == Some(f) {
-                        painter.rect_filled(rect, theme::radius::SM, p.accent_soft);
+                        painter.rect_filled(rect, theme::radius::SM, p.item_selected);
                     } else if resp.hovered() {
-                        painter.rect_filled(rect, theme::radius::SM, p.control_hover);
+                        painter.rect_filled(rect, theme::radius::SM, p.item_hover);
                     }
                     let dot = card_color(&p, card, n);
                     painter.circle_filled(pos2(rect.left() + 10.0, rect.center().y), 3.5, dot);
@@ -1902,7 +1902,7 @@ impl DiffsView {
         let resp = ui.interact(rect, self.id.with(("file", f)), Sense::click());
         let painter = ui.painter();
         let fill = if resp.hovered() {
-            p.control_hover
+            p.frame_background.blend(p.item_hover)
         } else {
             p.frame_background
         };
@@ -2064,7 +2064,7 @@ impl DiffsView {
             rect,
             0.0,
             if current {
-                p.accent_soft
+                p.item_selected
             } else {
                 p.frame_background
             },

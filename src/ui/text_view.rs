@@ -7887,7 +7887,7 @@ impl TextView {
                             let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                             let hovered = resp.hovered();
                             let fill = if hovered {
-                                c.ui.control_hover
+                                c.ui.frame_background.blend(c.ui.item_hover)
                             } else {
                                 c.ui.frame_background
                             };
@@ -9912,7 +9912,7 @@ impl TextView {
                     true,
                 )
             });
-            egui::Popup::from_toggle_button_response(&chip.inner)
+            let shown = egui::Popup::from_toggle_button_response(&chip.inner)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .frame(widgets::pick_frame(ui))
                 .show(|ui| {
@@ -9940,11 +9940,12 @@ impl TextView {
                         }
                     })
                 });
+            widgets::chip_open(ui, &chip.inner, shown.is_some());
             // The settings seldom changed are a click away, so the bar stays on one line.
             let chip = ui.push_id(self.id.with("match_options"), |ui| {
                 widgets::chip_button(ui, Icon::Settings, tr("table.options"), "", true)
             });
-            egui::Popup::from_toggle_button_response(&chip.inner)
+            let shown = egui::Popup::from_toggle_button_response(&chip.inner)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .frame(widgets::pick_frame(ui))
                 .show(|ui| {
@@ -10019,6 +10020,7 @@ impl TextView {
                         }
                     });
                 });
+            widgets::chip_open(ui, &chip.inner, shown.is_some());
         });
         if self.table_match != before {
             self.rediff();
@@ -11059,6 +11061,7 @@ impl TextView {
                     + 6.0)
                     .max(40.0)
                     .ceil();
+                theme::list_states(ui.visuals_mut(), &pal);
                 let mut builder = egui_extras::TableBuilder::new(ui)
                     // Fitted widths are kept apart from those set by hand, which come back.
                     .id_salt(self.id.with((
@@ -11105,7 +11108,7 @@ impl TextView {
                                     if header_row.is_some_and(|m| m.changed[p].contains(&column)) {
                                         c.changed_text
                                     } else if cursor.is_some() && focus == (p, column) {
-                                        pal.accent_soft
+                                        pal.item_selected
                                     } else {
                                         c.gutter_background
                                     },
@@ -11173,7 +11176,7 @@ impl TextView {
                                 fill_cell(
                                     ui,
                                     if on {
-                                        pal.accent_soft
+                                        pal.item_selected
                                     } else {
                                         c.gutter_background
                                     },
@@ -11421,7 +11424,7 @@ impl TextView {
                         gutter,
                         0.0,
                         if on {
-                            pal.accent_soft
+                            pal.item_selected
                         } else {
                             c.gutter_background
                         },
@@ -13733,7 +13736,7 @@ impl TextView {
                     rect,
                     0.0,
                     if hovered {
-                        c.ui.control_hover
+                        c.ui.frame_background.blend(c.ui.item_hover)
                     } else {
                         c.ui.frame_background
                     },

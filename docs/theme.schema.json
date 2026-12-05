@@ -85,10 +85,25 @@
             "control_hover": {
               "$ref": "#/$defs/color"
             },
-            "control_active": {
+            "control_pressed": {
               "$ref": "#/$defs/color"
             },
             "control_group": {
+              "$ref": "#/$defs/color"
+            },
+            "control_group_hover": {
+              "$ref": "#/$defs/color"
+            },
+            "control_group_pressed": {
+              "$ref": "#/$defs/color"
+            },
+            "item_hover": {
+              "$ref": "#/$defs/color"
+            },
+            "item_pressed": {
+              "$ref": "#/$defs/color"
+            },
+            "item_selected": {
               "$ref": "#/$defs/color"
             },
             "text": {
@@ -107,9 +122,6 @@
               "$ref": "#/$defs/color"
             },
             "accent_pressed": {
-              "$ref": "#/$defs/color"
-            },
-            "accent_soft": {
               "$ref": "#/$defs/color"
             },
             "accent_text": {

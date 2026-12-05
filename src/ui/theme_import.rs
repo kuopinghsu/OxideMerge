@@ -40,6 +40,12 @@ fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     [ch(a[0], b[0]), ch(a[1], b[1]), ch(a[2], b[2]), 255]
 }
 
+/// `c` at `strength` (0–1) opacity: a tint over whatever it is drawn on.
+fn tint(c: Rgba, strength: f32) -> Rgba {
+    let alpha = (strength * 255.0).round().clamp(0.0, 255.0) as u8;
+    [c[0], c[1], c[2], alpha]
+}
+
 /// `c` drawn over the opaque `bg`: the opaque color it shows as.
 fn over(c: Rgba, bg: Rgba) -> Rgba {
     mix(bg, [c[0], c[1], c[2], 255], c[3] as f32 / 255.0)
@@ -210,7 +216,7 @@ impl Draft {
         self.fill(Ui, "accent_pressed", |d| {
             Some(mix(ui(d, "accent")?, ui(d, "text")?, 0.3))
         });
-        self.fill(Ui, "accent_soft", |d| {
+        self.fill(Ui, "item_selected", |d| {
             Some(mix(ui(d, "background")?, ui(d, "accent")?, 0.25))
         });
         self.fill(Ui, "accent_text", |d| Some(text_on(ui(d, "accent")?)));
@@ -220,9 +226,18 @@ impl Draft {
         self.fill(Ui, "control_hover", |d| {
             Some(mix(ui(d, "control")?, ui(d, "text")?, 0.08))
         });
-        self.fill(Ui, "control_active", |d| {
+        self.fill(Ui, "control_pressed", |d| {
             Some(mix(ui(d, "control")?, ui(d, "text")?, 0.16))
         });
+        // Items and flat buttons: the text as a tint, so they show on any surface below.
+        for (key, strength) in [
+            ("item_hover", 0.11),
+            ("item_pressed", 0.16),
+            ("control_group_hover", 0.13),
+            ("control_group_pressed", 0.2),
+        ] {
+            self.fill(Ui, key, |d| Some(tint(ui(d, "text")?, strength)));
+        }
         self.fill(Ui, "control_group", |d| {
             Some(group_track(
                 ui(d, "background")?,
@@ -301,6 +316,11 @@ const SOURCEGIT: &[(&str, Section, &str)] = &[
     ("Border1", Section::Ui, "border_strong"),
     ("FlatButton.Background", Section::Ui, "control"),
     ("FlatButton.BackgroundHovered", Section::Ui, "control_hover"),
+    (
+        "FlatButton.BackgroundHovered",
+        Section::Ui,
+        "control_group_hover",
+    ),
     ("FG1", Section::Ui, "text"),
     ("FG1", Section::Diff, "text"),
     ("FG2", Section::Ui, "text_dim"),
@@ -508,15 +528,24 @@ pub fn kde(text: &str) -> Option<Imported> {
         "border_strong",
         mix(window, fg, (frame_contrast * 1.5).min(1.0)),
     );
-    // Hover: the focus color at 30 % (Breeze's Metrics::Blend_Value), as on menu items.
-    if let Some(c) = focus {
-        d.set(Ui, "control_hover", mix(window, over(c, window), 0.3));
+    // Hover: the hover color at 30 % (Breeze's Metrics::Blend_Value) as a tint on items, as on
+    // Breeze's menu items; raised buttons are only tinted toward it.
+    if let Some(h) = get("View", "DecorationHover").or(focus) {
+        let h = over(h, window);
+        let button = d.get(Ui, "control").unwrap_or(window);
+        d.set(Ui, "control_hover", mix(button, h, 0.15));
+        d.set(Ui, "control_pressed", mix(button, h, 0.3));
+        d.set(Ui, "item_hover", tint(h, 0.3));
+        d.set(Ui, "item_pressed", tint(h, 0.45));
     }
+    // Flat buttons: the text as a tint, as a mid-tone hover color can match the track.
+    d.set(Ui, "control_group_hover", tint(fg, 0.13));
+    d.set(Ui, "control_group_pressed", tint(fg, 0.2));
     if let Some(c) = accent {
         d.set(Ui, "accent", over(c, window));
         d.set(Diff, "current_line", over(c, window));
         // Selected rows: half way to the accent, clearly stronger than the 30 % hover tint.
-        d.set(Ui, "accent_soft", mix(view, over(c, window), 0.5));
+        d.set(Ui, "item_selected", mix(view, over(c, window), 0.5));
     }
     if let Some(c) = get("Selection", "ForegroundNormal") {
         if let Some(accent) = accent {
@@ -857,8 +886,11 @@ LookAndFeelPackage=org.kde.breezedark.desktop
         assert_eq!(ui("menu_background"), "#F4F5F5");
         assert_eq!(ui("control_group"), "#E2E4E6");
         assert_eq!(ui("border"), "#C6C8C9");
-        assert_eq!(ui("control_hover"), "#BADCEF");
-        assert_eq!(ui("accent_soft"), "#9ED7F4");
+        assert_eq!(ui("control_hover"), "#DFF0F9");
+        assert_eq!(ui("control_pressed"), "#C3E5F6");
+        assert_eq!(ui("item_hover"), "#3DAEE94D");
+        assert_eq!(ui("control_group_pressed"), "#23262933");
+        assert_eq!(ui("item_selected"), "#9ED7F4");
         // A higher "Frames and outlines" contrast darkens the borders.
         let t = kde(&format!("{light}[KDE]\nframeContrast=0.4\n")).unwrap();
         assert_eq!(theme(&t).ui["border"], "#9D9FA1");

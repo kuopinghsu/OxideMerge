@@ -131,8 +131,9 @@ release on GitHub uses its section of this file as the release notes.
   or F5) keeps the selection and the docked file when their paths are still in the list.
 - Theme color names say what they color. *Interface*: `surface` is now `background`,
   `surface_alt` `frame_background`, `chrome` `bar_background`, `input` `view_background`,
-  `on_accent` `accent_text`, `folder` `folder_icon`, and `checker_1` and `checker_2`
-  `transparency_checker_1` and `transparency_checker_2`. *Compare views*: the line colors end in
+  `on_accent` `accent_text`, `folder` `folder_icon`, `control_active` `control_pressed`,
+  `accent_soft` `item_selected`, and `checker_1` and `checker_2` `transparency_checker_1` and
+  `transparency_checker_2`. *Compare views*: the line colors end in
   `_line` (`changed_line`, formerly `diff`, `added_line`, `removed_line`, `missing_line`,
   `moved_line`, `conflict_line`, `ignored_line`) and those of the current difference in
   `_current` instead of `_sel`; the changed words are `changed_text`, `added_text` and
@@ -149,8 +150,8 @@ release on GitHub uses its section of this file as the release notes.
   and cards; `tooltip_background` and `tooltip_text`, with the hints in tooltips such as *Compact
   rows* in `tooltip_text` muted; `view_background_alt` for striped rows;
   and `control_group` for the track behind grouped buttons, darker than the window and the
-  buttons on it. `control` now colors buttons, combo boxes, checkboxes and the selected segment,
-  toolbars and the status bar take `background`, and `bar_background` colors the title bar, menu
+  buttons on it. `control` now colors buttons, combo boxes, checkboxes, the selected segment,
+  toggle buttons that are on and the active tab, toolbars and the status bar take `background`, and `bar_background` colors the title bar, menu
   bar and tab strip. A line in the `border` color parts the tab strip from the page below it.
   Around the files of a text or binary comparison, the gaps in the header and footer rows take
   `frame_background` instead of the window color, and the scroll bar tracks take the color of
@@ -166,16 +167,26 @@ release on GitHub uses its section of this file as the release notes.
   comparison, and the folder comparison's list on `view_background` with alternate rows in
   `view_background_alt`, as in a file manager. Its column headings form one `frame_background`
   strip with a `border` line above and below, without gaps around the column lines.
-  Selected rows and text selected in fields take the theme's `accent_soft` instead of a fixed
-  color, and hovered rows `control_hover`.
+  The folders' paths sit right above the column headings, below the filter chips.
+  Selected rows and text selected in fields take the theme's `item_selected` instead of a fixed
+  color.
   A `border` line parts the file headers of formatted documents and the cell bar of the table
   view from what is below them, and scroll areas no longer fade their ends into the window color,
   which showed as a pale haze over documents and lists.
+- Hover and press colors follow the surface they are drawn on, so they show on every surface:
+  `item_hover` and `item_pressed` for menu items, list rows, the menu bar's titles, inactive tabs
+  and flat buttons on the window and the bars; `control_group_hover` and `control_group_pressed` for
+  the buttons on the track of a button group and unselected segments; and `control_hover` and
+  `control_pressed` for buttons, combo boxes and checkboxes, whose border also turns `accent` under
+  the pointer, as in KDE Plasma. The built-in and shipped themes make the item and group colors a
+  tint of the text (`#RRGGBBAA`), so they show on menus, lists, the bars and the darker track alike;
+  a theme that leaves them out gets that tint too.
 - *Use the KDE Plasma color scheme* follows Breeze more closely: the menu bar takes the Header
   color, or the window color in schemes without one; menus and frames are the window color moved
   30 % toward the view color; borders follow the *Frames and outlines* contrast
-  (`[KDE] frameContrast`); hovered controls take the focus color at 30 % and selected rows the
-  accent at 50 %; tooltips take the Tooltip colors; and striped rows take the view's alternate
+  (`[KDE] frameContrast`); hovered menu items and rows take the hover color at 30 % as a tint,
+  hovered buttons lean 15 % toward it, flat buttons take a tint of the text, and selected rows
+  take the accent at 50 %; tooltips take the Tooltip colors; and striped rows take the view's alternate
   color. `docs/themes.md` lists how every color is made.
 - *View → Zoom* changes the code font by one point and saves it, and *Reset Zoom* goes back to the
   desktop's size rather than to 14. A *Font size* set in earlier versions becomes the code font's

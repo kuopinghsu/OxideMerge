@@ -34,7 +34,7 @@ pub const EXT: &str = "json";
 const MAX_FILE: u64 = 1 << 20;
 
 /// The application colors, by their key under `ui`, in the order of [`ui_slots`].
-pub const UI_KEYS: [&str; 31] = [
+pub const UI_KEYS: [&str; 35] = [
     "bar_background",
     "background",
     "frame_background",
@@ -47,15 +47,19 @@ pub const UI_KEYS: [&str; 31] = [
     "border_strong",
     "control",
     "control_hover",
-    "control_active",
+    "control_pressed",
     "control_group",
+    "control_group_hover",
+    "control_group_pressed",
+    "item_hover",
+    "item_pressed",
+    "item_selected",
     "text",
     "text_dim",
     "text_disabled",
     "accent",
     "accent_hover",
     "accent_pressed",
-    "accent_soft",
     "accent_text",
     "success",
     "warning",
@@ -103,7 +107,7 @@ pub const DIFF_KEYS: [&str; 30] = [
 ];
 
 /// The colors of `p`, in the order of [`UI_KEYS`].
-pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 31] {
+pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 35] {
     let [left, middle, right] = &mut p.sides;
     let [checker_1, checker_2] = &mut p.transparency_checker;
     [
@@ -119,15 +123,19 @@ pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 31] {
         &mut p.border_strong,
         &mut p.control,
         &mut p.control_hover,
-        &mut p.control_active,
+        &mut p.control_pressed,
         &mut p.control_group,
+        &mut p.control_group_hover,
+        &mut p.control_group_pressed,
+        &mut p.item_hover,
+        &mut p.item_pressed,
+        &mut p.item_selected,
         &mut p.text,
         &mut p.text_dim,
         &mut p.text_disabled,
         &mut p.accent,
         &mut p.accent_hover,
         &mut p.accent_pressed,
-        &mut p.accent_soft,
         &mut p.accent_text,
         &mut p.success,
         &mut p.warning,

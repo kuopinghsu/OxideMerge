@@ -165,12 +165,17 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
+/// `hex` at `alpha` (0–255): a tint over whatever it is drawn on.
+fn tint(hex: u32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, alpha)
+}
+
 /// Colors of the application chrome (panels, controls, accents).
 #[derive(Clone, Copy)]
 pub struct Palette {
     /// Title bar, menu bar and tab strip.
     pub bar_background: Color32,
-    /// Window content, side panels, dialogs, toolbars, the status bar and the active tab.
+    /// Window content, side panels, dialogs, toolbars and the status bar.
     pub background: Color32,
     /// Grouped settings, pane and column headers, cards and drawers.
     pub frame_background: Color32,
@@ -184,12 +189,27 @@ pub struct Palette {
     pub view_background_alt: Color32,
     pub border: Color32,
     pub border_strong: Color32,
-    /// Buttons, combo boxes, checkboxes and the selected segment.
+    /// Raised controls: buttons, combo boxes, checkboxes, the selected segment, toggle buttons
+    /// that are on and the active tab.
     pub control: Color32,
+    /// A raised control under the pointer; its border turns `accent`.
     pub control_hover: Color32,
-    pub control_active: Color32,
+    /// A raised control while pressed.
+    pub control_pressed: Color32,
     /// The track behind grouped buttons: tool groups and segmented controls.
     pub control_group: Color32,
+    /// Flat buttons under the pointer: in groups, standalone icon buttons and inactive tabs.
+    /// Usually a tint, so it shows on the track and on the bar alike.
+    pub control_group_hover: Color32,
+    /// Flat buttons while pressed.
+    pub control_group_pressed: Color32,
+    /// Menu items, list rows and the menu bar's titles under the pointer. Usually a tint, so it
+    /// shows on menus, lists and the bar alike.
+    pub item_hover: Color32,
+    /// Menu items and list rows while pressed.
+    pub item_pressed: Color32,
+    /// Selected rows and selected text in text fields.
+    pub item_selected: Color32,
     pub text: Color32,
     pub text_dim: Color32,
     /// Labels of controls that cannot be used.
@@ -197,7 +217,6 @@ pub struct Palette {
     pub accent: Color32,
     pub accent_hover: Color32,
     pub accent_pressed: Color32,
-    pub accent_soft: Color32,
     pub accent_text: Color32,
     pub success: Color32,
     pub warning: Color32,
@@ -369,15 +388,19 @@ fn base_palette(dark: bool) -> Palette {
             border_strong: rgb(0x43464E),
             control: rgb(0x2A2C31),
             control_hover: rgb(0x34363C),
-            control_active: rgb(0x3D4047),
+            control_pressed: rgb(0x3D4047),
             control_group: rgb(0x17181B),
+            control_group_hover: tint(0xE4E6EA, 33),
+            control_group_pressed: tint(0xE4E6EA, 51),
+            item_hover: tint(0xE4E6EA, 28),
+            item_pressed: tint(0xE4E6EA, 41),
+            item_selected: rgb(0x2C3558),
             text: rgb(0xE4E6EA),
             text_dim: rgb(0x949AA4),
             text_disabled: rgb(0x5C616B),
             accent: rgb(0x7B93FF),
             accent_hover: rgb(0x93A6FF),
             accent_pressed: rgb(0xAEBCFF),
-            accent_soft: rgb(0x2C3558),
             accent_text: rgb(0x10131F),
             success: rgb(0x4CC38A),
             warning: rgb(0xE8B04B),
@@ -400,15 +423,19 @@ fn base_palette(dark: bool) -> Palette {
             border_strong: rgb(0xC9CED6),
             control: rgb(0xFFFFFF),
             control_hover: rgb(0xE6E8EC),
-            control_active: rgb(0xDADDE3),
+            control_pressed: rgb(0xDADDE3),
             control_group: rgb(0xF0F1F4),
+            control_group_hover: tint(0x1D2128, 33),
+            control_group_pressed: tint(0x1D2128, 51),
+            item_hover: tint(0x1D2128, 28),
+            item_pressed: tint(0x1D2128, 41),
+            item_selected: rgb(0xE5E9FD),
             text: rgb(0x1D2128),
             text_dim: rgb(0x687080),
             text_disabled: rgb(0xAEB3BC),
             accent: rgb(0x4E62E0),
             accent_hover: rgb(0x3F52CC),
             accent_pressed: rgb(0x3343AE),
-            accent_soft: rgb(0xE5E9FD),
             accent_text: rgb(0xFFFFFF),
             success: rgb(0x1F9254),
             warning: rgb(0xB7791F),
@@ -941,9 +968,9 @@ fn swap_colors(shape: &mut egui::Shape, from: (Color32, Color32), to: (Color32, 
 }
 
 /// Opacity of the text color for scroll bar thumbs.
-pub const SCROLL_THUMB: f32 = 0.3;
+pub const SCROLL_THUMB: f32 = 0.4;
 /// Opacity of the text color for a scroll bar thumb under the pointer or being dragged.
-pub const SCROLL_THUMB_HOVER: f32 = 0.5;
+pub const SCROLL_THUMB_HOVER: f32 = 0.6;
 
 /// Installs the visual style (colors, spacing, rounding, typography) for the given mode and
 /// look; the look also applies to [`palette`] and [`colors`] from now on.
@@ -1047,8 +1074,8 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     v.hyperlink_color = p.accent;
     v.warn_fg_color = p.warning;
     v.error_fg_color = p.danger;
-    // Selected rows and selected text in fields take the theme's soft accent.
-    v.selection.bg_fill = p.accent_soft;
+    // Selected rows and selected text in fields.
+    v.selection.bg_fill = p.item_selected;
     v.selection.stroke = Stroke::new(1.0_f32, if dark { rgb(0xDDE3FF) } else { rgb(0x2B3AA8) });
     v.slider_trailing_fill = true;
     v.striped = false;
@@ -1076,13 +1103,14 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
 
     w.hovered.bg_fill = p.control_hover;
     w.hovered.weak_bg_fill = p.control_hover;
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
+    // A raised control under the pointer shows it on its border, as Plasma does.
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
     w.hovered.fg_stroke = Stroke::new(1.5_f32, p.text);
     w.hovered.corner_radius = control;
     w.hovered.expansion = 0.0;
 
-    w.active.bg_fill = p.control_active;
-    w.active.weak_bg_fill = p.control_active;
+    w.active.bg_fill = p.control_pressed;
+    w.active.weak_bg_fill = p.control_pressed;
     w.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
     w.active.fg_stroke = Stroke::new(1.5_f32, p.text);
     w.active.corner_radius = control;
@@ -1096,6 +1124,24 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     w.open.expansion = 0.0;
 
     ctx.set_global_style(style);
+}
+
+/// Gives egui's flat buttons in `v` the item colors on hover and press: for menus, whose items
+/// sit on the menu color, not on raised controls.
+pub fn item_states(v: &mut egui::Visuals, p: &Palette) {
+    let w = &mut v.widgets;
+    for (state, fill) in [
+        (&mut w.hovered, p.item_hover),
+        (&mut w.active, p.item_pressed),
+        (&mut w.open, p.item_hover),
+    ] {
+        state.weak_bg_fill = fill;
+    }
+}
+
+/// Gives the rows of egui tables in `v` the item color under the pointer: tables are lists.
+pub fn list_states(v: &mut egui::Visuals, p: &Palette) {
+    v.widgets.hovered.bg_fill = p.item_hover;
 }
 
 #[cfg(test)]
@@ -1461,8 +1507,8 @@ mod tests {
         for (dark, built_in, fields) in [(false, 0xA99BF2, 0xE5E9FD), (true, 0x5A48B0, 0x2C3558)] {
             let plain = custom_colors(dark, &CustomTheme::default());
             assert_eq!(plain.text_selection, rgb(built_in));
-            // The fields of the application take the soft accent.
-            assert_eq!(base_palette(dark).accent_soft, rgb(fields));
+            // The fields of the application take the selected item color.
+            assert_eq!(base_palette(dark).item_selected, rgb(fields));
             let theme = CustomTheme {
                 diff: [("text_selection".to_string(), "#80A040".to_string())].into(),
                 ..Default::default()
@@ -1484,7 +1530,26 @@ mod tests {
                 let p = palette_for(dark, Look::from_bits(bits));
                 // Rest, hover and pressed differ, for neutral and accent controls.
                 assert!(dist(p.control, p.control_hover) > 10);
-                assert!(dist(p.control_hover, p.control_active) > 10);
+                assert!(dist(p.control_hover, p.control_pressed) > 10);
+                // Flat items and grouped buttons show hover and press on each surface below.
+                for (below, hover, press) in [
+                    (p.menu_background, p.item_hover, p.item_pressed),
+                    (p.view_background, p.item_hover, p.item_pressed),
+                    (p.bar_background, p.item_hover, p.item_pressed),
+                    (
+                        p.control_group,
+                        p.control_group_hover,
+                        p.control_group_pressed,
+                    ),
+                    (
+                        p.bar_background,
+                        p.control_group_hover,
+                        p.control_group_pressed,
+                    ),
+                ] {
+                    assert!(dist(below, below.blend(hover)) > 10);
+                    assert!(dist(below.blend(hover), below.blend(press)) > 10);
+                }
                 assert!(dist(p.accent, p.accent_hover) > 20);
                 assert!(dist(p.accent_hover, p.accent_pressed) > 20);
                 // Disabled labels are dimmer than secondary text but still readable.

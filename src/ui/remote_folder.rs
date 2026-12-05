@@ -544,7 +544,7 @@ impl RemoteFolder {
         // verification is, or that the folders are being listed or a file fetched.
         if let Some(job) = &self.job {
             egui::Frame::new()
-                .fill(p.accent_soft)
+                .fill(p.item_selected)
                 .inner_margin(egui::Margin::symmetric(theme::space::LG, theme::space::SM))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -966,9 +966,9 @@ fn remote_compare_row(
         return resp;
     }
     let fill = if selected {
-        p.accent_soft
+        p.item_selected
     } else if resp.hovered() {
-        p.control_hover
+        p.item_hover
     } else if striped {
         p.view_background_alt
     } else {
