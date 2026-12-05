@@ -217,12 +217,12 @@ impl Palette {
                 add: (
                     background(c.added_line),
                     background(c.added_text),
-                    rgb(c.ui.success),
+                    rgb(c.added_marker),
                 ),
                 del: (
                     background(c.removed_line),
                     background(c.removed_text),
-                    rgb(c.ui.danger),
+                    rgb(c.removed_marker),
                 ),
                 chg: (
                     background(c.changed_line),

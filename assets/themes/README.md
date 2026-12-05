@@ -3,7 +3,9 @@
 Color themes for OxideMerge. To use one, open **View → Theme → Edit theme colors…**, choose
 **Import…** and pick a file; or copy it into the `themes` folder of the settings folder (the
 editor's **Themes folder** button opens it), and it is listed under **Themes** in the editor. Every file here holds a `light` and a `dark` appearance, and
-importing it sets both. The format is described in the user guide, under *Custom theme colors*.
+importing it sets both. The format and every color key are described in
+[`docs/themes.md`](../../docs/themes.md), and the theme editor in the user guide, under *Custom theme
+colors*.
 
 The release packages carry these files: in a `themes` folder beside the program in the Windows
 .zip and the Linux .tar.gz, in the `Themes` folder of the macOS disk image, and in
@@ -99,11 +101,11 @@ were made darker or lighter, keeping their hue. Their notices are in `LICENSE-po
 
 ## Converted from KDE Plasma color schemes
 
-Converted with the same mapping the **Use the KDE Plasma color scheme** option uses. Status
-colors (success, warning, danger) and dim text are lifted when they do not read on the window,
-and diff line colors are shifted when a scheme ink would vanish on the editor page—Oxygen Dark's
-positive green on its dark view, for example. Diff line colors were also made lighter or darker
-where text on them was hard to read.
+Converted with the same mapping the **Use the KDE Plasma color scheme** option uses, described in
+[`docs/themes.md`](../../docs/themes.md). Status colors (success, warning, danger) and dim text are
+lifted when they do not read on the window, and diff line colors are shifted when a scheme ink
+would vanish on the editor page—Oxygen Dark's positive green on its dark view, for example. Diff
+line colors were also made lighter or darker where text on them was hard to read.
 
 The Breeze schemes come from [KDE Breeze](https://invent.kde.org/plasma/breeze), by Andrew Lake,
 Marco Martin, Nate Graham, Noah Davis, Neal Gompa, David Redondo and Thomas Duckworth, under

@@ -810,7 +810,7 @@ impl XmlTreeView {
         );
         let selected = self.selected == Some(r);
         if selected {
-            painter.rect_filled(rect, 2.0, widgets::pal(ui).accent_soft);
+            painter.rect_filled(rect, 2.0, widgets::pal(ui).item_selected);
         }
         let text_color = ui.visuals().text_color();
         let dim = widgets::pal(ui).text_dim;
@@ -1330,7 +1330,7 @@ impl XmlTreeView {
                         true,
                     )
                 });
-                egui::Popup::from_toggle_button_response(&chip.inner)
+                let shown = egui::Popup::from_toggle_button_response(&chip.inner)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .frame(widgets::pick_frame(ui))
                     .show(|ui| {
@@ -1347,6 +1347,7 @@ impl XmlTreeView {
                             }
                         });
                     });
+                widgets::chip_open(ui, &chip.inner, shown.is_some());
             });
         });
         if table.nested {
@@ -1369,6 +1370,8 @@ impl XmlTreeView {
         egui::ScrollArea::horizontal()
             .id_salt("xml_collection_h")
             .show(ui, |ui| {
+                let p = widgets::pal(ui);
+                theme::list_states(ui.visuals_mut(), &p);
                 egui_extras::TableBuilder::new(ui)
                     .id_salt("xml_collection")
                     .striped(true)
