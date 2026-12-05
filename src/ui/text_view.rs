@@ -1985,6 +1985,10 @@ pub struct TextView {
     pub diff: DiffResult,
     opts: DiffOptions,
     frozen_options: Option<Box<DiffOptions>>,
+    /// Set by the compare profile chip; the app opens the full compare options dialog.
+    pub open_compare_options: bool,
+    /// Compare options edited in the chip pulldown; the app writes them into settings.
+    pub pending_diff: Option<DiffOptions>,
     pub cur_block: Option<usize>,
     scroll: f32,
     hscroll: f32,
@@ -2155,6 +2159,8 @@ impl TextView {
             diff: DiffResult::default(),
             opts: cfg.comparison_options(),
             frozen_options: None,
+            open_compare_options: false,
+            pending_diff: None,
             cur_block: None,
             scroll: 0.0,
             hscroll: 0.0,
@@ -2383,6 +2389,11 @@ impl TextView {
         opts.unpackers.clear();
         self.set_options(&opts);
         self.frozen_options = Some(Box::new(opts));
+    }
+
+    /// Whether compare options are locked (snapshot / saved review).
+    pub fn is_frozen(&self) -> bool {
+        self.frozen_options.is_some()
     }
 
     pub fn set_options(&mut self, opts: &DiffOptions) {
@@ -7345,6 +7356,70 @@ impl TextView {
                     self.last_diff();
                 }
             });
+            // The compare options in force; frozen reviews are read-only.
+            let frozen = self.frozen_options.is_some();
+            let profile_opts = self.frozen_options.as_deref().unwrap_or(&self.opts);
+            let copy = crate::ui::compare_profile::chip_copy(profile_opts, frozen);
+            let profile_caption = if frozen {
+                "compare.profile_frozen"
+            } else {
+                "compare.profile"
+            };
+            let mut opts_edit = None;
+            let mut open_full = false;
+            widgets::tool_group(ui, caption(profile_caption), |ui| {
+                let icon = if frozen { Icon::Lock } else { Icon::Compare };
+                let label = tr(profile_caption);
+                let chip = ui.push_id(self.id.with("compare_profile"), |ui| {
+                    // Unfilled: the tool_group outline is the chrome (avoid a gray pill in a frame).
+                    // Show the "Compare" label when the group caption is hidden (narrow).
+                    widgets::chip_button_named(
+                        ui,
+                        icon,
+                        label,
+                        &copy.summary,
+                        !wide,
+                        widgets::ChipOpts {
+                            a11y: Some(&copy.a11y),
+                            openable: !frozen,
+                            filled: false,
+                            quiet: copy.quiet,
+                        },
+                    )
+                });
+                if !frozen {
+                    let popup = egui::Popup::from_toggle_button_response(&chip.inner)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .frame(widgets::pick_frame(ui));
+                    // Tip only when the menu is closed — otherwise it covers the pulldown.
+                    if !popup.is_open() {
+                        chip.inner.clone().on_hover_text(&copy.tip);
+                    }
+                    popup.show(|ui| {
+                        let mut draft = self.opts.clone();
+                        let outcome = crate::ui::compare_profile::menu(ui, &mut draft);
+                        if outcome.changed {
+                            opts_edit = Some(draft);
+                        }
+                        if outcome.open_full {
+                            open_full = true;
+                        }
+                    });
+                } else {
+                    chip.inner.on_hover_text(&copy.tip);
+                }
+            });
+            if let Some(draft) = opts_edit {
+                let mut next = self.opts.clone();
+                crate::ui::compare_profile::apply_menu_fields(&mut next, &draft);
+                self.set_options(&next);
+                let mut stored = next;
+                stored.unpackers.clear();
+                self.pending_diff = Some(stored);
+            }
+            if open_full {
+                self.open_compare_options = true;
+            }
             let merge = if self.n() == 2 {
                 "toolbar.copy"
             } else {
@@ -16629,6 +16704,8 @@ mod tests {
         let click = |v: &mut TextView, p: egui::Pos2| {
             frame(v, &ctx, vec![egui::Event::PointerMoved(p), button(p, true)]);
             frame(v, &ctx, vec![button(p, false)]);
+            // A probe can hit the Compare options chip and open its menu over the text.
+            egui::Popup::close_all(&ctx);
             frame(v, &ctx, vec![]);
             frame(v, &ctx, vec![]);
         };
@@ -16909,6 +16986,8 @@ mod tests {
         let click = |v: &mut TextView, p: egui::Pos2| {
             frame(v, &ctx, vec![egui::Event::PointerMoved(p), button(p, true)]);
             frame(v, &ctx, vec![button(p, false)]);
+            // A probe can hit the Compare options chip and open its menu over the text.
+            egui::Popup::close_all(&ctx);
             frame(v, &ctx, vec![]);
             frame(v, &ctx, vec![]);
             v.caret().filter(|c| c.pane == 0).map(|c| c.pos)
@@ -17627,6 +17706,8 @@ mod tests {
                         vec![egui::Event::PointerMoved(p), press(p, true)],
                     );
                     frame(&mut v, &ctx, vec![press(p, false)]);
+                    // A probe can hit the Compare options chip and open its menu over the text.
+                    egui::Popup::close_all(&ctx);
                     frame(&mut v, &ctx, vec![]);
                     frame(&mut v, &ctx, vec![]);
                     v.caret().is_some_and(|c| c.pane == 0 && c.pos.0 == 0)

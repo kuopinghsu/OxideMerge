@@ -616,7 +616,8 @@ pub fn segmented_tips<T: PartialEq + Copy>(
     let mut changed = false;
     egui::Frame::new()
         .fill(p.control)
-        .corner_radius(theme::radius::LG)
+        // Match [`paint_button`]'s MD so the track and the selected segment share one shape.
+        .corner_radius(theme::radius::MD)
         .inner_margin(Margin::same(theme::space::XXS))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -661,7 +662,8 @@ pub fn layout_choice(ui: &mut Ui, layout: &mut crate::config::TextLayout) -> boo
         seg_h + 2.0 * pad,
     );
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, theme::radius::LG, p.control);
+    // Same radius as the segment buttons inside (MD), not a rounder LG track.
+    ui.painter().rect_filled(rect, theme::radius::MD, p.control);
     let mut row = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink(pad))
@@ -827,7 +829,9 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
         ui.end_row();
     }
     let start = ui.cursor().min.x;
-    ui.add_space(4.0);
+    // Compact density tightens the gap between groups.
+    let gap = if theme::look().compact { 2.0 } else { 4.0 };
+    ui.add_space(gap);
     let caption = caption.map(|caption| {
         // Laid out the height of the outline beside it, as last drawn (it grows with the font):
         // the row's height is not known yet when the first caption of a row is laid out, which
@@ -880,8 +884,8 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
         ui.data_mut(|d| d.insert_temp(height_id, height));
         ui.ctx().request_repaint();
     }
-    ui.add_space(4.0);
-    let used = r.response.rect.right() + 4.0 - start;
+    ui.add_space(gap);
+    let used = r.response.rect.right() + gap - start;
     if (used - width).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(width_id, used));
         ui.ctx().request_repaint();
@@ -897,7 +901,14 @@ pub fn outlined_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::I
         .fill(p.background)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(theme::radius::MD)
-        .inner_margin(Margin::symmetric(theme::space::XXS, 0))
+        .inner_margin(Margin::symmetric(
+            if theme::look().compact {
+                (theme::space::XXS - 1).max(0)
+            } else {
+                theme::space::XXS
+            },
+            0,
+        ))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -1051,15 +1062,16 @@ pub fn filter_chip(
     resp
 }
 
-/// A slider that stops only at the given `stops`, each named by a label under its tick.
-/// `at` places the handle, in stops (1.5 is halfway between the second and third), so a value
-/// between two stops shows where it falls; `selected` is the stop the value is on, whose label
-/// is shown in the accent. Clicking, dragging, or the arrow keys with focus, picks a stop:
-/// returned when it differs from `selected`. `name` is what a screen reader calls it.
+/// A slider that stops only at labelled ticks. `at` places the handle, in stops (1.5 is halfway
+/// between the second and third); `selected` is the stop in use, whose label is shown in the
+/// accent. Clicking, dragging, or the arrow keys with focus, picks a stop: returned when it
+/// differs from `selected`. `name` is what a screen reader calls it; `values` (scale and size
+/// in points) is what it reads for the current stop, or `labels` when `values` is empty.
 pub fn stop_slider(
     ui: &mut Ui,
     name: &str,
     labels: &[String],
+    values: &[String],
     at: f32,
     selected: Option<usize>,
     width: f32,
@@ -1075,16 +1087,26 @@ pub fn stop_slider(
                 .layout_no_wrap(l.clone(), FontId::proportional(font), Color32::PLACEHOLDER)
         })
         .collect();
-    const HANDLE: f32 = SLIDER_HANDLE;
+    let handle = slider_handle();
+    let dot = (3.0 * theme::ui_scale().max(1.0)).round().max(3.0);
     let label_h = galleys.first().map_or(0.0, |g| g.size().y);
-    let track_h = 2.0 * HANDLE + 4.0;
+    let track_h = 2.0 * handle + 4.0;
     // Room at the ends for half of the first and last labels.
     let inset = galleys
         .iter()
         .map(|g| g.size().x / 2.0)
-        .fold(HANDLE, f32::max);
+        .fold(handle, f32::max);
+    // Enough span that neighbouring labels keep a gap, even when the interface font is large.
+    const LABEL_GAP: f32 = 4.0;
+    let mut min_span = 40.0_f32;
+    if last > 0 {
+        for i in 0..last {
+            let need = galleys[i].size().x / 2.0 + galleys[i + 1].size().x / 2.0 + LABEL_GAP;
+            min_span = min_span.max(need * last as f32);
+        }
+    }
     let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(width.max(inset * 2.0 + 40.0), track_h + label_h + 2.0),
+        Vec2::new(width.max(inset * 2.0 + min_span), track_h + label_h + 2.0),
         Sense::click_and_drag(),
     );
     let left = rect.left() + inset;
@@ -1134,7 +1156,7 @@ pub fn stop_slider(
     let picked = picked.filter(|&s| Some(s) != selected);
     let value = picked
         .or(selected)
-        .and_then(|s| labels.get(s))
+        .and_then(|s| values.get(s).or_else(|| labels.get(s)))
         .cloned()
         .unwrap_or_default();
     resp.widget_info(|| {
@@ -1142,13 +1164,16 @@ pub fn stop_slider(
         info.current_text_value = Some(value.clone());
         info
     });
+    if !value.is_empty() {
+        resp.clone().on_hover_text(&value);
+    }
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let y = rect.top() + track_h / 2.0;
         // A value past an end stop is drawn past it, within the slider, so that it isn't taken
         // for that stop: its dot and label stay unmarked.
         let at = picked.map_or(at, |s| s as f32);
-        let hx = x_of(at).clamp(rect.left() + HANDLE, rect.right() - HANDLE);
+        let hx = x_of(at).clamp(rect.left() + handle, rect.right() - handle);
         let track = |a: f32, b: f32, color: Color32| {
             painter.rect_filled(
                 Rect::from_min_max(egui::pos2(a, y - 2.0), egui::pos2(b, y + 2.0)),
@@ -1163,7 +1188,7 @@ pub fn stop_slider(
             let reached = i as f32 <= at + 0.001;
             painter.circle_filled(
                 egui::pos2(x, y),
-                3.0,
+                dot,
                 if reached { p.accent } else { p.text_dim },
             );
             let on = picked.or(selected) == Some(i);
@@ -1174,21 +1199,20 @@ pub fn stop_slider(
                 color,
             );
         }
+        // One circle only: focus thickens the stroke instead of drawing a second ring around it.
         let hovered = resp.hovered() || resp.dragged();
+        let focused = resp.has_focus();
+        let handle_r = if hovered || focused {
+            handle + 1.0
+        } else {
+            handle
+        };
         painter.circle(
             egui::pos2(hx, y),
-            if hovered { HANDLE + 1.0 } else { HANDLE },
+            handle_r,
             p.background,
-            Stroke::new(2.0_f32, p.accent),
+            Stroke::new(if focused { 3.0 } else { 2.0 }, p.accent),
         );
-        if resp.has_focus() {
-            focus_ring(
-                ui,
-                &resp,
-                Rect::from_center_size(egui::pos2(hx, y), Vec2::splat(2.0 * HANDLE)),
-                HANDLE as u8,
-            );
-        }
     }
     if picked.is_some() {
         ui.ctx().request_repaint();
@@ -1211,6 +1235,30 @@ pub fn paint_chip(
     painter.galley(rect.center() - galley.size() / 2.0, galley, fg);
 }
 
+/// How a [`chip_button_named`] looks and behaves.
+#[derive(Clone, Copy)]
+pub struct ChipOpts<'a> {
+    pub a11y: Option<&'a str>,
+    /// When false: read-only — no chevron, hover/focus only.
+    pub openable: bool,
+    /// When false: transparent rest fill for use inside [`outlined_group`]; also uses toolbar
+    /// icon-button height and icon size.
+    pub filled: bool,
+    /// Dim the value (neutral states such as "Defaults").
+    pub quiet: bool,
+}
+
+impl Default for ChipOpts<'_> {
+    fn default() -> Self {
+        Self {
+            a11y: None,
+            openable: true,
+            filled: true,
+            quiet: false,
+        }
+    }
+}
+
 /// Chip showing a setting and its value, with a chevron; clicking it opens an editor.
 /// `show_label` leaves out the caption where space is short.
 pub fn chip_button(
@@ -1220,6 +1268,18 @@ pub fn chip_button(
     value: &str,
     show_label: bool,
 ) -> Response {
+    chip_button_named(ui, icon, label, value, show_label, ChipOpts::default())
+}
+
+/// [`chip_button`] with an explicit accessible name and chrome options.
+pub fn chip_button_named(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    value: &str,
+    show_label: bool,
+    opts: ChipOpts<'_>,
+) -> Response {
     let p = pal(ui);
     let caption = if show_label && !value.is_empty() {
         format!("{label}  ")
@@ -1228,38 +1288,75 @@ pub fn chip_button(
     } else {
         String::new()
     };
+    let value_font = if opts.quiet {
+        FontId::proportional(theme::size::small())
+    } else {
+        theme::semibold(theme::size::small())
+    };
+    let value_color = if opts.quiet { p.text_dim } else { p.text };
     let label_g = ui.painter().layout_no_wrap(
         caption,
         FontId::proportional(theme::size::small()),
         p.text_dim,
     );
-    let value_g = ui.painter().layout_no_wrap(
-        value.to_string(),
-        theme::semibold(theme::size::small()),
-        p.text,
-    );
-    let icon_w = theme::icon_px(14.0);
-    let chevron_w = theme::icon_px(12.0);
-    let w =
-        8.0 + icon_w + 5.0 + label_g.size().x + value_g.size().x.min(260.0) + 4.0 + chevron_w + 6.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0 + theme::grow()), Sense::click());
-    // Named by its caption alone when it shows no value, as a menu of settings.
-    let name = if value.is_empty() {
-        label.to_string()
+    const VALUE_MAX: f32 = 260.0;
+    let value_g = elided_galley(ui, value, value_font, VALUE_MAX, value_color);
+    // Match neighbouring toolbar icon buttons when this chip sits in an outlined group.
+    let icon_w = if opts.filled {
+        theme::icon_px(14.0)
     } else {
-        format!("{label} {value}")
+        icon_size()
     };
-    resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, &name));
-    if ui.is_rect_visible(rect) {
-        let fill = if resp.is_pointer_button_down_on() {
-            p.control_active
-        } else if resp.hovered() || resp.has_focus() {
-            p.control_hover
+    let chevron_w = if opts.openable {
+        theme::icon_px(12.0)
+    } else {
+        0.0
+    };
+    let chevron_pad = if opts.openable {
+        4.0 + chevron_w + 6.0
+    } else {
+        8.0
+    };
+    let w = 8.0 + icon_w + 5.0 + label_g.size().x + value_g.size().x + chevron_pad;
+    let text_h = value_g.size().y.max(label_g.size().y);
+    let h = if opts.filled {
+        (24.0 + theme::grow()).max(text_h + 8.0)
+    } else {
+        28.0_f32.max(text_h + 8.0)
+    };
+    let sense = if opts.openable {
+        Sense::click()
+    } else {
+        Sense::focusable_noninteractive()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
+    let name = opts.a11y.map(str::to_string).unwrap_or_else(|| {
+        if value.is_empty() {
+            label.to_string()
         } else {
+            format!("{label}: {value}")
+        }
+    });
+    if opts.openable {
+        // Opens a dialog or menu, not an in-place list.
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    } else {
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &name));
+    }
+    if ui.is_rect_visible(rect) {
+        let fill = if opts.openable && resp.is_pointer_button_down_on() {
+            p.control_active
+        } else if opts.openable && (resp.hovered() || resp.has_focus()) {
+            p.control_hover
+        } else if opts.filled {
             p.control
+        } else {
+            Color32::TRANSPARENT
         };
         let painter = ui.painter();
-        painter.rect_filled(rect, theme::radius::XL, fill);
+        // Same radius as [`outlined_group`] / toolbar buttons so a chip in a tool outline
+        // shares one shape instead of a pill inside a squarer frame.
+        painter.rect_filled(rect, theme::radius::MD, fill);
         let mut x = rect.left() + 8.0;
         let icon_rect = Rect::from_min_size(
             egui::pos2(x, rect.center().y - icon_w / 2.0),
@@ -1275,23 +1372,61 @@ pub fn chip_button(
             p.text_dim,
         );
         x += label_w;
-        let value_rect = Rect::from_min_max(
-            egui::pos2(x, rect.top()),
-            egui::pos2(rect.right() - 10.0 - chevron_w, rect.bottom()),
-        );
-        painter.with_clip_rect(value_rect).galley(
+        painter.galley(
             egui::pos2(x, y - value_g.size().y / 2.0),
             value_g,
-            p.text,
+            value_color,
         );
-        let chevron = Rect::from_center_size(
-            egui::pos2(rect.right() - 8.0 - chevron_w / 2.0, y),
-            Vec2::splat(chevron_w),
-        );
-        icons::paint(painter, chevron, Icon::Next, p.text_dim);
-        focus_ring(ui, &resp, rect, theme::radius::XL);
+        if opts.openable {
+            let chevron = Rect::from_center_size(
+                egui::pos2(rect.right() - 8.0 - chevron_w / 2.0, y),
+                Vec2::splat(chevron_w),
+            );
+            icons::paint(painter, chevron, Icon::Next, p.text_dim);
+        }
+        if resp.has_focus() {
+            focus_ring(ui, &resp, rect, theme::radius::MD);
+        }
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if opts.openable {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// `text` laid out in `font`, shortened with an ellipsis when wider than `max_w`.
+fn elided_galley(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    max_w: f32,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let full = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font.clone(), color);
+    if text.is_empty() || full.size().x <= max_w {
+        return full;
+    }
+    let ellipsis = "…";
+    let mut lo = 0usize;
+    let mut hi = text.chars().count();
+    let mut best = ellipsis.to_string();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let candidate: String = text.chars().take(mid).collect::<String>() + ellipsis;
+        let g = ui
+            .painter()
+            .layout_no_wrap(candidate.clone(), font.clone(), color);
+        if g.size().x <= max_w {
+            best = candidate;
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    ui.painter().layout_no_wrap(best, font, color)
 }
 
 /// The chip of a choice on its own, named `name` for screen readers: its `value` and a chevron,
@@ -1317,7 +1452,7 @@ pub fn chip_select(ui: &mut Ui, name: &str, value: &str, min_width: f32) -> Resp
             p.control
         };
         let painter = ui.painter();
-        painter.rect_filled(rect, theme::radius::XL, fill);
+        painter.rect_filled(rect, theme::radius::MD, fill);
         let y = rect.center().y;
         let value_rect = Rect::from_min_max(
             egui::pos2(rect.left(), rect.top()),
@@ -1333,7 +1468,7 @@ pub fn chip_select(ui: &mut Ui, name: &str, value: &str, min_width: f32) -> Resp
             Vec2::splat(chevron_w),
         );
         icons::paint(painter, chevron, Icon::Next, p.text_dim);
-        focus_ring(ui, &resp, rect, theme::radius::XL);
+        focus_ring(ui, &resp, rect, theme::radius::MD);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -2100,8 +2235,13 @@ pub fn pointer_on_layer(ui: &Ui) -> Option<egui::Pos2> {
 /// up whatever their values.
 const SLIDER_VALUE_WIDTH: f32 = 40.0;
 
-/// Radius of a slider's handle, in [`slider`] and [`stop_slider`] alike.
-const SLIDER_HANDLE: f32 = 8.0;
+/// Radius of a slider's handle at the classic interface size, in [`slider`] and [`stop_slider`].
+const SLIDER_HANDLE: f32 = 6.0;
+
+/// [`SLIDER_HANDLE`], grown with the interface font so it keeps pace with the labels beside it.
+fn slider_handle() -> f32 {
+    theme::icon_px(SLIDER_HANDLE)
+}
 
 /// A slider over `range`, drawn like [`stop_slider`] (an accent track up to a ringed handle),
 /// then a value box of [`SLIDER_VALUE_WIDTH`] to type or drag the value in, then `text` when it
@@ -2142,13 +2282,14 @@ fn slider_named<N: egui::emath::Numeric>(
         N::from_f64(if integral { v.round() } else { v })
     };
     ui.horizontal(|ui| {
-        let h = ui.spacing().interact_size.y.max(2.0 * SLIDER_HANDLE + 4.0);
+        let handle = slider_handle();
+        let h = ui.spacing().interact_size.y.max(2.0 * handle + 4.0);
         let (rect, mut resp) = ui.allocate_exact_size(
             Vec2::new(ui.spacing().slider_width, h),
             Sense::click_and_drag(),
         );
-        let left = rect.left() + SLIDER_HANDLE;
-        let span = (rect.width() - 2.0 * SLIDER_HANDLE).max(1.0);
+        let left = rect.left() + handle;
+        let span = (rect.width() - 2.0 * handle).max(1.0);
         let before = value.to_f64();
         if resp.clicked() || resp.drag_started() {
             resp.request_focus();
@@ -2200,25 +2341,19 @@ fn slider_named<N: egui::emath::Numeric>(
             };
             track(left, left + span, p.control_active);
             track(left, hx, p.accent);
+            // One circle only: focus thickens the stroke instead of drawing a second ring around it.
             let hovered = resp.hovered() || resp.dragged();
+            let focused = resp.has_focus();
             painter.circle(
                 egui::pos2(hx, y),
-                if hovered {
-                    SLIDER_HANDLE + 1.0
+                if hovered || focused {
+                    handle + 1.0
                 } else {
-                    SLIDER_HANDLE
+                    handle
                 },
                 p.background,
-                Stroke::new(2.0_f32, p.accent),
+                Stroke::new(if focused { 3.0 } else { 2.0 }, p.accent),
             );
-            if resp.has_focus() {
-                focus_ring(
-                    ui,
-                    &resp,
-                    Rect::from_center_size(egui::pos2(hx, y), Vec2::splat(2.0 * SLIDER_HANDLE)),
-                    SLIDER_HANDLE as u8,
-                );
-            }
         }
         let boxed = ui
             .scope(|ui| {
@@ -2513,8 +2648,24 @@ pub fn combo_value<V: PartialEq>(
 /// One choice of a pick list: tinted and checked when it is the one chosen (`on`), with
 /// `icon` in the check mark's place otherwise. `mono` shows a pattern or a path as typed.
 pub fn pick_row(ui: &mut Ui, on: bool, icon: Option<Icon>, label: &str, mono: bool) -> Response {
+    pick_choice(ui, on, icon, label, mono, Role::CheckBox)
+}
+
+/// Mutually exclusive choice in a pick list (whitespace mode, and the like).
+pub fn pick_radio(ui: &mut Ui, on: bool, label: &str) -> Response {
+    pick_choice(ui, on, None, label, false, Role::RadioButton)
+}
+
+fn pick_choice(
+    ui: &mut Ui,
+    on: bool,
+    icon: Option<Icon>,
+    label: &str,
+    mono: bool,
+    role: Role,
+) -> Response {
     let p = pal(ui);
-    let info = |enabled| WidgetInfo::selected(Role::CheckBox, enabled, on, label);
+    let info = |enabled| WidgetInfo::selected(role, enabled, on, label);
     let (rect, resp) = pick_row_base(ui, on, icon, info);
     let font = if mono {
         FontId::monospace(theme::size::small())
@@ -2526,12 +2677,12 @@ pub fn pick_row(ui: &mut Ui, on: bool, icon: Option<Icon>, label: &str, mono: bo
 }
 
 /// A setting of a pick list that is on or off apart from its choices: a row with a switch at
-/// its right.
-pub fn pick_switch(ui: &mut Ui, on: bool, icon: Icon, label: &str) -> Response {
+/// its right. `icon` is drawn in the left gutter when set.
+pub fn pick_switch(ui: &mut Ui, on: bool, icon: Option<Icon>, label: &str) -> Response {
     let p = pal(ui);
     // Its state is the switch's, not a check mark at its left.
     let info = |enabled| WidgetInfo::selected(Role::CheckBox, enabled, on, label);
-    let (rect, resp) = pick_row_base(ui, false, Some(icon), info);
+    let (rect, resp) = pick_row_base(ui, false, icon, info);
     pick_label(
         ui,
         rect,

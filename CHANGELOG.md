@@ -7,6 +7,20 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Added
 
+- A *Compare* chip on text and folder toolbars opens a short menu of common compare options
+  (whitespace, ignore case, blank lines, numbers, comments, line endings, code pages, Prettify
+  JSON/XML, detect moved lines). The chip labels *Defaults*, one named change, or *Custom (N)*;
+  *Reset to defaults* restores those menu fields only; *More…* opens the full Compare options.
+  Edits apply to open text comparisons and to new ones, and other folder comparisons rescan with
+  the same options while keeping the selected file and the docked compare when they can.
+- The start page has a short *Start* row of tasks (*Files / folders*, *3-way*, *Conflict*,
+  *SFTP / FTP*, *Clipboard*, *Sample*) so a common compare is one click away. Documentation
+  screenshots of the start page are updated.
+- *Switch tab…* (and the tab overflow control) searches and switches among open comparisons by
+  basename. When tabs do not all fit, page controls bring more into view and *Show current tab*
+  jumps to the active one.
+- *Options → General* groups settings under *Appearance*, *Tabs*, *Editor* and *Session & safety*,
+  and the Options search tip names what it searches.
 - *Tab layout* (*View → Tab layout*, or *Options → General*) lists open comparisons in one horizontal
   row or in a vertical list on the left. Horizontal tabs stay as wide as their names and scroll
   sideways; *Open tabs* searches them. The vertical list can be resized or collapsed, and a narrow
@@ -110,6 +124,10 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- Image comparison opens with *Highlight differences* off, so screenshots and photos keep their
+  true colors until the mark is turned on.
+- Refreshing a folder comparison after compare options change (the *Compare* chip, Options *Apply*,
+  or F5) keeps the selection and the docked file when their paths are still in the list.
 - Theme color names say what they color. *Interface*: `surface` is now `background`,
   `surface_alt` `background_alt`, `chrome` `bar_background`, `input` `input_background`,
   `on_accent` `accent_text`, `folder` `folder_icon`, and `checker_1` and `checker_2`
@@ -167,6 +185,10 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Fixed
 
+- Opening *More…* from the *Compare* chip after toggling options in the same menu no longer
+  opens Options with the old settings; Apply keeps those chip edits instead of wiping them.
+- Snapshot folder reviews keep a locked compare chip in the docked file view, so that view cannot
+  change the saved options or rewrite global settings.
 - Windows release ZIP packages (x64 and Arm64) include `LICENSE` beside the program and
   `themes` folder, as the Linux `.tar.gz` packages already do. Release packages no longer
   ship `README.md`.

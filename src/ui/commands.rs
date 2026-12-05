@@ -110,6 +110,10 @@ pub enum Cmd {
     Print,
     /// Show or hide the file compare below the folder list.
     ToggleFilePane,
+    /// Searchable list of open tabs.
+    SwitchTabs,
+    /// Hide chrome that is not the difference view.
+    FocusDiff,
 }
 
 impl Cmd {
@@ -200,6 +204,8 @@ impl Cmd {
             ExportPdf => "menu.export_pdf",
             Print => "menu.print",
             ToggleFilePane => "view.folder_file_pane",
+            SwitchTabs => "cmd.switch_tabs",
+            FocusDiff => "cmd.focus_diff",
         }
     }
 
@@ -251,10 +257,13 @@ impl Cmd {
             ZoomOut => Icon::ZoomOut,
             ZoomReset => Icon::Fit,
             Filters => Icon::Filter,
-            Options | CompareOptions | EditRules => Icon::Settings,
+            Options | EditRules => Icon::Settings,
+            CompareOptions => Icon::Compare,
             EditTheme => Icon::Colors,
             Help => Icon::Help,
             Palette => Icon::Palette,
+            SwitchTabs => Icon::TabsVertical,
+            FocusDiff => Icon::Fold,
             CompareAs(FileKind::Text) => Icon::Text,
             CompareAs(FileKind::Binary) => Icon::Binary,
             CompareAs(FileKind::Image) => Icon::Image,
@@ -419,6 +428,8 @@ pub const BINDINGS: &[Binding] = {
         bind(V, ALT, Key::Z, "Alt+Z", ToggleWrap),
         bind(V, ALT, Key::P, "Alt+P", ToggleFilePane),
         bind(V, ALT, Key::S, "Alt+S", SyncPoint),
+        bind(A, CTRL_SHIFT, Key::A, "Ctrl+Shift+A", SwitchTabs),
+        bind(V, ALT, Key::F, "Alt+F", FocusDiff),
         bind(V, CTRL, Key::F2, "Ctrl+F2", ToggleBookmark),
         bind(V, CTRL, Key::CloseBracket, "Ctrl+]", Indent(false)),
         bind(V, CTRL, Key::OpenBracket, "Ctrl+[", Indent(true)),
@@ -530,6 +541,8 @@ pub const PALETTE: &[Cmd] = {
         CloseAllTabs,
         NextTab,
         PrevTab,
+        SwitchTabs,
+        FocusDiff,
         Undo,
         Redo,
         Find,

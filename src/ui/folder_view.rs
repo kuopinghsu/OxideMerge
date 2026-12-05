@@ -68,6 +68,12 @@ pub enum FolderAction {
     Layout(crate::config::TextLayout),
     /// Open the compare rules files in the options.
     EditRules,
+    /// Open the compare options (what counts as a difference).
+    CompareOptions,
+    /// Compare options edited in the docked file compare.
+    DiffOptions(DiffOptions),
+    /// Open the folder compare options (method, subfolders, hidden files).
+    FolderOptions,
     /// Save the HTML report of the folder compare with the differences of every changed file.
     HtmlReport,
     /// Show or hide each kind of item.
@@ -464,6 +470,14 @@ pub struct FolderView {
     layout_choice: Option<crate::config::TextLayout>,
     /// The HTML report asked for in the docked file compare, until the app takes it.
     file_report: Option<(String, report::ReportJob)>,
+    /// Open compare options, asked from the docked file compare, until the app takes it.
+    open_compare_options: bool,
+    /// Compare options edited in the chip pulldown, until the app takes them.
+    pub pending_diff: Option<DiffOptions>,
+    /// Folder list must be rescanned after compare options changed this frame.
+    rescan_for_diff: bool,
+    /// Paths to re-select and re-open after a compare-options rescan finishes.
+    rescan_restore: Option<RescanRestore>,
     /// The last comparison was stopped before comparing every file.
     stopped: bool,
     /// The last comparison broke off with an internal error.
@@ -521,6 +535,14 @@ enum LandAt {
     First,
     Last,
     Nth(usize),
+}
+
+/// Selection and dock target kept across a compare-options rescan (paths, not indices).
+#[derive(Clone, Debug)]
+struct RescanRestore {
+    selected: Vec<String>,
+    /// Cursor / focus path; falls back to the docked file or first selection.
+    focus: Option<String>,
 }
 
 impl Land {
@@ -928,6 +950,10 @@ impl FolderView {
             rule_request: None,
             layout_choice: None,
             file_report: None,
+            open_compare_options: false,
+            pending_diff: None,
+            rescan_for_diff: false,
+            rescan_restore: None,
             stopped: false,
             failed: false,
             whole_tree: false,
@@ -1224,6 +1250,79 @@ impl FolderView {
             .join(" ↔ ")
     }
 
+    /// Capture the current selection / dock paths, then rescan with the new compare options.
+    fn begin_diff_rescan(&mut self) {
+        let selected: Vec<String> = self
+            .selected
+            .iter()
+            .filter_map(|&i| self.items.get(i).map(|it| it.rel_path()))
+            .collect();
+        let focus = self
+            .cursor_item()
+            .or_else(|| self.dock.as_ref().map(|(i, _)| *i))
+            .map(|i| self.items[i].rel_path())
+            .or_else(|| selected.first().cloned());
+        // A re-toggle while the previous rescan is still running finds an empty selection
+        // (start_compare cleared it); keep the paths captured on the first toggle.
+        match &self.rescan_restore {
+            Some(_) if selected.is_empty() && focus.is_none() => {}
+            _ => self.rescan_restore = Some(RescanRestore { selected, focus }),
+        }
+        self.start_compare();
+    }
+
+    /// Pull shared compare options from `cfg` and rescan, keeping selection when possible.
+    /// Snapshot reviews are left alone.
+    pub fn apply_menu_diff_from_cfg(&mut self, cfg: &Config) {
+        if self.snapshot_options.is_some() {
+            return;
+        }
+        self.set_rules(cfg, self.rules.clone());
+        self.begin_diff_rescan();
+    }
+
+    /// Re-select and re-open the file that was open before a compare-options rescan.
+    fn apply_rescan_restore(&mut self, restore: RescanRestore, cfg: &Config) {
+        let mut indices = BTreeSet::new();
+        for path in &restore.selected {
+            if let Some(i) = self.items.iter().position(|it| it.rel_path() == *path) {
+                let mut p = self.items[i].parent;
+                while let Some(pi) = p {
+                    self.expanded.insert(self.items[pi].rel_path());
+                    p = self.items[pi].parent;
+                }
+                indices.insert(i);
+            }
+        }
+        // Always keep the selection, even when the focused file is filtered out of the list
+        // (e.g. became Identical while identicals are hidden).
+        self.selected = indices.clone();
+        let preferred = restore
+            .focus
+            .as_ref()
+            .and_then(|path| self.items.iter().position(|it| it.rel_path() == *path))
+            .or_else(|| indices.iter().next().copied());
+        if let Some(i) = preferred {
+            if self.reveal(i, cfg) {
+                if indices.len() > 1 {
+                    self.selected = indices;
+                }
+                return;
+            }
+        }
+        // Focus hidden: leave selection as captured; put the cursor on a still-visible row.
+        self.rebuild_visible(cfg);
+        if let Some(v) = self
+            .selected
+            .iter()
+            .find_map(|&i| self.visible.iter().position(|&x| x == i))
+        {
+            self.anchor = Some(v);
+            self.cursor = Some(v);
+            self.scroll_to = Some(v);
+        }
+    }
+
     pub fn start_compare(&mut self) {
         self.baseline_panel.invalidate();
         self.merge_verification.clear_validation();
@@ -1334,9 +1433,10 @@ impl FolderView {
     }
 
     /// Re-runs the comparison with new options (F5 / options changed).
+    /// Keeps selection and the docked file when their paths still exist after the scan.
     pub fn refresh(&mut self, cfg: &Config, named: &[FltFilter]) {
         if self.snapshot_options.is_some() {
-            self.start_compare();
+            self.begin_diff_rescan();
             return;
         }
         let recursive = self.fopts.recursive;
@@ -1346,7 +1446,7 @@ impl FolderView {
         self.fopts.method = method;
         self.set_rules(cfg, self.rules.clone());
         self.filter = FileFilter::resolve(&self.filter_spec, named);
-        self.start_compare();
+        self.begin_diff_rescan();
     }
 
     /// Extracted archives the compared folders are in.
@@ -3207,7 +3307,17 @@ impl FolderView {
             .frame(egui::Frame::new())
             .show(ui, |ui| match &mut self.dock {
                 Some((_, Dock::Ready(Some(v), ..))) => {
-                    v.set_options(&self.dopts);
+                    // Snapshot reviews keep the saved options; lock the docked chip too.
+                    if let Some(opts) = &self.snapshot_options {
+                        if !v.is_frozen() {
+                            v.freeze_options(opts.clone());
+                        }
+                    } else {
+                        match v.options_for(&self.dopts) {
+                            Some(o) => v.set_options(&o),
+                            None => v.set_options(&self.dopts),
+                        }
+                    }
                     v.ui(ui, cfg, c);
                     step = v.step_file.take();
                     conflict_step = v.step_conflict.take();
@@ -3221,6 +3331,19 @@ impl FolderView {
                         let name = report::html_file_name(&v.titles());
                         self.file_report =
                             Some((name, v.html_report_job(&rules, cfg.report_detail)));
+                    }
+                    if self.snapshot_options.is_some() {
+                        v.pending_diff = None;
+                        v.open_compare_options = false;
+                    } else {
+                        if let Some(opts) = v.pending_diff.take() {
+                            crate::ui::compare_profile::apply_menu_fields(&mut self.dopts, &opts);
+                            self.pending_diff = Some(opts);
+                            self.rescan_for_diff = true;
+                        }
+                        if std::mem::take(&mut v.open_compare_options) {
+                            self.open_compare_options = true;
+                        }
                     }
                 }
                 Some((i, Dock::Failed(error))) => {
@@ -3582,10 +3705,25 @@ impl FolderView {
         cfg: &Config,
         named: &[FltFilter],
     ) -> (bool, Option<FolderAction>) {
-        if self.snapshot_options.is_some() {
+        if let Some(options) = &self.snapshot_options {
+            let copy = crate::ui::compare_profile::chip_copy(options, true);
             widgets::toolbar(ui, |ui| {
                 ui.label(tr("review.snapshot"));
                 ui.label(format!("{}: {}", tr("label.filter"), self.filter_spec));
+                let _ = widgets::chip_button_named(
+                    ui,
+                    Icon::Lock,
+                    tr("compare.profile_frozen"),
+                    &copy.summary,
+                    true,
+                    widgets::ChipOpts {
+                        a11y: Some(&copy.a11y),
+                        openable: false,
+                        filled: true,
+                        quiet: copy.quiet,
+                    },
+                )
+                .on_hover_text(&copy.tip);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     widgets::drawer_toggle(ui, &mut self.drawer_open);
                 });
@@ -3611,6 +3749,7 @@ impl FolderView {
             // Measured again whenever the labels change, shorter or longer.
             let start_x = ui.cursor().min.x;
             let need_id = self.id.with("toolbar_width");
+            let profile = crate::ui::compare_profile::chip_copy(&self.dopts, false);
             let labels = egui::Id::unique((
                 &self.filter_spec,
                 &self.rules,
@@ -3620,6 +3759,8 @@ impl FolderView {
                 theme::look().compact,
                 // Its buttons and their icons grow with the interface font.
                 (theme::ui_scale() * 100.0).round() as u32,
+                // The compare-options chip grows and shrinks with its summary.
+                &profile.summary,
             ));
             let measured = |ui: &Ui, id: egui::Id| {
                 ui.data(|d| d.get_temp::<(egui::Id, f32)>(id))
@@ -3740,7 +3881,7 @@ impl FolderView {
                 let ready = self.running.is_none();
                 if ui
                     .add_enabled_ui(ready, |ui| {
-                        labelled(ui, Icon::Compare, tr("cmd.all_diffs"))
+                        labelled(ui, Icon::Table, tr("cmd.all_diffs"))
                             .on_hover_text(tr("diffs.tip"))
                             .on_disabled_hover_text(tr("msg.comparing"))
                     })
@@ -3822,7 +3963,7 @@ impl FolderView {
                         widgets::pick_sep(ui);
                         // Apart from the methods: it is on or off with any of them.
                         let recursive = self.fopts.recursive;
-                        if widgets::pick_switch(ui, recursive, Icon::Folder, tr("label.recursive"))
+                        if widgets::pick_switch(ui, recursive, Some(Icon::Folder), tr("label.recursive"))
                             .clicked()
                         {
                             new_options = Some((self.fopts.method, !recursive));
@@ -3967,6 +4108,41 @@ impl FolderView {
                             }
                         }
                     })
+                });
+
+                // Filled standalone chip (folder toolbar has no tool_group outline).
+                let chip = widgets::chip_button_named(
+                    ui,
+                    Icon::Compare,
+                    tr("compare.profile"),
+                    &profile.summary,
+                    !compact,
+                    widgets::ChipOpts {
+                        a11y: Some(&profile.a11y),
+                        openable: true,
+                        filled: true,
+                        quiet: profile.quiet,
+                    },
+                );
+                let popup = egui::Popup::from_toggle_button_response(&chip)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .frame(widgets::pick_frame(ui));
+                if !popup.is_open() {
+                    chip.clone().on_hover_text(&profile.tip);
+                }
+                popup.show(|ui| {
+                    let mut draft = self.dopts.clone();
+                    let outcome = crate::ui::compare_profile::menu(ui, &mut draft);
+                    if outcome.changed {
+                        crate::ui::compare_profile::apply_menu_fields(&mut self.dopts, &draft);
+                        // Prefer pending_diff over the single `action` slot so a later
+                        // OptionsChanged / CompareOptions cannot drop the edit.
+                        self.pending_diff = Some(draft);
+                        self.rescan_for_diff = true;
+                    }
+                    if outcome.open_full {
+                        action = Some(FolderAction::CompareOptions);
+                    }
                 });
             });
             if !wrap {
@@ -4233,16 +4409,35 @@ impl FolderView {
                 );
             }
             ui.add_space(12.0);
-            if hidden {
-                if widgets::secondary_button(ui, tr("btn.show_all")).clicked() {
-                    action = Some(FolderAction::ShowAll);
+            let mut sync = false;
+            // One button above the next, so each stays centered whatever its width.
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                if hidden {
+                    if widgets::secondary_button(ui, tr("folder.empty_filters")).clicked() {
+                        action = Some(FolderAction::ShowAll);
+                    }
+                } else if !default_filter
+                    && widgets::secondary_button(ui, tr("filters.clear")).clicked()
+                {
+                    self.filter_spec = "*.*".into();
+                    self.refresh(cfg, named);
+                    action = Some(FolderAction::FilterChanged(self.filter_spec.clone()));
                 }
-            } else if !default_filter
-                && widgets::secondary_button(ui, tr("filters.clear")).clicked()
-            {
-                self.filter_spec = "*.*".into();
-                self.refresh(cfg, named);
-                action = Some(FolderAction::FilterChanged(self.filter_spec.clone()));
+                if widgets::secondary_button(ui, tr("folder.empty_options")).clicked() {
+                    action = Some(FolderAction::FolderOptions);
+                }
+                if hidden
+                    && self.n() == 2
+                    && self.running.is_none()
+                    && self.file_job.is_none()
+                    && widgets::secondary_button(ui, tr("folder.empty_sync")).clicked()
+                {
+                    sync = true;
+                }
+            });
+            if sync {
+                self.request_sync();
             }
         });
         action
@@ -4611,10 +4806,27 @@ impl FolderView {
             // Also repaints once after finishing, as the status bar was drawn before this poll.
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
+        // Restore selection / dock after a compare-options rescan finished this frame.
+        if self.running.is_none() {
+            if let Some(restore) = self.rescan_restore.take() {
+                self.apply_rescan_restore(restore, cfg);
+            }
+        }
         self.update_visible(ui.ctx(), cfg);
+        // Chip edits can empty the list (identical rows hidden). Rescan before the empty
+        // return so toggling options back can recover; dock may also set the flag below.
+        if std::mem::take(&mut self.rescan_for_diff) {
+            self.begin_diff_rescan();
+            self.update_visible(ui.ctx(), cfg);
+        }
         if self.running.is_none() && self.visible.is_empty() {
             return captured_action
                 .or(header_action)
+                .or_else(|| {
+                    std::mem::take(&mut self.open_compare_options)
+                        .then_some(FolderAction::CompareOptions)
+                })
+                .or_else(|| self.pending_diff.take().map(FolderAction::DiffOptions))
                 .or_else(|| self.empty_state(ui, cfg, named));
         }
         if cfg.folder_file_pane {
@@ -4622,6 +4834,10 @@ impl FolderView {
         } else {
             self.dock = None;
             self.dock_land = None;
+        }
+        // Dock chip edits land after the early rescan above.
+        if std::mem::take(&mut self.rescan_for_diff) {
+            self.begin_diff_rescan();
         }
 
         let mut result: Option<FolderAction> = captured_action
@@ -4632,7 +4848,12 @@ impl FolderView {
                 self.file_report
                     .take()
                     .map(|(name, job)| FolderAction::ExportFileReport { name, job })
-            });
+            })
+            .or_else(|| {
+                std::mem::take(&mut self.open_compare_options)
+                    .then_some(FolderAction::CompareOptions)
+            })
+            .or_else(|| self.pending_diff.take().map(FolderAction::DiffOptions));
         let mut toggle: Option<usize> = None;
         let mut click: Option<(usize, Modifiers)> = None;
         let mut double: Option<usize> = None;

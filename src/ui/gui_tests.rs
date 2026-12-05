@@ -2980,6 +2980,47 @@ fn saving_a_file_still_repacks_its_archive_after_the_folder_tab_closed() {
 }
 
 #[test]
+fn opening_the_same_folder_file_again_jumps_to_its_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "left a\n"),
+            ("right/a.txt", "right a\n"),
+            ("left/b.txt", "left b\n"),
+            ("right/b.txt", "right b\n"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "folder_reopen_jumps",
+        compare(&[d.join("left"), d.join("right")]),
+    );
+    gui.settle();
+    gui.click("a.txt");
+    gui.key(Modifiers::NONE, Key::Enter);
+    gui.frames(3);
+    assert_eq!(gui.app.tabs.len(), 2);
+    let file_id = gui.app.tabs[1].id;
+
+    gui.app.active = 0;
+    gui.frame();
+    gui.click("b.txt");
+    gui.key(Modifiers::NONE, Key::Enter);
+    gui.frames(3);
+    assert_eq!(gui.app.tabs.len(), 3);
+
+    gui.app.active = 0;
+    gui.frame();
+    gui.click("a.txt");
+    gui.key(Modifiers::NONE, Key::Enter);
+    gui.frames(3);
+    assert_eq!(gui.app.tabs.len(), 3, "reopening must not add another tab");
+    assert_eq!(gui.app.active, 1);
+    assert_eq!(gui.app.tabs[gui.app.active].id, file_id);
+}
+
+#[test]
 fn saving_a_file_from_a_tar_xz_writes_it_back_on_another_thread() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -5994,13 +6035,13 @@ fn tabs_switch_and_ask_before_closing_with_unsaved_changes() {
     assert_eq!(gui.app.active, 1);
     gui.key(Modifiers::CTRL, Key::Tab);
     assert_eq!(gui.app.active, 0);
-    let first = gui.app.tabs[1].title();
-    gui.click(&first);
+    // Strip shows basename (+ folder when sides share the name).
+    gui.click("b.txt · left ↔ right");
     assert_eq!(gui.app.active, 1);
 
     gui.key(ALT, Key::ArrowDown);
     gui.key(ALT, Key::ArrowRight);
-    gui.click(tr("tab.open_tabs"));
+    gui.click(tr("tab.switcher"));
     let dirty = format!("b.txt · left ↔ right · {}", tr("dlg.unsaved"));
     assert!(gui.shows(&dirty));
     gui.click(&dirty);
@@ -6045,10 +6086,10 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
     gui.settle();
     let left = gui.widget(tr("tab.scroll_left")).rect;
     let right = gui.widget(tr("tab.scroll_right")).rect;
-    let menu = gui.widget(tr("tab.open_tabs")).rect;
-    assert!(left.right() < right.left() && right.right() <= menu.left());
+    let switcher = gui.widget(tr("tab.switcher")).rect;
+    assert!(left.right() < right.left() && right.right() <= switcher.left());
     assert!((left.center().y - right.center().y).abs() < 2.0);
-    assert!((right.center().y - menu.center().y).abs() < 3.0);
+    assert!((right.center().y - switcher.center().y).abs() < 3.0);
     let visible_tab = gui.widgets.iter().find(|w| {
         w.label.contains(" ↔ ")
             && w.rect.left() >= left.right()
@@ -6068,7 +6109,7 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
     assert_eq!(gui.app.active, active, "scrolling must not select a tab");
     assert!(gui.widget(tr("tab.scroll_left")).enabled);
     gui.click(tr("tab.scroll_left"));
-    gui.click(tr("tab.open_tabs"));
+    gui.click(tr("tab.switcher"));
     let entry = gui
         .widgets
         .iter()
@@ -6087,7 +6128,7 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
         .unwrap();
     assert!(
         entry.rect.bottom() <= second.rect.top(),
-        "tab menu rows overlap"
+        "tab switcher rows overlap"
     );
     assert!(second.rect.right() <= gui.screen.x && second.rect.bottom() <= gui.screen.y);
     let pos = entry.rect.center();
@@ -6099,9 +6140,9 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
     let last_id = last.id;
     let tab_id = egui::Id::unique(("tab", last.id));
     let target = egui::Id::unique(("tab_close", last.id));
-    gui.click(tr("tab.open_tabs"));
-    let last_row = gui.tab_to("the last row of Open tabs", |w| {
-        named(w, &title) && w.rect.top() > menu.bottom()
+    gui.click(tr("tab.switcher"));
+    let last_row = gui.tab_to("the last row of Switch tab", |w| {
+        named(w, &title) && w.rect.top() > switcher.bottom()
     });
     assert!(
         last_row.rect.bottom() <= gui.screen.y,
@@ -6156,6 +6197,58 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
         gui.app.tabs[0].id, last_id,
         "drag should reach the hidden first position"
     );
+}
+
+/// In every language, the start page's six task shortcuts share one row (short labels), rather
+/// than wrapping the last onto a second line.
+#[test]
+fn start_page_tasks_stay_on_one_line_in_every_language() {
+    use accesskit::Role;
+    let keys = [
+        "start.task_two_way",
+        "start.task_three_way",
+        "start.task_conflict",
+        "start.task_remote",
+        "start.task_clipboard",
+        "start.task_sample",
+    ];
+    let mut failed = Vec::new();
+    for lang in i18n::languages().iter().map(|l| l.code.clone()) {
+        let cfg = Config {
+            language: lang.clone(),
+            ..config()
+        };
+        let mut gui = Gui::with_config("start_tasks_one_line", cfg, None);
+        gui.frames(4);
+        let mut ys = Vec::new();
+        for key in keys {
+            let label = tr(key);
+            let Some(btn) = gui
+                .widgets
+                .iter()
+                .find(|w| w.role == Role::Button && named(w, label))
+            else {
+                failed.push(format!("{lang}: missing {label:?}"));
+                ys.clear();
+                break;
+            };
+            ys.push((key, btn.rect.center().y));
+        }
+        if ys.len() != keys.len() {
+            continue;
+        }
+        let (min_y, max_y) = ys
+            .iter()
+            .map(|(_, y)| *y)
+            .fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+        if max_y - min_y > 8.0 {
+            failed.push(format!(
+                "{lang}: task row spans y {min_y:.1}..{max_y:.1} ({:?})",
+                ys
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// In every language, Options → General keeps the tab-layout choices on one row: the two
@@ -6306,7 +6399,7 @@ fn open_tabs_distinguishes_comparisons_with_matching_relative_paths() {
     let second = pair("project-b/settings");
     let mut gui = Gui::start("tab_project_labels", compare(&first));
     gui.drop_files(&second);
-    gui.click(tr("tab.open_tabs"));
+    gui.click(tr("tab.switcher"));
     let label = |project: &str| {
         format!(
             "config.toml · {}",
@@ -8577,7 +8670,7 @@ fn arrow_down_from_a_row_that_is_not_listed_selects_the_next_listed_row() {
         "table_arrow_from_unlisted",
         compare(&[dir.path().join("left.csv"), dir.path().join("right.csv")]),
     );
-    gui.click("Match rows by Position");
+    gui.click("Match rows by: Position");
     gui.click("Key columns");
     assert_eq!(
         gui.text_view().selected_record(1),
@@ -8626,8 +8719,8 @@ fn table_rows_matched_by_key_from_the_toolbar_copy_and_reopen_from_a_project() {
         "table_match_by_key",
         compare(&[dir.path().join("left.csv"), dir.path().join("right.csv")]),
     );
-    assert!(gui.shows("Match rows by Position"));
-    gui.click("Match rows by Position");
+    assert!(gui.shows("Match rows by: Position"));
+    gui.click("Match rows by: Position");
     gui.click("Key columns");
     assert!(gui.text_view().table_match.by_key());
     assert!(gui.shows_text("Modified  (1)") && gui.shows_text("Reordered  (2)"));
@@ -9355,7 +9448,7 @@ fn a_font_size_is_typed_or_picked_from_the_scale_stops() {
     gui.click(tr("btn.ok"));
     assert_eq!(
         gui.app.cfg.code_font.size,
-        FontChoice::scale_size(system, 4, &range)
+        FontChoice::scale_size(system, 5, &range)
     );
 
     // From the keyboard: three stops down from 1.5x is 1x, which follows the desktop.
@@ -9367,7 +9460,13 @@ fn a_font_size_is_typed_or_picked_from_the_scale_stops() {
     gui.key(Modifiers::NONE, Key::ArrowLeft);
     gui.click(tr("btn.ok"));
     assert_eq!(gui.app.cfg.code_font.size, 0.0);
-    assert_eq!(gui.app.cfg.code_font.scale_stop(system, &range), Some(1));
+    assert_eq!(
+        gui.app
+            .cfg
+            .code_font
+            .scale_stop(system, &range, crate::config::FontChoice::CODE_MIN_SCALE),
+        Some(2)
+    );
 }
 
 /// A setting's slider takes its value from where it is clicked, ends included, and steps by

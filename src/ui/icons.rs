@@ -12,7 +12,6 @@ pub enum Icon {
     /// Disclosure of a collapsed tree row.
     ChevronRight,
     ChevronLeft,
-    MoreHorizontal,
     Last,
     PrevConflict,
     NextConflict,
@@ -80,13 +79,12 @@ pub enum Icon {
 
 #[cfg(test)]
 impl Icon {
-    pub const ALL: [Icon; 62] = [
+    pub const ALL: [Icon; 61] = [
         Icon::First,
         Icon::Prev,
         Icon::Next,
         Icon::ChevronRight,
         Icon::ChevronLeft,
-        Icon::MoreHorizontal,
         Icon::Last,
         Icon::PrevConflict,
         Icon::NextConflict,
@@ -245,11 +243,6 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Next => g.line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]),
         Icon::ChevronRight => pen.line(&[(6.0, 4.0), (10.0, 8.0), (6.0, 12.0)]),
         Icon::ChevronLeft => pen.line(&[(10.0, 4.0), (6.0, 8.0), (10.0, 12.0)]),
-        Icon::MoreHorizontal => {
-            for x in [4.0, 8.0, 12.0] {
-                pen.dot(x, 8.0, 1.1);
-            }
-        }
         Icon::Last => {
             pen.line(&[(4.0, 4.5), (8.0, 8.5), (12.0, 4.5)]);
             pen.line(&[(4.0, 12.0), (12.0, 12.0)]);

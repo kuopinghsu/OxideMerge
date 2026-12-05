@@ -175,8 +175,71 @@ const PANEL_MARGIN: i8 = 14;
 /// Outer width of one panel, including its margin and outline.
 const PANEL: f32 = KEYS + GAP + ACTION + 2.0 * PANEL_MARGIN as f32 + 2.0;
 
+/// The kind of view the help was opened from; "This view" shows only what applies to it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HelpFocus {
+    Text,
+    Folder,
+    Binary,
+    Image,
+    All,
+}
+
+impl HelpFocus {
+    /// Whether the section with this heading key applies to the view.
+    fn includes(self, heading: &str) -> bool {
+        let own: &[&str] = match self {
+            HelpFocus::All => return true,
+            HelpFocus::Text => &["help.differences", "help.text_compare"],
+            HelpFocus::Folder => &["help.differences", "help.folder_compare"],
+            HelpFocus::Binary => &["help.binary_compare"],
+            HelpFocus::Image => &["help.image_compare"],
+        };
+        matches!(heading, "help.general" | "help.window") || own.contains(&heading)
+    }
+}
+
+/// What the dialog remembers while it is open.
+#[derive(Clone, Default)]
+struct HelpState {
+    search: String,
+    /// `None` until chosen: then "This view" when the dialog was opened from a view.
+    this_view: Option<bool>,
+}
+
+/// Sections and rows to show: those of the focus, and of those the rows that match `query`
+/// (in the action, the heading or the inputs).
+fn visible(
+    sections: &'static [Section],
+    mouse: bool,
+    focus: Option<HelpFocus>,
+    query: &str,
+) -> Vec<(&'static str, Vec<&'static Shortcut>)> {
+    let query = query.trim().to_lowercase();
+    sections
+        .iter()
+        .filter(|(heading, _)| focus.is_none_or(|f| f.includes(heading)))
+        .filter_map(|(heading, rows)| {
+            let heading_hit = !query.is_empty() && tr(heading).to_lowercase().contains(&query);
+            let rows: Vec<&'static Shortcut> = rows
+                .iter()
+                .filter(|(inputs, action)| {
+                    query.is_empty()
+                        || heading_hit
+                        || tr(action).to_lowercase().contains(&query)
+                        || input_text(inputs, mouse).to_lowercase().contains(&query)
+                })
+                .collect();
+            (!rows.is_empty()).then_some((*heading, rows))
+        })
+        .collect()
+}
+
 /// Draws the dialog with the settings file at the bottom. Returns true once it should close.
-pub fn show(ctx: &egui::Context, settings: Option<&Path>) -> bool {
+/// `focus` is the kind of view it was opened from, if any.
+pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocus>) -> bool {
+    let state_id = egui::Id::NULL.with("help_dialog_state");
+    let mut state: HelpState = ctx.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
     let mut close = !crate::ui::widgets::typing(ctx)
         && ctx.input_mut(|i| {
             i.consume_key(Modifiers::NONE, Key::F1)
@@ -196,6 +259,30 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>) -> bool {
         let bar = ui.spacing().scroll.allocated_width();
         ui.set_width(content + bar);
         about::title_bar(ui, tr("help.title"), &mut close);
+        let mut this_view = state.this_view.unwrap_or(focus.is_some());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            if focus.is_some()
+                && widgets::segmented(
+                    ui,
+                    &mut this_view,
+                    &[(false, tr("help.context_all")), (true, tr("help.context_current"))],
+                )
+            {
+                state.this_view = Some(this_view);
+            }
+            widgets::search_edit_at(
+                ui,
+                &mut state.search,
+                tr("help.search"),
+                (ui.available_width() - 8.0).max(120.0),
+                Some(widgets::segmented_height()),
+            );
+        });
+        ui.add_space(8.0);
+        let scope = focus.filter(|_| this_view);
+        let keyboard = visible(KEYBOARD, false, scope, &state.search);
+        let mouse = visible(MOUSE, true, scope, &state.search);
         egui::Frame::new().show(ui, |ui| {
             // A modal is laid out in the size it had the frame before, so without a
             // minimum it would grow a little each frame instead of opening at full size.
@@ -203,15 +290,31 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>) -> bool {
                 .max_height(max_height)
                 .min_scrolled_height(max_height)
                 .show(ui, |ui| {
+                    if keyboard.is_empty() && mouse.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(tr("palette.no_results"))
+                                .color(widgets::pal(ui).text_dim),
+                        );
+                        return;
+                    }
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(GAP);
                         if side_by_side {
-                            panel(ui, tr("help.keyboard"), KEYBOARD, false);
-                            panel(ui, tr("help.mouse"), MOUSE, true);
+                            if !keyboard.is_empty() {
+                                panel(ui, tr("help.keyboard"), &keyboard, false);
+                            }
+                            if !mouse.is_empty() {
+                                panel(ui, tr("help.mouse"), &mouse, true);
+                            }
                         } else {
                             ui.vertical(|ui| {
-                                panel(ui, tr("help.keyboard"), KEYBOARD, false);
-                                panel(ui, tr("help.mouse"), MOUSE, true);
+                                if !keyboard.is_empty() {
+                                    panel(ui, tr("help.keyboard"), &keyboard, false);
+                                }
+                                if !mouse.is_empty() {
+                                    panel(ui, tr("help.mouse"), &mouse, true);
+                                }
                             });
                         }
                     });
@@ -229,11 +332,24 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>) -> bool {
             }
         });
     });
-    close || response.should_close()
+    let close = close || response.should_close();
+    ctx.data_mut(|d| {
+        if close {
+            d.remove::<HelpState>(state_id);
+        } else {
+            d.insert_temp(state_id, state);
+        }
+    });
+    close
 }
 
-/// Outlined box with an upper-case `title` and one block per section.
-fn panel(ui: &mut egui::Ui, title: &str, sections: &[Section], mouse: bool) {
+/// Outlined box with an upper-case `title` and one block per (already filtered) section.
+fn panel(
+    ui: &mut egui::Ui,
+    title: &str,
+    sections: &[(&'static str, Vec<&'static Shortcut>)],
+    mouse: bool,
+) {
     let p = widgets::pal(ui);
     egui::Frame::new()
         .fill(p.background_alt)
@@ -257,7 +373,7 @@ fn panel(ui: &mut egui::Ui, title: &str, sections: &[Section], mouse: bool) {
                             .font(theme::semibold(theme::size::dense()))
                             .color(p.text),
                     );
-                    for (inputs, action) in *rows {
+                    for (inputs, action) in rows.iter().copied() {
                         row(ui, &input_text(inputs, mouse), tr(action));
                     }
                 }

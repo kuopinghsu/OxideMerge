@@ -97,7 +97,7 @@ impl ImageView {
             offset: Vec2::ZERO,
             fit: true,
             center: false,
-            show_blocks: true,
+            show_blocks: false,
             overlay_alpha: 0.5,
             threshold: cfg.image_threshold,
             block: cfg.image_block.max(1),
