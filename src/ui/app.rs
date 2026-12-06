@@ -5355,7 +5355,7 @@ fn paint_switch_tabs_chip(
                     if hot {
                         p.control_hover
                     } else {
-                        p.accent_soft
+                        p.item_selected
                     }
                 } else if hot {
                     p.control_hover
@@ -13455,7 +13455,7 @@ impl OxideMergeApp {
                 if let Some(tab) = self.tabs.get(self.active) {
                     let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
                     ui.painter()
-                        .rect_filled(rect, theme::radius::MD, p.accent_soft);
+                        .rect_filled(rect, theme::radius::MD, p.item_selected);
                     crate::ui::icons::paint(
                         ui.painter(),
                         egui::Rect::from_center_size(
@@ -13799,7 +13799,7 @@ impl OxideMergeApp {
                         painter.circle_filled(
                             close_rect.center(),
                             close_w * 0.46,
-                            p.control_active,
+                            p.control_pressed,
                         );
                     }
                     crate::ui::icons::paint(
@@ -14501,7 +14501,7 @@ impl OxideMergeApp {
                                         painter.circle_filled(
                                             close_rect.center(),
                                             close_w * 0.46,
-                                            p.control_active,
+                                            p.control_pressed,
                                         );
                                     }
                                     if show_close {
