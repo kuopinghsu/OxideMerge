@@ -2478,6 +2478,68 @@ fn documents_and_spreadsheets_are_compared_as_their_text_and_stay_read_only() {
 }
 
 #[test]
+fn powerpoint_presentations_are_compared_as_their_text_and_stay_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+    let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let deck = |second: &str| -> Vec<(&str, String)> {
+        vec![
+            (
+                "ppt/presentation.xml",
+                format!(
+                    r#"<p:presentation xmlns:p="{p}" xmlns:r="{r}"><p:sldIdLst>
+                    <p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+                ),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{rels}">
+                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    </Relationships>"#
+                ),
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                format!(
+                    r#"<p:sld xmlns:p="{p}" xmlns:a="{a}">
+                    <p:cSld><p:spTree><p:sp><p:txBody>
+                    <a:p><a:r><a:t>Shared</a:t></a:r></a:p>
+                    <a:p><a:r><a:t>{second}</a:t></a:r></a:p>
+                    </p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+                ),
+            ),
+        ]
+    };
+    zipped_document(&d.join("left.pptx"), &deck("left wording"));
+    zipped_document(&d.join("right.pptx"), &deck("right wording"));
+
+    let mut gui = Gui::start(
+        "extract_pptx",
+        compare(&[d.join("left.pptx"), d.join("right.pptx")]),
+    );
+    gui.settle();
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+    let v = gui.text_view();
+    assert_eq!(v.panes[0].doc.text(), "Shared\nleft wording\n");
+    assert_eq!(v.panes[1].doc.text(), "Shared\nright wording\n");
+    assert!(v.panes.iter().all(|p| p.doc.read_only), "not read-only");
+    assert!(
+        v.panes[0]
+            .doc
+            .description
+            .as_ref()
+            .is_some_and(|t| t.contains(tr("label.extracted_presentation"))),
+        "{:?}",
+        v.panes[0].doc.description
+    );
+    assert_eq!(v.diff.significant_blocks(), 1, "{} rows", v.diff.rows.len());
+}
+
+#[test]
 fn spreadsheets_are_compared_as_tables() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();

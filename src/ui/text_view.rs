@@ -1844,6 +1844,8 @@ enum FormattedKind {
     Workbook,
     /// A PDF file, read from the structure it is tagged with.
     Pdf,
+    /// A PowerPoint presentation (`.pptx` and macro/template variants).
+    Presentation,
 }
 
 /// Whether `path` can be shown in the Formatted view, and as what.
@@ -1886,6 +1888,7 @@ fn formatted_kind(path: &std::path::Path) -> Option<FormattedKind> {
         "docx" | "docm" | "dotx" | "dotm" => Some(FormattedKind::Document),
         "xlsx" | "xlsm" | "xltx" | "xltm" => Some(FormattedKind::Workbook),
         "pdf" => Some(FormattedKind::Pdf),
+        "pptx" | "pptm" | "potx" => Some(FormattedKind::Presentation),
         _ => None,
     }
 }
@@ -1919,6 +1922,28 @@ impl FormattedSession {
         if self.job.as_ref().is_some_and(|(pending, _)| pending != key) {
             self.job = None;
         }
+    }
+
+    /// Replaces the view, releasing pins on cached PowerPoint pictures the previous view showed
+    /// and pinning those of the new one.
+    fn set_view(&mut self, key: FormattedKey, view: Result<MarkdownView, String>) {
+        self.release_slide_media();
+        if let Ok(v) = &view {
+            crate::core::extract::pin_slide_media_uris(&v.picture_uris());
+        }
+        self.view = Some((key, view));
+    }
+
+    fn release_slide_media(&mut self) {
+        if let Some((_, Ok(view))) = &self.view {
+            crate::core::extract::unpin_slide_media_uris(&view.picture_uris());
+        }
+    }
+}
+
+impl Drop for FormattedSession {
+    fn drop(&mut self) {
+        self.release_slide_media();
     }
 }
 
@@ -2236,11 +2261,11 @@ impl TextView {
         v.apply_prettify();
         v.rediff();
         v.first_diff();
-        // Word documents and PDFs open in the Formatted view; workbooks open as a table.
+        // Word documents, PowerPoint and PDFs open in the Formatted view; workbooks open as a table.
         v.formatted_mode = v.documents().is_some_and(|paths| {
             matches!(
                 formatted_kind(&paths[0]),
-                Some(FormattedKind::Document | FormattedKind::Pdf)
+                Some(FormattedKind::Document | FormattedKind::Pdf | FormattedKind::Presentation)
             )
         });
         perf.set("rows", v.diff.rows.len());
@@ -12262,6 +12287,9 @@ impl TextView {
                                 inferred |= approximate;
                                 Ok(blocks)
                             }
+                            Some(FormattedKind::Presentation) => {
+                                crate::core::extract::pptx_blocks(p, Some(cancel))
+                            }
                             _ => crate::core::extract::docx_blocks(p, Some(cancel)),
                         })
                         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -12269,28 +12297,31 @@ impl TextView {
                 }),
             ));
         }
-        if let Some((key, task)) = &mut self.formatted.job {
-            if let Some(result) = task.poll() {
-                let labels = self.panes.iter().map(|p| p.doc.title()).collect();
-                let names = self.panes.iter().map(|p| pane_name(&p.doc)).collect();
-                let view = result
-                    // The toolbar above steps through its differences and says where it is.
-                    .map(|(prepared, inferred)| {
-                        self.formatted.inferred = inferred;
-                        MarkdownView::from_prepared(prepared, labels)
-                            .with_header_names(names)
-                            .hosted()
-                    })
-                    .map_err(|e| {
-                        // A file without a text layer is nothing gone wrong: it is a note.
-                        self.formatted.no_text = e
-                            .downcast_ref::<crate::core::extract::NoTextLayer>()
-                            .is_some();
-                        format!("{e:#}")
-                    });
-                self.formatted.view = Some((key.clone(), view));
-                self.formatted.job = None;
-            }
+        let finished = self
+            .formatted
+            .job
+            .as_mut()
+            .and_then(|(key, task)| task.poll().map(|result| (key.clone(), result)));
+        if let Some((key, result)) = finished {
+            self.formatted.job = None;
+            let labels = self.panes.iter().map(|p| p.doc.title()).collect();
+            let names = self.panes.iter().map(|p| pane_name(&p.doc)).collect();
+            let view = result
+                // The toolbar above steps through its differences and says where it is.
+                .map(|(prepared, inferred)| {
+                    self.formatted.inferred = inferred;
+                    MarkdownView::from_prepared(prepared, labels)
+                        .with_header_names(names)
+                        .hosted()
+                })
+                .map_err(|e| {
+                    // A file without a text layer is nothing gone wrong: it is a note.
+                    self.formatted.no_text = e
+                        .downcast_ref::<crate::core::extract::NoTextLayer>()
+                        .is_some();
+                    format!("{e:#}")
+                });
+            self.formatted.set_view(key, view);
         }
         if let Some((_, task)) = &self.formatted.job {
             task.status(ui);
@@ -19421,7 +19452,7 @@ beta
         assert!(session.job.is_some());
         session.discard_stale_job(&key);
         assert!(session.job.is_none());
-        assert_eq!(session.view.unwrap().0.files, key.files);
+        assert_eq!(session.view.as_ref().unwrap().0.files, key.files);
     }
 
     #[test]

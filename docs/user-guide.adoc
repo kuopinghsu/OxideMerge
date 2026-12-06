@@ -442,8 +442,8 @@ Web pages are read-only. OxideMerge never saves anything to a web server.
 
 Documents, spreadsheets and programs are compared as the text that OxideMerge reads from them. This
 is a text or table comparison of what was read, rather than a type of its own. Word documents,
-workbooks and PDF files can also be shown *Formatted*, with their headings, lists and tables; see
-<<documents>>.
+PowerPoint presentations, workbooks and PDF files can also be shown *Formatted*, with their
+headings, lists and tables; see <<documents>>.
 
 When *Compare as* is *Automatic*, OxideMerge checks these conditions in this order and uses the
 first one that matches:
@@ -456,9 +456,9 @@ first one that matches:
 . Every file is one that OxideMerge reads as text — a document, a spreadsheet or an ELF program (see
   <<documents>>) — or one that an unpacker plugin converts (see <<unpackers>>): read-only text
   comparison of what was read. A spreadsheet that OxideMerge reads itself opens as a table
-  comparison. This rule comes before the archive and binary rules, so `.docx`, `.xlsx` and `.odt`
-  files open as their text rather than as the zip archives they are. Turning off *Read documents,
-  spreadsheets and ELF files as text* in *Options → Plugins* leaves them to the rules below.
+  comparison. This rule comes before the archive and binary rules, so `.docx`, `.pptx`, `.xlsx` and
+  `.odt` files open as their text rather than as the zip archives they are. Turning off *Read documents,
+  presentations, spreadsheets and ELF files as text* in *Options → Plugins* leaves them to the rules below.
 . Every side is an archive: the archives are extracted and compared as folders.
 . Every file has an image extension, such as `.png`, `.jpg`, `.gif`, `.bmp`, `.tif` or `.webp`:
   image comparison.
@@ -2030,6 +2030,10 @@ If no text can be read, OxideMerge reports an error.
 The cells of a table are separated by tabs, one row per line.
 Words shown as deleted and field codes are left out.
 
+|`.pptx`, `.pptm`, `.potx`
+|The words of each slide in show order, one line per paragraph, with a blank line between slides.
+Notes, masters and comments are left out. Legacy `.ppt` needs a plugin (see <<unpackers>>).
+
 |`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.ods`
 |Each sheet is read as rows of comma-separated cells.
 Line breaks inside a cell are preserved. In `.ods` files, repeated spaces and tabs are preserved too.
@@ -2080,9 +2084,11 @@ and other content that is not extracted are not compared.
 [[documents-formatted]]
 === Formatted comparison
 
-You can also compare two or three `.docx` files *Formatted* by choosing that view above the panes.
+You can also compare two or three `.docx` or PowerPoint (`.pptx`, `.pptm`, `.potx`) files
+*Formatted* by choosing that view above the panes.
 The documents are then shown as Markdown, block by block and side by side: headings, paragraphs with
-their bold, italic and strikethrough text, list items, links and tables. Each block that differs
+their bold, italic and strikethrough text, list items, links and tables. A presentation shows a
+heading for each slide, then its paragraphs and pictures. Each block that differs
 is highlighted together with its changed words. Tables are drawn as tables, with merged cells drawn
 across the rows and columns they cover. A row added inside a merged cell is highlighted where it is,
 and the rows that a header cell reaches down into are part of the header. An image is shown as its
@@ -2120,22 +2126,24 @@ line that holds only a number at its top or bottom is taken for its page number 
 view, but kept in the Text view.
 
 The *Text* / *Formatted* switch appears above the panes when every side is a `.docx` file, every
-side is a workbook (`.xlsx`, `.xlsm`) or every side is a `.pdf` file, read by OxideMerge itself. It
-is not offered for `.odt`, `.rtf` or `.ods` files. A comparison of `.docx` or `.pdf` files opens in
-the Formatted view; a workbook opens in the Table view. The Formatted view reads the files itself
-even when a converter is set up for them under *Options → Plugins*. Whether a block differs depends
-on its text alone; the comparison options decide only which words of a changed block are
-highlighted. The view is rebuilt when a file or an option changes. While the view is shown, the
-difference counter on the toolbar still counts the differences of the text comparison, whereas *Next
-difference* and *Previous difference* step through the changed blocks of the Formatted view.
+side is a PowerPoint file (`.pptx`, `.pptm`, `.potx`), every side is a workbook (`.xlsx`, `.xlsm`)
+or every side is a `.pdf` file, read by OxideMerge itself. It is not offered for `.odt`, `.rtf` or
+`.ods` files. A comparison of `.docx`, PowerPoint or `.pdf` files opens in the Formatted view; a
+workbook opens in the Table view. The Formatted view reads the files itself even when a converter
+is set up for them under *Options → Plugins*. Whether a block differs depends on its text alone;
+the comparison options decide only which words of a changed block are highlighted. The view is
+rebuilt when a file or an option changes. While the view is shown, the difference counter on the
+toolbar still counts the differences of the text comparison, whereas *Next difference* and
+*Previous difference* step through the changed blocks of the Formatted view.
 
 [[documents-limits]]
 === Limits and converters
 
 * A PDF or RTF file can be at most 256 MiB, because it is read in full. A larger file is reported
   rather than read.
-* Each part of a `.docx`, `.odt`, `.xlsx` or `.ods` file can be at most 64 MiB. A file with a larger
-  part, or with a part that cannot be read, is reported rather than compared without that part.
+* Each part of a `.docx`, `.pptx`, `.odt`, `.xlsx` or `.ods` file can be at most 64 MiB. A file with
+  a larger part, or with a part that cannot be read, is reported rather than compared without that
+  part.
 * An ELF file can be any size: only its headers, section table and symbol tables are read, each up
   to 64 MiB. Because two different builds can still read the same, a folder comparison by *Full
   contents* compares programs by their bytes.
@@ -2152,10 +2160,10 @@ difference* and *Previous difference* step through the changed blocks of the For
 A converter set up under *Options → Plugins* takes precedence over this built-in reading, so you can
 always put a better reader in front, such as `pdftotext` for PDF, or Pandoc or Tika for more
 formats. The output of a converter is compared as text, even for a spreadsheet. If you turn off
-*Read documents, spreadsheets and ELF files as text* there, these files are compared as the archives
+*Read documents, presentations, spreadsheets and ELF files as text* there, these files are compared as the archives
 or the bytes that they are.
 
-NOTE: The older Word `.doc` and the older Excel `.xls` formats are not read here yet; use a
+NOTE: The older Word `.doc`, PowerPoint `.ppt` and Excel `.xls` formats are not read here yet; use a
 converter under *Options → Plugins* for those. A PDF holds the positions of glyphs rather than
 words, so columns, tables and ligatures may not come out as they look on the page; a converter such
 as `pdftotext -layout` reads a complex page better.
@@ -3020,10 +3028,10 @@ An unpacker plugin extends OxideMerge to file formats that it cannot read as tex
 converts a file to text before the comparison, and OxideMerge compares the text that the program
 writes to its standard output.
 
-OxideMerge reads PDF, `.docx`, `.odt`, `.rtf`, `.xlsx`, `.ods` and `.ipynb` files, and ELF programs,
+OxideMerge reads PDF, `.docx`, `.pptx`, `.odt`, `.rtf`, `.xlsx`, `.ods` and `.ipynb` files, and ELF programs,
 itself (see <<documents>>). A plugin is therefore needed only for a format that it does not read,
-such as the older Word `.doc` and Excel `.xls` formats, or to read one of those formats better than
-OxideMerge does. A plugin whose pattern matches is always used in preference.
+such as the older Word `.doc`, PowerPoint `.ppt` and Excel `.xls` formats, or to read one of those
+formats better than OxideMerge does. A plugin whose pattern matches is always used in preference.
 
 To add a plugin:
 

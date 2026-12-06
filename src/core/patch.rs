@@ -375,6 +375,7 @@ fn file_patch(
                         super::extract::Kind::Document
                             | super::extract::Kind::Pdf
                             | super::extract::Kind::Spreadsheet
+                            | super::extract::Kind::Presentation
                             | super::extract::Kind::Elf
                     )
                 )

@@ -110,10 +110,10 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   block** to jump to its counterpart. Detection refreshes in the background after edits.
 - **Images:** compare images side by side, or with the overlay, swipe, blink and difference views.
 - **Documents, spreadsheets and programs:** compare the text extracted from PDF, Word
-  (`.docx`, `.docm`, `.dotx`, `.dotm`), OpenDocument text (`.odt`), Rich Text (`.rtf`), Excel
-  (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) and OpenDocument spreadsheets (`.ods`). ELF programs,
-  shared libraries and object files are compared by their headers, sections and symbols.
-  No extra software is needed. These comparisons are read-only.
+  (`.docx`, `.docm`, `.dotx`, `.dotm`), PowerPoint (`.pptx`, `.pptm`, `.potx`), OpenDocument text
+  (`.odt`), Rich Text (`.rtf`), Excel (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) and OpenDocument
+  spreadsheets (`.ods`). ELF programs, shared libraries and object files are compared by their
+  headers, sections and symbols. No extra software is needed. These comparisons are read-only.
   Workbooks open in **Table** view, with a tab for each sheet. To match rows by key in a
   multi-sheet workbook, choose **Compare this sheet by key** on the worksheet tab bar.
   Excel merged cells show their range, and differences depend on cell values.
@@ -121,9 +121,10 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   as a code cell, a Markdown cell or a raw cell, with that cell's own source
   and nothing else; outputs, execution counts and other run metadata are
   left out, so re-running a notebook without changing it compares equal.
-- **Formatted documents:** Word and PDF comparisons open in **Formatted** view by default.
-  Workbooks open in **Table** view; choose **Formatted** above the panes for formatted content.
-  Headings, bold and italic text, lists, links and tables appear side by side. Tables show merged
+- **Formatted documents:** Word, PowerPoint and PDF comparisons open in **Formatted** view by
+  default. Workbooks open in **Table** view; choose **Formatted** above the panes for formatted
+  content. Headings, bold and italic text, lists, links and tables appear side by side.
+  Presentations show each slide as a heading with its paragraphs and pictures. Tables show merged
   cells, and workbook values use date, amount and percentage formats. Images show a description
   and a content fingerprint so changes to the image can be detected. Tagged PDFs use their
   structure tags; untagged PDFs with selectable text use inferred headings and paragraphs.
@@ -612,7 +613,8 @@ most shortcuts use Command instead of Ctrl. The app shows the right keys for you
   text it reads from them, not as the files they are: layout, fonts, formulas and anything
   else the format holds are not compared, and the comparison is read-only. A PDF records
   where each glyph goes rather than words, so columns, tables and ligatures may not come out
-  as they look. The older Word `.doc` and Excel `.xls` are not read; use a plugin for those.
+  as they look. The older Word `.doc`, PowerPoint `.ppt` and Excel `.xls` are not read; use a
+  plugin for those.
 - Tagged PDFs provide structure for the **Formatted** view. For untagged PDFs with selectable
   text, OxideMerge estimates headings and paragraphs and shows **Formatted (inferred)**.
   This works best for single-column documents; columns and tables may appear in the wrong order.

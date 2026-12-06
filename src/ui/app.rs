@@ -8626,62 +8626,66 @@ impl OxideMergeApp {
             .iter()
             .find(|w| w.is_named(name))
             .map(|w| w.name.clone());
-        widgets::modal(ctx, egui::Id::unique("workspace_save_dialog")).show(ctx, |ui| {
-            widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
-            let keys = widgets::DialogKeys::begin(ui);
-            let moved = keys.moved();
-            widgets::dialog_heading(ui, &plain(tr("menu.save_workspace")));
-            let field = ui.add(
-                egui::TextEdit::singleline(name)
-                    .char_limit(MAX_WORKSPACE_NAME)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(tr("msg.workspace_name_hint")),
-            );
-            if *focus {
-                field.request_focus();
-                *focus = false;
-            }
-            if !savable {
-                ui.label(tr("msg.workspace_nothing"));
-            } else if let Some(existing) = &existing {
-                ui.label(trf("msg.workspace_exists", &[("name", existing.clone())]));
-            }
-            // Replacing a workspace takes a click on Replace, not just Enter.
-            if !moved
-                && field.lost_focus()
-                && ui.input(|i| i.key_pressed(Key::Enter))
-                && !empty
-                && existing.is_none()
-            {
-                save = true;
-            }
-            let mut ok_r = None;
-            let mut cancel_r = None;
-            widgets::dialog_footer(ui, |ui| {
-                let ok = ui
-                    .add_enabled_ui(!empty, |ui| {
-                        let label = if existing.is_some() {
-                            tr("btn.replace")
-                        } else {
-                            tr("btn.save")
-                        };
-                        widgets::primary_button(ui, label)
-                    })
-                    .inner;
-                if ok.clicked() {
+        let modal =
+            widgets::modal(ctx, egui::Id::unique("workspace_save_dialog")).show(ctx, |ui| {
+                widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
+                let keys = widgets::DialogKeys::begin(ui);
+                let moved = keys.moved();
+                widgets::dialog_heading(ui, &plain(tr("menu.save_workspace")));
+                let field = ui.add(
+                    egui::TextEdit::singleline(name)
+                        .char_limit(MAX_WORKSPACE_NAME)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(tr("msg.workspace_name_hint")),
+                );
+                if *focus {
+                    field.request_focus();
+                    *focus = false;
+                }
+                if !savable {
+                    ui.label(tr("msg.workspace_nothing"));
+                } else if let Some(existing) = &existing {
+                    ui.label(trf("msg.workspace_exists", &[("name", existing.clone())]));
+                }
+                // Replacing a workspace takes a click on Replace, not just Enter.
+                if !moved
+                    && field.lost_focus()
+                    && ui.input(|i| i.key_pressed(Key::Enter))
+                    && !empty
+                    && existing.is_none()
+                {
                     save = true;
                 }
-                let cancel_btn = widgets::secondary_button(ui, tr("btn.cancel"));
-                if cancel_btn.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                    cancel = true;
+                let mut ok_r = None;
+                let mut cancel_r = None;
+                widgets::dialog_footer(ui, |ui| {
+                    let ok = ui
+                        .add_enabled_ui(!empty, |ui| {
+                            let label = if existing.is_some() {
+                                tr("btn.replace")
+                            } else {
+                                tr("btn.save")
+                            };
+                            widgets::primary_button(ui, label)
+                        })
+                        .inner;
+                    if ok.clicked() {
+                        save = true;
+                    }
+                    let cancel_btn = widgets::secondary_button(ui, tr("btn.cancel"));
+                    if cancel_btn.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        cancel = true;
+                    }
+                    ok_r = Some(ok);
+                    cancel_r = Some(cancel_btn);
+                });
+                if let (Some(ok), Some(cancel_btn)) = (ok_r.as_ref(), cancel_r.as_ref()) {
+                    keys.end(ui.ctx(), &[&field, ok, cancel_btn]);
                 }
-                ok_r = Some(ok);
-                cancel_r = Some(cancel_btn);
             });
-            if let (Some(ok), Some(cancel_btn)) = (ok_r.as_ref(), cancel_r.as_ref()) {
-                keys.end(ui.ctx(), &[&field, ok, cancel_btn]);
-            }
-        });
+        if modal.should_close() {
+            cancel = true;
+        }
         if save {
             if let Some((name, _)) = self.workspace_save_dlg.take() {
                 self.save_workspace(name.trim().to_string());
@@ -8702,144 +8706,152 @@ impl OxideMergeApp {
         let mut close = false;
         // Room for several card rows even when only one workspace is saved.
         const LIST_HEIGHT: f32 = 240.0;
-        widgets::modal(ctx, egui::Id::unique("manage_workspaces_dialog")).show(ctx, |ui| {
-            widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
-            if widgets::dialog_title_info(ui, &plain(tr("menu.manage_workspaces"))) {
-                close = true;
-            }
-            widgets::dialog_hint(ui, tr("workspaces.hint"));
-            ui.add_space(10.0);
-            let p = pal(ui);
-            egui::ScrollArea::vertical()
-                .max_height(LIST_HEIGHT)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_min_height(LIST_HEIGHT);
-                    ui.set_width(ui.available_width());
-                    if self.cfg.workspaces.is_empty() {
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), LIST_HEIGHT),
-                            Layout::top_down(Align::Center),
-                            |ui| {
-                                ui.add_space(LIST_HEIGHT * 0.28);
-                                widgets::inline_icon(ui, Icon::TabsHorizontal, p.text_dim);
-                                ui.add_space(8.0);
-                                ui.label(
-                                    egui::RichText::new(tr("workspaces.none")).color(p.text_dim),
-                                );
-                            },
-                        );
-                        return;
-                    }
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    let list_w = ui.available_width();
-                    // Inner content width after the card's horizontal margins (12 + 12).
-                    let inner_w = (list_w - 24.0).max(1.0);
-                    for (i, w) in self.cfg.workspaces.iter().enumerate() {
-                        let tabs = w.tabs.len();
-                        let hovered_id = ui.scope_id().with(("workspace_hover", i));
-                        let hovered = ui
-                            .ctx()
-                            .data(|d| d.get_temp::<bool>(hovered_id))
-                            .unwrap_or(false);
-                        let fill = if hovered {
-                            p.frame_background.blend(p.item_hover)
-                        } else {
-                            p.frame_background
-                        };
-                        let stroke =
-                            Stroke::new(1.0_f32, if hovered { p.accent } else { p.border });
-                        let mut row_open = false;
-                        let mut row_delete = false;
-                        let mut trash_rect = egui::Rect::NOTHING;
-                        let row = egui::Frame::new()
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(theme::radius::LG)
-                            .inner_margin(Margin::symmetric(12, 10))
-                            .show(ui, |ui| {
-                                // Short names must not shrink the card: pin every row to the list width.
-                                ui.set_min_width(inner_w);
-                                ui.horizontal(|ui| {
-                                    widgets::inline_icon(ui, Icon::TabsHorizontal, p.accent);
-                                    ui.add_space(8.0);
-                                    let trash_slot = theme::icon_px(28.0);
-                                    let text_w = (ui.available_width() - trash_slot).max(80.0);
-                                    let name_h = (ui.spacing().interact_size.y * 2.0
-                                        + theme::size::small())
-                                    .max(36.0);
-                                    ui.allocate_ui_with_layout(
-                                        vec2(text_w, name_h),
-                                        Layout::top_down(Align::LEFT),
-                                        |ui| {
-                                            ui.set_width(text_w);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(&w.name).font(
-                                                        theme::semibold(theme::size::control()),
-                                                    ),
-                                                )
-                                                .truncate(),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(trf(
-                                                    "workspaces.tabs",
-                                                    &[("n", tabs.to_string())],
-                                                ))
-                                                .size(theme::size::small())
-                                                .color(p.text_dim),
-                                            );
-                                        },
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let trash = widgets::icon_button(
-                                            ui,
-                                            Icon::Trash,
-                                            tr(Cmd::DeleteWorkspace(i).label()),
-                                        );
-                                        trash_rect = trash.rect;
-                                        if trash.clicked() {
-                                            row_delete = true;
-                                        }
-                                    });
-                                });
-                            });
-                        // Open hit target stops before Trash so the later interact cannot
-                        // steal the delete click (egui gives input to the topmost widget).
-                        let mut open_rect = row.response.rect;
-                        if trash_rect.is_positive() {
-                            open_rect.max.x = trash_rect.min.x - 4.0;
-                        }
-                        let hit = ui.interact(
-                            open_rect,
-                            ui.scope_id().with(("workspace_open", i)),
-                            Sense::click(),
-                        );
-                        if hit.clicked() {
-                            row_open = true;
-                        }
-                        if hit.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        hit.on_hover_text(tr("workspaces.open"));
-                        if row_open {
-                            open = Some(i);
-                        }
-                        if row_delete {
-                            delete = Some(i);
-                        }
-                        let over = ui.rect_contains_pointer(row.response.rect);
-                        ui.ctx().data_mut(|d| d.insert_temp(hovered_id, over));
-                    }
-                });
-            widgets::dialog_footer(ui, |ui| {
-                if widgets::secondary_button(ui, tr("btn.close")).clicked()
-                    || ui.input(|i| i.key_pressed(Key::Escape))
-                {
+        let modal =
+            widgets::modal(ctx, egui::Id::unique("manage_workspaces_dialog")).show(ctx, |ui| {
+                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
+                if widgets::dialog_title_info(ui, &plain(tr("menu.manage_workspaces"))) {
                     close = true;
                 }
+                widgets::dialog_hint(ui, tr("workspaces.hint"));
+                ui.add_space(10.0);
+                let p = pal(ui);
+                egui::ScrollArea::vertical()
+                    .max_height(LIST_HEIGHT)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_min_height(LIST_HEIGHT);
+                        ui.set_width(ui.available_width());
+                        if self.cfg.workspaces.is_empty() {
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width(), LIST_HEIGHT),
+                                Layout::top_down(Align::Center),
+                                |ui| {
+                                    ui.add_space(LIST_HEIGHT * 0.28);
+                                    widgets::inline_icon(ui, Icon::TabsHorizontal, p.text_dim);
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        egui::RichText::new(tr("workspaces.none"))
+                                            .color(p.text_dim),
+                                    );
+                                },
+                            );
+                            return;
+                        }
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        let list_w = ui.available_width();
+                        // Inner content width after the card's horizontal margins (12 + 12).
+                        let inner_w = (list_w - 24.0).max(1.0);
+                        for (i, w) in self.cfg.workspaces.iter().enumerate() {
+                            let tabs = w.tabs.len();
+                            let hovered_id = ui.scope_id().with(("workspace_hover", i));
+                            let hovered = ui
+                                .ctx()
+                                .data(|d| d.get_temp::<bool>(hovered_id))
+                                .unwrap_or(false);
+                            let fill = if hovered {
+                                p.frame_background.blend(p.item_hover)
+                            } else {
+                                p.frame_background
+                            };
+                            let stroke =
+                                Stroke::new(1.0_f32, if hovered { p.accent } else { p.border });
+                            let mut row_open = false;
+                            let mut row_delete = false;
+                            let mut trash_rect = egui::Rect::NOTHING;
+                            let row = egui::Frame::new()
+                                .fill(fill)
+                                .stroke(stroke)
+                                .corner_radius(theme::radius::LG)
+                                .inner_margin(Margin::symmetric(12, 10))
+                                .show(ui, |ui| {
+                                    // Short names must not shrink the card: pin every row to the list width.
+                                    ui.set_min_width(inner_w);
+                                    ui.horizontal(|ui| {
+                                        widgets::inline_icon(ui, Icon::TabsHorizontal, p.accent);
+                                        ui.add_space(8.0);
+                                        let trash_slot = theme::icon_px(28.0);
+                                        let text_w = (ui.available_width() - trash_slot).max(80.0);
+                                        let name_h = (ui.spacing().interact_size.y * 2.0
+                                            + theme::size::small())
+                                        .max(36.0);
+                                        ui.allocate_ui_with_layout(
+                                            vec2(text_w, name_h),
+                                            Layout::top_down(Align::LEFT),
+                                            |ui| {
+                                                ui.set_width(text_w);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(&w.name).font(
+                                                            theme::semibold(theme::size::control()),
+                                                        ),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(trf(
+                                                        "workspaces.tabs",
+                                                        &[("n", tabs.to_string())],
+                                                    ))
+                                                    .size(theme::size::small())
+                                                    .color(p.text_dim),
+                                                );
+                                            },
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                let trash = widgets::icon_button(
+                                                    ui,
+                                                    Icon::Trash,
+                                                    tr(Cmd::DeleteWorkspace(i).label()),
+                                                );
+                                                trash_rect = trash.rect;
+                                                if trash.clicked() {
+                                                    row_delete = true;
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            // Open hit target stops before Trash so the later interact cannot
+                            // steal the delete click (egui gives input to the topmost widget).
+                            let mut open_rect = row.response.rect;
+                            if trash_rect.is_positive() {
+                                open_rect.max.x = trash_rect.min.x - 4.0;
+                            }
+                            let hit = ui.interact(
+                                open_rect,
+                                ui.scope_id().with(("workspace_open", i)),
+                                Sense::click(),
+                            );
+                            if hit.clicked() {
+                                row_open = true;
+                            }
+                            if hit.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            hit.on_hover_text(tr("workspaces.open"));
+                            if row_open {
+                                open = Some(i);
+                            }
+                            if row_delete {
+                                delete = Some(i);
+                            }
+                            let over = ui.rect_contains_pointer(row.response.rect);
+                            ui.ctx().data_mut(|d| d.insert_temp(hovered_id, over));
+                        }
+                    });
+                widgets::dialog_footer(ui, |ui| {
+                    if widgets::secondary_button(ui, tr("btn.close")).clicked()
+                        || ui.input(|i| i.key_pressed(Key::Escape))
+                    {
+                        close = true;
+                    }
+                });
             });
-        });
+        if modal.should_close() {
+            close = true;
+        }
         if let Some(i) = delete {
             self.delete_workspace(i);
         }

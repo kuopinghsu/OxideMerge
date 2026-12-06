@@ -10,7 +10,9 @@ mod markdown;
 mod notebook;
 pub(crate) mod pdf;
 
-pub use markdown::{docx_blocks, pdf_blocks, xlsx_blocks};
+pub use markdown::{
+    docx_blocks, pdf_blocks, pin_slide_media_uris, pptx_blocks, unpin_slide_media_uris, xlsx_blocks,
+};
 pub use pdf::NoTextLayer;
 
 use anyhow::{bail, Context, Result};
@@ -54,6 +56,9 @@ pub enum Kind {
     /// are rebuilt by running the notebook rather than written by hand and would otherwise
     /// swamp the diff of what the notebook's author actually wrote.
     Notebook,
+    /// PowerPoint (`.pptx`, `.pptm`, `.potx`): the words of each slide in order, slides
+    /// separated by a blank line. Notes, masters and comments are left out.
+    Presentation,
 }
 
 impl Kind {
@@ -67,6 +72,7 @@ impl Kind {
             "rtf" => Some(Kind::Rtf),
             "pdf" => Some(Kind::Pdf),
             "xlsx" | "xlsm" | "xltx" | "xltm" | "ods" => Some(Kind::Spreadsheet),
+            "pptx" | "pptm" | "potx" => Some(Kind::Presentation),
             "ipynb" => Some(Kind::Notebook),
             "so" | "o" | "ko" | "elf" | "axf" => Some(Kind::Elf),
             // A program on Unix usually has no extension of its own, so those are the only
@@ -85,6 +91,7 @@ impl Kind {
             Kind::Elf => "label.extracted_elf",
             Kind::Pdf => "label.extracted_document",
             Kind::Notebook => "label.extracted_notebook",
+            Kind::Presentation => "label.extracted_presentation",
         }
     }
 
@@ -124,6 +131,7 @@ impl Kind {
                 text
             }),
             Kind::Notebook => notebook::read(path, cancel),
+            Kind::Presentation => presentation(path, cancel),
         }
         .with_context(|| {
             crate::i18n::trf(
@@ -233,6 +241,8 @@ const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships
 const ODF_TEXT: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
 const ODF_TABLE: &str = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
 const MARKUP_COMPATIBILITY: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
 /// An element's namespace and local name, so that a document is read by what its elements mean
 /// rather than by the prefix it happens to use for them.
@@ -286,6 +296,177 @@ fn document(path: &Path, cancel: Option<&AtomicBool>) -> Result<String> {
         "odt" => odf_text(&part(path, "content.xml")?, cancel),
         _ => docx(&part(path, "word/document.xml")?, cancel),
     }
+}
+
+/// The words of each slide of a PowerPoint package, in the order `ppt/presentation.xml` lists
+/// them, slides separated by a blank line.
+fn presentation(path: &Path, cancel: Option<&AtomicBool>) -> Result<String> {
+    let slides = slide_parts(path)?;
+    if slides.is_empty() {
+        bail!("the presentation lists no slides");
+    }
+    let mut out = String::new();
+    let mut found = false;
+    for (i, name) in slides.iter().enumerate() {
+        check(cancel)?;
+        let Some(xml) = optional_part(path, name)? else {
+            continue;
+        };
+        found = true;
+        if i > 0 && !out.is_empty() {
+            while out.ends_with('\n') {
+                out.pop();
+            }
+            out.push_str("\n\n");
+        }
+        out.push_str(&slide_text(&xml, cancel)?);
+        if out.len() > MAX_OUTPUT {
+            break;
+        }
+    }
+    if !found {
+        bail!("none of the slides the presentation lists is in the file");
+    }
+    Ok(out)
+}
+
+/// The slide parts of `ppt/presentation.xml`, in show order.
+pub(super) fn slide_parts(path: &Path) -> Result<Vec<String>> {
+    let xml = part(path, "ppt/presentation.xml")?;
+    let rels =
+        relationships(&optional_part(path, "ppt/_rels/presentation.xml.rels")?.unwrap_or_default());
+    let mut ids = Vec::new();
+    let source = String::from_utf8_lossy(&xml).into_owned();
+    let mut reader = quick_xml::NsReader::from_str(&source);
+    reader.config_mut().expand_empty_elements = true;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf) {
+            Ok(quick_xml::events::Event::Start(ref e))
+            | Ok(quick_xml::events::Event::Empty(ref e)) => {
+                let (ns, local) = named(&reader, e.name());
+                // `r:id` names the relationship; plain `id` is only PowerPoint's own slide id.
+                if ns.as_deref() == Some(P) && local == "sldId" {
+                    if let Some(rid) = attribute_ns(e, "id") {
+                        ids.push(rid);
+                    }
+                }
+            }
+            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(_) => {}
+            Err(e) => bail!("{e}"),
+        }
+    }
+    let mut out = Vec::new();
+    for id in &ids {
+        if let Some((_, target)) = rels.iter().find(|(rid, _)| rid == id) {
+            if let Some(name) = part_name("ppt", target) {
+                out.push(name);
+            }
+        }
+    }
+    if out.is_empty() {
+        for (_, target) in &rels {
+            if target.contains("slides/slide") {
+                if let Some(name) = part_name("ppt", target) {
+                    if !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Value of an attribute whose local name is `name` and that carries a namespace prefix
+/// (such as `r:id`), so it is not confused with an unprefixed attribute of the same local name.
+fn attribute_ns(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<String> {
+    e.attributes().flatten().find_map(|a| {
+        let key = a.key.as_ref();
+        let key = std::str::from_utf8(key.as_bytes()).unwrap_or("");
+        let local = key.rsplit(':').next().unwrap_or(key);
+        (key.contains(':') && local == name).then(|| {
+            a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .map_or_else(|_| a.value.to_string(), |v| v.into_owned())
+        })
+    })
+}
+
+/// The words of one slide's DrawingML: one line a paragraph.
+fn slide_text(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<String> {
+    let source = String::from_utf8_lossy(xml).into_owned();
+    let mut reader = quick_xml::NsReader::from_str(&source);
+    reader.config_mut().trim_text(false);
+    reader.config_mut().expand_empty_elements = true;
+    let mut out = String::new();
+    let mut paragraphs = 0usize;
+    // Inside a run, inside paragraph properties (whose tab stops are not tabs), and inside
+    // the text of a run.
+    let (mut runs, mut properties, mut words) = (0usize, 0usize, 0usize);
+    let mut buf = Vec::new();
+    let mut skipped = Vec::new();
+    for read in 0.. {
+        if read % CHECK_EVERY == 0 {
+            check(cancel)?;
+        }
+        buf.clear();
+        match reader.read_event_into(&mut buf) {
+            Ok(quick_xml::events::Event::Start(ref e)) => {
+                let (ns, local) = named(&reader, e.name());
+                // Markup Compatibility fallback holds the same words as the Choice before it.
+                if ns.as_deref() == Some(MARKUP_COMPATIBILITY) && local == "Fallback" {
+                    let end = e.to_end().into_owned();
+                    skipped.clear();
+                    reader.read_to_end_into(end.name(), &mut skipped)?;
+                    continue;
+                }
+                if ns.as_deref() == Some(A) {
+                    match local.as_str() {
+                        "p" => paragraphs += 1,
+                        "r" => runs += 1,
+                        "pPr" => properties += 1,
+                        "t" => words += 1,
+                        "tab" if runs > 0 && properties == 0 => out.push(' '),
+                        "br" | "cr" if words > 0 || paragraphs > 0 => out.push('\n'),
+                        _ => {}
+                    }
+                }
+            }
+            Ok(quick_xml::events::Event::End(ref e)) => {
+                let (ns, local) = named(&reader, e.name());
+                if ns.as_deref() != Some(A) {
+                    continue;
+                }
+                match local.as_str() {
+                    "r" => runs = runs.saturating_sub(1),
+                    "pPr" => properties = properties.saturating_sub(1),
+                    "t" => words = words.saturating_sub(1),
+                    "p" => {
+                        paragraphs = paragraphs.saturating_sub(1);
+                        while out.ends_with(' ') {
+                            out.pop();
+                        }
+                        if !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(quick_xml::events::Event::Text(e)) if words > 0 => {
+                out.push_str(&e.xml10_content());
+            }
+            Ok(quick_xml::events::Event::GeneralRef(e)) if words > 0 => {
+                out.push_str(&reference(&e));
+            }
+            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(_) => {}
+            Err(e) => bail!("{e}"),
+        }
+    }
+    Ok(out)
 }
 
 /// How many elements are read between looks at whether the read has been cancelled.
@@ -2266,6 +2447,13 @@ mod tests {
         for name in ["a.xltx", "a.xltm"] {
             assert_eq!(Kind::of(Path::new(name)), Some(Kind::Spreadsheet), "{name}");
         }
+        for name in ["a.pptx", "a.pptm", "a.potx"] {
+            assert_eq!(
+                Kind::of(Path::new(name)),
+                Some(Kind::Presentation),
+                "{name}"
+            );
+        }
         let dir = tempfile::tempdir().unwrap();
         let path = zipped(dir.path(), "a.docm", &[("word/document.xml", DOCX)]);
         assert_eq!(
@@ -2277,6 +2465,99 @@ mod tests {
                 )
                 .unwrap()
         );
+    }
+
+    /// A PowerPoint package is read as the words of each slide in show order.
+    #[test]
+    fn a_powerpoint_presentation_is_read_slide_by_slide() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+        let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let presentation = format!(
+            r#"<?xml version="1.0"?><p:presentation xmlns:p="{p}" xmlns:r="{r}">
+            <p:sldIdLst>
+              <p:sldId id="256" r:id="rId1"/>
+              <p:sldId id="257" r:id="rId2"/>
+            </p:sldIdLst>
+            </p:presentation>"#
+        );
+        let presentation_rels = format!(
+            r#"<Relationships xmlns="{rels}">
+            <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+            <Relationship Id="rId2" Type="slide" Target="slides/slide2.xml"/>
+            </Relationships>"#
+        );
+        let slide = |text: &str| {
+            format!(
+                r#"<?xml version="1.0"?><p:sld xmlns:p="{p}" xmlns:a="{a}">
+                <p:cSld><p:spTree>
+                  <p:sp><p:txBody>
+                    <a:p><a:r><a:t>{text}</a:t></a:r></a:p>
+                  </p:txBody></p:sp>
+                </p:spTree></p:cSld></p:sld>"#
+            )
+        };
+        let path = zipped(
+            dir.path(),
+            "deck.pptx",
+            &[
+                ("ppt/presentation.xml", &presentation),
+                ("ppt/_rels/presentation.xml.rels", &presentation_rels),
+                ("ppt/slides/slide1.xml", &slide("Hello")),
+                ("ppt/slides/slide2.xml", &slide("World")),
+            ],
+        );
+        assert_eq!(Kind::of(&path), Some(Kind::Presentation));
+        assert_eq!(
+            Kind::Presentation.read(&path, None).unwrap(),
+            "Hello\n\nWorld\n"
+        );
+    }
+
+    /// Markup Compatibility fallbacks and DrawingML tabs are read like Word: fallback words
+    /// once, tabs as spaces so adjacent runs do not stick together.
+    #[test]
+    fn a_powerpoint_slide_skips_fallbacks_and_keeps_tabs_as_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+        let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let presentation = format!(
+            r#"<?xml version="1.0"?><p:presentation xmlns:p="{p}" xmlns:r="{r}">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            </p:presentation>"#
+        );
+        let presentation_rels = format!(
+            r#"<Relationships xmlns="{rels}">
+            <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+            </Relationships>"#
+        );
+        let slide = format!(
+            r#"<?xml version="1.0"?><p:sld xmlns:p="{p}" xmlns:a="{a}" xmlns:mc="{mc}">
+            <p:cSld><p:spTree><p:sp><p:txBody>
+              <a:p><a:r><a:t>Name</a:t></a:r><a:r><a:tab/></a:r><a:r><a:t>Value</a:t></a:r></a:p>
+              <a:p><a:r><mc:AlternateContent>
+                <mc:Choice Requires="a14"><a:t>once</a:t></mc:Choice>
+                <mc:Fallback><a:t>once</a:t></mc:Fallback>
+              </mc:AlternateContent></a:r></a:p>
+            </p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+        );
+        let path = zipped(
+            dir.path(),
+            "tabs.pptx",
+            &[
+                ("ppt/presentation.xml", &presentation),
+                ("ppt/_rels/presentation.xml.rels", &presentation_rels),
+                ("ppt/slides/slide1.xml", &slide),
+            ],
+        );
+        let text = Kind::Presentation.read(&path, None).unwrap();
+        assert_eq!(text.matches("once").count(), 1, "{text}");
+        assert!(text.contains("Name Value"), "{text}");
     }
 
     /// A run of equal rows is recorded once, as the unused rows at the end of a sheet are.

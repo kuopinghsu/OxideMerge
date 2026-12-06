@@ -546,7 +546,9 @@ impl ReadAs {
             Some(Converter::Command(u)) => ReadAs::Converted(program(&u.command)),
             Some(Converter::BuiltIn(k)) => match k {
                 Kind::Pdf => ReadAs::Document(Later::new(path)),
-                Kind::Document | Kind::Rtf => ReadAs::Document(Later::new(None)),
+                Kind::Document | Kind::Rtf | Kind::Presentation => {
+                    ReadAs::Document(Later::new(None))
+                }
                 Kind::Spreadsheet => ReadAs::Spreadsheet(Later::new(path)),
                 Kind::Notebook => ReadAs::Notebook,
                 Kind::Elf => ReadAs::Elf,

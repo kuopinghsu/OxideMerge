@@ -1,10 +1,15 @@
-//! Word documents, workbooks and PDF files as Markdown blocks, for the formatted compare.
+//! Word documents, PowerPoint presentations, workbooks and PDF files as Markdown blocks, for
+//! the formatted compare.
 //!
 //! A Word document is read as headings, paragraphs with
 //! their bold, slanted and struck-through words, list items, links, images and tables. A table
 //! keeps one cell for every column of every row: a cell that a merged cell covers is written as
 //! [`COVERED_LEFT`] or [`COVERED_ABOVE`], so the cells of two tables still line up column by
 //! column and the view can draw the merged cells across the cells they cover.
+//!
+//! A PowerPoint presentation is read as a heading per slide, then its paragraphs (with list
+//! markers and depth), pictures as description-plus-fingerprint lines, and DrawingML tables as
+//! Markdown pipe tables.
 //!
 //! Like the text reading, this is the document as it reads with its changes accepted, without
 //! its headers, footers, notes and comments.
@@ -17,7 +22,7 @@
 
 use super::{
     cell_at, check, optional_part, part, part_name, pdf, read_whole, reference, relationships,
-    shared_strings, MARKUP_COMPATIBILITY, MAX_OUTPUT, SHEET_NS, W,
+    shared_strings, slide_parts, MARKUP_COMPATIBILITY, MAX_OUTPUT, SHEET_NS, W,
 };
 use crate::core::web_markdown::{
     destination, escape_cell, escape_line_start, escapes, lay_out, Block, SpanCell, COVERED_ABOVE,
@@ -71,6 +76,545 @@ pub fn docx_blocks(path: &Path, cancel: Option<&AtomicBool>) -> Result<Vec<Block
         reader.blocks_of(body, 0)?;
     }
     Ok(with_cut_note(reader.blocks, reader.cut))
+}
+
+/// PresentationML and DrawingML namespaces.
+const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+/// The blocks of the PowerPoint presentation at `path`: a heading per slide, then its
+/// paragraphs and pictures (each as a description and fingerprint), without notes or masters.
+pub fn pptx_blocks(path: &Path, cancel: Option<&AtomicBool>) -> Result<Vec<Block>> {
+    let slides = slide_parts(path)?;
+    if slides.is_empty() {
+        bail!("the presentation lists no slides");
+    }
+    let mut blocks = Vec::new();
+    let mut size = 0usize;
+    let mut cut = false;
+    let mut found = false;
+    let mut prints: HashMap<String, Option<String>> = HashMap::new();
+    for (i, name) in slides.iter().enumerate() {
+        check(cancel)?;
+        let Some(xml) = optional_part(path, name)? else {
+            continue;
+        };
+        found = true;
+        let tree = parse(&xml, cancel)?;
+        let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+        let links: HashMap<String, String> =
+            optional_part(path, &format!("{folder}/_rels/{file}.rels"))?
+                .map(|xml| relationships(&xml).into_iter().collect())
+                .unwrap_or_default();
+
+        let heading = format!("## Slide {}", i + 1);
+        size += heading.len();
+        if size > MAX_OUTPUT {
+            cut = true;
+            break;
+        }
+        blocks.push(Block {
+            depth: 0,
+            text: heading,
+        });
+
+        // Numbered list counters for this slide; a non-list paragraph resets them.
+        let mut walk = SlideWalk {
+            path,
+            folder,
+            links: &links,
+            prints: &mut prints,
+            counters: [0; 9],
+            blocks: &mut blocks,
+            size: &mut size,
+            cut: false,
+            cancel,
+        };
+        walk.content(&tree, 0)?;
+        if walk.cut {
+            cut = true;
+            break;
+        }
+    }
+    if !found {
+        bail!("none of the slides the presentation lists is in the file");
+    }
+    Ok(with_cut_note(blocks, cut))
+}
+
+/// State carried while walking one slide's shapes into Markdown blocks.
+struct SlideWalk<'a> {
+    path: &'a Path,
+    folder: &'a str,
+    links: &'a HashMap<String, String>,
+    prints: &'a mut HashMap<String, Option<String>>,
+    counters: [u64; 9],
+    blocks: &'a mut Vec<Block>,
+    size: &'a mut usize,
+    cut: bool,
+    cancel: Option<&'a AtomicBool>,
+}
+
+impl SlideWalk<'_> {
+    /// Walks shapes in document order: paragraphs, pictures and tables. Tables are emitted as
+    /// Markdown pipe tables; their cell paragraphs are not also listed as body text.
+    fn content(&mut self, e: &Element, depth: usize) -> Result<()> {
+        check(self.cancel)?;
+        if self.cut || *self.size > MAX_OUTPUT || depth > MAX_DEPTH {
+            self.cut |= *self.size > MAX_OUTPUT;
+            return Ok(());
+        }
+        // A picture on the slide.
+        if e.is(P, "pic") || (e.name == "pic" && e.ns.as_ref().contains("drawingml")) {
+            if let Some(shown) = slide_image(
+                self.path,
+                e,
+                self.folder,
+                self.links,
+                self.prints,
+                self.cancel,
+            )? {
+                *self.size += shown.len();
+                if *self.size > MAX_OUTPUT {
+                    self.cut = true;
+                    return Ok(());
+                }
+                self.blocks.push(Block {
+                    depth: 0,
+                    text: shown,
+                });
+            }
+            return Ok(());
+        }
+        // A DrawingML table: one Markdown table, not a paragraph per cell.
+        if e.is(A_NS, "tbl") {
+            let table = slide_table(e, self.cancel)?;
+            if !table.is_empty() {
+                *self.size += table.len();
+                if *self.size > MAX_OUTPUT {
+                    self.cut = true;
+                    return Ok(());
+                }
+                self.blocks.push(Block {
+                    depth: 0,
+                    text: table,
+                });
+            }
+            return Ok(());
+        }
+        // Text bodies carry `lstStyle`; resolve list markers from it before falling back on `lvl`.
+        if e.name == "txBody" {
+            let style = e.child(A_NS, "lstStyle");
+            for child in e.elements() {
+                if child.is(A_NS, "p") {
+                    self.emit_paragraph(child, style)?;
+                    if self.cut {
+                        break;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        for child in e.elements() {
+            self.content(child, depth + 1)?;
+            if self.cut {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Emits one paragraph of a text body, using that body's list style when the paragraph
+    /// does not name its own bullet.
+    fn emit_paragraph(&mut self, p: &Element, lst_style: Option<&Element>) -> Result<()> {
+        let text = slide_paragraph_text(p);
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        let (list_depth, line) = match slide_list_of(p, lst_style) {
+            Some((lvl, numbered)) => {
+                let marker = slide_list_marker(&mut self.counters, lvl, numbered);
+                (lvl, format!("{marker} {}", escape(&text)))
+            }
+            None => {
+                self.counters = [0; 9];
+                (0, escape_line_start(&escape(&text)))
+            }
+        };
+        *self.size += line.len();
+        if *self.size > MAX_OUTPUT {
+            self.cut = true;
+            return Ok(());
+        }
+        self.blocks.push(Block {
+            depth: list_depth,
+            text: line,
+        });
+        Ok(())
+    }
+}
+
+/// A DrawingML table as a Markdown pipe table; cell text on one line.
+///
+/// Slide tables keep one `a:tc` per grid column. A merge origin carries `gridSpan` /
+/// `rowSpan`; covered cells stay in the row with `hMerge` / `vMerge` (unlike Word, which
+/// omits covered cells and expands `gridSpan` itself).
+fn slide_table(tbl: &Element, cancel: Option<&AtomicBool>) -> Result<String> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut cells = 0usize;
+    for tr in tbl.elements().filter(|e| e.is(A_NS, "tr")) {
+        check(cancel)?;
+        if cells >= MAX_TABLE_CELLS {
+            break;
+        }
+        let mut row = Vec::new();
+        for tc in tr.elements().filter(|e| e.is(A_NS, "tc")) {
+            if row.len() >= MAX_SHEET_COLUMNS {
+                break;
+            }
+            let text = if slide_tc_flag(tc, "vMerge") && !rows.is_empty() {
+                COVERED_ABOVE.to_string()
+            } else if slide_tc_flag(tc, "hMerge") && !row.is_empty() {
+                COVERED_LEFT.to_string()
+            } else {
+                escape_cell(&slide_cell_text(tc))
+            };
+            row.push(text);
+        }
+        row.truncate(MAX_SHEET_COLUMNS);
+        cells += row.len();
+        rows.push(row);
+    }
+    Ok(pipe_table(&rows))
+}
+
+/// Whether a DrawingML table-cell boolean attribute (`hMerge`, `vMerge`) is on.
+fn slide_tc_flag(tc: &Element, name: &str) -> bool {
+    tc.attr(name)
+        .is_some_and(|v| matches!(v, "1" | "true" | "on"))
+}
+
+/// The words of a table cell on one line.
+fn slide_cell_text(tc: &Element) -> String {
+    let mut parts = Vec::new();
+    for p in tc.descendants().into_iter().filter(|e| e.is(A_NS, "p")) {
+        let text = slide_paragraph_text(p);
+        if !text.trim().is_empty() {
+            parts.push(text);
+        }
+    }
+    parts.join(" ")
+}
+
+/// The list level and whether it is numbered: paragraph `pPr` first, then the text body's
+/// `lstStyle` level (`lvl1pPr`… / `defPPr`).
+fn slide_list_of(p: &Element, lst_style: Option<&Element>) -> Option<(usize, bool)> {
+    let ppr = p.child(A_NS, "pPr");
+    if ppr.is_some_and(slide_ppr_bu_none) {
+        return None;
+    }
+    let lvl = ppr
+        .and_then(|ppr| ppr.attr("lvl"))
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|v| v.min(8));
+    if let Some(kind) = ppr.and_then(slide_ppr_bullet_kind) {
+        return Some((lvl.unwrap_or(0), kind));
+    }
+    let level = lvl.unwrap_or(0);
+    if let Some(style_ppr) = lst_style.and_then(|s| lst_style_level(s, level)) {
+        if slide_ppr_bu_none(style_ppr) {
+            return None;
+        }
+        if let Some(kind) = slide_ppr_bullet_kind(style_ppr) {
+            return Some((level, kind));
+        }
+    }
+    // Body placeholders often inherit bullets from the slide layout and only set `lvl`.
+    lvl.map(|lvl| (lvl, false))
+}
+
+fn slide_ppr_bu_none(ppr: &Element) -> bool {
+    ppr.child(A_NS, "buNone").is_some()
+}
+
+/// `Some(true)` for numbered, `Some(false)` for a bullet, `None` when the properties do not
+/// name a marker.
+fn slide_ppr_bullet_kind(ppr: &Element) -> Option<bool> {
+    if ppr.child(A_NS, "buAutoNum").is_some() {
+        return Some(true);
+    }
+    if ppr.child(A_NS, "buChar").is_some()
+        || ppr.child(A_NS, "buBlip").is_some()
+        || ppr.child(A_NS, "buFont").is_some()
+    {
+        return Some(false);
+    }
+    None
+}
+
+/// The paragraph properties for list level `lvl` (0–8) in `lstStyle`: `lvl1pPr`…`lvl9pPr`,
+/// then `defPPr`.
+fn lst_style_level(style: &Element, lvl: usize) -> Option<&Element> {
+    let name = format!("lvl{}pPr", lvl + 1);
+    style
+        .child(A_NS, &name)
+        .or_else(|| style.child(A_NS, "defPPr"))
+}
+
+/// `-` for a bullet, or `1.` / `2.` … for a numbered item, counting on from the item before it
+/// at the same level on this slide.
+fn slide_list_marker(counters: &mut [u64; 9], lvl: usize, numbered: bool) -> String {
+    for c in counters.iter_mut().skip(lvl + 1) {
+        *c = 0;
+    }
+    if numbered {
+        counters[lvl] += 1;
+        format!("{}.", counters[lvl])
+    } else {
+        counters[lvl] = 0;
+        "-".to_string()
+    }
+}
+
+/// The plain words of a DrawingML paragraph `p`.
+fn slide_paragraph_text(p: &Element) -> String {
+    let mut out = String::new();
+    for node in &p.children {
+        // Words live in `a:t`; ignore whitespace text nodes between elements.
+        let Node::Element(e) = node else {
+            continue;
+        };
+        if e.is(A_NS, "t") {
+            out.push_str(&own_text(e));
+        } else if e.is(A_NS, "br") || e.is(A_NS, "cr") {
+            out.push('\n');
+        } else if e.is(A_NS, "tab") {
+            // A tab stop in `a:pPr` is not visited; this is a tab in the run.
+            out.push(' ');
+        } else if e.is(A_NS, "r") || e.is(A_NS, "fld") {
+            out.push_str(&slide_paragraph_text(e));
+        } else if e.is(A_NS, "pPr") || e.is(A_NS, "rPr") || e.is(A_NS, "endParaRPr") {
+            // Properties, not words.
+        } else {
+            // Containers such as `mc:AlternateContent` / `mc:Choice` after Fallback was stripped.
+            out.push_str(&slide_paragraph_text(e));
+        }
+    }
+    out
+}
+
+/// An image on a slide as Markdown the Formatted view can show: `![alt](file://… "fingerprint")`
+/// when its bytes can be written beside the temp dir, otherwise the italic fingerprint line.
+fn slide_image(
+    path: &Path,
+    pic: &Element,
+    folder: &str,
+    links: &HashMap<String, String>,
+    prints: &mut HashMap<String, Option<String>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Option<String>> {
+    check(cancel)?;
+    let described = pic
+        .descendants()
+        .into_iter()
+        .find(|e| e.name == "cNvPr")
+        .and_then(|p| {
+            p.attr("descr")
+                .filter(|d| !d.trim().is_empty())
+                .or_else(|| p.attr("name"))
+        })
+        .map(str::to_string);
+    let id = pic
+        .descendants()
+        .into_iter()
+        .find(|e| e.is(A_NS, "blip") || e.name == "blip")
+        .and_then(|b| {
+            // Embedded first; `r:link` is a picture kept outside the package.
+            b.attr("embed")
+                .or_else(|| b.attr("link"))
+                .or_else(|| b.attr("id"))
+        });
+    let Some(id) = id else {
+        return Ok(Some(image_markdown(described.as_deref(), None)));
+    };
+    let Some(target) = links.get(id).cloned() else {
+        return Ok(Some(image_markdown(described.as_deref(), None)));
+    };
+    let key = format!("{folder}\0{target}");
+    let bytes = slide_media_bytes(path, folder, &target);
+    let print = prints
+        .entry(key)
+        .or_insert_with(|| bytes.as_ref().map(|b| fingerprint(b)))
+        .clone();
+    let name = target
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("image.bin");
+    // Like Word: when the picture bytes cannot be read, the part name still tells images apart.
+    let (Some(bytes), Some(print)) = (bytes, print) else {
+        return Ok(Some(image_markdown(described.as_deref(), Some(name))));
+    };
+    if let Some(url) =
+        cache_slide_media(&bytes, name).and_then(|p| url::Url::from_file_path(p).ok())
+    {
+        let alt = described
+            .as_deref()
+            .unwrap_or("Image")
+            .chars()
+            .filter(|c| *c != '[' && *c != ']')
+            .collect::<String>();
+        let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
+        return Ok(Some(format!(
+            "![{alt}]({} \"{print}\")",
+            destination(url.as_str())
+        )));
+    }
+    Ok(Some(image_markdown(
+        described.as_deref(),
+        Some(print.as_str()),
+    )))
+}
+
+/// Bytes of a slide picture from a package part. External `r:link` targets (`file://`,
+/// absolute paths, or paths outside the package) are not read, as Word only fingerprints
+/// package media.
+fn slide_media_bytes(pptx: &Path, folder: &str, target: &str) -> Option<Vec<u8>> {
+    if target.contains("://") {
+        return None;
+    }
+    let part = part_name(folder, target)?;
+    optional_part(pptx, &part).ok().flatten()
+}
+
+/// Most bytes and files kept under the slide-media temp dir; older files are removed first.
+const MAX_SLIDE_MEDIA_CACHE_BYTES: u64 = 64 << 20;
+const MAX_SLIDE_MEDIA_CACHE_FILES: usize = 256;
+/// Files younger than this are not evicted, so a Formatted view that still shows them is not
+/// left with a missing `file:` picture before it can pin them.
+const SLIDE_MEDIA_GRACE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+fn slide_media_pins(
+) -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, usize>> {
+    static PINS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, usize>>,
+    > = std::sync::OnceLock::new();
+    PINS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn slide_media_cache_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("oxidemerge-pptx")
+}
+
+fn is_slide_media_cache_path(path: &Path) -> bool {
+    path.starts_with(slide_media_cache_dir())
+}
+
+fn file_uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
+    let url = url::Url::parse(uri).ok()?;
+    (url.scheme() == "file").then(|| url.to_file_path().ok())?
+}
+
+fn adjust_slide_media_pins(uris: &[String], delta: isize) {
+    if delta == 0 {
+        return;
+    }
+    let mut pins = slide_media_pins().lock().unwrap_or_else(|e| e.into_inner());
+    for uri in uris {
+        let Some(path) = file_uri_to_path(uri) else {
+            continue;
+        };
+        if !is_slide_media_cache_path(&path) {
+            continue;
+        }
+        let count = pins.get(&path).copied().unwrap_or(0) as isize + delta;
+        if count <= 0 {
+            pins.remove(&path);
+        } else {
+            pins.insert(path, count as usize);
+        }
+    }
+}
+
+/// Pins cached slide pictures named by `file:` URIs so eviction leaves them while a Formatted
+/// view still shows them.
+pub fn pin_slide_media_uris(uris: &[String]) {
+    adjust_slide_media_pins(uris, 1);
+}
+
+/// Releases Formatted-view pins on cached slide pictures named by `file:` URIs.
+pub fn unpin_slide_media_uris(uris: &[String]) {
+    adjust_slide_media_pins(uris, -1);
+}
+
+/// Writes `bytes` under the process temp dir, named by the full SHA-256 of the picture, so the
+/// Formatted view can load it from a `file:` address without colliding with another picture.
+fn cache_slide_media(bytes: &[u8], name: &str) -> Option<std::path::PathBuf> {
+    // A single picture larger than the whole cache is not stored; the italic line remains.
+    if bytes.len() as u64 > MAX_SLIDE_MEDIA_CACHE_BYTES {
+        return None;
+    }
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("bin");
+    let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let ext = if ext.is_empty() {
+        "bin".to_string()
+    } else {
+        ext
+    };
+    let dir = slide_media_cache_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{}.{ext}", digest_hex(bytes)));
+    if path.is_file() {
+        return Some(path);
+    }
+    std::fs::write(&path, bytes).ok()?;
+    evict_slide_media_cache(&dir, &path);
+    path.is_file().then_some(path)
+}
+
+/// Drops the oldest cached slide pictures until the dir is within the size and file caps,
+/// without removing `keep`, pinned paths, or files still inside the grace period.
+fn evict_slide_media_cache(dir: &std::path::Path, keep: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime, u64)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((e.path(), meta.modified().ok()?, meta.len()))
+        })
+        .collect();
+    if files.len() <= MAX_SLIDE_MEDIA_CACHE_FILES
+        && files.iter().map(|(_, _, n)| *n).sum::<u64>() <= MAX_SLIDE_MEDIA_CACHE_BYTES
+    {
+        return;
+    }
+    files.sort_by_key(|(_, mtime, _)| *mtime);
+    let pins = slide_media_pins().lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::SystemTime::now();
+    let mut total: u64 = files.iter().map(|(_, _, n)| *n).sum();
+    while files.len() > MAX_SLIDE_MEDIA_CACHE_FILES || total > MAX_SLIDE_MEDIA_CACHE_BYTES {
+        let Some(i) = files.iter().position(|(p, mtime, _)| {
+            p != keep
+                && !pins.contains_key(p)
+                && now
+                    .duration_since(*mtime)
+                    .is_ok_and(|d| d > SLIDE_MEDIA_GRACE)
+        }) else {
+            break;
+        };
+        let (path, _, len) = files.remove(i);
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
 }
 
 /// `blocks` with a last one saying that the rest was left out, when it was.
@@ -800,9 +1344,16 @@ fn cells_of(tr: &Element) -> Vec<&Element> {
 
 /// The first 8 hexadecimal digits of the SHA-256 of `bytes`.
 pub(super) fn fingerprint(bytes: &[u8]) -> String {
+    digest_hex(bytes).chars().take(8).collect()
+}
+
+/// The SHA-256 of `bytes` as lowercase hex, for naming cached slide pictures uniquely.
+fn digest_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
-    let digest = sha2::Sha256::digest(bytes);
-    digest[..4].iter().map(|b| format!("{b:02x}")).collect()
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// How an image is shown: slanted, with its description and what tells its picture apart,
@@ -2514,5 +3065,516 @@ mod tests {
         let text = super::super::docx(xml.as_bytes(), None).unwrap();
         assert_eq!(text.matches("moved").count(), 1, "{text}");
         assert!(text.contains("stays"));
+    }
+
+    #[test]
+    fn a_powerpoint_formatted_view_has_slide_headings_and_image_fingerprints() {
+        let file = tempfile::Builder::new().suffix(".pptx").tempfile().unwrap();
+        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+        let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let parts: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "ppt/presentation.xml",
+                format!(
+                    r#"<p:presentation xmlns:p="{p}" xmlns:r="{r}"><p:sldIdLst>
+                    <p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+                )
+                .into_bytes(),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{rels}">
+                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    </Relationships>"#
+                )
+                .into_bytes(),
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                format!(
+                    r#"<p:sld xmlns:p="{p}" xmlns:a="{a}" xmlns:r="{r}">
+                    <p:cSld><p:spTree>
+                      <p:sp><p:txBody><a:p><a:r><a:t>Title</a:t></a:r></a:p></p:txBody></p:sp>
+                      <p:pic>
+                        <p:nvPicPr><p:cNvPr id="2" name="Photo" descr="A photo"/></p:nvPicPr>
+                        <p:blipFill><a:blip r:embed="rId1"/></p:blipFill>
+                      </p:pic>
+                      <p:graphicFrame>
+                        <a:graphic><a:graphicData>
+                          <a:tbl>
+                            <a:tr>
+                              <a:tc><a:txBody><a:p><a:r><a:t>Region</a:t></a:r></a:p></a:txBody></a:tc>
+                              <a:tc><a:txBody><a:p><a:r><a:t>Q4</a:t></a:r></a:p></a:txBody></a:tc>
+                            </a:tr>
+                            <a:tr>
+                              <a:tc><a:txBody><a:p><a:r><a:t>North</a:t></a:r></a:p></a:txBody></a:tc>
+                              <a:tc><a:txBody><a:p><a:r><a:t>140</a:t></a:r></a:p></a:txBody></a:tc>
+                            </a:tr>
+                          </a:tbl>
+                        </a:graphicData></a:graphic>
+                      </p:graphicFrame>
+                    </p:spTree></p:cSld></p:sld>"#
+                )
+                .into_bytes(),
+            ),
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{rels}">
+                    <Relationship Id="rId1" Type="image" Target="../media/image1.png"/>
+                    </Relationships>"#
+                )
+                .into_bytes(),
+            ),
+            ("ppt/media/image1.png", b"pixels".to_vec()),
+        ];
+        for (name, body) in &parts {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(body).unwrap();
+        }
+        zip.finish().unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap();
+        let print = fingerprint(b"pixels");
+        let texts: Vec<_> = blocks.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(texts[0], "## Slide 1");
+        assert!(texts.contains(&"Title"), "{texts:?}");
+        let image = texts
+            .iter()
+            .find(|t| t.contains("A photo") && t.contains(&print))
+            .unwrap_or_else(|| panic!("{texts:?}"));
+        let digest = digest_hex(b"pixels");
+        assert!(
+            image.starts_with("![A photo](") && image.contains("file:") && image.contains(&digest),
+            "expected a showable file picture named by full digest, got {image}"
+        );
+        let table = texts
+            .iter()
+            .find(|t| t.contains("| Region |"))
+            .unwrap_or_else(|| panic!("{texts:?}"));
+        assert!(table.contains("| North |"), "{table}");
+        assert!(table.contains("| 140 |"), "{table}");
+        // Cell paragraphs must not also appear as body lines.
+        assert!(
+            !texts.contains(&"Region") && !texts.contains(&"North"),
+            "table cells leaked as paragraphs: {texts:?}"
+        );
+    }
+
+    /// Markup Compatibility Choice text remains after Fallback is stripped, matching Text mode.
+    #[test]
+    fn a_powerpoint_formatted_view_keeps_markup_compatibility_choice_text() {
+        let file = tempfile::Builder::new().suffix(".pptx").tempfile().unwrap();
+        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+        let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let slide = format!(
+            r#"<p:sld xmlns:p="{p}" xmlns:a="{a}" xmlns:mc="{mc}">
+            <p:cSld><p:spTree><p:sp><p:txBody>
+              <a:p><a:r><mc:AlternateContent>
+                <mc:Choice Requires="a14"><a:t>once</a:t></mc:Choice>
+                <mc:Fallback><a:t>once</a:t></mc:Fallback>
+              </mc:AlternateContent></a:r></a:p>
+            </p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+        );
+        for (name, body) in [
+            (
+                "ppt/presentation.xml",
+                format!(
+                    r#"<p:presentation xmlns:p="{p}" xmlns:r="{r}"><p:sldIdLst>
+                    <p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+                ),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{rels}">
+                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    </Relationships>"#
+                ),
+            ),
+            ("ppt/slides/slide1.xml", slide),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap();
+        let joined = blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(joined.matches("once").count(), 1, "{joined}");
+    }
+
+    /// External `r:link` targets are not read from disk; the basename still distinguishes them.
+    #[test]
+    fn a_powerpoint_formatted_view_does_not_follow_external_linked_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("secret.png");
+        std::fs::write(&image, b"should-not-be-read").unwrap();
+        let file = tempfile::Builder::new()
+            .suffix(".pptx")
+            .tempfile_in(dir.path())
+            .unwrap();
+        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+        let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let target = url::Url::from_file_path(&image).unwrap().to_string();
+        for (name, body) in [
+            (
+                "ppt/presentation.xml",
+                format!(
+                    r#"<p:presentation xmlns:p="{p}" xmlns:r="{r}"><p:sldIdLst>
+                    <p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+                ),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{rels}">
+                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    </Relationships>"#
+                ),
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                format!(
+                    r#"<p:sld xmlns:p="{p}" xmlns:a="{a}" xmlns:r="{r}">
+                    <p:cSld><p:spTree>
+                      <p:pic>
+                        <p:nvPicPr><p:cNvPr id="2" name="Photo" descr="Linked"/></p:nvPicPr>
+                        <p:blipFill><a:blip r:link="rId1"/></p:blipFill>
+                      </p:pic>
+                    </p:spTree></p:cSld></p:sld>"#
+                ),
+            ),
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{rels}">
+                    <Relationship Id="rId1" Type="image" Target="{target}" TargetMode="External"/>
+                    </Relationships>"#
+                ),
+            ),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap();
+        let image_line = blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .find(|t| t.contains("Linked"))
+            .unwrap_or_else(|| panic!("{blocks:?}"));
+        assert!(
+            image_line.contains("secret.png") && !image_line.contains("!["),
+            "external links must not load file bytes, got {image_line}"
+        );
+        assert!(
+            !image_line.contains(&fingerprint(b"should-not-be-read")),
+            "must not fingerprint the external file: {image_line}"
+        );
+    }
+
+    /// DrawingML keeps one cell per grid column; hMerge/vMerge mark covered cells without
+    /// inventing extra columns from gridSpan.
+    #[test]
+    fn a_powerpoint_formatted_view_marks_drawingml_merged_cells() {
+        let file = tempfile::Builder::new().suffix(".pptx").tempfile().unwrap();
+        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+        let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let slide = format!(
+            r#"<p:sld xmlns:p="{p}" xmlns:a="{a}">
+            <p:cSld><p:spTree><p:graphicFrame><a:graphic><a:graphicData>
+              <a:tbl>
+                <a:tr>
+                  <a:tc gridSpan="2"><a:txBody><a:p><a:r><a:t>Wide</a:t></a:r></a:p></a:txBody></a:tc>
+                  <a:tc hMerge="1"><a:txBody><a:p/></a:txBody></a:tc>
+                  <a:tc><a:txBody><a:p><a:r><a:t>C</a:t></a:r></a:p></a:txBody></a:tc>
+                </a:tr>
+                <a:tr>
+                  <a:tc vMerge="1"><a:txBody><a:p/></a:txBody></a:tc>
+                  <a:tc hMerge="1" vMerge="1"><a:txBody><a:p/></a:txBody></a:tc>
+                  <a:tc><a:txBody><a:p><a:r><a:t>F</a:t></a:r></a:p></a:txBody></a:tc>
+                </a:tr>
+              </a:tbl>
+            </a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>"#
+        );
+        for (name, body) in [
+            (
+                "ppt/presentation.xml",
+                format!(
+                    r#"<p:presentation xmlns:p="{p}" xmlns:r="{r}"><p:sldIdLst>
+                    <p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+                ),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{rels}">
+                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    </Relationships>"#
+                ),
+            ),
+            ("ppt/slides/slide1.xml", slide),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap();
+        let table = blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .find(|t| t.contains("| Wide |"))
+            .unwrap_or_else(|| panic!("{blocks:?}"));
+        let lines: Vec<_> = table.lines().collect();
+        // Three grid columns: origin, hMerge covered, and C — not four from expanding gridSpan.
+        assert_eq!(lines[0].matches('|').count(), 4, "{table}");
+        assert!(lines[0].contains(COVERED_LEFT), "{table}");
+        assert!(lines[0].contains("| C |"), "{table}");
+        // Second data row (after header separator): vMerge covered above.
+        assert!(lines[2].contains(COVERED_ABOVE), "{table}");
+        assert!(lines[2].contains("| F |"), "{table}");
+    }
+
+    /// Cached slide pictures are named by the full digest and eviction keeps the file just
+    /// written when the directory is over the file cap.
+    #[test]
+    fn slide_media_cache_uses_full_digest_and_keeps_the_new_file() {
+        let dir = std::env::temp_dir().join(format!("oxidemerge-pptx-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Fill past the file cap with older placeholders.
+        for i in 0..MAX_SLIDE_MEDIA_CACHE_FILES {
+            let p = dir.join(format!("old{i}.bin"));
+            std::fs::write(&p, [i as u8]).unwrap();
+            let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+            let _ = filetime_set(&p, past);
+        }
+        let bytes = b"fresh-slide-picture";
+        let keep = dir.join(format!("{}.png", digest_hex(bytes)));
+        std::fs::write(&keep, bytes).unwrap();
+        evict_slide_media_cache(&dir, &keep);
+        assert!(keep.is_file(), "new picture must remain");
+        let left = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .count();
+        assert!(
+            left <= MAX_SLIDE_MEDIA_CACHE_FILES,
+            "cache should shrink to the file cap, left {left}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn filetime_set(path: &std::path::Path, when: std::time::SystemTime) -> std::io::Result<()> {
+        let file = std::fs::File::options().write(true).open(path)?;
+        file.set_modified(when)
+    }
+
+    /// Numbered and nested bulleted paragraphs keep their markers and list depth; tabs stay
+    /// spaces so runs do not stick together.
+    #[test]
+    fn a_powerpoint_formatted_view_keeps_list_markers_depth_and_tabs() {
+        let file = tempfile::Builder::new().suffix(".pptx").tempfile().unwrap();
+        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+        let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let slide = format!(
+            r#"<p:sld xmlns:p="{p}" xmlns:a="{a}">
+            <p:cSld><p:spTree><p:sp><p:txBody>
+              <a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr>
+                <a:r><a:t>One</a:t></a:r></a:p>
+              <a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr>
+                <a:r><a:t>Two</a:t></a:r></a:p>
+              <a:p><a:pPr lvl="0"><a:buChar char="•"/></a:pPr>
+                <a:r><a:t>Top</a:t></a:r></a:p>
+              <a:p><a:pPr lvl="1"><a:buChar char="•"/></a:pPr>
+                <a:r><a:t>Nested</a:t></a:r></a:p>
+              <a:p><a:pPr lvl="0"/><a:r><a:t>Inherited</a:t></a:r></a:p>
+              <a:p><a:pPr lvl="2"/><a:r><a:t>Deep</a:t></a:r></a:p>
+              <a:p><a:r><a:t>Name</a:t></a:r><a:r><a:tab/></a:r><a:r><a:t>Value</a:t></a:r></a:p>
+            </p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+        );
+        let parts: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "ppt/presentation.xml",
+                format!(
+                    r#"<p:presentation xmlns:p="{p}" xmlns:r="{r}"><p:sldIdLst>
+                    <p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+                )
+                .into_bytes(),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{rels}">
+                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    </Relationships>"#
+                )
+                .into_bytes(),
+            ),
+            ("ppt/slides/slide1.xml", slide.into_bytes()),
+        ];
+        for (name, body) in &parts {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(body).unwrap();
+        }
+        zip.finish().unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap();
+        assert_eq!(blocks[0].text, "## Slide 1");
+        assert_eq!(blocks[1].text, "1. One");
+        assert_eq!(blocks[1].depth, 0);
+        assert_eq!(blocks[2].text, "2. Two");
+        assert_eq!(blocks[3].text, "- Top");
+        assert_eq!(blocks[3].depth, 0);
+        assert_eq!(blocks[4].text, "- Nested");
+        assert_eq!(blocks[4].depth, 1);
+        // `lvl` alone inherits bullets from the layout.
+        assert_eq!(blocks[5].text, "- Inherited");
+        assert_eq!(blocks[5].depth, 0);
+        assert_eq!(blocks[6].text, "- Deep");
+        assert_eq!(blocks[6].depth, 2);
+        assert_eq!(blocks[7].text, "Name Value");
+    }
+
+    /// `lstStyle` supplies markers (and `buNone`) when the paragraph only sets `lvl`.
+    #[test]
+    fn a_powerpoint_formatted_view_honours_text_body_list_style() {
+        let file = tempfile::Builder::new().suffix(".pptx").tempfile().unwrap();
+        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+        let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let slide = format!(
+            r#"<p:sld xmlns:p="{p}" xmlns:a="{a}">
+            <p:cSld><p:spTree><p:sp><p:txBody>
+              <a:lstStyle>
+                <a:lvl1pPr><a:buNone/></a:lvl1pPr>
+                <a:lvl2pPr><a:buAutoNum type="arabicPeriod"/></a:lvl2pPr>
+              </a:lstStyle>
+              <a:p><a:pPr lvl="0"/><a:r><a:t>Plain</a:t></a:r></a:p>
+              <a:p><a:pPr lvl="1"/><a:r><a:t>First</a:t></a:r></a:p>
+              <a:p><a:pPr lvl="1"/><a:r><a:t>Second</a:t></a:r></a:p>
+            </p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+        );
+        for (name, body) in [
+            (
+                "ppt/presentation.xml",
+                format!(
+                    r#"<p:presentation xmlns:p="{p}" xmlns:r="{r}"><p:sldIdLst>
+                    <p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+                ),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{rels}">
+                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    </Relationships>"#
+                ),
+            ),
+            ("ppt/slides/slide1.xml", slide),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap();
+        assert_eq!(blocks[1].text, "Plain");
+        assert_eq!(blocks[1].depth, 0);
+        assert_eq!(blocks[2].text, "1. First");
+        assert_eq!(blocks[2].depth, 1);
+        assert_eq!(blocks[3].text, "2. Second");
+        assert_eq!(blocks[3].depth, 1);
+    }
+
+    /// When picture bytes cannot be read, the relationship target basename still distinguishes
+    /// images, as Word does with the media part name.
+    #[test]
+    fn a_powerpoint_formatted_view_names_unreadable_pictures_by_part() {
+        let file = tempfile::Builder::new().suffix(".pptx").tempfile().unwrap();
+        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+        let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+        for (name, body) in [
+            (
+                "ppt/presentation.xml",
+                format!(
+                    r#"<p:presentation xmlns:p="{p}" xmlns:r="{r}"><p:sldIdLst>
+                    <p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+                ),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{rels}">
+                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    </Relationships>"#
+                ),
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                format!(
+                    r#"<p:sld xmlns:p="{p}" xmlns:a="{a}" xmlns:r="{r}">
+                    <p:cSld><p:spTree>
+                      <p:pic>
+                        <p:nvPicPr><p:cNvPr id="2" name="Photo" descr="Chart"/></p:nvPicPr>
+                        <p:blipFill><a:blip r:embed="rId1"/></p:blipFill>
+                      </p:pic>
+                    </p:spTree></p:cSld></p:sld>"#
+                ),
+            ),
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="{rels}">
+                    <Relationship Id="rId1" Type="image" Target="../media/chart-a.png"/>
+                    </Relationships>"#
+                ),
+            ),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        // Relationship points at a part that is not in the package.
+        zip.finish().unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap();
+        let line = blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .find(|t| t.contains("Chart"))
+            .unwrap_or_else(|| panic!("{blocks:?}"));
+        assert!(
+            line.contains("chart-a.png"),
+            "expected part basename in fallback, got {line}"
+        );
     }
 }

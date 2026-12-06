@@ -7,6 +7,8 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Added
 
+- Compare PowerPoint (`.pptx`, `.pptm`, `.potx`) as extracted text or *Formatted* (slide
+  headings, paragraphs, and image fingerprints), like Word. Legacy `.ppt` still needs a plugin.
 - A *Compare* chip on text and folder toolbars opens a short menu of common compare options
   (whitespace, ignore case, blank lines, numbers, comments, line endings, code pages, Prettify
   JSON/XML, detect moved lines). The chip labels *Defaults*, one named change, or *Custom (N)*;
