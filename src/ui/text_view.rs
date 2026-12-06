@@ -8936,33 +8936,34 @@ impl TextView {
         let mut open = !ui.input(|i| i.key_pressed(Key::Escape));
         let mut done = false;
         let mut cancel = false;
-        widgets::dialog_window(ui.ctx(), tr("dlg.bookmark_comment"))
-            .resizable(false)
-            .fixed_size(vec2(360.0, 0.0))
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ui.ctx(), |ui| {
-                if widgets::dialog_title(ui, tr("dlg.bookmark_comment")) {
-                    open = false;
-                }
-                ui.label(format!(
-                    "{} {} {}",
-                    side_name(p, self.n()),
-                    tr("label.line"),
-                    l + 1
-                ));
-                let r = ui.add(
-                    egui::TextEdit::multiline(&mut text)
-                        .desired_rows(4)
-                        .desired_width(360.0),
-                );
-                if focus {
-                    r.request_focus();
-                }
-                widgets::dialog_footer(ui, |ui| {
-                    done = widgets::primary_button(ui, tr("btn.ok")).clicked();
-                    cancel = widgets::secondary_button(ui, tr("btn.cancel")).clicked();
-                });
+        widgets::fixed_dialog_window(
+            ui.ctx(),
+            tr("dlg.bookmark_comment"),
+            widgets::dialog_size::COMPACT,
+        )
+        .show(ui.ctx(), |ui| {
+            if widgets::dialog_title(ui, tr("dlg.bookmark_comment")) {
+                open = false;
+            }
+            ui.label(format!(
+                "{} {} {}",
+                side_name(p, self.n()),
+                tr("label.line"),
+                l + 1
+            ));
+            let r = ui.add(
+                egui::TextEdit::multiline(&mut text)
+                    .desired_rows(4)
+                    .desired_width(widgets::dialog_size::COMPACT),
+            );
+            if focus {
+                r.request_focus();
+            }
+            widgets::dialog_footer(ui, |ui| {
+                done = widgets::primary_button(ui, tr("btn.ok")).clicked();
+                cancel = widgets::secondary_button(ui, tr("btn.cancel")).clicked();
             });
+        });
         if done {
             if l < self.panes[p].doc.lines.len() {
                 self.bookmarks[p].insert(l, text.trim().to_string());
@@ -9693,12 +9694,11 @@ impl TextView {
         let Some(mut edit) = self.table.edit.take() else {
             return;
         };
-        let mut open = true;
+        let mut open = !ui.input(|i| i.key_pressed(Key::Escape));
         let mut apply = false;
         let mut cancel = false;
-        widgets::dialog_window(ui.ctx(), tr("table.edit_cell"))
+        widgets::fixed_dialog_window(ui.ctx(), tr("table.edit_cell"), widgets::dialog_size::SMALL)
             .id(self.id.with("cell_edit"))
-            .default_width(420.0)
             .show(ui.ctx(), |ui| {
                 if widgets::dialog_title(ui, tr("table.edit_cell")) {
                     open = false;
@@ -9714,7 +9714,7 @@ impl TextView {
                 let response = ui.add(
                     egui::TextEdit::multiline(&mut edit.value)
                         .desired_rows(5)
-                        .desired_width(420.0),
+                        .desired_width(widgets::dialog_size::SMALL),
                 );
                 if edit.focus {
                     response.request_focus();
@@ -11508,10 +11508,7 @@ impl TextView {
             let mut open = !ui.input(|i| i.key_pressed(Key::Escape));
             let mut go = false;
             let max = self.panes[self.active_pane].doc.lines.len().max(1);
-            widgets::dialog_window(ui.ctx(), tr("dlg.goto"))
-                .resizable(false)
-                .fixed_size(vec2(320.0, 0.0))
-                .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            widgets::fixed_dialog_window(ui.ctx(), tr("dlg.goto"), widgets::dialog_size::COMPACT)
                 .show(ui.ctx(), |ui| {
                     // A menu or a dialog over this one has the keys while it is open.
                     let covered =

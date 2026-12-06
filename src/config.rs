@@ -150,8 +150,8 @@ impl FontChoice {
     /// The sizes the scale slider of Options stops at, against the desktop's size.
     pub const SCALES: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.2, 1.5];
 
-    /// Smallest scale offered for the code font.
-    pub const CODE_MIN_SCALE: f32 = 0.8;
+    /// Smallest scale offered for the code font (same floor as the interface).
+    pub const CODE_MIN_SCALE: f32 = 0.9;
     /// Smallest scale offered for the interface font: below it captions are hard to read.
     pub const UI_MIN_SCALE: f32 = 0.9;
 
@@ -1342,41 +1342,47 @@ mod tests {
         let range = FontChoice::SIZES;
         let min = FontChoice::CODE_MIN_SCALE;
         let mut font = FontChoice::default();
-        // Following the desktop is 1x.
-        assert_eq!(font.scale_stop(&system, &range, min), Some(2));
-        assert_eq!(font.scale_at(&system, &range, min), 2.0);
-        // Each stop is the desktop's size times its scale, to a tenth of a point.
+        // Following the desktop is 1x (0.8x is not offered for code or interface).
+        assert_eq!(font.scale_stop(&system, &range, min), Some(1));
+        assert_eq!(font.scale_at(&system, &range, min), 1.0);
+        assert_eq!(
+            FontChoice::scale_stops(&system, &range, min),
+            [1, 2, 3, 4, 5]
+        );
+        // Each SCALES entry is the desktop's size times its scale, to a tenth of a point.
         let sizes: Vec<f32> = (0..FontChoice::SCALES.len())
             .map(|i| FontChoice::scale_size(&system, i, &range))
             .collect();
         assert_eq!(sizes, [10.4, 11.7, 13.0, 14.3, 15.6, 19.5]);
-        font.set_scale(&system, 4, &range, min);
+        // Slider stop 3 is 1.2x among the offered stops (0.9 … 1.5).
+        font.set_scale(&system, 3, &range, min);
         assert_eq!(font.size, 15.6);
-        assert_eq!(font.scale_stop(&system, &range, min), Some(4));
+        assert_eq!(font.scale_stop(&system, &range, min), Some(3));
         // 1x follows the desktop again rather than keeping its size.
-        font.set_scale(&system, 2, &range, min);
+        font.set_scale(&system, 1, &range, min);
         assert_eq!(font.size, 0.0);
         // The desktop's size set by hand is on 1x too.
         font.size = 13.0;
-        assert_eq!(font.scale_stop(&system, &range, min), Some(2));
+        assert_eq!(font.scale_stop(&system, &range, min), Some(1));
         // A size between two stops falls between them on the slider.
         font.size = 17.55;
         assert_eq!(font.scale_stop(&system, &range, min), None);
         let at = font.scale_at(&system, &range, min);
-        assert!((at - 4.5).abs() < 0.01, "{at}");
+        assert!((at - 3.5).abs() < 0.01, "{at}");
         // Past the end stops, up to a stop beyond them, rather than on them: a size kept from
         // a scale no longer offered is not shown as the nearest stop.
         font.size = 40.0;
-        assert_eq!(font.scale_at(&system, &range, min), 6.0);
+        assert_eq!(font.scale_at(&system, &range, min), 5.0);
         font.size = 6.0;
         assert_eq!(font.scale_at(&system, &range, min), -1.0);
+        // 0.8x (10.4) is below the first offered stop (0.9x); halfway below that stop is -0.5.
         font.size = 11.05;
         let at = font.scale_at(&system, &range, min);
-        assert!((at - 0.5).abs() < 0.01, "{at}");
+        assert!((at - (-0.5)).abs() < 0.01, "{at}");
         font.size = 10.4;
-        assert_eq!(font.scale_stop(&system, &range, min), Some(0));
-        assert_eq!(font.scale_at(&system, &range, min), 0.0);
-        // The interface slider omits 0.8x so captions stay readable.
+        assert_eq!(font.scale_stop(&system, &range, min), None);
+        assert_eq!(font.scale_at(&system, &range, min), -1.0);
+        // Interface and code both omit 0.8x.
         assert_eq!(
             FontChoice::scale_stops(&system, &range, FontChoice::UI_MIN_SCALE),
             [1, 2, 3, 4, 5]
@@ -1392,12 +1398,12 @@ mod tests {
             size: 15.0,
             ..system.clone()
         };
-        assert_eq!(FontChoice::scale_stops(&large, &ui, min), [0, 1, 2, 3, 4]);
+        assert_eq!(FontChoice::scale_stops(&large, &ui, min), [1, 2, 3, 4]);
         let mut font = FontChoice::default();
-        font.set_scale(&large, 4, &ui, min);
+        font.set_scale(&large, 3, &ui, min);
         assert_eq!(font.size, 18.0);
-        assert_eq!(font.scale_stop(&large, &ui, min), Some(4));
-        assert_eq!(font.scale_at(&large, &ui, min), 4.0);
+        assert_eq!(font.scale_stop(&large, &ui, min), Some(3));
+        assert_eq!(font.scale_at(&large, &ui, min), 3.0);
         // 1x is kept over a smaller scale of the same size.
         let tiny = crate::ui::system_fonts::SystemFont {
             size: 6.0,

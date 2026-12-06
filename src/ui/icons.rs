@@ -25,6 +25,8 @@ pub enum Icon {
     Redo,
     Search,
     Close,
+    /// A waste bin: remove or delete.
+    Trash,
     Refresh,
     Stop,
     ExpandAll,
@@ -79,7 +81,7 @@ pub enum Icon {
 
 #[cfg(test)]
 impl Icon {
-    pub const ALL: [Icon; 61] = [
+    pub const ALL: [Icon; 62] = [
         Icon::First,
         Icon::Prev,
         Icon::Next,
@@ -97,6 +99,7 @@ impl Icon {
         Icon::Redo,
         Icon::Search,
         Icon::Close,
+        Icon::Trash,
         Icon::Refresh,
         Icon::Stop,
         Icon::ExpandAll,
@@ -302,6 +305,13 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Close => {
             pen.line(&[(4.0, 4.0), (12.0, 12.0)]);
             pen.line(&[(12.0, 4.0), (4.0, 12.0)]);
+        }
+        Icon::Trash => {
+            pen.line(&[(3.5, 4.5), (12.5, 4.5)]);
+            pen.line(&[(6.0, 4.5), (6.5, 2.5), (9.5, 2.5), (10.0, 4.5)]);
+            pen.closed(&[(4.5, 4.5), (5.0, 13.5), (11.0, 13.5), (11.5, 4.5)]);
+            pen.line(&[(7.0, 6.5), (7.0, 11.5)]);
+            pen.line(&[(9.0, 6.5), (9.0, 11.5)]);
         }
         Icon::Refresh => {
             pen.line(&pen.arc(8.0, 8.0, 5.5, -30.0, 270.0));

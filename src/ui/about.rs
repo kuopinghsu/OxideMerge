@@ -2,7 +2,6 @@
 //! strip it shares with the Help & Shortcuts dialog.
 
 use crate::i18n::{tr, trf};
-use crate::ui::icons::Icon;
 use crate::ui::{theme, widgets};
 use egui::RichText;
 
@@ -17,7 +16,7 @@ const FEATURES: [&str; 4] = [
 pub fn show(ctx: &egui::Context) -> bool {
     let mut close = false;
     let response = widgets::modal(ctx, egui::Id::unique("about_dialog")).show(ctx, |ui| {
-        ui.set_width(600.0);
+        widgets::fixed_dialog(ui, widgets::dialog_size::LARGE);
         title_bar(ui, tr("menu.about"), &mut close);
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.add_space(4.0);
@@ -26,22 +25,22 @@ pub fn show(ctx: &egui::Context) -> bool {
             ui.add_space(24.0);
             ui.vertical(body);
         });
+        widgets::dialog_footer(ui, |ui| {
+            if widgets::secondary_button(ui, tr("btn.close")).clicked()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                close = true;
+            }
+        });
     });
     close || response.should_close()
 }
 
-/// The title row of the About and Help & Shortcuts dialogs: the same as every dialog's
-/// ([`widgets::dialog_title`]), with a close button named Close, as these dialogs only show.
+/// The title row of the About and Help & Shortcuts dialogs: shared info-dialog chrome.
 pub fn title_bar(ui: &mut egui::Ui, title: &str, close: &mut bool) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(theme::semibold(theme::size::title())));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::icon_button(ui, Icon::Close, tr("btn.close")).clicked() {
-                *close = true;
-            }
-        });
-    });
-    ui.add_space(6.0);
+    if widgets::dialog_title_info(ui, title) {
+        *close = true;
+    }
 }
 
 /// What the About dialog shows for the build: just `date` for a clean release of the matching

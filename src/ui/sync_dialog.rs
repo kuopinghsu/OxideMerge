@@ -258,17 +258,14 @@ impl SyncDialog {
         // No way out while files are being changed: only stopping, in the footer.
         let busy = self.busy();
         widgets::modal(ui.ctx(), self.id.with("sync")).show(ui.ctx(), |ui| {
-            // No wider than a narrow window has room for.
-            let frame = widgets::dialog_chrome(ui.ctx());
-            let room = (ui.ctx().content_rect().width() - 36.0 - frame.x).max(240.0);
-            ui.set_min_width(560.0_f32.min(room));
-            ui.set_max_width(760.0_f32.min(room));
+            widgets::fixed_dialog(ui, widgets::dialog_size::WIDE);
             let pal = widgets::pal(ui);
             let dismissed = if busy {
                 title(ui);
                 false
             } else {
-                widgets::dialog_title(ui, tr("folder_sync.title"))
+                // Preview / Done / Failed dismiss with Close, matching the tip language.
+                widgets::dialog_title_info(ui, tr("folder_sync.title"))
             };
             self.roots_line(ui);
             ui.add_space(theme::space::MD as f32);
@@ -512,7 +509,7 @@ impl SyncDialog {
                     outcome_ui(ui, outcome);
                     let changed = *rescan;
                     widgets::dialog_footer(ui, |ui| {
-                        if widgets::primary_button(ui, tr("btn.close")).clicked()
+                        if widgets::secondary_button(ui, tr("btn.close")).clicked()
                             || ui.input(|i| i.key_pressed(Key::Escape))
                         {
                             close = Some(changed);
@@ -932,11 +929,9 @@ const BADGE_WIDTH: f32 = 124.0;
 const BADGE_PADDING: f32 = 8.0;
 const SIZE_WIDTH: f32 = 68.0;
 
-/// The dialog's name, where its title has no close button.
+/// The dialog's name, where its title has no close button (busy / recovery).
 fn title(ui: &mut Ui) {
-    let font = theme::semibold(theme::size::title());
-    ui.label(RichText::new(tr("folder_sync.title")).font(font));
-    ui.add_space(6.0);
+    widgets::dialog_heading(ui, tr("folder_sync.title"));
 }
 
 /// The rounded, tinted panel the folders and the list of operations sit in.
@@ -1100,11 +1095,7 @@ enum Step {
 
 /// A filled button, red when it deletes, so applying never looks like previewing.
 fn apply_button(ui: &mut Ui, label: &str, deletes: bool) -> egui::Response {
-    if deletes {
-        widgets::danger_button(ui, label)
-    } else {
-        widgets::primary_button(ui, label)
-    }
+    widgets::commit_button(ui, label, deletes)
 }
 
 /// The color of `a` for text: its badge on a row. See [`share_color`] for its fills.
@@ -1377,7 +1368,7 @@ impl Recovery {
                     if widgets::primary_button(ui, tr("folder_sync.recover")).clicked() {
                         chosen = Some((i, true));
                     }
-                    if widgets::secondary_button(ui, tr("folder_sync.discard")).clicked() {
+                    if widgets::danger_button(ui, tr("folder_sync.discard")).clicked() {
                         chosen = Some((i, false));
                     }
                 });
@@ -1394,8 +1385,7 @@ impl Recovery {
     pub fn show(&mut self, ctx: &egui::Context) -> bool {
         let mut keep = true;
         widgets::modal(ctx, egui::Id::unique("sync_recovery")).show(ctx, |ui| {
-            ui.set_min_width(480.0);
-            ui.set_max_width(640.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
             title(ui);
             self.ui(ui);
             widgets::dialog_footer(ui, |ui| {

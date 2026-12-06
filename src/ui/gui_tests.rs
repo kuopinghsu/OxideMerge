@@ -2180,9 +2180,13 @@ fn folder_merges_are_previewed_then_carried_out() {
     assert!(gui.shows_text("gone.txt"), "the deletion is not listed");
     assert!(gui.shows_text("both.txt"), "the conflict is not listed");
     let mid = &roots[1];
-    assert_eq!(read(&mid.join("changed.txt")), "base\n", "merged before OK");
+    assert_eq!(
+        read(&mid.join("changed.txt")),
+        "base\n",
+        "merged before Merge"
+    );
 
-    gui.click(tr("btn.ok"));
+    gui.click(tr("btn.merge"));
     assert_eq!(read(&mid.join("changed.txt")), "left\n");
     assert_eq!(read(&mid.join("sub/added.txt")), "added\n");
     assert!(!mid.join("gone.txt").exists());
@@ -2338,15 +2342,19 @@ fn folder_merges_leave_alone_what_changed_meanwhile() {
     );
     let status = gui.app.tabs[0].status_line();
     assert!(status.contains(&stale), "{status}");
-    assert!(!gui.shows(tr("btn.ok")), "a merge was offered");
+    // Menu bar also says Merge; the confirm dialog heading is the command without ellipsis.
+    assert!(
+        !gui.shows(tr("cmd.folder_merge").trim_end_matches(['.', '…'])),
+        "a merge was offered"
+    );
 
-    // A file changed between the preview and OK is named, and nothing is merged.
+    // A file changed between the preview and Merge is named, and nothing is merged.
     gui.key(Modifiers::NONE, Key::F5);
     gui.click(tr("cmd.folder_merge"));
     let target = roots[1].join("changed.txt");
     std::fs::write(&target, "mine\n").unwrap();
     touch_later(&target, 5);
-    gui.click(tr("btn.ok"));
+    gui.click(tr("btn.merge"));
     assert_eq!(read(&target), "mine\n");
     assert!(!roots[1].join("sub/added.txt").exists());
     assert!(roots[1].join("gone.txt").exists());
@@ -3161,12 +3169,17 @@ fn a_workspace_saves_the_open_tabs_by_name_and_reopens_them_later() {
     assert_eq!(gui.app.cfg.workspaces.len(), 1);
     assert_eq!(gui.app.cfg.workspaces[0].name, "qa PASS");
 
-    // Deleting it can be undone from its message.
-    gui.app.run(Cmd::DeleteWorkspace(0), &gui.ctx);
+    // Trash in Manage workspaces deletes; the card open hit must not steal that click.
+    gui.app.run(Cmd::ManageWorkspaces, &gui.ctx);
+    gui.frames(2);
+    assert!(gui.app.manage_workspaces);
+    gui.click(tr("cmd.delete"));
     assert!(gui.app.cfg.workspaces.is_empty());
+    assert!(gui.app.manage_workspaces);
     gui.frames(3);
     gui.click(tr("cmd.undo"));
     assert_eq!(gui.app.cfg.workspaces.len(), 1);
+    gui.app.manage_workspaces = false;
 
     // A tab whose file is gone is not reopened as a compare with an empty side, and is
     // counted in a message.
@@ -10122,14 +10135,14 @@ fn a_font_size_is_typed_or_picked_from_the_scale_stops() {
     gui.click(tr("btn.ok"));
     assert_eq!(gui.app.cfg.code_font.size, 15.5);
 
-    // The ends of the slider are its smallest and largest stops.
+    // The ends of the slider are its smallest and largest offered stops (0.9x … 1.5x).
     show_scale(&mut gui);
     let rect = rail(&gui);
     gui.click_at(egui::pos2(rect.left() + 2.0, rect.center().y));
     gui.click(tr("btn.ok"));
     assert_eq!(
         gui.app.cfg.code_font.size,
-        FontChoice::scale_size(system, 0, &range)
+        FontChoice::scale_size(system, 1, &range)
     );
     show_scale(&mut gui);
     let rect = rail(&gui);
@@ -10154,7 +10167,7 @@ fn a_font_size_is_typed_or_picked_from_the_scale_stops() {
             .cfg
             .code_font
             .scale_stop(system, &range, crate::config::FontChoice::CODE_MIN_SCALE),
-        Some(2)
+        Some(1)
     );
 }
 

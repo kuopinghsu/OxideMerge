@@ -2136,6 +2136,38 @@ pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::window(&style).fill(style.visuals.panel_fill)
 }
 
+/// Fixed content widths for dialogs. Call sites pick a tier so Settings, Filters, workspace
+/// prompts and the rest share one look; they are not user-resizable.
+pub mod dialog_size {
+    /// Go-to line/offset and other one-field prompts.
+    pub const COMPACT: f32 = 360.0;
+    /// Short confirms, pattern pickers, unsaved prompts.
+    pub const SMALL: f32 = 420.0;
+    /// Standard forms (host, patch, save job, manage workspaces, …).
+    pub const FORM: f32 = 520.0;
+    /// Wider forms (About, rules, git, remote connect, Filters).
+    pub const LARGE: f32 = 600.0;
+    /// Open-compare and similar multi-path rows.
+    pub const WIDE: f32 = 660.0;
+    /// Options and the theme editor.
+    pub const PANEL: f32 = 780.0;
+    /// Folder peek / file preview.
+    pub const PEEK: f32 = 720.0;
+    pub const PEEK_HEIGHT: f32 = 460.0;
+}
+
+/// Largest content width that still fits in the viewport with dialog chrome and a margin.
+pub fn dialog_fit_width(ctx: &egui::Context, width: f32) -> f32 {
+    let frame = dialog_chrome(ctx);
+    let room = (ctx.content_rect().width() - 36.0 - frame.x).max(240.0);
+    width.min(room)
+}
+
+/// Pins a modal's content to a fixed width (shrunk only when the window is too narrow).
+pub fn fixed_dialog(ui: &mut Ui, width: f32) {
+    ui.set_width(dialog_fit_width(ui.ctx(), width));
+}
+
 /// A modal dialog in [`dialog_frame`].
 pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     egui::Modal::new(id).frame(dialog_frame(ctx))
@@ -2143,11 +2175,25 @@ pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
 
 /// A floating, non-modal dialog in [`dialog_frame`], without egui's own title bar: its content
 /// starts with a [`dialog_title`] like a modal dialog's, and closes the window itself.
+/// Not resizable — dialogs use a fixed size via [`fixed_dialog_window`] or `.fixed_size`.
 pub fn dialog_window<'a>(ctx: &egui::Context, title: &'a str) -> egui::Window<'a> {
     egui::Window::new(title)
         .title_bar(false)
         .collapsible(false)
+        .resizable(false)
         .frame(dialog_frame(ctx))
+}
+
+/// Centered floating dialog at a fixed content width (height follows content).
+pub fn fixed_dialog_window<'a>(
+    ctx: &egui::Context,
+    title: &'a str,
+    width: f32,
+) -> egui::Window<'a> {
+    let w = dialog_fit_width(ctx, width);
+    dialog_window(ctx, title)
+        .fixed_size(Vec2::new(w, 0.0))
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
 }
 
 /// Room [`dialog_frame`]'s margins take around a dialog's content, across and down.
@@ -2162,14 +2208,16 @@ pub fn dialog_title(ui: &mut Ui, title: &str) -> bool {
 
 /// [`dialog_title`] returning its close button, for [`DialogKeys`].
 pub fn dialog_title_close(ui: &mut Ui, title: &str) -> Response {
+    dialog_title_close_tip(ui, title, &with_key(crate::i18n::tr("btn.cancel"), "Esc"))
+}
+
+/// Title row like [`dialog_title`], with a custom tip on the close button (About / Help use
+/// *Close* rather than *Cancel*).
+pub fn dialog_title_close_tip(ui: &mut Ui, title: &str, tip: &str) -> Response {
     let row = ui.horizontal(|ui| {
         ui.label(dialog_title_text(title));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            icon_button(
-                ui,
-                Icon::Close,
-                &with_key(crate::i18n::tr("btn.cancel"), "Esc"),
-            )
+            icon_button(ui, Icon::Close, tip)
         })
         .inner
     });
@@ -2297,6 +2345,29 @@ fn dialog_title_text(title: &str) -> egui::RichText {
 pub fn dialog_heading(ui: &mut Ui, title: &str) {
     ui.label(dialog_title_text(title));
     ui.add_space(6.0);
+}
+
+/// Short hint under a dialog title: small and dim, so it never competes with the heading.
+pub fn dialog_hint(ui: &mut Ui, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .size(theme::size::small())
+            .color(pal(ui).text_dim),
+    );
+}
+
+/// Title row for information dialogs: close tip says *Close*, matching a secondary footer Close.
+pub fn dialog_title_info(ui: &mut Ui, title: &str) -> bool {
+    dialog_title_close_tip(ui, title, &with_key(crate::i18n::tr("btn.close"), "Esc")).clicked()
+}
+
+/// Commit button that turns danger-colored when the action deletes or overwrites.
+pub fn commit_button(ui: &mut Ui, label: &str, destructive: bool) -> Response {
+    if destructive {
+        danger_button(ui, label)
+    } else {
+        primary_button(ui, label)
+    }
 }
 
 /// Gaps between the columns and rows of a dialog's form: a grid of labels and their fields.

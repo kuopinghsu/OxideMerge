@@ -222,7 +222,7 @@ impl Cmd {
                 Icon::File
             }
             OpenWorkspace(_) | ManageWorkspaces => Icon::Folder,
-            DeleteWorkspace(_) => Icon::Close,
+            DeleteWorkspace(_) => Icon::Trash,
             Patch | ApplyPatch | BookmarkComment => Icon::Text,
             Slideshow | ExportPdf | Print => Icon::Export,
             HtmlReport => Icon::Export,

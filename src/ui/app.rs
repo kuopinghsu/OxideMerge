@@ -2779,8 +2779,8 @@ fn remote_chooser_size(ctx: &egui::Context) -> egui::Vec2 {
     )
 }
 
-/// The size of the remote chooser in a window with room for it.
-const REMOTE_CHOOSER_SIZE: egui::Vec2 = vec2(640.0, 520.0);
+/// The size of the remote chooser in a window with room for it (width matches [`widgets::dialog_size::WIDE`]).
+const REMOTE_CHOOSER_SIZE: egui::Vec2 = vec2(widgets::dialog_size::WIDE, 520.0);
 /// The height of one entry of the remote chooser's list.
 fn remote_row_height() -> f32 {
     28.0 + crate::ui::theme::grow()
@@ -3156,7 +3156,7 @@ fn remote_chooser(
     }
 
     let modal = widgets::modal(ctx, egui::Id::unique("remote_browse_dialog")).show(ctx, |ui| {
-        ui.set_width(size.x);
+        widgets::fixed_dialog(ui, size.x);
         ui.set_height(size.y);
         if widgets::dialog_title(ui, tr("label.remote_path")) {
             ask.cancel = true;
@@ -3226,72 +3226,59 @@ fn remote_chooser(
         );
         ui.add_space(6.0);
 
-        // From the bottom up: the buttons, the hint, and the list in what is left between.
+        // From the bottom up: the buttons, the path status, the hint, and the list above.
         let rest = ui.available_size();
         ui.allocate_ui_with_layout(rest, Layout::bottom_up(Align::Min), |ui| {
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), 32.0),
-                Layout::right_to_left(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    // *OK* takes the path chosen; with several entries ticked, all of them,
-                    // fetched together to compare with another folder.
-                    let several = chosen.len() > 1;
-                    ui.add_enabled_ui(several || !remote_path.trim().is_empty(), |ui| {
-                        if widgets::primary_button(ui, tr("btn.ok")).clicked() {
-                            if several {
-                                ask.items = b.ticked();
-                            } else {
-                                ask.accept = true;
-                            }
-                        }
-                    });
-                    if widgets::secondary_button(ui, tr("btn.cancel")).clicked() {
-                        ask.cancel = true;
-                    }
-                    // Compares what is selected with each other, when that can be done: the
-                    // button says why not otherwise.
-                    // In a chooser too narrow for the three buttons, a shorter name.
-                    let name = if size.x < 440.0 {
-                        tr("btn.compare")
-                    } else {
-                        tr("btn.remote_compare_selected")
-                    };
-                    let compare = ui
-                        .add_enabled_ui(problem.is_none(), |ui| {
-                            widgets::secondary_button(ui, name)
-                                .on_hover_text(tr("btn.remote_compare_selected"))
-                        })
-                        .inner;
-                    if compare.clicked() {
-                        ask.compare = Some(chosen.iter().map(|(path, _)| path.clone()).collect());
-                    }
-                    if let Some(key) = problem {
-                        let count = ("count", chosen.len().to_string());
-                        compare.on_disabled_hover_text(trf(key, &[count]));
-                    }
-                    // What OK takes: the folder shown, or the file picked in it. While another
-                    // folder is being listed, how far that is instead.
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        if b.loading && b.listing.is_some() {
-                            let (stage, detail) = remote_browse_progress(b);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("{stage}  {detail}")).weak(),
-                                )
-                                .truncate(),
-                            );
+            let several = chosen.len() > 1;
+            widgets::dialog_footer(ui, |ui| {
+                ui.add_enabled_ui(several || !remote_path.trim().is_empty(), |ui| {
+                    if widgets::primary_button(ui, tr("btn.ok")).clicked() {
+                        if several {
+                            ask.items = b.ticked();
                         } else {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(remote_path).monospace().weak(),
-                                )
-                                .truncate(),
-                            );
+                            ask.accept = true;
                         }
-                    });
-                },
-            );
+                    }
+                });
+                if widgets::secondary_button(ui, tr("btn.cancel")).clicked() {
+                    ask.cancel = true;
+                }
+                // Compares what is selected with each other, when that can be done: the
+                // button says why not otherwise.
+                // In a chooser too narrow for the three buttons, a shorter name.
+                let name = if size.x < 440.0 {
+                    tr("btn.compare")
+                } else {
+                    tr("btn.remote_compare_selected")
+                };
+                let compare = ui
+                    .add_enabled_ui(problem.is_none(), |ui| {
+                        widgets::secondary_button(ui, name)
+                            .on_hover_text(tr("btn.remote_compare_selected"))
+                    })
+                    .inner;
+                if compare.clicked() {
+                    ask.compare = Some(chosen.iter().map(|(path, _)| path.clone()).collect());
+                }
+                if let Some(key) = problem {
+                    let count = ("count", chosen.len().to_string());
+                    compare.on_disabled_hover_text(trf(key, &[count]));
+                }
+            });
+            ui.horizontal(|ui| {
+                if b.loading && b.listing.is_some() {
+                    let (stage, detail) = remote_browse_progress(b);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(format!("{stage}  {detail}")).weak())
+                            .truncate(),
+                    );
+                } else {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(remote_path).monospace().weak())
+                            .truncate(),
+                    );
+                }
+            });
             ui.add_space(6.0);
             // How to use the list; with several entries selected, how many, or why they
             // cannot be compared.
@@ -6335,7 +6322,7 @@ impl OxideMergeApp {
             .filter(|&&c| c)
             .count();
         let modal = widgets::modal(ctx, egui::Id::unique("recovery_dialog")).show(ctx, |ui| {
-            ui.set_width(520.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
             widgets::dialog_heading(ui, tr("recovery.title"));
             let saved = usable.first().map(|s| s.saved.clone()).unwrap_or_default();
             ui.label(trf(
@@ -6407,7 +6394,7 @@ impl OxideMergeApp {
                 if widgets::secondary_button(ui, inspect).clicked() {
                     offer.inspect = !offer.inspect;
                 }
-                if widgets::secondary_button(ui, tr("recovery.discard")).clicked() {
+                if widgets::danger_button(ui, tr("recovery.discard")).clicked() {
                     discard = true;
                 }
                 if widgets::secondary_button(ui, tr("recovery.later")).clicked()
@@ -6786,8 +6773,9 @@ impl OxideMergeApp {
         let first = std::mem::take(&mut p.focus);
         let modal =
             widgets::modal(ctx, egui::Id::unique("archive_password_dialog")).show(ctx, |ui| {
-                ui.set_min_width(380.0);
-                ui.set_max_width(520.0);
+                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
+                let keys = widgets::DialogKeys::begin(ui);
+                let moved = keys.moved();
                 if widgets::dialog_title(ui, &plain(tr("label.archive_password_title"))) {
                     cancel = true;
                 }
@@ -6799,32 +6787,51 @@ impl OxideMergeApp {
                 let file = p.archive.display().to_string();
                 ui.add(egui::Label::new(trf(key, &[("file", file)])).wrap());
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(tr("label.archive_password"));
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut *p.password)
-                            .password(true)
-                            .desired_width(240.0),
-                    );
-                    if first {
-                        field.request_focus();
-                    }
-                });
-                let ready = !p.password.is_empty();
-                widgets::dialog_footer(ui, |ui| {
-                    ui.add_enabled_ui(ready, |ui| {
-                        if widgets::primary_button(ui, tr("btn.ok")).clicked()
-                            || (ready && !first && ui.input(|i| i.key_pressed(Key::Enter)))
-                        {
-                            ok = true;
-                        }
+                let mut field = None;
+                egui::Grid::new("archive_password_grid")
+                    .num_columns(2)
+                    .spacing(widgets::FORM_SPACING)
+                    .show(ui, |ui| {
+                        ui.label(tr("label.archive_password"));
+                        field = Some(
+                            ui.add(
+                                egui::TextEdit::singleline(&mut *p.password)
+                                    .password(true)
+                                    .desired_width(f32::INFINITY),
+                            ),
+                        );
+                        ui.end_row();
                     });
-                    if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
-                        || ui.input(|i| i.key_pressed(Key::Escape))
+                let field = field.expect("password field");
+                if first {
+                    field.request_focus();
+                }
+                let ready = !p.password.is_empty();
+                let mut ok_r = None;
+                let mut cancel_r = None;
+                widgets::dialog_footer(ui, |ui| {
+                    let ok_btn = ui
+                        .add_enabled_ui(ready, |ui| widgets::primary_button(ui, tr("btn.ok")))
+                        .inner;
+                    if ok_btn.clicked()
+                        || (ready
+                            && !first
+                            && !moved
+                            && field.lost_focus()
+                            && ui.input(|i| i.key_pressed(Key::Enter)))
                     {
+                        ok = true;
+                    }
+                    let cancel_btn = widgets::secondary_button(ui, tr("btn.cancel"));
+                    if cancel_btn.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                         cancel = true;
                     }
+                    ok_r = Some(ok_btn);
+                    cancel_r = Some(cancel_btn);
                 });
+                if let (Some(ok_btn), Some(cancel_btn)) = (ok_r.as_ref(), cancel_r.as_ref()) {
+                    keys.end(ui.ctx(), &[&field, ok_btn, cancel_btn]);
+                }
             });
         if modal.should_close() {
             cancel = true;
@@ -7287,11 +7294,14 @@ impl OxideMergeApp {
             });
             let modal =
                 widgets::modal(ctx, egui::Id::unique("remote_connect_dialog")).show(ctx, |ui| {
-                    ui.set_min_width(440.0);
-                    ui.set_max_width(600.0);
+                    widgets::fixed_dialog(ui, widgets::dialog_size::LARGE);
+                    let covered = egui::Popup::is_any_open(ui.ctx());
+                    let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
+                    let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
                     if widgets::dialog_title(ui, &plain(tr("menu.open_remote"))) {
                         cancel = true;
                     }
+                    let mut host_r = None;
                     // Light step strip: Host → Sign in → Path.
                     ui.horizontal(|ui| {
                         let host_done = !d.host.trim().is_empty();
@@ -7402,6 +7412,7 @@ impl OxideMergeApp {
                                 if host.lost_focus() && d.split_host() {
                                     split = true;
                                 }
+                                host_r = Some(host);
                                 ui.label(tr("label.remote_port"));
                                 // Room for the largest port, 65535, at the interface's size.
                                 let digits = ui
@@ -7557,20 +7568,36 @@ impl OxideMergeApp {
                         widgets::checkbox(ui, &mut d.list_folder, tr("remote_compare.list_folder"))
                             .on_hover_text(tr("remote_compare.list_folder_tip"));
                     }
+                    let mut ok_r = None;
+                    let mut cancel_r = None;
                     widgets::dialog_footer(ui, |ui| {
-                        ui.add_enabled_ui(ready, |ui| {
-                            if widgets::primary_button(ui, tr("btn.connect")).clicked()
-                                || (ready && ui.input(|i| i.key_pressed(Key::Enter)))
-                            {
-                                connect = true;
-                            }
-                        });
-                        if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
-                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        let ok = ui
+                            .add_enabled_ui(ready, |ui| {
+                                widgets::primary_button(ui, tr("btn.connect"))
+                            })
+                            .inner;
+                        if ok.clicked()
+                            || (ready
+                                && !moved
+                                && !covered
+                                && ui.input(|i| i.key_pressed(Key::Enter)))
+                        {
+                            connect = true;
+                        }
+                        let cancel_btn = widgets::secondary_button(ui, tr("btn.cancel"));
+                        if cancel_btn.clicked()
+                            || (!covered && ui.input(|i| i.key_pressed(Key::Escape)))
                         {
                             cancel = true;
                         }
+                        ok_r = Some(ok);
+                        cancel_r = Some(cancel_btn);
                     });
+                    if let (Some(keys), Some(host), Some(ok), Some(cancel_btn)) =
+                        (keys, host_r.as_ref(), ok_r.as_ref(), cancel_r.as_ref())
+                    {
+                        keys.end(ui.ctx(), &[host, ok, cancel_btn]);
+                    }
                 });
             if modal.should_close() {
                 cancel = true;
@@ -7654,7 +7681,9 @@ impl OxideMergeApp {
         };
         let (mut ok, mut cancel) = (false, false);
         let modal = widgets::modal(ctx, egui::Id::unique("remote_ask_dialog")).show(ctx, |ui| {
-            ui.set_min_width(380.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
+            let keys = widgets::DialogKeys::begin(ui);
+            let moved = keys.moved();
             if widgets::dialog_title(ui, &plain(tr("label.remote_ask_title"))) {
                 cancel = true;
             }
@@ -7669,6 +7698,7 @@ impl OxideMergeApp {
                 ui.label(a.challenge.instructions.trim());
             }
             ui.add_space(4.0);
+            let mut fields = Vec::new();
             egui::Grid::new("remote_ask_grid")
                 .num_columns(2)
                 .spacing(widgets::FORM_SPACING)
@@ -7686,21 +7716,30 @@ impl OxideMergeApp {
                         if focus && i == 0 {
                             field.request_focus();
                         }
+                        fields.push(field);
                         ui.end_row();
                     }
                 });
+            let mut ok_r = None;
+            let mut cancel_r = None;
             widgets::dialog_footer(ui, |ui| {
-                if widgets::primary_button(ui, tr("btn.ok")).clicked()
-                    || ui.input(|i| i.key_pressed(Key::Enter))
-                {
+                let ok_btn = widgets::primary_button(ui, tr("btn.ok"));
+                if ok_btn.clicked() || (!moved && ui.input(|i| i.key_pressed(Key::Enter))) {
                     ok = true;
                 }
-                if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
-                    || ui.input(|i| i.key_pressed(Key::Escape))
-                {
+                let cancel_btn = widgets::secondary_button(ui, tr("btn.cancel"));
+                if cancel_btn.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     cancel = true;
                 }
+                ok_r = Some(ok_btn);
+                cancel_r = Some(cancel_btn);
             });
+            if let (Some(ok_btn), Some(cancel_btn)) = (ok_r.as_ref(), cancel_r.as_ref()) {
+                let mut controls: Vec<&egui::Response> = fields.iter().collect();
+                controls.push(ok_btn);
+                controls.push(cancel_btn);
+                keys.end(ui.ctx(), &controls);
+            }
         });
         if modal.should_close() {
             cancel = true;
@@ -7832,7 +7871,8 @@ impl OxideMergeApp {
             }
             let mut stop = false;
             widgets::modal(ctx, egui::Id::unique("remote_load_dialog")).show(ctx, |ui| {
-                ui.set_width(480.0);
+                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
+                widgets::dialog_heading(ui, tr("open.title"));
                 // What is going on: reaching the server, then fetching from it; and how far
                 // that is: the bytes and entries read, when there are any, and the seconds.
                 let relaxed = std::sync::atomic::Ordering::Relaxed;
@@ -7939,7 +7979,7 @@ impl OxideMergeApp {
         };
         let (mut trust, mut cancel) = (false, false);
         let modal = widgets::modal(ctx, egui::Id::unique("host_prompt")).show(ctx, |ui| {
-            ui.set_width(520.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
             widgets::dialog_heading(ui, tr("dlg.unknown_host"));
             ui.label(if p.host.key_type == tr("label.tls_certificate") {
                 trf(
@@ -8483,15 +8523,12 @@ impl OxideMergeApp {
             return;
         }
         let mut stop = None;
+        // Background progress toast (not a blocking modal): same title weight as dialog_heading.
         widgets::dialog_window(ctx, tr("open.title"))
             .id(egui::Id::unique("opening_progress"))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -40.0))
-            .resizable(false)
             .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new(tr("open.title"))
-                        .font(theme::semibold(theme::size::subtitle())),
-                );
+                widgets::dialog_heading(ui, tr("open.title"));
                 for o in &self.opening {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -8508,7 +8545,7 @@ impl OxideMergeApp {
                                 ("secs", o.started.elapsed().as_secs().to_string()),
                             ],
                         ));
-                        if widgets::bar_secondary_button(ui, tr("btn.cancel")).clicked() {
+                        if widgets::secondary_button(ui, tr("btn.cancel")).clicked() {
                             stop = Some(o.id);
                         }
                     });
@@ -8536,7 +8573,8 @@ impl OxideMergeApp {
             let label = format!("{} @ {}", load.path.display(), load.rev);
             let mut stop = false;
             widgets::modal(ctx, egui::Id::unique("rev_load_dialog")).show(ctx, |ui| {
-                ui.set_width(480.0);
+                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
+                widgets::dialog_heading(ui, tr("open.title"));
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(trf("msg.reading_revision", &[("name", label)]));
@@ -8589,7 +8627,9 @@ impl OxideMergeApp {
             .find(|w| w.is_named(name))
             .map(|w| w.name.clone());
         widgets::modal(ctx, egui::Id::unique("workspace_save_dialog")).show(ctx, |ui| {
-            ui.set_min_width(360.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
+            let keys = widgets::DialogKeys::begin(ui);
+            let moved = keys.moved();
             widgets::dialog_heading(ui, &plain(tr("menu.save_workspace")));
             let field = ui.add(
                 egui::TextEdit::singleline(name)
@@ -8607,30 +8647,40 @@ impl OxideMergeApp {
                 ui.label(trf("msg.workspace_exists", &[("name", existing.clone())]));
             }
             // Replacing a workspace takes a click on Replace, not just Enter.
-            if field.lost_focus()
+            if !moved
+                && field.lost_focus()
                 && ui.input(|i| i.key_pressed(Key::Enter))
                 && !empty
                 && existing.is_none()
             {
                 save = true;
             }
+            let mut ok_r = None;
+            let mut cancel_r = None;
             widgets::dialog_footer(ui, |ui| {
-                ui.add_enabled_ui(!empty, |ui| {
-                    let label = if existing.is_some() {
-                        tr("btn.replace")
-                    } else {
-                        tr("btn.save")
-                    };
-                    if widgets::primary_button(ui, label).clicked() {
-                        save = true;
-                    }
-                });
-                if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
-                    || ui.input(|i| i.key_pressed(Key::Escape))
-                {
+                let ok = ui
+                    .add_enabled_ui(!empty, |ui| {
+                        let label = if existing.is_some() {
+                            tr("btn.replace")
+                        } else {
+                            tr("btn.save")
+                        };
+                        widgets::primary_button(ui, label)
+                    })
+                    .inner;
+                if ok.clicked() {
+                    save = true;
+                }
+                let cancel_btn = widgets::secondary_button(ui, tr("btn.cancel"));
+                if cancel_btn.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     cancel = true;
                 }
+                ok_r = Some(ok);
+                cancel_r = Some(cancel_btn);
             });
+            if let (Some(ok), Some(cancel_btn)) = (ok_r.as_ref(), cancel_r.as_ref()) {
+                keys.end(ui.ctx(), &[&field, ok, cancel_btn]);
+            }
         });
         if save {
             if let Some((name, _)) = self.workspace_save_dlg.take() {
@@ -8642,7 +8692,7 @@ impl OxideMergeApp {
     }
 
     /// The "Manage workspaces..." dialog: every saved workspace, each with a button to open or
-    /// delete it.
+    /// delete it. Fixed size so a single workspace does not collapse the window.
     fn manage_workspaces_dialog(&mut self, ctx: &egui::Context) {
         if !self.manage_workspaces {
             return;
@@ -8650,36 +8700,140 @@ impl OxideMergeApp {
         let mut open = None;
         let mut delete = None;
         let mut close = false;
+        // Room for several card rows even when only one workspace is saved.
+        const LIST_HEIGHT: f32 = 240.0;
         widgets::modal(ctx, egui::Id::unique("manage_workspaces_dialog")).show(ctx, |ui| {
-            ui.set_min_width(360.0);
-            widgets::dialog_heading(ui, &plain(tr("menu.manage_workspaces")));
-            if self.cfg.workspaces.is_empty() {
-                ui.label(
-                    egui::RichText::new(tr("workspaces.none")).color(widgets::pal(ui).text_dim),
-                );
+            widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
+            if widgets::dialog_title_info(ui, &plain(tr("menu.manage_workspaces"))) {
+                close = true;
             }
+            widgets::dialog_hint(ui, tr("workspaces.hint"));
+            ui.add_space(10.0);
+            let p = pal(ui);
             egui::ScrollArea::vertical()
-                .max_height(320.0)
+                .max_height(LIST_HEIGHT)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.set_min_height(LIST_HEIGHT);
+                    ui.set_width(ui.available_width());
+                    if self.cfg.workspaces.is_empty() {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), LIST_HEIGHT),
+                            Layout::top_down(Align::Center),
+                            |ui| {
+                                ui.add_space(LIST_HEIGHT * 0.28);
+                                widgets::inline_icon(ui, Icon::TabsHorizontal, p.text_dim);
+                                ui.add_space(8.0);
+                                ui.label(
+                                    egui::RichText::new(tr("workspaces.none")).color(p.text_dim),
+                                );
+                            },
+                        );
+                        return;
+                    }
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    let list_w = ui.available_width();
+                    // Inner content width after the card's horizontal margins (12 + 12).
+                    let inner_w = (list_w - 24.0).max(1.0);
                     for (i, w) in self.cfg.workspaces.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(&w.name);
-                            if widgets::bar_secondary_button(ui, tr("job.open_output")).clicked() {
-                                open = Some(i);
-                            }
-                            if widgets::bar_secondary_button(
-                                ui,
-                                tr(Cmd::DeleteWorkspace(i).label()),
-                            )
-                            .clicked()
-                            {
-                                delete = Some(i);
-                            }
-                        });
+                        let tabs = w.tabs.len();
+                        let hovered_id = ui.scope_id().with(("workspace_hover", i));
+                        let hovered = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<bool>(hovered_id))
+                            .unwrap_or(false);
+                        let fill = if hovered {
+                            p.frame_background.blend(p.item_hover)
+                        } else {
+                            p.frame_background
+                        };
+                        let stroke =
+                            Stroke::new(1.0_f32, if hovered { p.accent } else { p.border });
+                        let mut row_open = false;
+                        let mut row_delete = false;
+                        let mut trash_rect = egui::Rect::NOTHING;
+                        let row = egui::Frame::new()
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(theme::radius::LG)
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                // Short names must not shrink the card: pin every row to the list width.
+                                ui.set_min_width(inner_w);
+                                ui.horizontal(|ui| {
+                                    widgets::inline_icon(ui, Icon::TabsHorizontal, p.accent);
+                                    ui.add_space(8.0);
+                                    let trash_slot = theme::icon_px(28.0);
+                                    let text_w = (ui.available_width() - trash_slot).max(80.0);
+                                    let name_h = (ui.spacing().interact_size.y * 2.0
+                                        + theme::size::small())
+                                    .max(36.0);
+                                    ui.allocate_ui_with_layout(
+                                        vec2(text_w, name_h),
+                                        Layout::top_down(Align::LEFT),
+                                        |ui| {
+                                            ui.set_width(text_w);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&w.name).font(
+                                                        theme::semibold(theme::size::control()),
+                                                    ),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(trf(
+                                                    "workspaces.tabs",
+                                                    &[("n", tabs.to_string())],
+                                                ))
+                                                .size(theme::size::small())
+                                                .color(p.text_dim),
+                                            );
+                                        },
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let trash = widgets::icon_button(
+                                            ui,
+                                            Icon::Trash,
+                                            tr(Cmd::DeleteWorkspace(i).label()),
+                                        );
+                                        trash_rect = trash.rect;
+                                        if trash.clicked() {
+                                            row_delete = true;
+                                        }
+                                    });
+                                });
+                            });
+                        // Open hit target stops before Trash so the later interact cannot
+                        // steal the delete click (egui gives input to the topmost widget).
+                        let mut open_rect = row.response.rect;
+                        if trash_rect.is_positive() {
+                            open_rect.max.x = trash_rect.min.x - 4.0;
+                        }
+                        let hit = ui.interact(
+                            open_rect,
+                            ui.scope_id().with(("workspace_open", i)),
+                            Sense::click(),
+                        );
+                        if hit.clicked() {
+                            row_open = true;
+                        }
+                        if hit.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        hit.on_hover_text(tr("workspaces.open"));
+                        if row_open {
+                            open = Some(i);
+                        }
+                        if row_delete {
+                            delete = Some(i);
+                        }
+                        let over = ui.rect_contains_pointer(row.response.rect);
+                        ui.ctx().data_mut(|d| d.insert_temp(hovered_id, over));
                     }
                 });
             widgets::dialog_footer(ui, |ui| {
-                if widgets::primary_button(ui, tr("btn.close")).clicked()
+                if widgets::secondary_button(ui, tr("btn.close")).clicked()
                     || ui.input(|i| i.key_pressed(Key::Escape))
                 {
                     close = true;
@@ -9620,7 +9774,7 @@ impl OxideMergeApp {
         let mut save = false;
         let problem = d.draft.problem();
         let modal = widgets::modal(ctx, egui::Id::unique("rule_dialog")).show(ctx, |ui| {
-            ui.set_width(600.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::LARGE);
             if widgets::dialog_title(ui, tr("cmd.add_rule")) {
                 keep = false;
             }
@@ -10757,7 +10911,8 @@ impl OxideMergeApp {
         };
         if !finished {
             widgets::modal(ctx, egui::Id::unique("repack_dialog")).show(ctx, |ui| {
-                ui.set_width(480.0);
+                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
+                widgets::dialog_heading(ui, tr("open.title"));
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(trf("msg.archive_writing", &[("name", run.names.clone())]));
@@ -11197,11 +11352,12 @@ impl OxideMergeApp {
         };
         let (mut go, mut cancel) = (false, false);
         let modal = widgets::modal(ctx, egui::Id::unique("reload_prompt")).show(ctx, |ui| {
-            ui.set_width(440.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
             widgets::dialog_heading(ui, tr("menu.reload_remote"));
             ui.label(tr("msg.reload_remote_discards"));
             widgets::dialog_footer(ui, |ui| {
-                if widgets::primary_button(ui, tr("btn.reload_remote")).clicked() {
+                // Reloading throws away unsaved remote edits — same weight as Discard.
+                if widgets::commit_button(ui, tr("btn.reload_remote"), true).clicked() {
                     go = true;
                 }
                 if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
@@ -11236,7 +11392,8 @@ impl OxideMergeApp {
         if !finished {
             let mut stop = false;
             widgets::modal(ctx, egui::Id::unique("reload_dialog")).show(ctx, |ui| {
-                ui.set_width(480.0);
+                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
+                widgets::dialog_heading(ui, tr("open.title"));
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(trf("msg.fetching_remote", &[("name", run.names.clone())]));
@@ -11461,7 +11618,8 @@ impl OxideMergeApp {
         if !finished {
             let mut stop = false;
             widgets::modal(ctx, egui::Id::unique("upload_dialog")).show(ctx, |ui| {
-                ui.set_width(480.0);
+                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
+                widgets::dialog_heading(ui, tr("open.title"));
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(trf("msg.sftp_uploading", &[("name", run.names.clone())]));
@@ -11906,58 +12064,110 @@ impl OxideMergeApp {
     }
 
     fn stats_dialog(&mut self, ctx: &egui::Context) {
-        /// A right-aligned number or column header of the statistics. A cell of its own width
-        /// rather than the rest of the row, so that the grid's stripes span every column.
-        fn stats_cell(ui: &mut egui::Ui, text: egui::RichText) {
-            let height = ui.spacing().interact_size.y;
-            ui.allocate_ui_with_layout(
-                vec2(72.0, height),
-                Layout::right_to_left(Align::Center),
-                |ui| {
-                    // The whole cell, not only the text at its right: the grid sizes the column,
-                    // and so its stripe, by what the cell takes.
-                    ui.set_min_width(72.0);
-                    ui.label(text)
-                },
-            );
+        /// Full-width label or value cell so every row fills the dialog (no shrink-to-text).
+        fn stats_cell(
+            ui: &mut egui::Ui,
+            width: f32,
+            text: egui::RichText,
+            right: bool,
+        ) -> egui::Response {
+            let height = ui.spacing().interact_size.y.max(22.0);
+            let layout = if right {
+                Layout::right_to_left(Align::Center)
+            } else {
+                Layout::left_to_right(Align::Center)
+            };
+            ui.allocate_ui_with_layout(vec2(width, height), layout, |ui| {
+                ui.set_min_width(width);
+                ui.add(egui::Label::new(text).truncate())
+            })
+            .inner
         }
 
         let Some(d) = &self.stats_dlg else {
             return;
         };
         let mut keep = true;
+        let n_vals = d.columns.len().max(1);
+        let has_headers = d.columns.iter().any(|c| !c.is_empty());
         let modal = widgets::modal(ctx, egui::Id::unique("stats_dialog")).show(ctx, |ui| {
-            // As wide as its labels and a cell per column, so the table fills the dialog.
-            ui.set_width((220.0 + 96.0 * d.columns.len().max(1) as f32).max(360.0));
-            if widgets::dialog_title(ui, &plain(tr("menu.statistics"))) {
+            // Tier by how many pair columns we show; never shrink to the numbers alone.
+            let width = match n_vals {
+                1 => widgets::dialog_size::SMALL,
+                2 => widgets::dialog_size::FORM,
+                _ => widgets::dialog_size::LARGE,
+            };
+            widgets::fixed_dialog(ui, width);
+            if widgets::dialog_title_info(ui, &plain(tr("menu.statistics"))) {
                 keep = false;
             }
-            egui::Grid::new("stats_grid")
-                .num_columns(d.columns.len() + 1)
-                .striped(true)
-                .spacing([24.0, 6.0])
+            widgets::dialog_hint(ui, tr("stats.hint"));
+            ui.add_space(8.0);
+            let p = pal(ui);
+            let col_gap = 16.0_f32;
+            let avail = ui.available_width();
+            // Value columns share the right side equally; the metric label takes the rest.
+            let val_w = ((avail * 0.48) / n_vals as f32).max(72.0);
+            let gaps = col_gap * n_vals as f32;
+            let label_w = (avail - gaps - val_w * n_vals as f32).max(140.0);
+            let diff_label = tr("stats.differences");
+            let different_label = tr("stats.different");
+            egui::ScrollArea::vertical()
+                .max_height(280.0)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    if d.columns.iter().any(|c| !c.is_empty()) {
-                        ui.label("");
-                        for c in &d.columns {
-                            stats_cell(ui, egui::RichText::new(c).strong());
-                        }
-                        ui.end_row();
-                    }
-                    for (label, values) in &d.rows {
-                        ui.label(label);
-                        for v in values {
-                            stats_cell(ui, egui::RichText::new(v).monospace());
-                        }
-                        ui.end_row();
-                    }
+                    ui.set_width(avail);
+                    egui::Grid::new("stats_grid")
+                        .num_columns(n_vals + 1)
+                        .striped(true)
+                        .spacing([col_gap, 8.0])
+                        .min_col_width(0.0)
+                        .show(ui, |ui| {
+                            if has_headers {
+                                stats_cell(ui, label_w, egui::RichText::new(""), false);
+                                for c in &d.columns {
+                                    stats_cell(
+                                        ui,
+                                        val_w,
+                                        egui::RichText::new(c)
+                                            .font(theme::semibold(theme::size::small()))
+                                            .color(p.text_dim),
+                                        true,
+                                    );
+                                }
+                                ui.end_row();
+                            }
+                            for (label, values) in &d.rows {
+                                let highlight = label == diff_label || label == different_label;
+                                let name = if highlight {
+                                    egui::RichText::new(label)
+                                        .font(theme::semibold(theme::size::control()))
+                                } else {
+                                    egui::RichText::new(label)
+                                };
+                                stats_cell(ui, label_w, name, false);
+                                for v in values {
+                                    let mut num = egui::RichText::new(v).monospace();
+                                    if highlight {
+                                        num = num.color(p.accent).strong();
+                                    }
+                                    stats_cell(ui, val_w, num, true);
+                                }
+                                ui.end_row();
+                            }
+                        });
                 });
             widgets::dialog_footer(ui, |ui| {
-                if widgets::primary_button(ui, tr("btn.ok")).clicked() {
+                if widgets::secondary_button(ui, tr("btn.close")).clicked()
+                    || ui.input(|i| i.key_pressed(Key::Escape))
+                {
                     keep = false;
                 }
                 if widgets::secondary_button(ui, tr("btn.copy")).clicked() {
-                    let mut text = format!("\t{}\n", d.columns.join("\t"));
+                    let mut text = String::new();
+                    if has_headers {
+                        text.push_str(&format!("\t{}\n", d.columns.join("\t")));
+                    }
                     for (label, values) in &d.rows {
                         text.push_str(&format!("{label}\t{}\n", values.join("\t")));
                     }
@@ -12055,22 +12265,29 @@ impl OxideMergeApp {
         }
         let (mut keep, mut go) = (true, false);
         let modal = widgets::modal(ctx, egui::Id::unique("git_dialog")).show(ctx, |ui| {
-            ui.set_width(560.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::LARGE);
+            let covered = egui::Popup::is_any_open(ui.ctx());
+            let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
+            let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
             if widgets::dialog_title(ui, &plain(tr("menu.git_compare"))) {
                 keep = false;
             }
-            ui.label(egui::RichText::new(tr("hint.git_compare")).color(pal(ui).text_dim));
+            widgets::dialog_hint(ui, tr("hint.git_compare"));
             ui.add_space(8.0);
+            let mut path_r = None;
+            let mut rev_r = None;
             egui::Grid::new("git_grid")
                 .num_columns(2)
                 .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
                     ui.label(tr("label.path"));
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut d.path)
-                                .margin(vec2(8.0, 5.0))
-                                .desired_width(ui.available_width() - 72.0),
+                        path_r = Some(
+                            ui.add(
+                                egui::TextEdit::singleline(&mut d.path)
+                                    .margin(vec2(8.0, 5.0))
+                                    .desired_width(ui.available_width() - 72.0),
+                            ),
                         );
                         if widgets::icon_button(ui, Icon::File, tr("btn.browse_file")).clicked() {
                             if let Some(p) = rfd::FileDialog::new().ask_file() {
@@ -12093,9 +12310,10 @@ impl OxideMergeApp {
                                 .hint_text(d.rev_hint)
                                 .desired_width(ui.available_width() - 36.0),
                         );
-                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             go = true;
                         }
+                        rev_r = Some(r);
                         let commits = widgets::icon_button_enabled(
                             ui,
                             !d.commits.is_empty(),
@@ -12122,14 +12340,29 @@ impl OxideMergeApp {
                     });
                     ui.end_row();
                 });
+            let mut ok_r = None;
+            let mut cancel_r = None;
             widgets::dialog_footer(ui, |ui| {
-                if widgets::primary_button(ui, tr("btn.compare")).clicked() {
+                let ok = widgets::primary_button(ui, tr("btn.compare"));
+                if ok.clicked() {
                     go = true;
                 }
-                if widgets::secondary_button(ui, tr("btn.cancel")).clicked() {
+                let cancel = widgets::secondary_button(ui, tr("btn.cancel"));
+                if cancel.clicked() || (!covered && ui.input(|i| i.key_pressed(Key::Escape))) {
                     keep = false;
                 }
+                ok_r = Some(ok);
+                cancel_r = Some(cancel);
             });
+            if let (Some(keys), Some(path), Some(rev), Some(ok), Some(cancel)) = (
+                keys,
+                path_r.as_ref(),
+                rev_r.as_ref(),
+                ok_r.as_ref(),
+                cancel_r.as_ref(),
+            ) {
+                keys.end(ui.ctx(), &[path, rev, ok, cancel]);
+            }
         });
         if modal.should_close() {
             keep = false;
@@ -13178,9 +13411,9 @@ impl OxideMergeApp {
     /// leave a narrow list with its scrollbar floating over empty space on the right.
     fn open_tabs_popup(&self, ui: &mut egui::Ui) -> Option<usize> {
         ui.spacing_mut().button_padding = widgets::MENU_ITEM_PADDING;
-        let width = (ui.ctx().content_rect().width() - 48.0).clamp(280.0, 440.0);
         let list_h = (ui.ctx().content_rect().height() - 200.0).clamp(120.0, 400.0);
-        ui.set_width(width);
+        // Fill the fixed dialog width from `switch_tabs_ui`.
+        ui.set_width(ui.available_width());
         let query_id = egui::Id::unique("open_tabs_query");
         let cursor_id = egui::Id::unique("open_tabs_cursor");
         let armed_id = egui::Id::unique("open_tabs_search_armed");
@@ -15043,177 +15276,197 @@ impl OxideMergeApp {
         let mut edit: Option<Vec<String>> = None;
         let mut remove: Option<Vec<String>> = None;
         let mut clear_recent = false;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let w = 760.0_f32.min(ui.available_width() - 48.0).max(320.0);
-            ui.horizontal(|ui| {
-                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                ui.vertical(|ui| {
-                    ui.set_width(w);
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.add_space(56.0);
-                    ui.horizontal(|ui| {
-                        widgets::logo(ui, 56.0);
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(
-                                egui::RichText::new("OxideMerge")
-                                    .font(theme::semibold(theme::size::display())),
-                            );
-                            ui.label(
-                                egui::RichText::new(tr("about.slogan"))
-                                    .size(theme::size::subtitle())
-                                    .color(p.text_dim),
-                            );
-                        });
-                    });
-                    ui.add_space(24.0);
-
-                    // Task tiles: pick a workflow before filling paths.
-                    widgets::caption(ui, tr("start.tasks"));
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                        // Selected state: these pick the form below, they do not open a dialog.
-                        let mut two_way = !self.start_three_way;
-                        if widgets::toggle_icon_button(
-                            ui,
-                            &mut two_way,
-                            Some(Icon::Compare),
-                            tr("start.task_two_way"),
-                            tr("start.compare"),
-                        )
-                        .clicked()
-                        {
-                            self.start_three_way = false;
-                        }
-                        let mut three_way = self.start_three_way;
-                        if widgets::toggle_icon_button(
-                            ui,
-                            &mut three_way,
-                            Some(Icon::Compare),
-                            tr("start.task_three_way"),
-                            tr("start.three_way_tip"),
-                        )
-                        .clicked()
-                        {
-                            self.start_three_way = true;
-                        }
-                        if widgets::ghost_icon_button(ui, Icon::Warning, tr("start.task_conflict"))
-                            .on_hover_text(tr("start.conflict_desc"))
-                            .clicked()
-                        {
-                            conflict = true;
-                        }
-                        if widgets::ghost_icon_button(ui, Icon::Globe, tr("start.task_remote"))
-                            .on_hover_text(tr("menu.open_remote").trim_end_matches(['.', '…']))
-                            .clicked()
-                        {
-                            self.start_remote_connect(RemoteTarget::Open(0));
-                        }
-                        if widgets::ghost_icon_button(ui, Icon::Text, tr("start.task_clipboard"))
-                            .on_hover_text(tr("menu.compare_clipboard"))
-                            .clicked()
-                        {
-                            self.start_clipboard_read();
-                        }
-                        if widgets::ghost_icon_button(ui, Icon::Bolt, tr("start.task_sample"))
-                            .on_hover_text(tr("start.task_sample_tip"))
-                            .clicked()
-                        {
-                            sample = true;
-                        }
-                    });
-                    ui.add_space(16.0);
-
-                    let (launch, more) = self.start_launcher(ui, w);
-                    if launch {
-                        submit = true;
-                    }
-                    if more {
-                        open = Some(None);
-                    }
-                    ui.add_space(4.0);
-                    let mut captured = None;
-                    widgets::card(ui)
-                        .inner_margin(Margin::symmetric(theme::space::CONTROL, theme::space::SM))
-                        .show(ui, |ui| {
-                            ui.set_width(w - 22.0);
-                            let open = self.baseline_start.open;
-                            ui.horizontal(|ui| {
-                                if widgets::ghost_icon_button(
-                                    ui,
-                                    Icon::Clock,
-                                    tr("start.baselines"),
-                                )
-                                .clicked()
-                                {
-                                    self.baseline_start.open = !open;
-                                }
+        // Fill the panel width so the scrollbar sits on the window edge, not beside the
+        // centered column (ScrollArea would otherwise shrink to the column + side spacer).
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                let w = 760.0_f32.min(ui.available_width() - 48.0).max(320.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                    ui.vertical(|ui| {
+                        ui.set_width(w);
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.add_space(56.0);
+                        ui.horizontal(|ui| {
+                            widgets::logo(ui, 56.0);
+                            ui.add_space(8.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.label(
-                                    egui::RichText::new(tr("start.baselines_desc"))
-                                        .size(theme::size::small())
+                                    egui::RichText::new("OxideMerge")
+                                        .font(theme::semibold(theme::size::display())),
+                                );
+                                ui.label(
+                                    egui::RichText::new(tr("about.slogan"))
+                                        .size(theme::size::subtitle())
                                         .color(p.text_dim),
                                 );
                             });
-                            let panel_ui = if open { Some(&mut *ui) } else { None };
-                            captured = self.baseline_start.ui(
-                                panel_ui,
-                                &[],
-                                &self.cfg.comparison_options(),
-                                &self.cfg.filter,
-                            );
                         });
-                    if let Some(comparison) = captured {
-                        self.open_captured(comparison);
-                    }
+                        ui.add_space(24.0);
 
-                    if !self.cfg.recent_compares.is_empty() {
-                        ui.add_space(16.0);
-                        ui.horizontal(|ui| {
-                            ui.set_width(w);
-                            widgets::caption(ui, tr("label.recent"));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let full = tr("menu.clear_recent");
-                                if widgets::ghost_button_named(ui, tr("start.recent_clear"), full)
-                                    .on_hover_text(full)
-                                    .clicked()
-                                {
-                                    clear_recent = true;
-                                }
-                            });
-                        });
-                        let card_w = (w - 12.0) / 2.0;
+                        // Task tiles: pick a workflow before filling paths.
+                        widgets::caption(ui, tr("start.tasks"));
+                        ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
-                            for paths in self.cfg.recent_compares.iter().take(8) {
-                                let resp = recent_card(ui, card_w, paths);
-                                if resp.clicked() {
-                                    compare = Some(paths.clone());
-                                }
-                                resp.context_menu(|ui| {
-                                    widgets::menu_setup(ui);
-                                    if ui.button(tr("btn.compare")).clicked() {
-                                        compare = Some(paths.clone());
-                                        ui.close();
-                                    }
-                                    if ui.button(tr("start.recent_edit")).clicked() {
-                                        edit = Some(paths.clone());
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui.button(tr("start.recent_remove")).clicked() {
-                                        remove = Some(paths.clone());
-                                        ui.close();
-                                    }
-                                });
+                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                            // Selected state: these pick the form below, they do not open a dialog.
+                            let mut two_way = !self.start_three_way;
+                            if widgets::toggle_icon_button(
+                                ui,
+                                &mut two_way,
+                                Some(Icon::Compare),
+                                tr("start.task_two_way"),
+                                tr("start.compare"),
+                            )
+                            .clicked()
+                            {
+                                self.start_three_way = false;
+                            }
+                            let mut three_way = self.start_three_way;
+                            if widgets::toggle_icon_button(
+                                ui,
+                                &mut three_way,
+                                Some(Icon::Compare),
+                                tr("start.task_three_way"),
+                                tr("start.three_way_tip"),
+                            )
+                            .clicked()
+                            {
+                                self.start_three_way = true;
+                            }
+                            if widgets::ghost_icon_button(
+                                ui,
+                                Icon::Warning,
+                                tr("start.task_conflict"),
+                            )
+                            .on_hover_text(tr("start.conflict_desc"))
+                            .clicked()
+                            {
+                                conflict = true;
+                            }
+                            if widgets::ghost_icon_button(ui, Icon::Globe, tr("start.task_remote"))
+                                .on_hover_text(tr("menu.open_remote").trim_end_matches(['.', '…']))
+                                .clicked()
+                            {
+                                self.start_remote_connect(RemoteTarget::Open(0));
+                            }
+                            if widgets::ghost_icon_button(
+                                ui,
+                                Icon::Text,
+                                tr("start.task_clipboard"),
+                            )
+                            .on_hover_text(tr("menu.compare_clipboard"))
+                            .clicked()
+                            {
+                                self.start_clipboard_read();
+                            }
+                            if widgets::ghost_icon_button(ui, Icon::Bolt, tr("start.task_sample"))
+                                .on_hover_text(tr("start.task_sample_tip"))
+                                .clicked()
+                            {
+                                sample = true;
                             }
                         });
-                    }
-                    ui.add_space(32.0);
+                        ui.add_space(16.0);
+
+                        let (launch, more) = self.start_launcher(ui, w);
+                        if launch {
+                            submit = true;
+                        }
+                        if more {
+                            open = Some(None);
+                        }
+                        ui.add_space(4.0);
+                        let mut captured = None;
+                        widgets::card(ui)
+                            .inner_margin(Margin::symmetric(
+                                theme::space::CONTROL,
+                                theme::space::SM,
+                            ))
+                            .show(ui, |ui| {
+                                ui.set_width(w - 22.0);
+                                let open = self.baseline_start.open;
+                                ui.horizontal(|ui| {
+                                    if widgets::ghost_icon_button(
+                                        ui,
+                                        Icon::Clock,
+                                        tr("start.baselines"),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.baseline_start.open = !open;
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(tr("start.baselines_desc"))
+                                            .size(theme::size::small())
+                                            .color(p.text_dim),
+                                    );
+                                });
+                                let panel_ui = if open { Some(&mut *ui) } else { None };
+                                captured = self.baseline_start.ui(
+                                    panel_ui,
+                                    &[],
+                                    &self.cfg.comparison_options(),
+                                    &self.cfg.filter,
+                                );
+                            });
+                        if let Some(comparison) = captured {
+                            self.open_captured(comparison);
+                        }
+
+                        if !self.cfg.recent_compares.is_empty() {
+                            ui.add_space(16.0);
+                            ui.horizontal(|ui| {
+                                ui.set_width(w);
+                                widgets::caption(ui, tr("label.recent"));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let full = tr("menu.clear_recent");
+                                    if widgets::ghost_button_named(
+                                        ui,
+                                        tr("start.recent_clear"),
+                                        full,
+                                    )
+                                    .on_hover_text(full)
+                                    .clicked()
+                                    {
+                                        clear_recent = true;
+                                    }
+                                });
+                            });
+                            let card_w = (w - 12.0) / 2.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+                                for paths in self.cfg.recent_compares.iter().take(8) {
+                                    let resp = recent_card(ui, card_w, paths);
+                                    if resp.clicked() {
+                                        compare = Some(paths.clone());
+                                    }
+                                    resp.context_menu(|ui| {
+                                        widgets::menu_setup(ui);
+                                        if ui.button(tr("btn.compare")).clicked() {
+                                            compare = Some(paths.clone());
+                                            ui.close();
+                                        }
+                                        if ui.button(tr("start.recent_edit")).clicked() {
+                                            edit = Some(paths.clone());
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        if ui.button(tr("start.recent_remove")).clicked() {
+                                            remove = Some(paths.clone());
+                                            ui.close();
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                        ui.add_space(32.0);
+                    });
                 });
             });
-        });
         if let Some(left) = open {
             let mut d = self.new_open_dialog(left);
             d.paths = self.start_paths.clone();
@@ -15269,10 +15522,11 @@ impl OxideMergeApp {
         let mut close = false;
         let mut activate = None;
         let response = widgets::modal(ctx, egui::Id::unique("switch_tabs")).show(ctx, |ui| {
-            if widgets::dialog_title(ui, tr("tab.switcher")) {
+            widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
+            if widgets::dialog_title_info(ui, tr("tab.switcher")) {
                 close = true;
             }
-            // `open_tabs_popup` sets the panel width so the list fills edge-to-edge.
+            // List fills the fixed dialog width edge-to-edge.
             if let Some(index) = self.open_tabs_popup(ui) {
                 activate = Some(index);
                 close = true;
@@ -15475,12 +15729,16 @@ impl OxideMergeApp {
             filters.push(format!("{FLT_PREFIX}{}", f.name));
         }
         let modal = widgets::modal(ctx, egui::Id::unique("open_dialog")).show(ctx, |ui| {
-            ui.set_width(660.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::WIDE);
+            let covered = egui::Popup::is_any_open(ui.ctx());
+            let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
+            let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
             let p = pal(ui);
             if widgets::dialog_title(ui, tr("dlg.open")) {
                 keep = false;
             }
             let sides = if d.three_way { 3 } else { 2 };
+            let mut first_path = None;
             egui::Grid::new("open_grid")
                 .num_columns(2)
                 .spacing(widgets::FORM_SPACING)
@@ -15502,6 +15760,9 @@ impl OxideMergeApp {
                             let w = *field_w.get_or_insert(ui.available_width() - trailing - 16.0);
                             let field =
                                 comparison_path_field(ui, &mut d.paths[s], &self.pending_remote, w);
+                            if first_path.is_none() {
+                                first_path = Some(field.clone());
+                            }
                             ui.add_space(4.0);
                             let recent_id = egui::Id::unique(("open_recent", s));
                             let r = widgets::icon_button_enabled(
@@ -15681,13 +15942,17 @@ impl OxideMergeApp {
                             ui.end_row();
                         });
                 });
+            let mut ok_r = None;
+            let mut cancel_r = None;
             widgets::dialog_footer(ui, |ui| {
-                if widgets::primary_button(ui, tr("btn.compare")).clicked()
-                    || ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.any())
+                let ok = widgets::primary_button(ui, tr("btn.compare"));
+                if ok.clicked()
+                    || (!moved && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.any()))
                 {
                     go = true;
                 }
-                if widgets::secondary_button(ui, tr("btn.cancel")).clicked() {
+                let cancel = widgets::secondary_button(ui, tr("btn.cancel"));
+                if cancel.clicked() || (!covered && ui.input(|i| i.key_pressed(Key::Escape))) {
                     keep = false;
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -15696,7 +15961,14 @@ impl OxideMergeApp {
                         d.read_only.swap(0, 2);
                     }
                 });
+                ok_r = Some(ok);
+                cancel_r = Some(cancel);
             });
+            if let (Some(keys), Some(path), Some(ok), Some(cancel)) =
+                (keys, first_path.as_ref(), ok_r.as_ref(), cancel_r.as_ref())
+            {
+                keys.end(ui.ctx(), &[path, ok, cancel]);
+            }
         });
         if modal.should_close() {
             keep = false;
@@ -15889,10 +16161,10 @@ impl OxideMergeApp {
         let modal = widgets::modal(ctx, egui::Id::unique(id)).show(ctx, |ui| {
             let viewport = ctx.content_rect();
             let frame = widgets::dialog_chrome(ctx);
-            let width = (viewport.width() - 20.0 - frame.x).clamp(1.0, 780.0);
+            let width = widgets::dialog_fit_width(ctx, widgets::dialog_size::PANEL);
             // Room for the title and the buttons, which grow with the interface font.
             let chrome = 108.0 + frame.y + 2.5 * theme::grow();
-            ui.set_width(width);
+            widgets::fixed_dialog(ui, widgets::dialog_size::PANEL);
             if editing_theme {
                 leave = widgets::dialog_title(ui, tr("theme.editor"));
                 if d.theme_return.is_some()
@@ -16600,16 +16872,48 @@ impl OxideMergeApp {
         let can_clear = self.cfg.filter != default_filter
             || matches!(self.tabs.get(self.active).map(|t| t.content.view()), Some(Content::Folder(v)) if v.filter_spec != default_filter);
         let title = tr("menu.filters").trim_end_matches(['.', '…']);
-        let shown = widgets::dialog_window(ctx, title)
-            .default_width(560.0)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                if widgets::dialog_title(ui, title) {
+        let shown =
+            widgets::fixed_dialog_window(ctx, title, widgets::dialog_size::LARGE).show(ctx, |ui| {
+                if widgets::dialog_title_info(ui, title) {
                     open = false;
                 }
-                ui.label(tr("filters.hint"));
-                ui.separator();
+                widgets::dialog_hint(ui, tr("filters.hint"));
+                ui.add_space(8.0);
+                // Current filter stays visible above the library list.
+                let p = pal(ui);
+                egui::Frame::new()
+                    .fill(p.frame_background)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(theme::radius::MD)
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(tr("filters.current"))
+                                    .size(theme::size::small())
+                                    .color(p.text_dim),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&self.cfg.filter)
+                                        .font(theme::semibold(theme::size::control())),
+                                )
+                                .truncate(),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::bar_secondary_button_enabled(
+                                    ui,
+                                    can_clear,
+                                    tr("filters.clear"),
+                                )
+                                .clicked()
+                                {
+                                    apply = Some(default_filter.clone());
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(8.0);
                 egui::Grid::new("filters_grid")
                     .num_columns(4)
                     .striped(true)
@@ -16634,9 +16938,10 @@ impl OxideMergeApp {
                             ui.end_row();
                         }
                     });
-                ui.separator();
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if widgets::bar_secondary_button(ui, tr("filters.new")).clicked() {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if widgets::ghost_button(ui, tr("filters.new")).clicked() {
                         if let Some(dir) = crate::config::config_dir().map(|d| d.join("Filters")) {
                             let mut k = 1;
                             let mut path = dir.join("MyFilter.flt");
@@ -16659,21 +16964,18 @@ impl OxideMergeApp {
                             }
                         }
                     }
-                    if widgets::bar_secondary_button(ui, tr("filters.open_folder")).clicked() {
+                    if widgets::ghost_button(ui, tr("filters.open_folder")).clicked() {
                         if let Some(dir) = crate::config::config_dir().map(|d| d.join("Filters")) {
                             failed = open_folder(&dir).err();
                         }
                     }
-                    if widgets::bar_secondary_button(ui, tr("filters.reload")).clicked() {
+                    if widgets::ghost_button(ui, tr("filters.reload")).clicked() {
                         reload = true;
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label(format!("{}: {}", tr("filters.current"), self.cfg.filter));
-                    if widgets::bar_secondary_button_enabled(ui, can_clear, tr("filters.clear"))
-                        .clicked()
-                    {
-                        apply = Some(default_filter.clone());
+                widgets::dialog_footer(ui, |ui| {
+                    if widgets::secondary_button(ui, tr("btn.close")).clicked() {
+                        open = false;
                     }
                 });
             });
@@ -16713,20 +17015,25 @@ impl OxideMergeApp {
         let mut keep = true;
         let mut go = false;
         let modal = widgets::modal(ctx, egui::Id::unique("patch_dialog")).show(ctx, |ui| {
-            ui.set_width(520.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
+            let keys = widgets::DialogKeys::begin(ui);
+            let moved = keys.moved();
             if widgets::dialog_title(ui, tr("menu.patch").trim_end_matches(['.', '…'])) {
                 keep = false;
             }
+            let mut path_r = None;
             egui::Grid::new("patch_grid")
                 .num_columns(2)
                 .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
                     ui.label(tr("patch.output"));
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut d.path)
-                                .margin(vec2(8.0, 5.0))
-                                .desired_width(ui.available_width() - 40.0),
+                        path_r = Some(
+                            ui.add(
+                                egui::TextEdit::singleline(&mut d.path)
+                                    .margin(vec2(8.0, 5.0))
+                                    .desired_width(ui.available_width() - 40.0),
+                            ),
                         );
                         if widgets::icon_button(ui, Icon::Folder, tr("dlg.save_as")).clicked() {
                             if let Some(p) = rfd::FileDialog::new()
@@ -16759,14 +17066,29 @@ impl OxideMergeApp {
                     );
                     ui.end_row();
                 });
+            let mut ok_r = None;
+            let mut cancel_r = None;
             widgets::dialog_footer(ui, |ui| {
-                if widgets::primary_button(ui, tr("btn.ok")).clicked() {
+                let ok = widgets::primary_button(ui, tr("btn.ok"));
+                if ok.clicked()
+                    || (!moved
+                        && path_r.as_ref().is_some_and(|r| r.lost_focus())
+                        && ui.input(|i| i.key_pressed(Key::Enter)))
+                {
                     go = true;
                 }
-                if widgets::secondary_button(ui, tr("btn.cancel")).clicked() {
+                let cancel = widgets::secondary_button(ui, tr("btn.cancel"));
+                if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     keep = false;
                 }
+                ok_r = Some(ok);
+                cancel_r = Some(cancel);
             });
+            if let (Some(path), Some(ok), Some(cancel)) =
+                (path_r.as_ref(), ok_r.as_ref(), cancel_r.as_ref())
+            {
+                keys.end(ui.ctx(), &[path, ok, cancel]);
+            }
         });
         if modal.should_close() {
             keep = false;
@@ -16852,14 +17174,14 @@ impl OxideMergeApp {
                 let title = self.tabs.get(i).map(|t| t.title()).unwrap_or_default();
                 let mut action = 0;
                 let modal = widgets::modal(ctx, egui::Id::unique("close_tab")).show(ctx, |ui| {
-                    ui.set_min_width(420.0);
+                    widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
                     widgets::dialog_heading(ui, tr("dlg.unsaved"));
                     ui.label(trf("msg.save_changes", &[("name", title)]));
                     widgets::dialog_footer(ui, |ui| {
                         if widgets::primary_button(ui, tr("btn.save")).clicked() {
                             action = 1;
                         }
-                        if widgets::secondary_button(ui, tr("btn.discard")).clicked() {
+                        if widgets::danger_button(ui, tr("btn.discard")).clicked() {
                             action = 2;
                         }
                         if widgets::secondary_button(ui, tr("btn.cancel")).clicked() {
@@ -16918,14 +17240,14 @@ impl OxideMergeApp {
             Prompt::Exit => {
                 let mut action = 0;
                 let modal = widgets::modal(ctx, egui::Id::unique("exit")).show(ctx, |ui| {
-                    ui.set_min_width(420.0);
+                    widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
                     widgets::dialog_heading(ui, tr("dlg.unsaved"));
                     ui.label(tr("msg.exit_unsaved"));
                     widgets::dialog_footer(ui, |ui| {
                         if widgets::primary_button(ui, tr("btn.save_all")).clicked() {
                             action = 1;
                         }
-                        if widgets::secondary_button(ui, tr("btn.discard")).clicked() {
+                        if widgets::danger_button(ui, tr("btn.discard")).clicked() {
                             action = 2;
                         }
                         if widgets::secondary_button(ui, tr("btn.cancel")).clicked() {

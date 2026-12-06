@@ -145,7 +145,9 @@ impl SaveJob {
     pub fn show(&mut self, ctx: &egui::Context) -> Option<SaveStep> {
         let mut step = None;
         let modal = widgets::modal(ctx, egui::Id::unique("save_job_dialog")).show(ctx, |ui| {
-            ui.set_width(520.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
+            let keys = widgets::DialogKeys::begin(ui);
+            let moved = keys.moved();
             let pal = widgets::pal(ui);
             if widgets::dialog_title(ui, &tr("dlg.save_job").replace("...", "")) {
                 step = Some(SaveStep::Close);
@@ -161,12 +163,15 @@ impl SaveJob {
             }
             ui.label(RichText::new(side(&self.template.right)).monospace());
             ui.add_space(8.0);
+            let mut name_r = None;
             egui::Grid::new("save_job_grid")
                 .num_columns(2)
                 .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
                     ui.label(tr("job.name"));
-                    ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(340.0));
+                    name_r = Some(
+                        ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(340.0)),
+                    );
                     ui.end_row();
                     ui.label(tr("job.kind"));
                     ui.vertical(|ui| {
@@ -258,16 +263,29 @@ impl SaveJob {
             if let Some(e) = &self.error {
                 ui.label(RichText::new(e).color(pal.danger));
             }
+            let mut ok_r = None;
+            let mut cancel_r = None;
             widgets::dialog_footer(ui, |ui| {
-                if widgets::primary_button(ui, &tr("btn.save").replace("...", "")).clicked() {
+                let ok = widgets::primary_button(ui, &tr("btn.save").replace("...", ""));
+                if ok.clicked()
+                    || (!moved
+                        && name_r.as_ref().is_some_and(|r| r.lost_focus())
+                        && ui.input(|i| i.key_pressed(Key::Enter)))
+                {
                     step = Some(SaveStep::Save);
                 }
-                if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
-                    || ui.input(|i| i.key_pressed(Key::Escape))
-                {
+                let cancel = widgets::secondary_button(ui, tr("btn.cancel"));
+                if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     step = Some(SaveStep::Close);
                 }
+                ok_r = Some(ok);
+                cancel_r = Some(cancel);
             });
+            if let (Some(name), Some(ok), Some(cancel)) =
+                (name_r.as_ref(), ok_r.as_ref(), cancel_r.as_ref())
+            {
+                keys.end(ui.ctx(), &[name, ok, cancel]);
+            }
         });
         if modal.should_close() && step.is_none() {
             step = Some(SaveStep::Close);
@@ -454,8 +472,7 @@ impl RunJob {
         let mut again = false;
         let dir = self.dir.clone();
         let modal = widgets::modal(ctx, egui::Id::unique("run_job_dialog")).show(ctx, |ui| {
-            ui.set_min_width(520.0);
-            ui.set_max_width(760.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::WIDE);
             let pal = widgets::pal(ui);
             let running = self.is_running();
             if widgets::dialog_title(ui, &tr("dlg.run_job").replace("...", "")) && !running {
@@ -474,7 +491,7 @@ impl RunJob {
                     if !syncs.is_empty() {
                         ui.label(RichText::new(tr("job.confirm")).color(pal.warning).strong());
                     }
-                    for (i, j) in syncs {
+                    for &(i, j) in &syncs {
                         let p = j.paths(&dir);
                         let at = |i: usize| {
                             p.get(i)
@@ -509,8 +526,11 @@ impl RunJob {
                             ui.label(RichText::new(format!("• {}", p.display())).monospace());
                         }
                     }
+                    // Sync jobs can delete or overwrite; treat the confirm as destructive.
+                    let destructive = !syncs.is_empty() || !self.outside.is_empty();
                     widgets::dialog_footer(ui, |ui| {
-                        if widgets::primary_button(ui, tr("job.run_changes")).clicked() {
+                        if widgets::commit_button(ui, tr("job.run_changes"), destructive).clicked()
+                        {
                             step = Some(RunStep::Start { yes: true });
                         }
                         if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
@@ -600,7 +620,7 @@ impl RunJob {
                             }
                         });
                     widgets::dialog_footer(ui, |ui| {
-                        if widgets::primary_button(ui, tr("btn.close")).clicked()
+                        if widgets::secondary_button(ui, tr("btn.close")).clicked()
                             || ui.input(|i| i.key_pressed(Key::Escape))
                         {
                             step = Some(RunStep::Close);

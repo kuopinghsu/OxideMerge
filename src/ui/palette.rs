@@ -99,10 +99,11 @@ impl Palette {
         let id = egui::Id::unique("command_palette");
         let mut picked: Option<usize> = None;
         let modal = egui::Modal::new(id)
+            .frame(widgets::dialog_frame(ctx))
             .area(egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, 90.0)))
             .show(ctx, |ui| {
-                let width = 600.0_f32.min(ctx.content_rect().width() - 60.0);
-                ui.set_width(width);
+                let width = widgets::dialog_fit_width(ctx, widgets::dialog_size::LARGE);
+                widgets::fixed_dialog(ui, widgets::dialog_size::LARGE);
                 let p = widgets::pal(ui);
                 let field = widgets::search_edit(ui, &mut self.query, tr("palette.hint"), width);
                 if self.focus {

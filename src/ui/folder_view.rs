@@ -1078,26 +1078,27 @@ impl FolderView {
         let mut open = !ui.input(|i| i.key_pressed(Key::Escape));
         let mut done = false;
         let mut cancel = false;
-        widgets::dialog_window(ui.ctx(), tr("dlg.bookmark_comment"))
-            .id(self.id.with("folder_note"))
-            .resizable(false)
-            .fixed_size(egui::vec2(360.0, 0.0))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ui.ctx(), |ui| {
-                if widgets::dialog_title(ui, tr("dlg.bookmark_comment")) {
-                    open = false;
-                }
-                ui.label(&path);
-                ui.add(
-                    egui::TextEdit::multiline(&mut note)
-                        .desired_rows(4)
-                        .desired_width(360.0),
-                );
-                widgets::dialog_footer(ui, |ui| {
-                    done = widgets::primary_button(ui, tr("btn.ok")).clicked();
-                    cancel = widgets::secondary_button(ui, tr("btn.cancel")).clicked();
-                });
+        widgets::fixed_dialog_window(
+            ui.ctx(),
+            tr("dlg.bookmark_comment"),
+            widgets::dialog_size::COMPACT,
+        )
+        .id(self.id.with("folder_note"))
+        .show(ui.ctx(), |ui| {
+            if widgets::dialog_title(ui, tr("dlg.bookmark_comment")) {
+                open = false;
+            }
+            ui.label(&path);
+            ui.add(
+                egui::TextEdit::multiline(&mut note)
+                    .desired_rows(4)
+                    .desired_width(widgets::dialog_size::COMPACT),
+            );
+            widgets::dialog_footer(ui, |ui| {
+                done = widgets::primary_button(ui, tr("btn.ok")).clicked();
+                cancel = widgets::secondary_button(ui, tr("btn.cancel")).clicked();
             });
+        });
         if done {
             self.notes.insert(path, note);
         } else if open && !cancel {
@@ -2710,24 +2711,21 @@ impl FolderView {
             return;
         };
         let mut open = true;
-        let screen = ctx.content_rect();
         let title = self.items[i].rel_path();
+        let peek_w = widgets::dialog_fit_width(ctx, widgets::dialog_size::PEEK);
+        let peek_h =
+            widgets::dialog_size::PEEK_HEIGHT.min((ctx.content_rect().height() - 80.0).max(240.0));
         widgets::dialog_window(ctx, &title)
             .id(self.id.with("peek"))
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(screen.center())
-            .default_size([720.0_f32.min(screen.width() - 80.0), 460.0])
+            .fixed_size([peek_w, peek_h])
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                if widgets::dialog_title(ui, &title) {
+                if widgets::dialog_title_info(ui, &title) {
                     open = false;
                 }
-                let pal = widgets::pal(ui);
-                ui.label(
-                    egui::RichText::new(tr("peek.hint"))
-                        .size(theme::size::small())
-                        .color(pal.text_dim),
-                );
+                widgets::dialog_hint(ui, tr("peek.hint"));
                 ui.separator();
+                let pal = widgets::pal(ui);
                 let font = FontId::monospace(theme::size::small());
                 let row_h = ui.fonts_mut(|f| f.row_height(&font));
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -3029,8 +3027,7 @@ impl FolderView {
         let (mut keep, mut run) = (true, false);
         let c = plan.counts();
         widgets::modal(ui.ctx(), self.id.with("merge")).show(ui.ctx(), |ui| {
-            ui.set_min_width(400.0);
-            ui.set_max_width(520.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
             let pal = widgets::pal(ui);
             widgets::dialog_heading(ui, tr("cmd.folder_merge"));
             ui.label(trf(
@@ -3081,7 +3078,7 @@ impl FolderView {
             }
             widgets::dialog_footer(ui, |ui| {
                 let ok = ui.add_enabled_ui(plan.changes() > 0, |ui| {
-                    widgets::primary_button(ui, tr("btn.ok"))
+                    widgets::commit_button(ui, tr("btn.merge"), c.deletes > 0)
                 });
                 if ok.inner.clicked() {
                     run = true;
@@ -3119,14 +3116,14 @@ impl FolderView {
         };
         let (mut keep, mut run) = (true, false);
         widgets::modal(ui.ctx(), self.id.with("select_pattern")).show(ui.ctx(), |ui| {
-            ui.set_min_width(380.0);
+            widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
             // A menu over it, such as its field's, has the keys while it is open. (This
             // dialog is itself the modal one, so unlike the Go to dialogs it does not ask.)
             let covered = egui::Popup::is_any_open(ui.ctx());
             let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
             let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
             widgets::dialog_heading(ui, tr("cmd.select_pattern"));
-            ui.label(tr("hint.select_pattern"));
+            widgets::dialog_hint(ui, tr("hint.select_pattern"));
             let r = ui.add(
                 egui::TextEdit::singleline(&mut text)
                     .hint_text("*.c; *.h")
@@ -5571,11 +5568,14 @@ impl FolderView {
                     ],
                 ),
             };
+            let (title, commit, destructive) = match op.kind {
+                OpKind::Delete { .. } => (tr("cmd.delete"), tr("cmd.delete"), true),
+                OpKind::Copy { .. } => (tr("btn.copy"), tr("btn.copy"), false),
+            };
             widgets::modal(ui.ctx(), self.id.with("confirm")).show(ui.ctx(), |ui| {
-                ui.set_min_width(400.0);
-                ui.set_max_width(520.0);
+                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
                 let pal = widgets::pal(ui);
-                widgets::dialog_heading(ui, tr("dlg.confirm"));
+                widgets::dialog_heading(ui, title);
                 ui.label(msg);
                 ui.add_space(4.0);
                 egui::Frame::new()
@@ -5596,7 +5596,7 @@ impl FolderView {
                         }
                     });
                 widgets::dialog_footer(ui, |ui| {
-                    if widgets::primary_button(ui, tr("btn.ok")).clicked() {
+                    if widgets::commit_button(ui, commit, destructive).clicked() {
                         run = true;
                         keep = false;
                     }

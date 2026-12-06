@@ -411,6 +411,13 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocu
                 );
             }
         });
+        widgets::dialog_footer(ui, |ui| {
+            if widgets::secondary_button(ui, tr("btn.close")).clicked()
+                || ui.input(|i| i.key_pressed(Key::Escape))
+            {
+                close = true;
+            }
+        });
     });
     let close = close || response.should_close();
     ctx.data_mut(|d| {
