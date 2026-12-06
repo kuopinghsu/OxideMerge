@@ -186,24 +186,18 @@ impl Gui {
     }
 
     fn busy(&self) -> bool {
-        self.app.report_job.is_some()
+        // `app.busy` covers opens on other threads and tab outcomes (including formatted
+        // analysis). Folder merge / review work is broader than `outcome()`, so keep that.
+        self.app.busy()
+            || self.app.report_job.is_some()
             || self.app.rev_load.is_some()
             || self.app.remote_load.is_some()
             || self.app.repack.is_some()
-            // Archives being unpacked to be compared.
-            || self.app.opening.iter().any(|o| o.archives.is_some())
             || self
                 .app
                 .tabs
                 .iter()
-                .enumerate()
-                .any(|(i, t)| match t.content.view() {
-                    Content::Folder(v) => v.busy(),
-                    // "All differences" reads its files in the background, taking them in only
-                    // while it is shown.
-                    Content::Diffs(v) => i == self.app.active && v.outcome() == Outcome::Busy,
-                    _ => false,
-                })
+                .any(|t| matches!(t.content.view(), Content::Folder(v) if v.busy()))
     }
 
     /// The topmost widget named `label`, with or without the key that runs it ("Open  (⌘O)").
@@ -11098,18 +11092,27 @@ fn check_boxes_report_their_state() {
     );
     // The accessibility tree lists them in no set order, and those low in the dialog may be
     // scrolled out of sight: scroll the options' column until one is above the buttons' row,
-    // then click the top one in sight.
-    let column = boxes
-        .iter()
-        .map(|w| w.rect.left())
-        .fold(f32::INFINITY, f32::min);
+    // then click the top one in sight. Start-page task tiles also report as check boxes and
+    // sit further left; pick the densest column so the click lands in Options.
+    let column = {
+        let lefts: Vec<f32> = boxes.iter().map(|w| w.rect.left()).collect();
+        lefts
+            .iter()
+            .copied()
+            .max_by(|&a, &b| {
+                let count = |x: f32| lefts.iter().filter(|&&l| (l - x).abs() < 0.5).count();
+                count(a).cmp(&count(b)).then(b.total_cmp(&a)) // denser first; on a tie prefer the right-hand pane
+            })
+            .expect("check boxes")
+    };
     let footer = gui.widget(tr("btn.ok")).rect.top();
+    let same_column = |w: &Widget| (w.rect.left() - column).abs() < 0.5;
     let in_sight = |gui: &Gui| {
         gui.controls
             .iter()
             .filter(|w| {
                 w.role == accesskit::Role::CheckBox
-                    && w.rect.left() == column
+                    && same_column(w)
                     && w.rect.top() > 0.0
                     && w.rect.bottom() < footer
             })

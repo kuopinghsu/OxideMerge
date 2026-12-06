@@ -443,8 +443,8 @@ pub fn layout_strip(
             let m = min_widths.get(i).copied().unwrap_or(TAB_MIN);
             if m.is_finite() {
                 m.max(0.0)
-    } else {
-        0.0
+            } else {
+                0.0
             }
         })
         .collect();
@@ -615,7 +615,14 @@ mod tests {
     }
 
     fn widths(preferred: &[f32], strip: f32, active: Option<usize>) -> Vec<f32> {
-        layout_strip(preferred, strip, TAB_GAP, &uniform_mins(preferred.len()), active).widths
+        layout_strip(
+            preferred,
+            strip,
+            TAB_GAP,
+            &uniform_mins(preferred.len()),
+            active,
+        )
+        .widths
     }
 
     fn assert_shrink_invariants(preferred: &[f32], got: &[f32], budget: f32) {

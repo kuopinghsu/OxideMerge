@@ -4674,7 +4674,7 @@ fn shorten_tab_name(part: &str, width: f32, measure: &impl Fn(&str) -> f32) -> S
     let mut best = render(0);
     let (mut lo, mut hi) = (0usize, n);
     while lo < hi {
-        let keep = lo + (hi - lo + 1) / 2;
+        let keep = lo + (hi - lo).div_ceil(2);
         let candidate = render(keep);
         if measure(&candidate) <= width {
             best = candidate;
@@ -5273,11 +5273,7 @@ fn tab_face_title_floor(ui: &egui::Ui, name: &str, font: &FontId) -> f32 {
 
 /// Open-tabs button. `slot_w` is the trail reservation (stable while overflowing);
 /// paint still uses the live hidden count.
-fn switch_tabs_button(
-    ui: &mut egui::Ui,
-    slot_w: f32,
-    height: f32,
-) -> (egui::Response, egui::Rect) {
+fn switch_tabs_button(ui: &mut egui::Ui, slot_w: f32, height: f32) -> (egui::Response, egui::Rect) {
     let (rect, resp) = ui.allocate_exact_size(vec2(slot_w, height), Sense::click());
     let label = widgets::with_key(tr("tab.switcher"), Cmd::SwitchTabs.key());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
