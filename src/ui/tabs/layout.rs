@@ -167,8 +167,9 @@ fn no_slice(_span: (f32, f32), _offset: f32, _viewport: f32, _sign: f32) -> bool
 /// Nearest scroll offset that rests on a tab boundary.
 ///
 /// A trackpad flick follows the finger and then settles here, so the strip does
-/// not stop with a tab cut off against the arrow. Prefers a stop that slices
-/// neither edge when the widths allow one.
+/// not stop with a tab cut off against the arrow. Prefers the **nearest** stop
+/// so two-finger scrolling stays smooth; a left-flush edge only breaks ties
+/// (forcing left-align first used to yank the strip while scrolling right).
 pub fn snap_scroll_offset(widths: &[f32], gap: f32, viewport: f32, offset: f32) -> f32 {
     let gap = finite_nonneg(gap);
     let viewport = finite_nonneg(viewport);
@@ -213,7 +214,7 @@ pub fn snap_scroll_offset(widths: &[f32], gap: f32, viewport: f32, offset: f32) 
             .any(|&span| sliced_on_either_edge(span, next, viewport, 0.0))
     };
     // A flush left edge (a tab starts at the arrow) avoids a blank stub where a
-    // tab is only a few pixels wide against the chevron.
+    // tab is only a few pixels wide against the chevron — used only as a tie-break.
     let left_flush =
         |next: f32| next < 0.5 || bounds.iter().any(|&(left, _)| (next - left).abs() < 0.5);
     let nearest = |pred: &dyn Fn(f32) -> bool| {
@@ -225,12 +226,11 @@ pub fn snap_scroll_offset(widths: &[f32], gap: f32, viewport: f32, offset: f32) 
                 (*a - offset)
                     .abs()
                     .total_cmp(&(*b - offset).abs())
+                    .then_with(|| left_flush(*b).cmp(&left_flush(*a)))
                     .then(a.total_cmp(b))
             })
     };
-    nearest(&|n| clean(n) && left_flush(n))
-        .or_else(|| nearest(&|n| left_flush(n)))
-        .or_else(|| nearest(&|n| clean(n)))
+    nearest(&|n| clean(n))
         .or_else(|| nearest(&|_| true))
         .unwrap_or(offset)
 }
@@ -722,11 +722,11 @@ mod tests {
             (next - 40.0).abs() > 0.5,
             "a sliced offset should move, got {next}"
         );
-        let left_flush =
-            next.abs() < 0.5 || bounds.iter().any(|&(left, _)| (next - left).abs() < 0.5);
+        // Nearest-boundary snap may rest on a right-edge align; left-flush is only
+        // a tie-break so two-finger scrolling is not yanked while moving.
         assert!(
-            left_flush,
-            "snap should keep a tab flush with the left edge, got {next}"
+            (next - 40.0).abs() <= 104.0,
+            "snap should stay near the finger, got {next}"
         );
     }
 
@@ -745,11 +745,18 @@ mod tests {
                 "partial first tab at {offset} must snap to start, got {next} (tab1_left={tab1_left})"
             );
         }
-        // Once the first tab is fully off, normal left-flush snap is fine.
-        let next = snap_scroll_offset(&widths, TAB_GAP, viewport, tab1_left + 30.0);
+        // Once the first tab is fully off, settle on the nearest boundary (left or
+        // right edge align) — not a distant left-flush yank.
+        let past = tab1_left + 30.0;
+        let next = snap_scroll_offset(&widths, TAB_GAP, viewport, past);
+        let bounds = tab_bounds(&widths, TAB_GAP);
+        let on_boundary = next.abs() < 0.5
+            || bounds.iter().any(|&(left, right)| {
+                (next - left).abs() < 0.5 || (next - (right - viewport).max(0.0)).abs() < 0.5
+            });
         assert!(
-            (next - tab1_left).abs() < 0.5 || next.abs() < 0.5,
-            "past the first tab, snap may rest on the next left edge, got {next}"
+            on_boundary && (next - past).abs() <= (past - tab1_left).abs() + 1.0,
+            "past the first tab, snap should stay near the finger, got {next} from {past}"
         );
         let back = page_scroll_offset(&widths, TAB_GAP, viewport, tab1_left, -1.0);
         assert!(
@@ -809,6 +816,21 @@ mod tests {
         }) || next < 0.5
             || (next - (strip_content_width(&widths, TAB_GAP) - viewport)).abs() < 0.5;
         assert!(on_boundary, "settled offset {next} is mid-tab");
+    }
+
+    #[test]
+    fn snap_prefers_the_nearest_boundary_over_a_distant_left_flush() {
+        // From 170, right-edge align of tab 3 is at 162 (dist 8); next left-flush
+        // is at 208 (dist 38). Prefer the short settle so right-scroll does not yank.
+        let widths = vec![100.0; 10];
+        let viewport = 250.0;
+        let offset = 170.0;
+        let next = snap_scroll_offset(&widths, TAB_GAP, viewport, offset);
+        let right_align = 3.0 * (100.0 + TAB_GAP) + 100.0 - viewport; // 162
+        assert!(
+            (next - right_align).abs() < 0.5,
+            "nearest right-edge align expected {right_align}, got {next} from {offset}"
+        );
     }
 
     #[test]

@@ -213,6 +213,9 @@ release on GitHub uses its section of this file as the release notes.
   hovered buttons lean 15 % toward it, flat buttons take a tint of the text, and selected rows
   take the accent at 50 %; tooltips take the Tooltip colors; and striped rows take the view's alternate
   color. `docs/themes.md` lists how every color is made.
+- Thanks to [midvok](https://github.com/midvok) for organizing theme colors by surface and state
+  and for following KDE Plasma more closely in
+  [pull request #4](https://github.com/kuopinghsu/OxideMerge/pull/4).
 - *View → Zoom* changes the code font by one point and saves it, and *Reset Zoom* goes back to the
   desktop's size rather than to 14. A *Font size* set in earlier versions becomes the code font's
   size. Text is drawn on whole pixels with light hinting, which looks sharper than before.

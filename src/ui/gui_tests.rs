@@ -6768,6 +6768,22 @@ fn overflowing_switcher_trail_width_stays_stable_across_hidden_counts() {
             live_one <= a + 0.5,
             "reservation for n_tabs-1 covers a small live count ({live_one} vs {a})"
         );
+        // Many tabs share the same capped reservation so the strip stays usable.
+        let capped = switcher_trail_slot_width(ui, 1, 200);
+        let at_cap = switcher_trail_slot_width(ui, 1, 20);
+        assert!(
+            (capped - at_cap).abs() < 0.5,
+            "reservation must cap so 20 and 200 tabs match ({at_cap} vs {capped})"
+        );
+        assert!(
+            (a - capped).abs() < 0.5,
+            "10-tab reservation already at the 9-cap ({a} vs {capped})"
+        );
+        let uncapped_would = switcher_slot_width(ui, 199);
+        assert!(
+            capped <= uncapped_would + 0.5,
+            "cap must not exceed an uncapped 199-hidden label ({capped} vs {uncapped_would})"
+        );
     });
     output.textures_delta.clear();
 }
@@ -7016,8 +7032,31 @@ fn tab_title_floor_is_narrower_for_a_single_file_than_a_comparison() {
             "single-file floor {single} should be well below comparison floor {both}"
         );
         assert!(single > 1.0 && both > single);
+        // Comparison floor is bounded by the sample, not the full preferred name.
+        let long = tab_face_title_floor(
+            ui,
+            "very-long-left-name.rs ↔ very-long-right-name.rs",
+            &font,
+        );
+        let full = tab_text_width(
+            ui,
+            "very-long-left-name.rs ↔ very-long-right-name.rs",
+            &font,
+        );
+        assert!(
+            long + 8.0 < full,
+            "floor {long} should stay well below the full name width {full}"
+        );
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn tab_end_slot_hides_close_on_idle_inactive_tabs() {
+    assert_eq!(tab_end_slot(false, false, false, false), (false, false));
+    assert_eq!(tab_end_slot(true, false, false, false), (true, false));
+    assert_eq!(tab_end_slot(false, true, false, false), (false, true));
+    assert_eq!(tab_end_slot(false, false, true, false), (true, false));
 }
 
 #[test]

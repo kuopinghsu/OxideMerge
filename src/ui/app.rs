@@ -5261,6 +5261,8 @@ fn paint_tab_surface(painter: &egui::Painter, rect: egui::Rect, p: &theme::Palet
 /// short basename. Using each face's own name avoids forcing every tab to the
 /// width of a two-sided sample.
 fn tab_face_title_floor(ui: &egui::Ui, name: &str, font: &FontId) -> f32 {
+    // Comparison sample keeps both sides distinct without forcing every tab as
+    // wide as a long preferred name; single files keep a short basename.
     let sample = if name.contains(" ↔ ") {
         "soft….rs ↔ soft….rs"
     } else {
@@ -5659,13 +5661,17 @@ fn switcher_slot_width(ui: &egui::Ui, hidden: usize) -> f32 {
 }
 
 /// Trail reservation for Open-tabs. Idle uses the icon floor; while any tab is
-/// fully off-strip, reserve the worst-case (`n_tabs - 1`) label so the strip
-/// width does not jump as the live hidden count changes during scroll.
+/// fully off-strip, reserve a stable label width so the strip does not jump as
+/// the live hidden count changes during scroll. The count is capped so a long
+/// strip does not keep shrinking the pageable viewport.
 fn switcher_trail_slot_width(ui: &egui::Ui, hidden: usize, n_tabs: usize) -> f32 {
     if hidden == 0 {
         return 30.0;
     }
-    switcher_slot_width(ui, n_tabs.saturating_sub(1).max(1))
+    // Two digits cover typical overflow; beyond that the live label may shorten
+    // slightly inside the slot rather than steal more strip width.
+    let reserved = n_tabs.saturating_sub(1).max(1).min(9);
+    switcher_slot_width(ui, reserved)
 }
 
 /// Remember the last programmatic scroll target we applied (page / snap / reveal).
@@ -14220,6 +14226,7 @@ impl OxideMergeApp {
                             // Overflow ended (tabs closed / strip widened): snap
                             // back so a stale offset cannot leave the strip shifted.
                             clear_scroll_target(ui, anim_id);
+                            ui.data_mut(|d| d.remove_temp::<f32>(snap_id));
                             force_offset = Some(0.0);
                         } else if direction != 0.0 {
                             // Land on a whole tab. A fractional page leaves the current
@@ -14247,7 +14254,10 @@ impl OxideMergeApp {
                                 direction,
                             );
                             clear_scroll_target(ui, anim_id);
-                            ui.data_mut(|d| d.insert_temp(anim_id, target));
+                            ui.data_mut(|d| {
+                                d.remove_temp::<f32>(snap_id);
+                                d.insert_temp(anim_id, target);
+                            });
                             force_offset = Some(target);
                         } else if revealing {
                             // Switching to a tab must keep a tab flush with the left
@@ -14267,12 +14277,18 @@ impl OxideMergeApp {
                                 )
                             };
                             if (target - offset).abs() > 0.5 {
-                                ui.data_mut(|d| d.insert_temp(anim_id, target));
+                                ui.data_mut(|d| {
+                                    d.remove_temp::<f32>(snap_id);
+                                    d.insert_temp(anim_id, target);
+                                });
                                 force_offset = Some(target);
                                 ui.ctx().request_repaint();
                             } else if self.active + 1 == n_tabs && max > offset + 0.5 {
                                 // Layout target reached but egui still has room.
-                                ui.data_mut(|d| d.insert_temp(anim_id, max));
+                                ui.data_mut(|d| {
+                                    d.remove_temp::<f32>(snap_id);
+                                    d.insert_temp(anim_id, max);
+                                });
                                 force_offset = Some(max);
                                 ui.ctx().request_repaint();
                             } else {
@@ -14282,6 +14298,8 @@ impl OxideMergeApp {
                         } else if !gesturing
                             && pending_snap.is_some_and(|target| (target - offset).abs() > 0.5)
                         {
+                            // Settle snap from the previous frame: apply as force_offset
+                            // before painting so the strip is not drawn sliced.
                             let target = pending_snap.unwrap_or(offset);
                             ui.data_mut(|d| d.insert_temp(anim_id, target));
                             force_offset = Some(target);
@@ -14413,9 +14431,15 @@ impl OxideMergeApp {
                                     let (want_close, show_dirty) =
                                         tab_end_slot(active, face.modified, pointed, false);
                                     let show_close = want_close && close_ok;
-                                    // Always reserve the close slot in the label budget so
-                                    // hover does not reflow a truncated name.
-                                    let text_budget = (assigned[i] - chrome).max(1.0);
+                                    // Layout widths always include close chrome so slots do not
+                                    // reflow. When × is hidden and there is no dirty dot, that
+                                    // empty end is given back to the label (left-aligned: only
+                                    // the right end gains glyphs).
+                                    let text_budget = if show_close || show_dirty {
+                                        (assigned[i] - chrome).max(1.0)
+                                    } else {
+                                        (assigned[i] - chrome + close_w).max(1.0)
+                                    };
                                     let label = fit_tab_text(ui, &face.name, &font, text_budget);
                                     let galley = egui::WidgetText::from(
                                         egui::RichText::new(label).font(font.clone()),
@@ -14704,14 +14728,27 @@ impl OxideMergeApp {
                         {
                             metrics.2 = metrics.0;
                         }
-                        // The wheel follows the finger. Once it stops, rest on a tab
-                        // boundary so a name is not left cut off against the arrow.
-                        let settled = direction == 0.0
-                            && !ui.input(|i| {
+                        // The wheel follows the finger. Snap only after several quiet
+                        // frames so two-finger scrolling is not yanked to a tab edge
+                        // between trackpad pulses (that fought the gesture and jittered).
+                        let scroll_busy = direction != 0.0
+                            || ui.input(|i| {
                                 i.smooth_scroll_delta().length_sq() > 0.5
                                     || i.pointer.is_decidedly_dragging()
                             })
-                            && output.state.velocity().x.abs() < 8.0;
+                            || output.state.velocity().x.abs() >= 8.0;
+                        let quiet_id = egui::Id::unique("tab_strip_scroll_quiet");
+                        let quiet_frames: u8 = if scroll_busy {
+                            ui.data_mut(|d| d.insert_temp(quiet_id, 0_u8));
+                            0
+                        } else {
+                            ui.data_mut(|d| {
+                                let n = d.get_temp::<u8>(quiet_id).unwrap_or(0).saturating_add(1);
+                                d.insert_temp(quiet_id, n);
+                                n
+                            })
+                        };
+                        let settled = quiet_frames >= 4;
                         if settled && scrolls {
                             let revealing = self.shown_active != Some(self.active);
                             let last = self.active + 1 == n_tabs;
@@ -14724,6 +14761,8 @@ impl OxideMergeApp {
                                 tabs::snap_scroll_offset(&assigned, tabs::TAB_GAP, page, metrics.0)
                             };
                             if (target - metrics.0).abs() > 0.5 {
+                                // Hand off to next frame's force_offset (pending_snap)
+                                // so the strip paints on a boundary.
                                 ui.data_mut(|d| d.insert_temp(snap_id, target));
                                 ui.ctx().request_repaint();
                             } else if revealing {
