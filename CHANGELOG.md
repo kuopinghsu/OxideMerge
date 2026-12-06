@@ -125,6 +125,24 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- Horizontal tabs start on the left of the row, with *Open tabs* and the new-tab controls on the
+  right, so a short list does not sit in a blank band. Tabs stop shrinking once the name would
+  disappear. Further comparisons scroll sideways, and each tab keeps room for a readable start of
+  both sides of a comparison. A shortened name keeps most of the start of the file name and its
+  extension, so two files that share an ending stay distinct, and a short end of the name when the
+  width still has room. When the close control is hidden, the label uses that space so idle tabs
+  are not sparse.
+- The current horizontal tab uses the document surface, an accent line under it, and square bottom
+  corners that meet the comparison. The others stay quiet until hovered. Dragging a tab outlines
+  it. The sidebar and *Switch tab…* use the same document surface with a left accent edge, and the
+  switcher names the comparison kind (text, folder, image, …). An unsaved comparison shows an
+  accent dot beside the close control. The current tab, and a tab under the pointer or the
+  keyboard, shows the round close control; the dot is not that control. While the row overflows,
+  both scroll arrows stay in place and the one that cannot move is dimmed; when every tab fits,
+  neither is shown. Both arrows always page with a single chevron. *Open tabs* always opens the
+  switcher; when the current tab has left the row it is marked with the accent as a cue only.
+  Edge fades are omitted so the arrows and *Open tabs* carry overflow. Both tab searches use the
+  standard search field.
 - Image comparison opens with *Highlight differences* off, so screenshots and photos keep their
   true colors until the mark is turned on.
 - Refreshing a folder comparison after compare options change (the *Compare* chip, Options *Apply*,
@@ -238,6 +256,38 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Fixed
 
+- *Scroll tabs left* and *Scroll tabs right* move a page and stop on a whole tab. The mouse wheel
+  and trackpad follow the gesture and then rest on a tab boundary. A tab at the incoming edge stays
+  visible, and the scroll arrows stay put instead of appearing and disappearing as the row moves.
+- A Word document, spreadsheet, PDF, notebook or ELF file is named on its tab by its file
+  name, as other files are, rather than by the full path and a note of what it was read as.
+- The current tab, once scrolled fully out of the horizontal row, no longer draws a pill over
+  the neighboring tab. The scroll arrows keep paging; *Open tabs* is marked and opens the switcher
+  (accent is a cue only). Switching to a tab keeps a whole tab against the left arrow,
+  so the strip does not show a blank gap there. When a tab is still cut to a thin stub, a *…*
+  mark stays inside that stub (with a soft fade) and does not cover the next tab’s close control;
+  a wider slice stays a normal clipped tab. Clicking *…* pages, or jumps to the current tab when
+  that tab is clipped that way. When the current tab is fully off a clean edge, a fade on that
+  edge jumps back to it. *Open tabs* always opens the switcher (accent when the current tab is
+  off-strip is a cue only) and shows how many tabs are fully outside the strip, never a bare
+  *+N* beside Open. Each tab’s shrink floor follows its own name, and the active tab’s preferred
+  width uses its semibold label so activating it does not truncate. Tab titles keep a stable
+  close-reserved budget on hover. Disabled scroll arrows say when the strip is already at the
+  first or last tab. *Open tabs* tip notes when the current tab is off-strip without promising a
+  jump. *…* jumps only when that stub is the current tab (a neighbor stub pages); page tips match
+  the scroll arrows. Mid stubs keep *…* until the close control can appear, and the fully-off
+  edge fade is a bit easier to spot. Edge *…* and fade clicks win over a clipped tab face under
+  them, and do not also activate that tab. When the current tab is fully off beside a neighbor
+  stub, *…* still pages while the edge fade jumps back. An active stub’s *…* tip says *Show
+  current tab*; the fade keeps the directional tip. The vertical tab list matches that model:
+  overflow fades page or jump with an accent edge and no floating name chip, and the list snaps
+  to whole rows after a flick. Vertical page/snap/reveal uses animated scrolling; horizontal
+  programmatic jumps land without fighting kinetic rubber-band. Resizing the window no longer
+  re-reveals the current tab on every frame. *Open tabs* uses a compact search slot until tabs
+  are off-strip, then reserves a stable width for the hidden count so trackpad scrolling does
+  not reflow the strip or yank the current tab back into view. Edge *…* / fade marks stay
+  hidden while the strip is still coasting. Scrolling back to the start keeps a partially
+  visible first tab instead of snapping onto the next tab and hiding it.
 - Opening *More…* from the *Compare* chip after toggling options in the same menu no longer
   opens Options with the old settings; Apply keeps those chip edits instead of wiping them.
 - Snapshot folder reviews keep a locked compare chip in the docked file view, so that view cannot

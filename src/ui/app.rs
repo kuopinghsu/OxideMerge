@@ -4566,10 +4566,10 @@ fn tab_menu_context(paths: &[PathBuf], peers: &[&[PathBuf]]) -> Option<String> {
     None
 }
 
-/// Fit a tab label while keeping the end of each compared name or folder visible.
+/// Fit a tab label. Each side keeps the start of its file name and a short
+/// extension, and the end of the name when the width still has room. A shared
+/// suffix such as `ware.bin` is not the only part left visible.
 fn fit_tab_text(ui: &egui::Ui, text: &str, font: &FontId, width: f32) -> String {
-    use unicode_segmentation::UnicodeSegmentation;
-
     let measure = |text: &str| {
         ui.fonts_mut(|fonts| {
             fonts
@@ -4599,24 +4599,7 @@ fn fit_tab_text(ui: &egui::Ui, text: &str, font: &FontId, width: f32) -> String 
         if natural_width <= part_width {
             return part.to_owned();
         }
-        let chars: Vec<_> = part.grapheme_indices(true).map(|(i, _)| i).collect();
-        let mut best = "…".to_owned();
-        let (mut lo, mut hi) = (1, chars.len());
-        while lo < hi {
-            let keep = lo + (hi - lo) / 2;
-            // Favor the suffix, where file extensions and version names usually differ.
-            let head = keep.saturating_sub(10) / 3;
-            let prefix = chars[head];
-            let suffix = chars[chars.len() - (keep - head)];
-            let candidate = format!("{}…{}", &part[..prefix], &part[suffix..]);
-            if measure(&candidate) <= part_width {
-                best = candidate;
-                lo = keep + 1;
-            } else {
-                hi = keep;
-            }
-        }
-        best
+        shorten_tab_name(part, part_width, &measure)
     };
     parts
         .into_iter()
@@ -4624,6 +4607,85 @@ fn fit_tab_text(ui: &egui::Ui, text: &str, font: &FontId, width: f32) -> String 
         .map(fit)
         .collect::<Vec<_>>()
         .join(separator)
+}
+
+/// `name.ext` with a short extension, or the whole name when it has none.
+fn split_short_ext(part: &str) -> (&str, &str) {
+    let Some(dot) = part.rfind('.') else {
+        return (part, "");
+    };
+    if dot == 0 {
+        return (part, "");
+    }
+    let ext = &part[dot..];
+    let n = ext.chars().count();
+    if (2..=6).contains(&n) && !ext.chars().any(|c| c.is_whitespace()) {
+        (&part[..dot], ext)
+    } else {
+        (part, "")
+    }
+}
+
+/// Shorten one file name to `width`. The extension stays when it fits, the
+/// first graphemes of the stem stay so same-extension names still differ, and
+/// the rest of the budget keeps the end of the stem.
+fn shorten_tab_name(part: &str, width: f32, measure: &impl Fn(&str) -> f32) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    if measure(part) <= width || measure("…") > width {
+        return if measure(part) <= width {
+            part.to_owned()
+        } else {
+            "…".to_owned()
+        };
+    }
+    let (stem0, ext0) = split_short_ext(part);
+    let (stem, ext) = if !ext0.is_empty() && measure(&format!("…{ext0}")) <= width {
+        (stem0, ext0)
+    } else {
+        (part, "")
+    };
+    let mut bounds: Vec<usize> = stem.grapheme_indices(true).map(|(i, _)| i).collect();
+    bounds.push(stem.len());
+    let n = bounds.len() - 1;
+    let render = |keep: usize| -> String {
+        if keep == 0 || n == 0 {
+            return format!("…{ext}");
+        }
+        let keep = keep.min(n);
+        // Prefer the readable start. Leave a short tail with the extension so
+        // `firmware.bin` and `software.bin` do not both collapse to the same ending.
+        let tail_n = if keep < 4 {
+            keep / 3
+        } else if keep < 10 {
+            2
+        } else {
+            3
+        };
+        let head_n = keep - tail_n;
+        let head = &stem[..bounds[head_n]];
+        if tail_n == 0 {
+            format!("{head}…{ext}")
+        } else {
+            let tail = &stem[bounds[n - tail_n]..];
+            format!("{head}…{tail}{ext}")
+        }
+    };
+    let mut best = render(0);
+    let (mut lo, mut hi) = (0usize, n);
+    while lo < hi {
+        let keep = lo + (hi - lo + 1) / 2;
+        let candidate = render(keep);
+        if measure(&candidate) <= width {
+            best = candidate;
+            lo = keep;
+        } else if keep == 0 {
+            break;
+        } else {
+            hi = keep - 1;
+        }
+    }
+    best
 }
 
 /// `s`, cut to `max` characters with an ellipsis.
@@ -4962,6 +5024,8 @@ struct TabFace {
     icon: Icon,
     /// Open-tabs / a11y label, including folder context when tabs collide.
     row_label: String,
+    /// Comparison kind, shown beside the name in the switcher.
+    kind: String,
     accessible: String,
     /// Full paths for Copy Path; kept separate from [`Self::tooltip`].
     paths: Vec<String>,
@@ -5101,27 +5165,128 @@ fn show_tab_menu(
     }
 }
 
-/// Open-tabs button. Its width fits the largest count so the strip does not
-/// jump as tabs scroll in and out of view. The accessible name stays "Open tabs".
-/// Slot for the shared Switch Tab control. The count / icon is painted later
-/// once this frame knows how many tabs are clipped. `height` matches the tab row.
+/// Document strip versus a selection list (sidebar or switcher).
+struct TabSurface {
+    /// Horizontal document tab. The current one uses the content surface.
+    document: bool,
+    active: bool,
+    hovered: bool,
+    /// Keyboard cursor in a list, drawn only while that list’s search has focus.
+    keyed: bool,
+    dragged: bool,
+    /// Current horizontal tab, flush with the comparison. Bottom corners stay square.
+    attached: bool,
+}
+
+/// The close control and the unsaved dot are different marks.
+///
+/// The close control shows on the current tab and whenever the tab is under the
+/// pointer or the keyboard. The dot shows whenever the comparison is unsaved,
+/// beside the close control, and is not itself a button.
+fn tab_end_slot(active: bool, modified: bool, pointed: bool, keyed: bool) -> (bool, bool) {
+    (pointed || keyed || active, modified)
+}
+
+/// Selected, hovered, or keyboard-current surface for a tab, sidebar row, or switcher row.
+fn paint_tab_surface(painter: &egui::Painter, rect: egui::Rect, p: &theme::Palette, s: TabSurface) {
+    if rect.width() < 1.0 || rect.height() < 1.0 {
+        return;
+    }
+    let radius = theme::radius::LG;
+    let corners = if s.attached {
+        egui::CornerRadius {
+            nw: radius,
+            ne: radius,
+            sw: 0,
+            se: 0,
+        }
+    } else {
+        egui::CornerRadius::same(radius)
+    };
+    if s.active && s.document {
+        painter.rect_filled(rect, corners, p.background);
+        let stroke = if theme::look().high_contrast {
+            Stroke::new(1.5, p.accent)
+        } else {
+            Stroke::new(1.0, p.border)
+        };
+        painter.rect_stroke(rect, corners, stroke, egui::StrokeKind::Inside);
+        if s.attached {
+            // The accent line painted with the row is this tab's bottom edge.
+            painter.hline(
+                rect.left()..=rect.right(),
+                rect.bottom() - stroke.width * 0.5,
+                Stroke::new(stroke.width + 1.0, p.background),
+            );
+        }
+    } else if s.dragged {
+        painter.rect_filled(rect, radius, p.background);
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, p.accent),
+            egui::StrokeKind::Inside,
+        );
+    } else if s.active {
+        // Same document surface as the strip tab. A left accent edge stands in
+        // for the underline under a horizontal tab.
+        painter.rect_filled(rect, radius, p.background);
+        let stroke = if theme::look().high_contrast {
+            Stroke::new(1.5, p.accent)
+        } else {
+            Stroke::new(1.0, p.border)
+        };
+        painter.rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
+        painter.vline(
+            rect.left() + stroke.width,
+            rect.top() + 3.0..=rect.bottom() - 3.0,
+            Stroke::new(2.0, p.accent),
+        );
+    } else if s.hovered {
+        painter.rect_filled(rect, radius, p.control_hover);
+    }
+    if s.keyed && !s.active {
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, p.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// Widest title pixels kept as a shrink floor for one tab name.
+///
+/// Comparisons keep room for a short form of both sides; single files keep a
+/// short basename. Using each face's own name avoids forcing every tab to the
+/// width of a two-sided sample.
+fn tab_face_title_floor(ui: &egui::Ui, name: &str, font: &FontId) -> f32 {
+    let sample = if name.contains(" ↔ ") {
+        "soft….rs ↔ soft….rs"
+    } else {
+        "soft….bin"
+    };
+    let budget = tab_text_width(ui, sample, font);
+    let fitted = fit_tab_text(ui, name, font, budget);
+    tab_text_width(ui, &fitted, font).min(budget)
+}
+
+/// Open-tabs button. `slot_w` is the trail reservation (stable while overflowing);
+/// paint still uses the live hidden count.
 fn switch_tabs_button(
     ui: &mut egui::Ui,
-    n_tabs: usize,
+    slot_w: f32,
     height: f32,
 ) -> (egui::Response, egui::Rect) {
-    let font = FontId::proportional(theme::size::control());
-    let sample = format!("+{n_tabs}");
-    let text_w = tab_text_width(ui, &sample, &font);
-    let slot = (text_w + 22.0).max(30.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(slot, height), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(slot_w, height), Sense::click());
     let label = widgets::with_key(tr("tab.switcher"), Cmd::SwitchTabs.key());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
-    if ui.is_rect_visible(rect) && (resp.hovered() || resp.has_focus()) {
+    let pill = rect.shrink2(vec2(1.0, ((rect.height() - 26.0).max(2.0)) / 2.0));
+    if ui.is_rect_visible(pill) && (resp.hovered() || resp.has_focus()) {
         ui.painter()
-            .rect_filled(rect, theme::radius::SM, pal(ui).item_hover);
+            .rect_filled(pill, theme::radius::LG, pal(ui).item_hover);
     }
-    widgets::focus_ring(ui, &resp, rect, theme::radius::SM);
+    widgets::focus_ring(ui, &resp, pill, theme::radius::LG);
     (resp, rect)
 }
 
@@ -5168,15 +5333,38 @@ fn paint_overflow_fade(
     }
 }
 
-/// Draws the Switch Tab control: search icon normally, or "N hidden" when tabs overflow.
+/// Draws the Switch Tab control: search icon normally, or "N hidden" when tabs
+/// are fully outside the strip. Accent when the current tab is off-strip is a
+/// cue only — the click always opens the switcher.
 fn paint_switch_tabs_chip(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     resp: &egui::Response,
     hidden: usize,
+    active_off: bool,
 ) {
     if ui.is_rect_visible(rect) {
         let p = pal(ui);
+        let pill = rect.shrink2(vec2(1.0, ((rect.height() - 26.0).max(2.0)) / 2.0));
+        let hot = resp.hovered() || resp.has_focus();
+        if active_off || hidden > 0 || hot {
+            ui.painter().rect_filled(
+                pill,
+                theme::radius::LG,
+                if active_off {
+                    if hot {
+                        p.control_hover
+                    } else {
+                        p.accent_soft
+                    }
+                } else if hot {
+                    p.control_hover
+                } else {
+                    p.control
+                },
+            );
+        }
+        let mark = if active_off { p.accent } else { p.text };
         if hidden == 0 {
             crate::ui::icons::paint(
                 ui.painter(),
@@ -5185,73 +5373,308 @@ fn paint_switch_tabs_chip(
                     egui::Vec2::splat(theme::icon_px(16.0)),
                 ),
                 Icon::Search,
-                if resp.hovered() { p.text } else { p.text_dim },
+                if active_off || hot { mark } else { p.text_dim },
             );
         } else {
             let font = FontId::proportional(theme::size::caption());
             let label = trf("tab.hidden_count", &[("n", hidden.to_string())]);
-            let galley = ui.painter().layout_no_wrap(label, font, p.text);
-            if galley.size().x <= rect.width() - 4.0 {
-                ui.painter().galley(
-                    egui::pos2(
-                        rect.center().x - galley.size().x / 2.0,
-                        rect.center().y - galley.size().y / 2.0,
-                    ),
-                    galley,
-                    p.text,
-                );
-            } else {
-                let font = FontId::proportional(theme::size::control());
-                let galley = ui
-                    .painter()
-                    .layout_no_wrap(format!("+{hidden}"), font, p.text);
-                ui.painter().galley(
-                    egui::pos2(
-                        rect.center().x - galley.size().x / 2.0,
-                        rect.center().y - galley.size().y / 2.0,
-                    ),
-                    galley,
-                    p.text,
-                );
-            }
+            let galley = ui.painter().layout_no_wrap(label, font, mark);
+            ui.painter().galley(
+                egui::pos2(
+                    rect.center().x - galley.size().x / 2.0,
+                    rect.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                mark,
+            );
         }
     }
-    let tip = if hidden == 0 {
+    let mut tip = if hidden == 0 {
         tr("tab.switcher_tip").to_string()
     } else {
         trf("tab.overflow_tip", &[("n", hidden.to_string())])
     };
+    tip = widgets::with_key(&tip, Cmd::SwitchTabs.key());
+    if active_off {
+        // Status only — click still opens the switcher.
+        tip = format!("{tip}\n{}", tr("tab.active_off_strip"));
+    }
     resp.clone().on_hover_text(tip);
 }
 
-/// Compact chip that scrolls the active tab back into view.
-fn jump_active_chip(ui: &mut egui::Ui, label: &str, tip: &str) -> egui::Response {
-    let p = pal(ui);
+/// Thinnest visible stub (px) that still gets a "…" edge mark. Wider slices stay
+/// a normal clipped tab so the mark does not steal close/label hits. Matches the
+/// close-visibility floor so mid stubs stay explorable until × can appear.
+const TAB_EDGE_STUB_MAX: f32 = 48.0;
+/// Fade band width when the active tab is fully off-strip with no thin stub.
+const TAB_EDGE_JUMP_FADE: f32 = 22.0;
+/// Hide the close control when less than this much of the tab is on screen.
+const TAB_CLOSE_MIN_VISIBLE: f32 = 48.0;
+
+/// Clip a thin-stub footprint to `slot` (never wider than [`TAB_EDGE_STUB_MAX`]).
+fn tab_edge_stub_rect(slot: egui::Rect, stub_w: f32, at_start: bool) -> Option<egui::Rect> {
+    let stub_w = stub_w.clamp(0.0, slot.width()).min(TAB_EDGE_STUB_MAX);
+    if stub_w < 0.5 {
+        return None;
+    }
+    Some(if at_start {
+        egui::Rect::from_min_size(slot.min, vec2(stub_w, slot.height()))
+    } else {
+        egui::Rect::from_min_max(egui::pos2(slot.right() - stub_w, slot.top()), slot.max)
+    })
+}
+
+/// Chip rect for a thin-stub "…" mark, if the stub is wide enough to host it.
+fn tab_edge_ellipsis_chip(
+    ui: &egui::Ui,
+    slot: egui::Rect,
+    stub_w: f32,
+    at_start: bool,
+) -> Option<egui::Rect> {
+    let stub_rect = tab_edge_stub_rect(slot, stub_w, at_start)?;
+    let stub_w = stub_rect.width();
     let font = FontId::proportional(theme::size::caption());
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::PLACEHOLDER);
-    let pad = vec2(8.0, 4.0);
-    let (rect, resp) = ui.allocate_exact_size(galley.size() + 2.0 * pad, Sense::click());
+    let galley = ui
+        .painter()
+        .layout_no_wrap("…".to_owned(), font, egui::Color32::PLACEHOLDER);
+    let pad_x = ((stub_w - galley.size().x) * 0.5).clamp(1.0, 4.0);
+    let size = vec2(
+        (galley.size().x + 2.0 * pad_x).min(stub_w),
+        galley.size().y + 8.0,
+    );
+    let rect = egui::Rect::from_center_size(stub_rect.center(), size).intersect(stub_rect);
+    (rect.width() >= 1.0 && rect.height() >= 1.0).then_some(rect)
+}
+
+/// A "…" mark clipped to a thin stub, with a soft fade behind it. Click pages,
+/// or jumps to the active tab when that tab is clipped in this direction.
+fn paint_tab_edge_ellipsis(
+    ui: &mut egui::Ui,
+    slot: egui::Rect,
+    stub_w: f32,
+    at_start: bool,
+    jump: bool,
+    jump_tip: &str,
+    page_tip: &str,
+) -> bool {
+    let tip = if jump { jump_tip } else { page_tip };
+    let p = pal(ui);
+    let Some(stub_rect) = tab_edge_stub_rect(slot, stub_w, at_start) else {
+        return false;
+    };
+    let Some(rect) = tab_edge_ellipsis_chip(ui, slot, stub_w, at_start) else {
+        return false;
+    };
+    paint_overflow_fade(ui.painter(), stub_rect, p.bar_background, true, at_start);
+    let font = FontId::proportional(theme::size::caption());
+    let id = egui::Id::unique(if at_start {
+        "tab_edge_ellipsis_left"
+    } else {
+        "tab_edge_ellipsis_right"
+    });
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    widgets::focus_ring(ui, &resp, rect, theme::radius::MD);
     if ui.is_rect_visible(rect) {
         ui.painter()
-            .rect_filled(rect, theme::radius::LG, p.accent.linear_multiply(0.18));
-        ui.painter().rect_stroke(
-            rect,
-            theme::radius::LG,
-            Stroke::new(1.0, p.accent),
-            egui::StrokeKind::Inside,
+            .rect_filled(rect, theme::radius::MD, p.bar_background);
+        let galley = ui
+            .painter()
+            .layout_no_wrap("…".to_owned(), font, p.text_dim);
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
         );
-        ui.painter().galley(
-            rect.min + pad,
-            ui.painter()
-                .layout_no_wrap(label.to_owned(), font, p.accent),
-            p.accent,
-        );
+        ui.painter().galley(text_pos, galley, p.text_dim);
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tip)
+    edge_overlay_clicked(ui, id, &resp, rect, None)
+}
+
+/// Soft edge fade that jumps to the active tab when it sits fully off that side.
+/// `exclude` keeps a neighbor *…* chip as the page control when both are shown.
+fn paint_tab_active_off_fade(
+    ui: &mut egui::Ui,
+    slot: egui::Rect,
+    at_start: bool,
+    tip: &str,
+    exclude: Option<egui::Rect>,
+) -> bool {
+    let p = pal(ui);
+    let fade_w = TAB_EDGE_JUMP_FADE.min(slot.width());
+    if fade_w < 1.0 {
+        return false;
+    }
+    let band = if at_start {
+        egui::Rect::from_min_size(slot.min, vec2(fade_w, slot.height()))
+    } else {
+        egui::Rect::from_min_max(egui::pos2(slot.right() - fade_w, slot.top()), slot.max)
+    };
+    paint_overflow_fade(ui.painter(), band, p.bar_background, true, at_start);
+    // A thin accent on the outer edge makes the jump target easier to spot
+    // without a floating name pill.
+    let edge = if at_start {
+        egui::Rect::from_min_size(band.min, vec2(2.0, band.height()))
+    } else {
+        egui::Rect::from_min_max(egui::pos2(band.right() - 2.0, band.top()), band.max)
+    };
+    ui.painter()
+        .rect_filled(edge, 0.0, p.accent.gamma_multiply(0.55));
+    let id = egui::Id::unique(if at_start {
+        "tab_edge_jump_left"
+    } else {
+        "tab_edge_jump_right"
+    });
+    let resp = ui
+        .interact(band, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    widgets::focus_ring(ui, &resp, band, theme::radius::SM);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    edge_overlay_clicked(ui, id, &resp, band, exclude)
+}
+
+/// Click detection for edge marks that sit above clipped tab faces. A normal
+/// `Response::clicked` can miss when the scroll-layer tab also senses the press;
+/// arm on press-while-hovered and fire when the button comes up still over the mark.
+fn edge_overlay_clicked(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    resp: &egui::Response,
+    hit: egui::Rect,
+    exclude: Option<egui::Rect>,
+) -> bool {
+    let in_hit =
+        |pos: egui::Pos2| hit.contains(pos) && exclude.is_none_or(|skip| !skip.contains(pos));
+    if resp.clicked() {
+        let pos = ui.input(|i| i.pointer.interact_pos());
+        if pos.is_none_or(|p| exclude.is_none_or(|skip| !skip.contains(p))) {
+            mark_tab_edge_click(ui);
+            return true;
+        }
+        // Click landed on the excluded *…* chip — let that control handle it.
+        return false;
+    }
+    let armed_id = id.with("edge_arm");
+    let (pressed, down, pos) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.interact_pos(),
+        )
+    });
+    let over = pos.is_some_and(in_hit) || (resp.hovered() && exclude.is_none());
+    let mut armed = ui.data(|d| d.get_temp::<bool>(armed_id)).unwrap_or(false);
+    if over && pressed {
+        armed = true;
+        ui.data_mut(|d| d.insert_temp(armed_id, true));
+    }
+    if armed && !down {
+        ui.data_mut(|d| d.remove_temp::<bool>(armed_id));
+        if over {
+            mark_tab_edge_click(ui);
+            return true;
+        }
+        return false;
+    }
+    if !down {
+        ui.data_mut(|d| d.remove_temp::<bool>(armed_id));
+    }
+    false
+}
+
+fn tab_edge_click_id() -> egui::Id {
+    egui::Id::unique("tab_edge_click_consumed")
+}
+
+fn mark_tab_edge_click(ui: &mut egui::Ui) {
+    ui.data_mut(|d| d.insert_temp(tab_edge_click_id(), true));
+}
+
+fn take_tab_edge_click(ui: &mut egui::Ui) -> bool {
+    ui.data_mut(|d| d.remove_temp::<bool>(tab_edge_click_id()))
+        .unwrap_or(false)
+}
+
+/// Accent hairline on a vertical overflow fade when the active tab is off that end.
+fn paint_list_jump_accent(ui: &egui::Ui, band: egui::Rect, at_start: bool) {
+    let p = pal(ui);
+    let edge = if at_start {
+        egui::Rect::from_min_size(band.min, vec2(band.width(), 2.0))
+    } else {
+        egui::Rect::from_min_max(egui::pos2(band.left(), band.bottom() - 2.0), band.max)
+    };
+    ui.painter()
+        .rect_filled(edge, 0.0, p.accent.gamma_multiply(0.55));
+}
+
+const TAB_RESIZE_DEBOUNCE_SECS: f64 = 0.12;
+
+/// True once when `size` has stayed within 1px for [`TAB_RESIZE_DEBOUNCE_SECS`].
+/// The first observation only records size (no fire). Activate/jump paths that
+/// call `invalidate_tab_reveal` directly are unaffected.
+fn tab_size_stable_debounced(ui: &mut egui::Ui, id: egui::Id, size: f32) -> bool {
+    let now = ui.input(|i| i.time);
+    let prev: Option<(f32, f64)> = ui.data(|d| d.get_temp(id));
+    let done_id = id.with("debounced");
+    match prev {
+        None => {
+            ui.data_mut(|d| d.insert_temp(id, (size, now)));
+            false
+        }
+        Some((prev_size, _since)) if (prev_size - size).abs() > 1.0 => {
+            ui.data_mut(|d| {
+                d.insert_temp(id, (size, now));
+                d.remove_temp::<f32>(done_id);
+            });
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(
+                    TAB_RESIZE_DEBOUNCE_SECS,
+                ));
+            false
+        }
+        Some((prev_size, since)) => {
+            let wait = TAB_RESIZE_DEBOUNCE_SECS - (now - since);
+            if wait > 0.001 {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                return false;
+            }
+            let fired: Option<f32> = ui.data(|d| d.get_temp(done_id));
+            if fired.is_some_and(|s| (s - prev_size).abs() <= 1.0) {
+                return false;
+            }
+            ui.data_mut(|d| d.insert_temp(done_id, prev_size));
+            true
+        }
+    }
+}
+
+/// Open-tabs label width for a given hidden count (or the 30px icon floor).
+fn switcher_slot_width(ui: &egui::Ui, hidden: usize) -> f32 {
+    if hidden == 0 {
+        return 30.0;
+    }
+    let font = FontId::proportional(theme::size::caption());
+    let sample = trf("tab.hidden_count", &[("n", hidden.to_string())]);
+    (tab_text_width(ui, &sample, &font) + 16.0).max(30.0)
+}
+
+/// Trail reservation for Open-tabs. Idle uses the icon floor; while any tab is
+/// fully off-strip, reserve the worst-case (`n_tabs - 1`) label so the strip
+/// width does not jump as the live hidden count changes during scroll.
+fn switcher_trail_slot_width(ui: &egui::Ui, hidden: usize, n_tabs: usize) -> f32 {
+    if hidden == 0 {
+        return 30.0;
+    }
+    switcher_slot_width(ui, n_tabs.saturating_sub(1).max(1))
+}
+
+/// Remember the last programmatic scroll target we applied (page / snap / reveal).
+fn clear_scroll_target(ui: &mut egui::Ui, id: egui::Id) {
+    ui.data_mut(|d| d.remove_temp::<f32>(id));
 }
 
 /// Fade band that pages the strip/list, or jumps to the active tab when it is clipped.
@@ -5268,54 +5691,56 @@ fn overflow_fade_hit(
         .interact(rect, id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tip);
+    widgets::focus_ring(ui, &resp, rect, theme::radius::SM);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     resp.clicked()
-}
-
-/// Floating chip over a clipped edge naming the active tab.
-fn show_jump_active_chip(
-    ctx: &egui::Context,
-    id: egui::Id,
-    pos: egui::Pos2,
-    pivot: Align2,
-    label: &str,
-    tip: &str,
-) -> bool {
-    let mut clicked = false;
-    egui::Area::new(id)
-        .order(egui::Order::Foreground)
-        .pivot(pivot)
-        .fixed_pos(pos)
-        .sense(Sense::click())
-        .show(ctx, |ui| {
-            if jump_active_chip(ui, label, tip).clicked() {
-                clicked = true;
-            }
-        });
-    clicked
 }
 
 /// A small picture of a horizontal strip or a left-hand list.
 fn tab_layout_preview(ui: &mut egui::Ui, vertical: bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(56.0, 34.0), Sense::hover());
     let p = pal(ui);
+    ui.painter()
+        .rect_filled(rect, theme::radius::SM, p.bar_background);
     ui.painter().rect_stroke(
         rect,
-        3.0,
+        theme::radius::SM,
         Stroke::new(1.0, p.border),
         egui::StrokeKind::Inside,
     );
+    let painter = ui.painter();
     if vertical {
-        let bar = egui::Rect::from_min_max(
-            rect.min + vec2(3.0, 3.0),
-            egui::pos2(rect.left() + 16.0, rect.bottom() - 3.0),
+        let current = egui::Rect::from_min_max(
+            rect.min + vec2(4.0, 5.0),
+            egui::pos2(rect.left() + 22.0, rect.top() + 16.0),
         );
-        ui.painter().rect_filled(bar, 2.0, p.accent);
+        let rest = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 4.0, rect.top() + 18.0),
+            egui::pos2(rect.left() + 22.0, rect.bottom() - 4.0),
+        );
+        painter.rect_filled(current, theme::radius::XS, p.background);
+        painter.vline(
+            current.left() + 1.0,
+            current.top() + 1.0..=current.bottom() - 1.0,
+            Stroke::new(2.0, p.accent),
+        );
+        painter.rect_filled(rest, theme::radius::XS, p.control);
     } else {
-        let bar = egui::Rect::from_min_max(
-            rect.min + vec2(3.0, 3.0),
-            egui::pos2(rect.right() - 3.0, rect.top() + 12.0),
+        let current = egui::Rect::from_min_max(
+            rect.min + vec2(4.0, 6.0),
+            egui::pos2(rect.left() + 28.0, rect.top() + 18.0),
         );
-        ui.painter().rect_filled(bar, 2.0, p.accent);
+        let rest = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 31.0, rect.top() + 6.0),
+            egui::pos2(rect.right() - 4.0, rect.top() + 18.0),
+        );
+        painter.rect_filled(current, theme::radius::XS, p.background);
+        painter.hline(
+            current.left()..=current.right(),
+            current.bottom() - 1.0,
+            Stroke::new(2.0, p.accent),
+        );
+        painter.rect_filled(rest, theme::radius::XS, p.control);
     }
 }
 
@@ -12735,6 +13160,7 @@ impl OxideMergeApp {
                     modified,
                     icon: tab.icon(),
                     row_label,
+                    kind,
                     accessible,
                     paths,
                     tooltip,
@@ -12757,12 +13183,7 @@ impl OxideMergeApp {
         let cursor_id = egui::Id::unique("open_tabs_cursor");
         let armed_id = egui::Id::unique("open_tabs_search_armed");
         let mut query: String = ui.data(|d| d.get_temp(query_id)).unwrap_or_default();
-        let search = ui.add(
-            egui::TextEdit::singleline(&mut query)
-                .id(egui::Id::unique("open_tabs_search"))
-                .hint_text(tr("tab.search"))
-                .desired_width(ui.available_width()),
-        );
+        let search = widgets::search_edit(ui, &mut query, tr("tab.search"), ui.available_width());
         name_tab_search(ui, &search, &query);
         if !ui.data(|d| d.get_temp(armed_id)).unwrap_or(false) {
             search.request_focus();
@@ -12808,6 +13229,10 @@ impl OxideMergeApp {
             ui.label(tr("tab.no_match"));
             return activate;
         }
+        let search_focused = search.has_focus();
+        let moved = keys.moved;
+        let p = pal(ui);
+        let active_index = self.active;
         egui::ScrollArea::vertical()
             .id_salt("open_tabs_list")
             .max_height(list_h)
@@ -12815,21 +13240,33 @@ impl OxideMergeApp {
             .animated(false)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 2.0;
                 let row_width = ui.available_width();
-                let font = egui::TextStyle::Button.resolve(ui.style());
-                let pad_x = ui.spacing().button_padding.x;
+                let font = FontId::proportional(theme::size::dense());
+                let row_h = 32.0 + theme::grow();
+                let icon_w = theme::icon_px(14.0);
                 for (row, face) in matched.iter().enumerate() {
-                    let text_width = (row_width - 2.0 * pad_x - 4.0).max(8.0);
-                    let visible = fit_tab_text(ui, &face.row_label, &font, text_width);
-                    let marker = if face.modified { "●  " } else { "" };
-                    let selected = face.index == self.active;
-                    let button = ui.add_sized(
-                        [row_width, ui.spacing().interact_size.y],
-                        egui::Button::selectable(
-                            selected || row == cursor,
-                            format!("{marker}{visible}"),
-                        )
-                        .truncate(),
+                    let (slot, _) = ui.allocate_exact_size(vec2(row_width, row_h), Sense::hover());
+                    let pill = slot.shrink2(vec2(2.0, 1.0));
+                    let button = ui.interact(
+                        pill,
+                        egui::Id::unique(("open_tab_row", face.id)),
+                        Sense::click(),
+                    );
+                    let selected = face.index == active_index;
+                    let keyed = search_focused && row == cursor;
+                    paint_tab_surface(
+                        ui.painter(),
+                        pill,
+                        &p,
+                        TabSurface {
+                            document: false,
+                            active: selected,
+                            hovered: button.hovered(),
+                            keyed,
+                            dragged: false,
+                            attached: false,
+                        },
                     );
                     button.widget_info(|| {
                         egui::WidgetInfo::selected(
@@ -12839,7 +13276,65 @@ impl OxideMergeApp {
                             &face.accessible,
                         )
                     });
-                    if button.gained_focus() || (row == cursor && keys.moved) {
+                    let text_left = pill.left() + 10.0 + icon_w;
+                    let kind_font = FontId::proportional(theme::size::caption());
+                    let kind_w = tab_text_width(ui, &face.kind, &kind_font);
+                    let show_kind = pill.width() > 36.0 + icon_w + kind_w + 72.0;
+                    let kind_slot = if show_kind { kind_w + 10.0 } else { 0.0 };
+                    let dot = if face.modified { 14.0 } else { 0.0 };
+                    let text_w = (pill.right() - 8.0 - dot - kind_slot - text_left).max(8.0);
+                    let visible = fit_tab_text(ui, &face.row_label, &font, text_w);
+                    let galley =
+                        egui::WidgetText::from(egui::RichText::new(visible).font(font.clone()))
+                            .into_galley(
+                                ui,
+                                Some(egui::TextWrapMode::Truncate),
+                                text_w,
+                                egui::TextStyle::Body,
+                            );
+                    let emphasized = selected || button.hovered() || keyed;
+                    crate::ui::icons::paint(
+                        ui.painter(),
+                        egui::Rect::from_center_size(
+                            egui::pos2(pill.left() + 8.0 + icon_w / 2.0, pill.center().y),
+                            egui::Vec2::splat(icon_w),
+                        ),
+                        face.icon,
+                        if selected {
+                            p.accent
+                        } else if emphasized {
+                            p.text
+                        } else {
+                            p.text_dim
+                        },
+                    );
+                    ui.painter().galley(
+                        egui::pos2(text_left, pill.center().y - galley.size().y / 2.0),
+                        galley,
+                        if emphasized { p.text } else { p.text_dim },
+                    );
+                    if show_kind {
+                        let kind =
+                            ui.painter()
+                                .layout_no_wrap(face.kind.clone(), kind_font, p.text_dim);
+                        ui.painter().galley(
+                            egui::pos2(
+                                pill.right() - 8.0 - dot - kind.size().x,
+                                pill.center().y - kind.size().y / 2.0,
+                            ),
+                            kind,
+                            p.text_dim,
+                        );
+                    }
+                    if face.modified {
+                        ui.painter().circle_filled(
+                            egui::pos2(pill.right() - 12.0, pill.center().y),
+                            3.0,
+                            p.accent,
+                        );
+                    }
+                    widgets::focus_ring(ui, &button, pill, theme::radius::LG);
+                    if button.gained_focus() || (row == cursor && moved) {
                         button.scroll_to_me(None);
                     }
                     if button.on_hover_text(&face.tooltip).clicked() {
@@ -12914,6 +13409,14 @@ impl OxideMergeApp {
         let p = pal(ui);
         ui.painter()
             .rect_filled(ui.max_rect(), 0.0, p.bar_background);
+        if rail {
+            let edge = ui.max_rect();
+            ui.painter().vline(
+                edge.right() - 0.5,
+                edge.y_range(),
+                Stroke::new(1.0, p.border),
+            );
+        }
         ui.set_width(ui.available_width());
         let n_tabs = self.tabs.len();
         let open = tr("menu.open").trim_end_matches(['.', '…']);
@@ -12950,8 +13453,18 @@ impl OxideMergeApp {
                     self.switch_tabs = true;
                 }
                 if let Some(tab) = self.tabs.get(self.active) {
-                    let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-                    crate::ui::icons::paint(ui.painter(), rect, tab.icon(), p.accent);
+                    let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, theme::radius::MD, p.accent_soft);
+                    crate::ui::icons::paint(
+                        ui.painter(),
+                        egui::Rect::from_center_size(
+                            rect.center(),
+                            egui::Vec2::splat(theme::icon_px(15.0)),
+                        ),
+                        tab.icon(),
+                        p.accent,
+                    );
                 }
                 if widgets::icon_button(ui, Icon::Plus, &widgets::with_key(open, Cmd::Open.key()))
                     .clicked()
@@ -13022,7 +13535,8 @@ impl OxideMergeApp {
         title_ui.add(
             egui::Label::new(
                 egui::RichText::new(trf("tab.open_count", &[("n", n_tabs.to_string())]))
-                    .font(theme::semibold(theme::size::small())),
+                    .font(FontId::proportional(theme::size::small()))
+                    .color(p.text_dim),
             )
             .truncate(),
         );
@@ -13034,12 +13548,8 @@ impl OxideMergeApp {
         let search = ui
             .horizontal(|ui| {
                 ui.add_space(side_pad);
-                ui.add(
-                    egui::TextEdit::singleline(&mut query)
-                        .id(egui::Id::unique("vertical_tab_search"))
-                        .hint_text(tr("tab.search"))
-                        .desired_width((ui.available_width() - side_pad).max(1.0)),
-                )
+                let width = (ui.available_width() - side_pad).max(1.0);
+                widgets::search_edit(ui, &mut query, tr("tab.search"), width)
             })
             .inner;
         name_tab_search(ui, &search, &query);
@@ -13103,31 +13613,30 @@ impl OxideMergeApp {
         let title_row =
             ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(theme::size::dense())));
         // One brief basename line; folder / path detail is on hover.
-        let row_pad = 5.0;
-        let row_h = (28.0 + theme::grow()).max(row_pad + title_row + row_pad);
+        let compact = theme::look().compact;
+        let row_pad = if compact { 4.0 } else { 6.0 };
+        let min_row = if compact { 26.0 } else { 32.0 };
+        let row_h = (min_row + theme::grow()).max(row_pad + title_row + row_pad);
         ui.add_space(4.0);
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = if compact { 2.0 } else { 3.0 };
         let spacing = ui.spacing().item_spacing.y;
         let list_h = ui.available_height();
         let seen_h_id = egui::Id::unique("vertical_tab_list_seen_h");
-        let seen_h = ui.data(|d| d.get_temp(seen_h_id)).unwrap_or(-1.0);
-        if (seen_h - list_h).abs() > 1.0 {
+        if tab_size_stable_debounced(ui, seen_h_id, list_h) {
             // Shrinking the window can clip the active row while shown_active
             // still claims it is in view.
             self.invalidate_tab_reveal();
-            ui.data_mut(|d| d.insert_temp(seen_h_id, list_h));
         }
         let reveal = self.shown_active != Some(self.active)
             && matched.iter().any(|face| face.index == self.active);
         let offset_id = egui::Id::unique("vertical_tab_list_offset");
         let page_id = egui::Id::unique("vertical_tab_page");
-        let list_offset: f32 = ui.data(|d| d.get_temp(offset_id)).unwrap_or(0.0);
-        let page_delta: f32 = ui
-            .data_mut(|d| d.remove_temp::<f32>(page_id))
-            .unwrap_or(0.0);
+        let snap_id = egui::Id::unique("vertical_tab_snap");
+        let pending_page: Option<f32> = ui.data_mut(|d| d.remove_temp::<f32>(page_id));
+        let pending_snap: Option<f32> = ui.data_mut(|d| d.remove_temp::<f32>(snap_id));
         let mut area = egui::ScrollArea::vertical()
             .id_salt("vertical_tab_list")
-            .animated(false)
+            .animated(true)
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         // Seed the offset once per reveal episode. Re-applying every frame
@@ -13143,13 +13652,14 @@ impl OxideMergeApp {
                 area = area.vertical_scroll_offset(pos as f32 * (row_h + spacing));
             }
             ui.data_mut(|d| d.insert_temp(seed_id, seed_key));
-        } else if page_delta != 0.0 {
-            let content_h = matched.len() as f32 * (row_h + spacing);
-            let max_off = (content_h - list_h).max(0.0);
-            area = area.vertical_scroll_offset((list_offset + page_delta).clamp(0.0, max_off));
+        } else if let Some(target) = pending_page {
+            area = area.vertical_scroll_offset(target);
+        } else if let Some(target) = pending_snap {
+            area = area.vertical_scroll_offset(target);
         }
         let recovery_on = self.cfg.recovery;
         let active = self.active;
+        let search_focused = search.has_focus();
         let no_recovery: Vec<bool> = self.tabs.iter().map(|tab| tab.no_recovery).collect();
         let mut revealed = false;
         let scrolled = area.show_rows(ui, row_h, matched.len(), |ui, range| {
@@ -13203,28 +13713,40 @@ impl OxideMergeApp {
                         format!("{} — {}", tr(Cmd::CloseTab.label()), face.accessible),
                     )
                 });
-                let show_close = is_active
-                    || resp.hovered()
-                    || close_resp.hovered()
-                    || close_resp.has_focus()
-                    || row == cursor;
+                let keyed = search_focused && row == cursor;
+                let hovered = resp.hovered() || close_resp.hovered();
+                let pointed = hovered || resp.has_focus() || close_resp.has_focus();
+                let (show_close, show_dirty) =
+                    tab_end_slot(is_active, face.modified, pointed, keyed);
                 let painter = ui.painter();
-                if is_active || row == cursor {
-                    // The active tab is raised like the buttons; the keyboard's row only tinted.
-                    let fill = if is_active { p.control } else { p.item_hover };
-                    painter.rect_filled(rect, theme::radius::SM, fill);
-                    painter.vline(
-                        rect.left() + 1.5,
-                        rect.y_range().shrink(4.0),
-                        Stroke::new(2.0, p.accent),
-                    );
-                } else if resp.hovered() || close_resp.hovered() {
-                    painter.rect_filled(rect, theme::radius::SM, p.item_hover);
-                }
+                let pill = rect.shrink2(vec2(0.0, 1.0));
+                paint_tab_surface(
+                    painter,
+                    pill,
+                    &p,
+                    TabSurface {
+                        document: false,
+                        active: is_active,
+                        hovered,
+                        keyed,
+                        dragged: resp.dragged(),
+                        attached: false,
+                    },
+                );
                 let icon_w = theme::icon_px(14.0);
                 let text_left = rect.left() + 16.0 + icon_w;
+                // The dot sits beside the close control, so the title clears both.
+                let end_pad = if show_close && show_dirty {
+                    22.0
+                } else if show_close || show_dirty {
+                    8.0
+                } else {
+                    0.0
+                };
                 let text_right = if show_close {
-                    close_rect.left() - 8.0
+                    close_rect.left() - end_pad
+                } else if show_dirty {
+                    rect.right() - 16.0
                 } else {
                     rect.right() - 8.0
                 };
@@ -13243,6 +13765,7 @@ impl OxideMergeApp {
                             text_w,
                             egui::TextStyle::Body,
                         );
+                let emphasized = is_active || hovered || keyed;
                 crate::ui::icons::paint(
                     painter,
                     egui::Rect::from_center_size(
@@ -13250,23 +13773,34 @@ impl OxideMergeApp {
                         egui::Vec2::splat(icon_w),
                     ),
                     face.icon,
-                    if is_active { p.accent } else { p.text_dim },
+                    if is_active {
+                        p.accent
+                    } else if emphasized {
+                        p.text
+                    } else {
+                        p.text_dim
+                    },
                 );
                 painter.galley(
                     egui::pos2(text_left, rect.center().y - title_galley.size().y / 2.0),
                     title_galley,
-                    if is_active { p.text } else { p.text_dim },
+                    if emphasized { p.text } else { p.text_dim },
                 );
-                if face.modified {
-                    painter.circle_filled(
-                        egui::pos2(close_rect.left() - 6.0, close_rect.center().y),
-                        3.0,
-                        p.text,
-                    );
+                if show_dirty {
+                    let dot_x = if show_close {
+                        close_rect.left() - 8.0
+                    } else {
+                        rect.right() - 12.0
+                    };
+                    painter.circle_filled(egui::pos2(dot_x, rect.center().y), 3.5, p.accent);
                 }
                 if show_close {
-                    if close_resp.hovered() {
-                        painter.rect_filled(close_rect, theme::radius::SM, p.item_pressed);
+                    if close_resp.hovered() || close_resp.has_focus() {
+                        painter.circle_filled(
+                            close_rect.center(),
+                            close_w * 0.46,
+                            p.control_active,
+                        );
                     }
                     crate::ui::icons::paint(
                         painter,
@@ -13275,14 +13809,18 @@ impl OxideMergeApp {
                             egui::Vec2::splat(theme::icon_px(11.0)),
                         ),
                         Icon::Close,
-                        p.text_dim,
+                        if close_resp.hovered() {
+                            p.text
+                        } else {
+                            p.text_dim
+                        },
                     );
                 }
-                widgets::focus_ring(ui, &resp, rect, theme::radius::SM);
-                widgets::focus_ring(ui, &close_resp, close_rect, theme::radius::SM);
+                widgets::focus_ring(ui, &resp, pill, theme::radius::LG);
+                widgets::focus_ring(ui, &close_resp, close_rect, theme::radius::LG);
                 let _ = resp.clone().on_hover_text(&face.tooltip);
                 let _ = close_resp.clone().on_hover_text(Cmd::CloseTab.tip());
-                if close_resp.clicked() || resp.middle_clicked() {
+                if (show_close && close_resp.clicked()) || resp.middle_clicked() {
                     outcome.close = Some(face.index);
                 } else if resp.clicked() {
                     outcome.activate = Some(face.index);
@@ -13374,6 +13912,21 @@ impl OxideMergeApp {
         let offset_y = scrolled.state.clamped_offset().y;
         ui.data_mut(|d| d.insert_temp(offset_id, offset_y));
         let edges = tabs::overflow_edges(offset_y, viewport.height(), scrolled.content_size.y);
+        let n_rows = matched.len();
+        let vh = viewport.height();
+        // Snap to a whole row once the wheel settles (same idea as the strip).
+        let gesturing = ui.input(|i| {
+            i.smooth_scroll_delta().length_sq() > 0.5 || i.pointer.is_decidedly_dragging()
+        });
+        let settled =
+            pending_page.is_none() && !gesturing && scrolled.state.velocity().y.abs() < 8.0;
+        if settled && (edges.before || edges.after) {
+            let target = tabs::snap_scroll_offset_1d(n_rows, row_h, spacing, vh, offset_y);
+            if (target - offset_y).abs() > 0.5 {
+                ui.data_mut(|d| d.insert_temp(snap_id, target));
+                ui.ctx().request_repaint();
+            }
+        }
         let row_stride = row_h + spacing;
         let (off_above, off_below) = matched
             .iter()
@@ -13381,8 +13934,8 @@ impl OxideMergeApp {
             .map(|pos| {
                 let top = pos as f32 * row_stride;
                 let bottom = top + row_h;
-                let view_bottom = offset_y + viewport.height();
-                let fits = row_h <= viewport.height() + 0.5;
+                let view_bottom = offset_y + vh;
+                let fits = row_h <= vh + 0.5;
                 // Same bar as reveal: tall rows only need their top edge in view.
                 let in_view = if fits {
                     top >= offset_y - 0.5 && bottom <= view_bottom + 0.5
@@ -13398,7 +13951,7 @@ impl OxideMergeApp {
                 }
             })
             .unwrap_or((false, false));
-        let fade = 18.0;
+        let fade = TAB_EDGE_JUMP_FADE;
         let fade_rect = egui::Rect::from_min_max(
             egui::pos2(viewport.left() + side_pad, viewport.top()),
             egui::pos2(
@@ -13406,9 +13959,16 @@ impl OxideMergeApp {
                 viewport.bottom(),
             ),
         );
-        if edges.before {
+        // Overflow fades page; accent when the active tab is off that end
+        // (no floating name chip — same contract as the horizontal strip).
+        // Hide while the list is still gesturing or coasting so marks do not flicker.
+        let edge_quiet = !gesturing && scrolled.state.velocity().y.abs() < 8.0;
+        if edge_quiet && edges.before {
             let band = egui::Rect::from_min_size(fade_rect.min, vec2(fade_rect.width(), fade));
             paint_overflow_fade(ui.painter(), band, p.bar_background, false, true);
+            if off_above {
+                paint_list_jump_accent(ui, band, true);
+            }
             if overflow_fade_hit(
                 ui,
                 band,
@@ -13420,17 +13980,22 @@ impl OxideMergeApp {
                 if off_above {
                     self.invalidate_tab_reveal();
                 } else {
-                    ui.data_mut(|d| d.insert_temp(page_id, -(viewport.height() * 0.8)));
+                    let next =
+                        tabs::page_scroll_offset_1d(n_rows, row_h, spacing, vh, offset_y, -1.0);
+                    ui.data_mut(|d| d.insert_temp(page_id, next));
                 }
                 ui.ctx().request_repaint();
             }
         }
-        if edges.after {
+        if edge_quiet && edges.after {
             let band = egui::Rect::from_min_max(
                 egui::pos2(fade_rect.left(), fade_rect.bottom() - fade),
                 fade_rect.max,
             );
             paint_overflow_fade(ui.painter(), band, p.bar_background, false, false);
+            if off_below {
+                paint_list_jump_accent(ui, band, false);
+            }
             if overflow_fade_hit(
                 ui,
                 band,
@@ -13442,46 +14007,11 @@ impl OxideMergeApp {
                 if off_below {
                     self.invalidate_tab_reveal();
                 } else {
-                    ui.data_mut(|d| d.insert_temp(page_id, viewport.height() * 0.8));
+                    let next =
+                        tabs::page_scroll_offset_1d(n_rows, row_h, spacing, vh, offset_y, 1.0);
+                    ui.data_mut(|d| d.insert_temp(page_id, next));
                 }
                 ui.ctx().request_repaint();
-            }
-        }
-        if off_above || off_below {
-            let active_name = faces
-                .get(self.active)
-                .map(|face| face.name.as_str())
-                .unwrap_or("…");
-            let chip_font = FontId::proportional(theme::size::caption());
-            let short = fit_tab_text(ui, active_name, &chip_font, 120.0);
-            let ctx = ui.ctx().clone();
-            if off_above {
-                let label = format!("⌃ {short}");
-                if show_jump_active_chip(
-                    &ctx,
-                    egui::Id::unique("vertical_tab_jump_above"),
-                    egui::pos2(fade_rect.center().x, fade_rect.top() + 4.0),
-                    Align2::CENTER_TOP,
-                    &label,
-                    tr("tab.jump_active_above"),
-                ) {
-                    self.invalidate_tab_reveal();
-                    ui.ctx().request_repaint();
-                }
-            }
-            if off_below {
-                let label = format!("⌄ {short}");
-                if show_jump_active_chip(
-                    &ctx,
-                    egui::Id::unique("vertical_tab_jump_below"),
-                    egui::pos2(fade_rect.center().x, fade_rect.bottom() - 4.0),
-                    Align2::CENTER_BOTTOM,
-                    &label,
-                    tr("tab.jump_active_below"),
-                ) {
-                    self.invalidate_tab_reveal();
-                    ui.ctx().request_repaint();
-                }
             }
         }
         outcome
@@ -13497,118 +14027,152 @@ impl OxideMergeApp {
         let mut recovery_toggle: Option<usize> = None;
         let recovery_on = self.cfg.recovery;
         let mut drag_move: Option<(usize, usize)> = None;
-        let force_id = egui::Id::unique("tab_strip_force_reveal");
         let page_id = egui::Id::unique("tab_strip_page_dir");
-        let active_off_id = egui::Id::unique("tab_strip_active_off");
-        let force_reveal_active = ui
-            .data_mut(|d| d.remove_temp::<bool>(force_id))
-            .unwrap_or(false);
         let pending_page: f32 = ui
             .data_mut(|d| d.remove_temp::<f32>(page_id))
             .unwrap_or(0.0);
-        if force_reveal_active {
-            self.shown_active = None;
-        }
         let n_tabs = self.tabs.len();
         let faces = self.tab_faces();
         // One brief basename line; folder / path detail is on hover.
         let tab_height = 30.0 + theme::grow();
-        // A fixed row. `horizontal_centered` reserves whatever height the panel
-        // currently offers, so after the strip grows the tabs stay centered in
-        // that empty band and the comparison is pushed down.
-        ui.allocate_ui_with_layout(
+        let mut active_span: Option<egui::Rect> = None;
+        // Tabs start on the left; open / layout controls stay on the right.
+        let row = ui.allocate_ui_with_layout(
             vec2(ui.available_width(), tab_height),
-            Layout::right_to_left(Align::Center),
+            Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                let spacing_x = ui.spacing().item_spacing.x;
                 let open = tr("menu.open").trim_end_matches(['.', '…']);
-                if widgets::icon_button(ui, Icon::TabsVertical, tr("tab.layout_vertical")).clicked()
-                {
-                    self.edit_tab_presentation(|cfg| cfg.tab_layout = TabLayoutMode::Vertical);
-                }
-                if widgets::icon_button(ui, Icon::Plus, &widgets::with_key(open, Cmd::Open.key()))
-                    .clicked()
-                {
-                    new_tab = true;
-                }
-                // One Switch Tab control: search icon, or "N hidden" when the strip overflows.
-                // Always opens the same dialog (no separate overflow popup).
-                let mut switch_resp = None;
-                let mut switch_rect = egui::Rect::NOTHING;
-                if n_tabs > 1 {
-                    let (resp, rect) = switch_tabs_button(ui, n_tabs, tab_height);
-                    if resp.clicked() {
-                        self.switch_tabs = true;
-                    }
-                    switch_rect = rect;
-                    switch_resp = Some(resp);
-                }
                 let state_id = egui::Id::unique("tab_strip_scroll_metrics");
-                let (offset, width, max): (f32, f32, f32) =
+                let (offset, _width, max): (f32, f32, f32) =
                     ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
                 let icon_w = theme::icon_px(14.0);
                 let close_w = theme::icon_px(20.0);
                 let chrome = tabs::tab_chrome(icon_w, close_w);
                 let measure_font = FontId::proportional(theme::size::dense());
+                let active_font = theme::semibold(theme::size::dense());
+                // Each tab keeps a readable floor from its own name. A single-file
+                // tab must not inherit the width of a two-sided sample. The active
+                // tab is measured in semibold so activating it does not truncate.
+                let max_tab = tabs::TAB_MAX;
                 let mut preferred = Vec::with_capacity(n_tabs);
-                for face in &faces {
-                    let title_w = tab_text_width(ui, &face.name, &measure_font);
-                    preferred.push((chrome + title_w).clamp(tabs::TAB_MIN, tabs::TAB_MAX));
+                let mut mins = Vec::with_capacity(n_tabs);
+                for (i, face) in faces.iter().enumerate() {
+                    let font = if i == self.active {
+                        &active_font
+                    } else {
+                        &measure_font
+                    };
+                    let title_w = tab_text_width(ui, &face.name, font);
+                    let floor_w = tab_face_title_floor(ui, &face.name, font);
+                    let face_min = tabs::readable_tab_width(chrome, floor_w);
+                    let cap = max_tab.max(face_min);
+                    mins.push(face_min);
+                    preferred.push((chrome + title_w).clamp(face_min, cap));
                 }
-                // Icon buttons are 30×28 at the classic scale. Estimate the strip
-                // alone (both chevrons reserved) so scroll-right does not disable
-                // a button-width early. Use laid-out widths, not preferred — a
-                // shrink-to-fit strip must not look scrollable.
-                let scroll_btn = 30.0;
-                let spacing_x = ui.spacing().item_spacing.x;
-                let est_strip = if width > 1.0 {
-                    width
-                } else {
-                    (ui.available_width() - 2.0 * scroll_btn - 2.0 * spacing_x).max(1.0)
-                };
-                let est_layout = tabs::layout_strip(
-                    &preferred,
-                    est_strip,
-                    tabs::TAB_GAP,
-                    tabs::TAB_MIN,
-                    Some(self.active),
-                );
-                let est_content = tabs::strip_content_width(&est_layout.widths, tabs::TAB_GAP);
-                let est_scroll_max = if est_layout.scrolls {
-                    (est_content - est_strip).max(0.0)
+                // While the strip overflows, both arrows stay on screen so paging
+                // does not shift the row or leave an empty slot that looks like a
+                // blank tab. The arrow that cannot move is disabled. The button
+                // matches `icon_button`: icon plus padding, at least 30.
+                let scroll_btn = (theme::icon_px(16.0) + 20.0).max(30.0);
+                let icon_btn = scroll_btn;
+                // Last frame's hidden count: idle icon vs stable overflowing reservation.
+                let hidden_id = egui::Id::unique("tab_strip_hidden_count");
+                let hidden_prev: usize = ui.data(|d| d.get_temp(hidden_id)).unwrap_or(0);
+                let switcher_w = if n_tabs > 1 {
+                    switcher_trail_slot_width(ui, hidden_prev, n_tabs)
                 } else {
                     0.0
                 };
-                // Clamp a stale prior-frame offset so the chevron is not left
-                // enabled after overflow shrinks.
-                let right_enabled = est_scroll_max > offset.min(est_scroll_max) + 0.5;
-                let right = widgets::icon_button_enabled(
-                    ui,
-                    right_enabled,
-                    Icon::ChevronRight,
-                    tr("tab.scroll_right"),
+                // Room kept for *Open tabs*, +, and vertical layout on the right.
+                let trail = if n_tabs > 1 {
+                    switcher_w + 2.0 * icon_btn + 3.0 * spacing_x
+                } else {
+                    2.0 * icon_btn + 2.0 * spacing_x
+                };
+                // Debounce the row's outer width, not strip avail: Open-tabs
+                // collapsing must not re-reveal and yank the strip.
+                let row_w = ui.available_width();
+                let avail = (row_w - trail).max(1.0);
+                // Reveal again after the window width settles (not every resize frame).
+                // An arrow appearing must not do it: that follows a page scroll
+                // and would pull the current tab back over the page.
+                let row_id = egui::Id::unique("tab_strip_row_w");
+                if tab_size_stable_debounced(ui, row_id, row_w) {
+                    self.invalidate_tab_reveal();
+                }
+                let slot_w = scroll_btn + spacing_x;
+                let strip_both = (avail - 2.0 * slot_w).max(1.0);
+                let laid_both = tabs::layout_strip(
+                    &preferred,
+                    strip_both,
+                    tabs::TAB_GAP,
+                    &mins,
+                    Some(self.active),
                 );
-                // Left arrow + strip run left-to-right so a left click can scroll
-                // in the same frame as the right arrow already could.
+                let content_both = tabs::strip_content_width(&laid_both.widths, tabs::TAB_GAP);
+                let overflows = laid_both.scrolls && content_both > strip_both + 0.5;
+                // Use the scroll area's last metrics so a guessed strip width cannot
+                // leave the forward arrow enabled after the strip has hit the end.
+                // A sliced left stub is the *…* mark's job, not a lit chevron — that
+                // would mis-signal when more tabs still sit fully off to the left.
+                let left_enabled = overflows && offset > 0.5;
+                let right_enabled = overflows && max > offset + 0.5;
                 let mut slot = egui::Rect::NOTHING;
                 let mut assigned = Vec::new();
                 let mut hidden_now = 0;
-                let mut clip_before = false;
-                let mut clip_after = false;
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), tab_height),
+                let mut active_off = false;
+                let mut stub_left = 0.0_f32;
+                let mut stub_right = 0.0_f32;
+                // … jumps only when that stub is the active tab.
+                let mut stub_jump_left = false;
+                let mut stub_jump_right = false;
+                // Fully off (no visible slice) — edge fade recovers it.
+                let mut active_fully_left = false;
+                let mut active_fully_right = false;
+                let mut dragging_tab = false;
+                let mut strip_vel_x = 0.0_f32;
+                // Exact width so the strip region stays on the left instead of
+                // shrink-wrapping against the trailing controls.
+                let (region_rect, _) =
+                    ui.allocate_exact_size(vec2(avail, tab_height), Sense::hover());
+                let mut region = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("tab_strip_region")
+                        .max_rect(region_rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                region.set_clip_rect(region.clip_rect().intersect(region_rect));
+                region.spacing_mut().item_spacing.x = spacing_x;
+                // Right arrow first so a click can page in the same frame.
+                // Accessible name stays "Scroll tabs …"; the end tip is hover-only.
+                let right = overflows.then(|| {
+                    widgets::icon_button_enabled_tips(
+                        &mut region,
+                        right_enabled,
+                        Icon::ChevronRight,
+                        tr("tab.scroll_right"),
+                        tr("tab.scroll_at_end"),
+                    )
+                });
+                region.allocate_ui_with_layout(
+                    vec2(region.available_width(), tab_height),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = spacing_x;
-                        let left = widgets::icon_button_enabled(
-                            ui,
-                            est_scroll_max > 0.0 && offset.min(est_scroll_max) > 0.5,
-                            Icon::ChevronLeft,
-                            tr("tab.scroll_left"),
-                        );
-                        let direction = if left.clicked() {
+                        let left = overflows.then(|| {
+                            widgets::icon_button_enabled_tips(
+                                ui,
+                                left_enabled,
+                                Icon::ChevronLeft,
+                                tr("tab.scroll_left"),
+                                tr("tab.scroll_at_start"),
+                            )
+                        });
+                        let direction = if left.as_ref().is_some_and(|r| r.clicked()) {
                             -1.0
-                        } else if right.clicked() {
+                        } else if right.as_ref().is_some_and(|r| r.clicked()) {
                             1.0
                         } else if pending_page != 0.0 {
                             pending_page
@@ -13626,31 +14190,19 @@ impl OxideMergeApp {
                                 .layout(Layout::top_down(Align::Min)),
                         );
                         strip.set_clip_rect(strip.clip_rect().intersect(strip_slot));
-                        let seen_w_id = egui::Id::unique("tab_strip_seen_w");
-                        let seen_w = ui.data(|d| d.get_temp(seen_w_id)).unwrap_or(-1.0);
-                        if (seen_w - strip_width).abs() > 1.0 {
-                            self.invalidate_tab_reveal();
-                            ui.data_mut(|d| d.insert_temp(seen_w_id, strip_width));
-                        }
                         let laid = tabs::layout_strip(
                             &preferred,
                             strip_width,
                             tabs::TAB_GAP,
-                            tabs::TAB_MIN,
+                            &mins,
                             Some(self.active),
                         );
                         let scrolls = laid.scrolls;
                         assigned = laid.widths;
                         let content_w = tabs::strip_content_width(&assigned, tabs::TAB_GAP);
-                        let mut area = egui::ScrollArea::horizontal()
-                            .id_salt("tabs")
-                            .max_height(tab_height)
-                            .animated(false)
-                            .auto_shrink([false, true])
-                            .scroll_bar_visibility(
-                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                            );
-                        let page = if width > 1.0 { width } else { strip_width };
+                        // Page against this frame's strip width. A stale wider
+                        // `width` makes max_off collapse so "scroll left" no-ops.
+                        let page = strip_width;
                         // Prefer current strip geometry. A stored egui `max` from a
                         // previous overflow stays > 0 after tabs close or the strip
                         // widens and would keep arrow paging past the real end.
@@ -13659,24 +14211,122 @@ impl OxideMergeApp {
                         } else {
                             0.0
                         };
+                        let snap_id = egui::Id::unique("tab_strip_snap");
+                        let anim_id = egui::Id::unique("tab_strip_anim_target");
+                        let pending_snap = ui.data_mut(|d| d.remove_temp::<f32>(snap_id));
+                        let gesturing = ui.input(|i| {
+                            i.smooth_scroll_delta().length_sq() > 0.5
+                                || i.pointer.is_decidedly_dragging()
+                        });
+                        let revealing = self.shown_active != Some(self.active) && scrolls;
+                        let mut force_offset: Option<f32> = None;
                         if !scrolls && offset > 0.5 {
                             // Overflow ended (tabs closed / strip widened): snap
                             // back so a stale offset cannot leave the strip shifted.
-                            area = area.horizontal_scroll_offset(0.0);
+                            clear_scroll_target(ui, anim_id);
+                            force_offset = Some(0.0);
                         } else if direction != 0.0 {
-                            area = area.horizontal_scroll_offset(
-                                (offset + direction * page * 0.8).clamp(0.0, scroll_max),
+                            // Land on a whole tab. A fractional page leaves the current
+                            // tab cut off against the arrow, so its close control vanishes.
+                            // The user took the scroll position; stop reveal from
+                            // pulling the active tab back over the page on the next frame.
+                            self.shown_active = Some(self.active);
+                            // The chevron stays dimmed at offset 0; the *…* stub is what
+                            // pages left then. Seed from one tab width so that click moves.
+                            let from = if direction < 0.0 && offset <= 0.5 && pending_page < 0.0 {
+                                assigned
+                                    .first()
+                                    .copied()
+                                    .unwrap_or(page * 0.5)
+                                    .min(scroll_max)
+                                    .max(offset)
+                            } else {
+                                offset
+                            };
+                            let target = tabs::page_scroll_offset(
+                                &assigned,
+                                tabs::TAB_GAP,
+                                page,
+                                from,
+                                direction,
                             );
+                            clear_scroll_target(ui, anim_id);
+                            ui.data_mut(|d| d.insert_temp(anim_id, target));
+                            force_offset = Some(target);
+                        } else if revealing {
+                            // Switching to a tab must keep a tab flush with the left
+                            // arrow — right-aligning leaves a blank stub there.
+                            // Prefer the larger of layout max and last egui max so a
+                            // switcher reflow / content remainder cannot leave a gap
+                            // that keeps *Scroll tabs right* lit after reveal.
+                            let target = if self.active + 1 == n_tabs && scroll_max > 0.5 {
+                                scroll_max.max(max)
+                            } else {
+                                tabs::reveal_scroll_offset(
+                                    &assigned,
+                                    tabs::TAB_GAP,
+                                    strip_width,
+                                    offset,
+                                    self.active,
+                                )
+                            };
+                            if (target - offset).abs() > 0.5 {
+                                ui.data_mut(|d| d.insert_temp(anim_id, target));
+                                force_offset = Some(target);
+                                ui.ctx().request_repaint();
+                            } else if self.active + 1 == n_tabs && max > offset + 0.5 {
+                                // Layout target reached but egui still has room.
+                                ui.data_mut(|d| d.insert_temp(anim_id, max));
+                                force_offset = Some(max);
+                                ui.ctx().request_repaint();
+                            } else {
+                                clear_scroll_target(ui, anim_id);
+                                self.shown_active = Some(self.active);
+                            }
+                        } else if !gesturing
+                            && pending_snap.is_some_and(|target| (target - offset).abs() > 0.5)
+                        {
+                            let target = pending_snap.unwrap_or(offset);
+                            ui.data_mut(|d| d.insert_temp(anim_id, target));
+                            force_offset = Some(target);
                         } else if scrolls && offset > scroll_max + 0.5 {
-                            area = area.horizontal_scroll_offset(scroll_max);
+                            clear_scroll_target(ui, anim_id);
+                            force_offset = Some(scroll_max);
+                        }
+                        // Programmatic jumps must not fight egui kinetic rubber-band:
+                        // a resize can raise scroll_max above last frame's max_offset,
+                        // and the spring then pulls the offset back every frame.
+                        if force_offset.is_some() {
+                            strip.spacing_mut().scroll.kinetic.rubber_band = false;
+                            strip.spacing_mut().scroll.kinetic.decay_time = 0.0;
+                        }
+                        // Keep animation off so edge auto-scroll during a tab drag
+                        // (`scroll_with_delta`) stays frame-accurate. Programmatic
+                        // page/snap/reveal use `horizontal_scroll_offset`, which is
+                        // already applied instantly by egui.
+                        let mut area = egui::ScrollArea::horizontal()
+                            .id_salt("tabs")
+                            .max_height(tab_height)
+                            .animated(false)
+                            .auto_shrink([false, true])
+                            .scroll_source(egui::scroll_area::ScrollSource {
+                                scroll_bar: false,
+                                drag: egui::scroll_area::DragScroll::Never,
+                                // The wheel and trackpad follow the finger. A settled
+                                // offset snaps to a tab boundary below.
+                                mouse_wheel: true,
+                            })
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            );
+                        if let Some(target) = force_offset {
+                            area = area.horizontal_scroll_offset(target);
                         }
                         let output = area.show(&mut strip, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 let mut rects = Vec::with_capacity(n_tabs);
                                 let mut dragging: Option<usize> = None;
-                                let mut active_off_left = false;
-                                let mut active_off_right = false;
                                 for (i, face) in faces.iter().enumerate() {
                                     let active = i == self.active;
                                     let t = &self.tabs[i];
@@ -13685,20 +14335,21 @@ impl OxideMergeApp {
                                     } else {
                                         FontId::proportional(theme::size::dense())
                                     };
-                                    let text_budget = (assigned[i] - chrome).max(1.0);
-                                    let label = fit_tab_text(ui, &face.name, &font, text_budget);
-                                    let galley = egui::WidgetText::from(
-                                        egui::RichText::new(label).font(font),
-                                    )
-                                    .into_galley(
-                                        ui,
-                                        Some(egui::TextWrapMode::Truncate),
-                                        text_budget,
-                                        egui::TextStyle::Body,
-                                    );
                                     let w = assigned[i];
                                     let (rect, _) =
                                         ui.allocate_exact_size(vec2(w, tab_height), Sense::hover());
+                                    let visible_w = rect.intersect(slot).width();
+                                    // A barely-on-screen stub must not expose × to the
+                                    // pointer. Keyboard focus on the tab still keeps
+                                    // close in the tab order so reveal-by-focus works.
+                                    let tab_id = egui::Id::unique(("tab", face.id));
+                                    let close_id = egui::Id::unique(("tab_close", face.id));
+                                    let tab_focused = ui
+                                        .ctx()
+                                        .memory(|m| m.has_focus(tab_id) || m.has_focus(close_id));
+                                    let close_vis = visible_w >= TAB_CLOSE_MIN_VISIBLE
+                                        && visible_w >= w * 0.6 - 0.5;
+                                    let close_ok = close_vis || tab_focused;
                                     let close_rect = egui::Rect::from_center_size(
                                         egui::pos2(
                                             rect.right() - 5.0 - close_w / 2.0,
@@ -13706,15 +14357,16 @@ impl OxideMergeApp {
                                         ),
                                         egui::Vec2::splat(close_w),
                                     );
-                                    let tab_target = egui::Rect::from_min_max(
-                                        rect.min,
-                                        egui::pos2(close_rect.left(), rect.bottom()),
-                                    );
-                                    let resp = ui.interact(
-                                        tab_target,
-                                        egui::Id::unique(("tab", face.id)),
-                                        Sense::click_and_drag(),
-                                    );
+                                    let tab_target = if close_ok {
+                                        egui::Rect::from_min_max(
+                                            rect.min,
+                                            egui::pos2(close_rect.left(), rect.bottom()),
+                                        )
+                                    } else {
+                                        rect
+                                    };
+                                    let resp =
+                                        ui.interact(tab_target, tab_id, Sense::click_and_drag());
                                     resp.widget_info(|| {
                                         egui::WidgetInfo::selected(
                                             egui::Role::Button,
@@ -13725,32 +14377,27 @@ impl OxideMergeApp {
                                     });
                                     rects.push(rect);
                                     if active {
-                                        // Match reveal: a tab wider than the strip
-                                        // only needs its leading edge in view — and
-                                        // that edge must still sit inside the slot.
-                                        let left_clip = (slot.left() - rect.left()).max(0.0);
-                                        let right_clip = (rect.right() - slot.right()).max(0.0);
-                                        let fits = rect.width() <= slot.width() + 0.5;
-                                        let leading_in_slot = rect.left() <= slot.right() - 0.5;
-                                        let in_view = left_clip <= 0.5
-                                            && leading_in_slot
-                                            && (right_clip <= 0.5 || !fits);
-                                        if !in_view {
-                                            if left_clip > 0.5 {
-                                                active_off_left = true;
-                                            } else {
-                                                active_off_right = true;
-                                            }
+                                        // Cue *Open tabs* when the current comparison
+                                        // has left the strip entirely.
+                                        if rect.right() <= slot.left() + 0.5
+                                            || rect.left() >= slot.right() - 0.5
+                                        {
+                                            active_off = true;
                                         }
                                     }
                                     if resp.dragged() {
                                         dragging = Some(i);
+                                        dragging_tab = true;
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                                     }
                                     let close_resp = ui.interact(
                                         close_rect,
-                                        egui::Id::unique(("tab_close", face.id)),
-                                        Sense::click(),
+                                        close_id,
+                                        if close_ok {
+                                            Sense::click()
+                                        } else {
+                                            Sense::hover()
+                                        },
                                     );
                                     close_resp.widget_info(|| {
                                         egui::WidgetInfo::labeled(
@@ -13764,23 +14411,54 @@ impl OxideMergeApp {
                                         )
                                     });
                                     let painter = ui.painter();
-                                    let card = rect.shrink2(vec2(0.0, 2.0));
-                                    if active {
-                                        painter.rect(
-                                            card,
-                                            theme::radius::MD,
-                                            p.control,
-                                            Stroke::new(1.0, p.border_strong),
-                                            egui::StrokeKind::Inside,
-                                        );
-                                        painter.hline(
-                                            card.left() + 9.0..=card.right() - 9.0,
-                                            card.bottom() - 1.5,
-                                            Stroke::new(2.0_f32, p.accent),
-                                        );
-                                    } else if resp.hovered() || close_resp.hovered() {
-                                        painter.rect_filled(card, theme::radius::MD, p.item_hover);
+                                    let hovered = resp.hovered() || close_resp.hovered();
+                                    let pointed =
+                                        hovered || resp.has_focus() || close_resp.has_focus();
+                                    let (want_close, show_dirty) =
+                                        tab_end_slot(active, face.modified, pointed, false);
+                                    let show_close = want_close && close_ok;
+                                    // Always reserve the close slot in the label budget so
+                                    // hover does not reflow a truncated name.
+                                    let text_budget = (assigned[i] - chrome).max(1.0);
+                                    let label = fit_tab_text(ui, &face.name, &font, text_budget);
+                                    let galley = egui::WidgetText::from(
+                                        egui::RichText::new(label).font(font.clone()),
+                                    )
+                                    .into_galley(
+                                        ui,
+                                        Some(egui::TextWrapMode::Truncate),
+                                        text_budget,
+                                        egui::TextStyle::Body,
+                                    );
+                                    let attached = active && !resp.dragged();
+                                    let card = if attached {
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(rect.left(), rect.top() + 3.0),
+                                            rect.max,
+                                        )
+                                    } else {
+                                        rect.shrink2(vec2(0.0, 3.0))
+                                    };
+                                    if attached {
+                                        let visible = rect.intersect(slot);
+                                        if visible.width() > 1.0 {
+                                            active_span = Some(visible);
+                                        }
                                     }
+                                    paint_tab_surface(
+                                        painter,
+                                        card,
+                                        &p,
+                                        TabSurface {
+                                            document: true,
+                                            active,
+                                            hovered,
+                                            keyed: false,
+                                            dragged: resp.dragged(),
+                                            attached,
+                                        },
+                                    );
+                                    let emphasized = active || hovered || close_resp.has_focus();
                                     crate::ui::icons::paint(
                                         painter,
                                         egui::Rect::from_center_size(
@@ -13791,33 +14469,39 @@ impl OxideMergeApp {
                                             egui::Vec2::splat(icon_w),
                                         ),
                                         face.icon,
-                                        if active { p.accent } else { p.text_dim },
+                                        if active {
+                                            p.accent
+                                        } else if emphasized {
+                                            p.text
+                                        } else {
+                                            p.text_dim
+                                        },
                                     );
                                     let text_x = rect.left() + 14.0 + icon_w;
                                     painter.galley(
                                         egui::pos2(text_x, rect.center().y - galley.size().y / 2.0),
                                         galley,
-                                        if active { p.text } else { p.text_dim },
+                                        if emphasized { p.text } else { p.text_dim },
                                     );
-                                    if face.modified {
+                                    if show_dirty {
+                                        let dot_x = if show_close {
+                                            close_rect.left() - 8.0
+                                        } else {
+                                            rect.right() - 14.0
+                                        };
                                         painter.circle_filled(
-                                            egui::pos2(
-                                                close_rect.left() - 6.0,
-                                                close_rect.center().y,
-                                            ),
-                                            3.0,
-                                            p.text,
+                                            egui::pos2(dot_x, rect.center().y),
+                                            3.5,
+                                            p.accent,
                                         );
                                     }
-                                    let show_close = active
-                                        || resp.hovered()
-                                        || close_resp.hovered()
-                                        || close_resp.has_focus();
-                                    if close_resp.hovered() {
-                                        painter.rect_filled(
-                                            close_rect,
-                                            theme::radius::SM,
-                                            p.item_pressed,
+                                    if show_close
+                                        && (close_resp.hovered() || close_resp.has_focus())
+                                    {
+                                        painter.circle_filled(
+                                            close_rect.center(),
+                                            close_w * 0.46,
+                                            p.control_active,
                                         );
                                     }
                                     if show_close {
@@ -13828,38 +14512,38 @@ impl OxideMergeApp {
                                                 egui::Vec2::splat(theme::icon_px(11.0)),
                                             ),
                                             Icon::Close,
-                                            p.text_dim,
+                                            if close_resp.hovered() {
+                                                p.text
+                                            } else {
+                                                p.text_dim
+                                            },
                                         );
                                     }
-                                    widgets::focus_ring(ui, &resp, card, theme::radius::MD);
-                                    widgets::focus_ring(
-                                        ui,
-                                        &close_resp,
-                                        close_rect,
-                                        theme::radius::SM,
-                                    );
+                                    widgets::focus_ring(ui, &resp, card, theme::radius::LG);
+                                    if show_close {
+                                        widgets::focus_ring(
+                                            ui,
+                                            &close_resp,
+                                            close_rect,
+                                            theme::radius::LG,
+                                        );
+                                    }
                                     let close_resp = close_resp.on_hover_text(Cmd::CloseTab.tip());
-                                    if close_resp.clicked() || resp.middle_clicked() {
+                                    if (show_close && close_resp.clicked()) || resp.middle_clicked()
+                                    {
                                         close = Some(i);
                                     } else if resp.clicked() {
+                                        // May be cleared after edge …/fade handles the click.
                                         activate = Some(i);
                                     }
                                     let focused = resp.gained_focus() || close_resp.gained_focus();
-                                    let newly_active = active && self.shown_active != Some(i);
                                     // Skip auto-reveal while a tab is being dragged so
                                     // edge auto-scroll can move the strip freely.
-                                    let drag_scroll = ui
-                                        .input(|i| i.pointer.is_decidedly_dragging())
-                                        && !focused
-                                        && !force_reveal_active;
-                                    if !drag_scroll
-                                        && (focused
-                                            || newly_active
-                                            || (active && force_reveal_active))
-                                    {
-                                        // Bring a clipped tab into view. A tab wider
-                                        // than the strip only needs its left edge in
-                                        // view; chasing the right edge would loop.
+                                    // Active-tab reveal uses `reveal_scroll_offset` above
+                                    // so the left edge stays flush with a tab.
+                                    let drag_scroll =
+                                        ui.input(|i| i.pointer.is_decidedly_dragging()) && !focused;
+                                    if !drag_scroll && focused && !active {
                                         let delta = if rect.left() < slot.left() - 0.5
                                             || rect.left() > slot.right() - 0.5
                                         {
@@ -13872,13 +14556,11 @@ impl OxideMergeApp {
                                             0.0
                                         };
                                         if delta != 0.0 {
-                                            // Keep shown_active unset so the next frame
-                                            // retries if this scroll does not finish.
                                             ui.scroll_with_delta(vec2(delta, 0.0));
-                                        } else if newly_active || force_reveal_active {
-                                            self.shown_active = Some(i);
                                         }
                                     }
+                                    // `shown_active` is set when `reveal_scroll_offset`
+                                    // reports the strip is already on the right stop.
                                     let resp = resp.on_hover_text(&face.tooltip);
                                     let last = i + 1 == n_tabs;
                                     resp.context_menu(|ui| {
@@ -13938,12 +14620,6 @@ impl OxideMergeApp {
                                         }
                                     });
                                 }
-                                ui.data_mut(|d| {
-                                    d.insert_temp(
-                                        active_off_id,
-                                        (active_off_left, active_off_right),
-                                    );
-                                });
                                 let drag_pos = ui
                                     .ctx()
                                     .pointer_interact_pos()
@@ -13979,121 +14655,229 @@ impl OxideMergeApp {
                                         drag_move = Some((from, to));
                                     }
                                 }
+                                // Count only tabs fully outside the strip — a
+                                // partial slice is still on screen.
                                 hidden_now = rects
                                     .iter()
                                     .filter(|rect| {
-                                        rect.left() < slot.left() - 0.5
-                                            || rect.right() > slot.right() + 0.5
+                                        rect.right() <= slot.left() + 0.5
+                                            || rect.left() >= slot.right() - 0.5
                                     })
                                     .count();
-                                clip_before =
-                                    rects.iter().any(|rect| rect.left() < slot.left() - 0.5);
-                                clip_after =
-                                    rects.iter().any(|rect| rect.right() > slot.right() + 0.5);
+                                for (i, rect) in rects.iter().enumerate() {
+                                    let overlaps = rect.right() > slot.left() + 0.5
+                                        && rect.left() < slot.right() - 0.5;
+                                    if overlaps && rect.left() < slot.left() - 0.5 {
+                                        let visible =
+                                            (rect.right().min(slot.right()) - slot.left()).max(0.0);
+                                        if visible > stub_left {
+                                            stub_left = visible;
+                                            stub_jump_left = i == self.active;
+                                        }
+                                    }
+                                    if overlaps && rect.right() > slot.right() + 0.5 {
+                                        let visible =
+                                            (slot.right() - rect.left().max(slot.left())).max(0.0);
+                                        if visible > stub_right {
+                                            stub_right = visible;
+                                            stub_jump_right = i == self.active;
+                                        }
+                                    }
+                                    if rect.right() <= slot.left() + 0.5 && i == self.active {
+                                        active_fully_left = true;
+                                    }
+                                    if rect.left() >= slot.right() - 0.5 && i == self.active {
+                                        active_fully_right = true;
+                                    }
+                                }
                             });
                         });
-                        let metrics = (
+                        let mut metrics = (
                             output.state.clamped_offset().x,
                             output.inner_rect.width(),
                             (output.content_size.x - output.inner_rect.width()).max(0.0),
                         );
+                        // A fractional egui remainder past the last fully visible tab
+                        // would keep *Scroll tabs right* lit with nowhere useful to go.
+                        // Only at the true content end — not mid-page while animating.
+                        if stub_right < 0.5
+                            && !active_fully_right
+                            && !stub_jump_right
+                            && metrics.2 > metrics.0 + 0.5
+                            && metrics.0 >= scroll_max - 1.0
+                        {
+                            metrics.2 = metrics.0;
+                        }
+                        // The wheel follows the finger. Once it stops, rest on a tab
+                        // boundary so a name is not left cut off against the arrow.
+                        let settled = direction == 0.0
+                            && !ui.input(|i| {
+                                i.smooth_scroll_delta().length_sq() > 0.5
+                                    || i.pointer.is_decidedly_dragging()
+                            })
+                            && output.state.velocity().x.abs() < 8.0;
+                        if settled && scrolls {
+                            let revealing = self.shown_active != Some(self.active);
+                            let last = self.active + 1 == n_tabs;
+                            let near_end = metrics.2 > 0.5 && metrics.0 >= metrics.2 - 1.0;
+                            let target = if last && (revealing || near_end) {
+                                // Hold the true content end. A left-flush snap here
+                                // would re-open a gap and light the forward arrow.
+                                metrics.2
+                            } else {
+                                tabs::snap_scroll_offset(&assigned, tabs::TAB_GAP, page, metrics.0)
+                            };
+                            if (target - metrics.0).abs() > 0.5 {
+                                ui.data_mut(|d| d.insert_temp(snap_id, target));
+                                ui.ctx().request_repaint();
+                            } else if revealing {
+                                self.shown_active = Some(self.active);
+                            }
+                        }
                         if (metrics.0 - offset).abs() > 0.5 || (metrics.2 - max).abs() > 0.5 {
                             ui.ctx().request_repaint();
                         }
+                        strip_vel_x = output.state.velocity().x;
                         ui.data_mut(|d| d.insert_temp(state_id, metrics));
                     },
                 );
-                if let Some(resp) = switch_resp.as_ref() {
-                    paint_switch_tabs_chip(ui, switch_rect, resp, hidden_now);
-                }
-                let (off_left, off_right): (bool, bool) =
-                    ui.data(|d| d.get_temp(active_off_id)).unwrap_or_default();
-                // Edge fades follow the same clipped-tab geometry as +N.
-                let fade = 18.0;
-                if clip_before {
-                    let fade_rect = egui::Rect::from_min_size(slot.min, vec2(fade, slot.height()));
-                    paint_overflow_fade(ui.painter(), fade_rect, p.bar_background, true, true);
-                    if overflow_fade_hit(
+                // Thin stubs get "…". Jump only when that stub is the active tab;
+                // a neighbor stub pages. When the active tab is fully off, a fade
+                // jump recovers it — including beside a neighbor stub (… keeps
+                // paging; the fade hit skips the … chip).
+                // Hide while the strip is scrolling, coasting, or a tab is dragged
+                // so the marks do not flicker. A plain click must still hit them —
+                // do not treat pointer-down as a gesture here.
+                let edge_quiet = !dragging_tab
+                    && strip_vel_x.abs() < 8.0
+                    && ui.input(|i| i.smooth_scroll_delta().length_sq() <= 0.5);
+                let show_left = edge_quiet && stub_left > 0.5 && stub_left < TAB_EDGE_STUB_MAX;
+                let show_right = edge_quiet && stub_right > 0.5 && stub_right < TAB_EDGE_STUB_MAX;
+                let left_chip = show_left
+                    .then(|| tab_edge_ellipsis_chip(ui, slot, stub_left, true))
+                    .flatten();
+                let right_chip = show_right
+                    .then(|| tab_edge_ellipsis_chip(ui, slot, stub_right, false))
+                    .flatten();
+                // Fade before … so the chip paints on top; fade hits exclude the chip.
+                if edge_quiet
+                    && active_fully_left
+                    && !stub_jump_left
+                    && paint_tab_active_off_fade(
                         ui,
-                        fade_rect,
-                        egui::Id::unique("tab_fade_before"),
-                        off_left,
+                        slot,
+                        true,
                         tr("tab.jump_active_left"),
-                        tr("tab.page_left"),
-                    ) {
-                        if off_left {
-                            ui.data_mut(|d| d.insert_temp(force_id, true));
-                            self.invalidate_tab_reveal();
-                        } else {
-                            ui.data_mut(|d| d.insert_temp(page_id, -1.0_f32));
-                        }
-                        ui.ctx().request_repaint();
-                    }
+                        left_chip,
+                    )
+                {
+                    self.invalidate_tab_reveal();
+                    ui.ctx().request_repaint();
                 }
-                if clip_after {
-                    let fade_rect = egui::Rect::from_min_max(
-                        egui::pos2(slot.right() - fade, slot.top()),
-                        slot.max,
-                    );
-                    paint_overflow_fade(ui.painter(), fade_rect, p.bar_background, true, false);
-                    if overflow_fade_hit(
+                if show_left
+                    && paint_tab_edge_ellipsis(
                         ui,
-                        fade_rect,
-                        egui::Id::unique("tab_fade_after"),
-                        off_right,
+                        slot,
+                        stub_left,
+                        true,
+                        stub_jump_left,
+                        tr("tab.jump_active"),
+                        tr("tab.scroll_left"),
+                    )
+                {
+                    if stub_jump_left {
+                        self.invalidate_tab_reveal();
+                    } else {
+                        ui.data_mut(|d| d.insert_temp(page_id, -1.0_f32));
+                    }
+                    ui.ctx().request_repaint();
+                }
+                if edge_quiet
+                    && active_fully_right
+                    && !stub_jump_right
+                    && paint_tab_active_off_fade(
+                        ui,
+                        slot,
+                        false,
                         tr("tab.jump_active_right"),
-                        tr("tab.page_right"),
-                    ) {
-                        if off_right {
-                            ui.data_mut(|d| d.insert_temp(force_id, true));
-                            self.invalidate_tab_reveal();
-                        } else {
-                            ui.data_mut(|d| d.insert_temp(page_id, 1.0_f32));
-                        }
-                        ui.ctx().request_repaint();
-                    }
+                        right_chip,
+                    )
+                {
+                    self.invalidate_tab_reveal();
+                    ui.ctx().request_repaint();
                 }
-                if off_left || off_right {
-                    let active_name = faces
-                        .get(self.active)
-                        .map(|face| face.name.as_str())
-                        .unwrap_or("…");
-                    let chip_font = FontId::proportional(theme::size::caption());
-                    let short = fit_tab_text(ui, active_name, &chip_font, 96.0);
-                    let ctx = ui.ctx().clone();
-                    if off_left {
-                        let label = format!("‹ {short}");
-                        if show_jump_active_chip(
-                            &ctx,
-                            egui::Id::unique("tab_jump_active_left"),
-                            egui::pos2(slot.left() + 6.0, slot.center().y),
-                            Align2::LEFT_CENTER,
-                            &label,
-                            tr("tab.jump_active_left"),
-                        ) {
-                            ui.data_mut(|d| d.insert_temp(force_id, true));
-                            self.invalidate_tab_reveal();
-                            ui.ctx().request_repaint();
-                        }
+                if show_right
+                    && paint_tab_edge_ellipsis(
+                        ui,
+                        slot,
+                        stub_right,
+                        false,
+                        stub_jump_right,
+                        tr("tab.jump_active"),
+                        tr("tab.scroll_right"),
+                    )
+                {
+                    if stub_jump_right {
+                        self.invalidate_tab_reveal();
+                    } else {
+                        ui.data_mut(|d| d.insert_temp(page_id, 1.0_f32));
                     }
-                    if off_right {
-                        let label = format!("{short} ›");
-                        if show_jump_active_chip(
-                            &ctx,
-                            egui::Id::unique("tab_jump_active_right"),
-                            egui::pos2(slot.right() - 6.0, slot.center().y),
-                            Align2::RIGHT_CENTER,
-                            &label,
-                            tr("tab.jump_active_right"),
-                        ) {
-                            ui.data_mut(|d| d.insert_temp(force_id, true));
-                            self.invalidate_tab_reveal();
-                            ui.ctx().request_repaint();
-                        }
-                    }
+                    ui.ctx().request_repaint();
                 }
+                // Edge marks sit above clipped tabs; drop a same-frame activate.
+                if take_tab_edge_click(ui) {
+                    activate = None;
+                }
+                // Trailing controls stay on the right of the row.
+                let mut switch_resp = None;
+                let mut switch_rect = egui::Rect::NOTHING;
+                if n_tabs > 1 {
+                    let (resp, rect) = switch_tabs_button(ui, switcher_w, tab_height);
+                    if resp.clicked() {
+                        // Accent when the current tab is off-strip is a cue only;
+                        // the click always opens the switcher.
+                        self.switch_tabs = true;
+                    }
+                    switch_rect = rect;
+                    switch_resp = Some(resp);
+                }
+                if widgets::icon_button(ui, Icon::Plus, &widgets::with_key(open, Cmd::Open.key()))
+                    .clicked()
+                {
+                    new_tab = true;
+                }
+                if widgets::icon_button(ui, Icon::TabsVertical, tr("tab.layout_vertical")).clicked()
+                {
+                    self.edit_tab_presentation(|cfg| cfg.tab_layout = TabLayoutMode::Vertical);
+                }
+                if let Some(resp) = switch_resp.as_ref() {
+                    paint_switch_tabs_chip(ui, switch_rect, resp, hidden_now, active_off);
+                }
+                ui.data_mut(|d| d.insert_temp(hidden_id, hidden_now));
             },
         );
+        // The accent line is the current tab's bottom edge and meets the hairline
+        // at the tab's sides, with no gap between them.
+        let y = row.response.rect.bottom() - 0.5;
+        let hair = Stroke::new(1.0, p.border);
+        let painter = ui.ctx().layer_painter(ui.layer_id());
+        let x0 = row.response.rect.left() - 8.0;
+        let x1 = row.response.rect.right() + 8.0;
+        if let Some(active) = active_span {
+            if active.left() > x0 + 0.5 {
+                painter.hline(x0..=active.left(), y, hair);
+            }
+            painter.hline(
+                active.left()..=active.right(),
+                y,
+                Stroke::new(2.0, p.accent),
+            );
+            if x1 > active.right() + 0.5 {
+                painter.hline(active.right()..=x1, y, hair);
+            }
+        } else {
+            painter.hline(x0..=x1, y, hair);
+        }
         let ctx = ui.ctx().clone();
         self.apply_tab_outcome(
             &ctx,

@@ -6,8 +6,9 @@
 mod layout;
 
 pub use layout::{
-    layout_strip, overflow_edges, sidebar_frame, strip_content_width, tab_chrome, TAB_GAP, TAB_MAX,
-    TAB_MIN,
+    layout_strip, overflow_edges, page_scroll_offset, page_scroll_offset_1d, readable_tab_width,
+    reveal_scroll_offset, sidebar_frame, snap_scroll_offset, snap_scroll_offset_1d,
+    strip_content_width, tab_chrome, TAB_GAP, TAB_MAX,
 };
 
 use std::path::Path;

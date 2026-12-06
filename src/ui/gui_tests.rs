@@ -2470,6 +2470,7 @@ fn documents_and_spreadsheets_are_compared_as_their_text_and_stay_read_only() {
         "{:?}",
         v.panes[0].doc.description
     );
+    assert_eq!(gui.app.tabs[0].title(), "left.docx ↔ right.docx");
     // One block differs, which is the point of reading the words rather than the bytes.
     assert_eq!(v.diff.significant_blocks(), 1, "{} rows", v.diff.rows.len());
 }
@@ -6084,6 +6085,15 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
     gui.screen = egui::vec2(800.0, 480.0);
     gui.app.cfg.ui_font.size = *crate::config::FontChoice::UI_SIZES.end();
     gui.settle();
+    // Reveal/page scroll is animated; wait for the strip to finish at the end.
+    gui.frames(24);
+    gui.settle();
+    // The last comparison is current, so the strip sits at the end. Both arrows
+    // stay visible; only the forward one is disabled.
+    assert!(gui.shows(tr("tab.scroll_left")));
+    assert!(gui.shows(tr("tab.scroll_right")));
+    assert!(gui.widget(tr("tab.scroll_left")).enabled);
+    assert!(!gui.widget(tr("tab.scroll_right")).enabled);
     let left = gui.widget(tr("tab.scroll_left")).rect;
     let right = gui.widget(tr("tab.scroll_right")).rect;
     let switcher = gui.widget(tr("tab.switcher")).rect;
@@ -6096,20 +6106,65 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
             && w.rect.right() <= right.left()
             && (w.rect.center().y - right.center().y).abs() < 3.0
     });
-    assert!(
-        visible_tab.is_some(),
-        "a tab should fit between the aligned arrows"
-    );
+    assert!(visible_tab.is_some(), "a tab should fit between the arrows");
     let active = gui.app.active;
-    if !gui.widget(tr("tab.scroll_right")).enabled {
-        gui.click(tr("tab.scroll_left"));
-        gui.settle();
-    }
-    gui.click(tr("tab.scroll_right"));
-    assert_eq!(gui.app.active, active, "scrolling must not select a tab");
-    assert!(gui.widget(tr("tab.scroll_left")).enabled);
+    let active_title = gui.app.tabs[active].title();
     gui.click(tr("tab.scroll_left"));
+    // Programmatic page scroll is animated; wait for the strip to land.
+    gui.frames(24);
+    gui.settle();
+    assert_eq!(gui.app.active, active, "scrolling must not select a tab");
+    // Both arrows keep paging with a single chevron; neither changes meaning.
+    assert!(gui.shows(tr("tab.scroll_right")));
+    assert!(gui.widget(tr("tab.scroll_left")).enabled);
+    assert!(gui.widget(tr("tab.scroll_right")).enabled);
+    gui.click(tr("tab.scroll_right"));
+    gui.frames(24);
+    gui.settle();
+    assert_eq!(gui.app.active, active, "scrolling must not select a tab");
+    gui.click(tr("tab.scroll_left"));
+    gui.frames(24);
+    gui.settle();
+    // The current tab has left the strip. *Open tabs* only opens the switcher;
+    // picking that tab in the list brings it back.
+    let strip_y = gui.widget(tr("tab.scroll_left")).rect.center().y;
+    let strip_left = gui.widget(tr("tab.scroll_left")).rect.right();
+    let strip_right = gui.widget(tr("tab.scroll_right")).rect.left();
+    let strip_tab = |gui: &Gui, title: &str| -> Option<egui::Rect> {
+        gui.widgets.iter().find_map(|w| {
+            (named(w, title) && (w.rect.center().y - strip_y).abs() < 3.0).then_some(w.rect)
+        })
+    };
+    let active_rect = strip_tab(&gui, &active_title).expect("current tab in the strip row");
+    assert!(
+        active_rect.right() <= strip_left + 1.0 || active_rect.left() >= strip_right - 1.0,
+        "current tab should be off the strip after paging away"
+    );
     gui.click(tr("tab.switcher"));
+    gui.settle();
+    assert_eq!(gui.app.active, active);
+    assert!(
+        strip_tab(&gui, &active_title)
+            .is_some_and(|r| { r.right() <= strip_left + 1.0 || r.left() >= strip_right - 1.0 }),
+        "opening the switcher alone must not reveal the current tab"
+    );
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.settle();
+    // Re-selecting the current tab (as the switcher does via activate_tab)
+    // must bring it back into the strip.
+    gui.app.activate_tab(active);
+    gui.settle();
+    assert_eq!(gui.app.active, active);
+    let strip_left = gui.widget(tr("tab.scroll_left")).rect.right();
+    let strip_right = gui.widget(tr("tab.scroll_right")).rect.left();
+    let active_rect = strip_tab(&gui, &active_title).expect("current tab in the strip row");
+    assert!(
+        active_rect.left() >= strip_left - 1.0 && active_rect.right() <= strip_right + 1.0,
+        "re-activating the current tab should reveal it, got {:?}",
+        active_rect
+    );
+    gui.click(tr("tab.switcher"));
+    gui.settle();
     let entry = gui
         .widgets
         .iter()
@@ -6152,8 +6207,19 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
     gui.key(Modifiers::NONE, Key::Escape);
     let in_strip = |gui: &Gui| {
         let tab = gui.widget(&title).rect;
-        tab.left() >= gui.widget(tr("tab.scroll_left")).rect.right()
-            && tab.right() <= gui.widget(tr("tab.scroll_right")).rect.left()
+        let left_bound = gui
+            .widgets
+            .iter()
+            .find(|w| named(w, tr("tab.scroll_left")))
+            .map(|w| w.rect.right())
+            .unwrap_or(0.0);
+        let right_bound = gui
+            .widgets
+            .iter()
+            .find(|w| named(w, tr("tab.scroll_right")))
+            .map(|w| w.rect.left())
+            .unwrap_or(gui.screen.x);
+        tab.left() >= left_bound - 1.0 && tab.right() <= right_bound + 1.0
     };
     assert!(!in_strip(&gui), "the last tab should start off-screen");
     gui.ctx.memory_mut(|memory| memory.request_focus(tab_id));
@@ -6166,7 +6232,13 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
     assert!(gui.shows(&close_name));
 
     let start = gui.widget(&title).rect.center();
-    let edge = Pos2::new(left.right() + 5.0, start.y);
+    let left_edge = gui
+        .widgets
+        .iter()
+        .find(|w| named(w, tr("tab.scroll_left")))
+        .map(|w| w.rect.right())
+        .unwrap_or(8.0);
+    let edge = Pos2::new(left_edge + 5.0, start.y);
     gui.events.push(Event::PointerMoved(start));
     gui.frame();
     gui.events.push(Event::PointerButton {
@@ -6196,6 +6268,144 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
     assert_eq!(
         gui.app.tabs[0].id, last_id,
         "drag should reach the hidden first position"
+    );
+}
+
+#[test]
+fn paging_left_after_revealing_a_middle_tab_reaches_earlier_tabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pairs = Vec::new();
+    for i in 0..10 {
+        let a = dir.path().join(format!("left_{i}.txt"));
+        let b = dir.path().join(format!("right_{i}.txt"));
+        std::fs::write(&a, "left\n").unwrap();
+        std::fs::write(&b, "right\n").unwrap();
+        pairs.push([a, b]);
+    }
+    let mut gui = Gui::start("tab_page_left_after_reveal", compare(&pairs[0]));
+    for pair in &pairs[1..] {
+        gui.drop_files(pair);
+    }
+    gui.screen = egui::vec2(800.0, 480.0);
+    gui.app.cfg.ui_font.size = *crate::config::FontChoice::UI_SIZES.end();
+    gui.settle();
+    assert_eq!(gui.app.tabs.len(), 10);
+    // Switch to a middle tab so reveal left-flushes on it and hides the first.
+    gui.app.active = 5;
+    gui.app.invalidate_tab_reveal();
+    gui.settle();
+    assert_eq!(gui.app.active, 5);
+    assert!(
+        gui.widget(tr("tab.scroll_left")).enabled,
+        "tabs before the revealed middle tab must stay reachable"
+    );
+    let first = gui.app.tabs[0].title();
+    let strip_y = gui.widget(tr("tab.scroll_left")).rect.center().y;
+    let in_strip = |gui: &Gui, title: &str| {
+        let left_bound = gui.widget(tr("tab.scroll_left")).rect.right();
+        let right_bound = gui.widget(tr("tab.scroll_right")).rect.left();
+        gui.widgets.iter().any(|w| {
+            named(w, title)
+                && (w.rect.center().y - strip_y).abs() < 3.0
+                && w.rect.left() >= left_bound - 1.0
+                && w.rect.right() <= right_bound + 1.0
+        })
+    };
+    assert!(
+        !in_strip(&gui, &first),
+        "the first tab should start off-strip after revealing a middle tab"
+    );
+    for _ in 0..12 {
+        if !gui.widget(tr("tab.scroll_left")).enabled {
+            break;
+        }
+        gui.click(tr("tab.scroll_left"));
+        gui.frames(2);
+        if in_strip(&gui, &first) {
+            break;
+        }
+    }
+    assert!(
+        in_strip(&gui, &first),
+        "scrolling left must reach the earlier left↔right tab, got strip widgets: {:?}",
+        gui.widgets
+            .iter()
+            .filter(|w| (w.rect.center().y - strip_y).abs() < 3.0)
+            .map(|w| w.label.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(gui.app.active, 5, "paging must not change the current tab");
+}
+
+#[test]
+fn paging_right_then_left_can_show_the_first_tab_again() {
+    // Mirrors left_vs_right: a wider first compare, then many neighbors. After
+    // paging right and back left, the first tab must be reachable — settle-snap
+    // must not park on the second tab and hide the first.
+    let dir = tempfile::tempdir().unwrap();
+    let mut pairs = Vec::new();
+    let folder_a = dir.path().join("left");
+    let folder_b = dir.path().join("right");
+    std::fs::create_dir_all(&folder_a).unwrap();
+    std::fs::create_dir_all(&folder_b).unwrap();
+    std::fs::write(folder_a.join("a.txt"), "a\n").unwrap();
+    std::fs::write(folder_b.join("a.txt"), "b\n").unwrap();
+    pairs.push([folder_a, folder_b]);
+    for i in 0..8 {
+        let a = dir.path().join(format!("firmware_{i}.bin"));
+        let b = dir.path().join(format!("firmware_{i}_r.bin"));
+        std::fs::write(&a, [i as u8, 1, 2, 3]).unwrap();
+        std::fs::write(&b, [i as u8, 9, 8, 7]).unwrap();
+        pairs.push([a, b]);
+    }
+    let mut gui = Gui::start("tab_page_right_left_first", compare(&pairs[0]));
+    for pair in &pairs[1..] {
+        gui.drop_files(pair);
+    }
+    gui.screen = egui::vec2(800.0, 480.0);
+    gui.app.cfg.ui_font.size = *crate::config::FontChoice::UI_SIZES.end();
+    gui.settle();
+    gui.frames(12);
+    let first = gui.app.tabs[0].title();
+    assert!(gui.widget(tr("tab.scroll_left")).enabled || gui.shows(&first));
+    // Page toward the end, then all the way back.
+    for _ in 0..8 {
+        if !gui.widget(tr("tab.scroll_right")).enabled {
+            break;
+        }
+        gui.click(tr("tab.scroll_right"));
+        gui.frames(8);
+        gui.settle();
+    }
+    for _ in 0..16 {
+        if !gui.widget(tr("tab.scroll_left")).enabled {
+            break;
+        }
+        gui.click(tr("tab.scroll_left"));
+        gui.frames(8);
+        gui.settle();
+    }
+    let strip_y = gui.widget(tr("tab.scroll_left")).rect.center().y;
+    let left_bound = gui.widget(tr("tab.scroll_left")).rect.right();
+    let right_bound = gui.widget(tr("tab.scroll_right")).rect.left();
+    let first_in_strip = gui.widgets.iter().any(|w| {
+        named(w, &first)
+            && (w.rect.center().y - strip_y).abs() < 3.0
+            && w.rect.right() > left_bound + 1.0
+            && w.rect.left() < right_bound - 1.0
+    });
+    assert!(
+        first_in_strip,
+        "after paging right then left, {first:?} must be visible; strip={:?}",
+        gui.widgets
+            .iter()
+            .filter(|w| (w.rect.center().y - strip_y).abs() < 3.0)
+            .map(|w| w.label.clone())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !gui.widget(tr("tab.scroll_left")).enabled,
+        "at the start the left arrow should be dimmed"
     );
 }
 
@@ -6340,7 +6550,8 @@ fn tab_layout_switch_keeps_the_comparison_and_options_cancel_restores_it() {
     gui.settle();
     assert_eq!(gui.app.cfg.tab_layout, TabLayoutMode::Horizontal);
     assert_eq!(gui.app.tabs[0].id, id);
-    assert!(gui.shows(tr("tab.scroll_left")));
+    assert!(!gui.shows(tr("tab.scroll_left")));
+    assert!(!gui.shows(tr("tab.scroll_right")));
     assert!(!gui.shows(tr("tab.collapse")));
 
     gui.click(tr("menu.options").trim_end_matches(['.', '…']));
@@ -6412,6 +6623,410 @@ fn open_tabs_distinguishes_comparisons_with_matching_relative_paths() {
 }
 
 #[test]
+fn edge_fade_jumps_to_the_active_tab_when_it_is_fully_off_strip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pairs = Vec::new();
+    for i in 0..10 {
+        let a = dir.path().join(format!("left_{i}_{}.txt", "a".repeat(100)));
+        let b = dir
+            .path()
+            .join(format!("right_{i}_{}.txt", "b".repeat(100)));
+        std::fs::write(&a, "left\n").unwrap();
+        std::fs::write(&b, "right\n").unwrap();
+        pairs.push([a, b]);
+    }
+    let mut gui = Gui::start("tab_edge_jump_active", compare(&pairs[0]));
+    for pair in &pairs[1..] {
+        gui.drop_files(pair);
+    }
+    gui.screen = egui::vec2(800.0, 480.0);
+    gui.app.cfg.ui_font.size = *crate::config::FontChoice::UI_SIZES.end();
+    gui.settle();
+    let active = gui.app.active;
+    let active_title = gui.app.tabs[active].title();
+    // Page away until the current tab is fully off a clean right edge (no thin
+    // neighbor stub). A stub would show … for paging instead of the fade jump.
+    let mut saw_off = false;
+    for _ in 0..16 {
+        if !gui.widget(tr("tab.scroll_left")).enabled {
+            break;
+        }
+        gui.click(tr("tab.scroll_left"));
+        gui.settle();
+        let strip_y = gui.widget(tr("tab.scroll_left")).rect.center().y;
+        let strip_right = gui.widget(tr("tab.scroll_right")).rect.left();
+        let active_rect = gui.widgets.iter().find_map(|w| {
+            (named(w, &active_title) && (w.rect.center().y - strip_y).abs() < 3.0).then_some(w.rect)
+        });
+        if active_rect.is_some_and(|r| r.left() >= strip_right - 1.0) {
+            saw_off = true;
+        }
+        if gui.shows(tr("tab.jump_active_right")) {
+            break;
+        }
+    }
+    assert!(
+        saw_off,
+        "current tab should leave the strip after paging away"
+    );
+    assert!(
+        gui.shows(tr("tab.jump_active_right")),
+        "clean edge should offer a fade jump when the current tab is fully off"
+    );
+    assert!(
+        !gui.widgets
+            .iter()
+            .any(|w| w.label.contains("Switch tab") && w.rect.top() > 90.0),
+        "precondition: switcher closed"
+    );
+    gui.click(tr("tab.jump_active_right"));
+    gui.frames(24);
+    gui.settle();
+    assert_eq!(gui.app.active, active);
+    assert!(
+        !gui.widgets
+            .iter()
+            .any(|w| named(w, tr("tab.switcher")) && w.rect.top() > 90.0),
+        "edge fade must not open the switcher"
+    );
+    let strip_y = gui.widget(tr("tab.scroll_left")).rect.center().y;
+    let strip_left = gui.widget(tr("tab.scroll_left")).rect.right();
+    let strip_right = gui.widget(tr("tab.scroll_right")).rect.left();
+    let active_rect = gui
+        .widgets
+        .iter()
+        .find_map(|w| {
+            (named(w, &active_title) && (w.rect.center().y - strip_y).abs() < 3.0).then_some(w.rect)
+        })
+        .expect("current tab in the strip row");
+    assert!(
+        active_rect.left() >= strip_left - 1.0 && active_rect.right() <= strip_right + 1.0,
+        "edge fade should reveal the current tab, got {:?}",
+        active_rect
+    );
+}
+
+#[test]
+fn active_tab_preferred_width_uses_semibold() {
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let name = "firmware.bin ↔ firmware.bin";
+        let regular = FontId::proportional(theme::size::dense());
+        let bold = theme::semibold(theme::size::dense());
+        let thin = tab_text_width(ui, name, &regular);
+        let thick = tab_text_width(ui, name, &bold);
+        assert!(
+            thick + 0.01 >= thin,
+            "semibold measure {thick} should be at least regular {thin}"
+        );
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn switcher_off_strip_tip_is_status_not_jump_action() {
+    let status = tr("tab.active_off_strip");
+    let jump = tr("tab.jump_active");
+    assert!(
+        !status.eq_ignore_ascii_case(jump),
+        "off-strip switcher tip must not reuse the jump-action string"
+    );
+    assert!(
+        !status.to_ascii_lowercase().starts_with("show "),
+        "status tip should not read as a show/jump action: {status}"
+    );
+}
+
+#[test]
+fn idle_switcher_slot_is_narrower_than_hidden_count_label() {
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let idle = switcher_slot_width(ui, 0);
+        let busy = switcher_slot_width(ui, 9);
+        assert!(
+            idle + 8.0 < busy,
+            "idle icon slot {idle} should be narrower than hidden label {busy}"
+        );
+        assert!((idle - 30.0).abs() < 0.5, "idle floor is 30, got {idle}");
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn overflowing_switcher_trail_width_stays_stable_across_hidden_counts() {
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let n_tabs = 10;
+        let a = switcher_trail_slot_width(ui, 1, n_tabs);
+        let b = switcher_trail_slot_width(ui, 9, n_tabs);
+        assert!(
+            (a - b).abs() < 0.5,
+            "trail reservation must not track live hidden ({a} vs {b})"
+        );
+        let idle = switcher_trail_slot_width(ui, 0, n_tabs);
+        assert!(
+            idle + 8.0 < a,
+            "idle icon slot {idle} should be narrower than overflowing {a}"
+        );
+        // Live label for 1 hidden can be narrower than the reserved worst-case slot.
+        let live_one = switcher_slot_width(ui, 1);
+        assert!(
+            live_one <= a + 0.5,
+            "reservation for n_tabs-1 covers a small live count ({live_one} vs {a})"
+        );
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn tab_resize_debounce_ignores_switcher_only_avail_jitter() {
+    // Outer row width is what arms reveal; a trail-only change (same row_w)
+    // must not look like a window resize.
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("test_tab_row_debounce");
+    let mut fires = 0;
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            time: Some(0.0),
+            ..Default::default()
+        },
+        |ui| {
+            if tab_size_stable_debounced(ui, id, 800.0) {
+                fires += 1;
+            }
+        },
+    );
+    output.textures_delta.clear();
+    assert_eq!(fires, 0);
+    // Same outer width after the debounce window — first stable fire.
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            time: Some(TAB_RESIZE_DEBOUNCE_SECS + 0.01),
+            ..Default::default()
+        },
+        |ui| {
+            if tab_size_stable_debounced(ui, id, 800.0) {
+                fires += 1;
+            }
+        },
+    );
+    output.textures_delta.clear();
+    assert_eq!(fires, 1);
+    // Trail/avail would have changed; row width did not — no second fire.
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            time: Some(TAB_RESIZE_DEBOUNCE_SECS + 1.0),
+            ..Default::default()
+        },
+        |ui| {
+            if tab_size_stable_debounced(ui, id, 800.0) {
+                fires += 1;
+            }
+        },
+    );
+    output.textures_delta.clear();
+    assert_eq!(fires, 1);
+}
+
+#[test]
+fn vertical_off_view_active_uses_fade_not_name_chip() {
+    use crate::config::TabLayoutMode;
+    let dir = tempfile::tempdir().unwrap();
+    let mut pairs = Vec::new();
+    for i in 0..14 {
+        let a = dir.path().join(format!("v{i}_a.txt"));
+        let b = dir.path().join(format!("v{i}_b.txt"));
+        std::fs::write(&a, "a\n").unwrap();
+        std::fs::write(&b, "b\n").unwrap();
+        pairs.push([a, b]);
+    }
+    let mut gui = Gui::start("vertical_tab_fade_no_chip", compare(&pairs[0]));
+    for pair in &pairs[1..] {
+        gui.drop_files(pair);
+    }
+    gui.menu(&[tr("menu.view"), tr("tab.layout"), tr("tab.layout_vertical")]);
+    gui.screen = egui::vec2(900.0, 360.0);
+    gui.settle();
+    assert_eq!(gui.app.cfg.tab_layout, TabLayoutMode::Vertical);
+    assert_eq!(gui.app.active, pairs.len() - 1);
+    let active_title = gui.app.tabs[gui.app.active].title();
+    // Last tab starts revealed; page up until it sits below the viewport.
+    let page_up = tr("tab.page_above");
+    for _ in 0..32 {
+        if gui.shows(tr("tab.jump_active_below")) {
+            break;
+        }
+        if gui.shows(page_up) {
+            gui.click(page_up);
+            gui.frames(8);
+            gui.settle();
+        } else {
+            gui.frames(4);
+        }
+    }
+    assert!(
+        gui.shows(tr("tab.jump_active_below")),
+        "off-view active should expose the accent fade jump tip"
+    );
+    // Floating name chips used the tab title as their own button; the fade tip
+    // must be the recovery control, not a duplicate title chip in the fade band.
+    let jump = gui.widget(tr("tab.jump_active_below")).rect;
+    let chip_like = gui.widgets.iter().any(|w| {
+        named(w, &active_title)
+            && w.role == accesskit::Role::Button
+            && (w.rect.center().y - jump.center().y).abs() < jump.height()
+            && w.rect.height() <= jump.height() + 4.0
+            && w.rect.width() < 160.0
+    });
+    assert!(
+        !chip_like,
+        "vertical overflow must not draw a floating name chip for {active_title}"
+    );
+}
+
+#[test]
+fn tab_resize_debounce_fires_once_after_stable() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("test_tab_resize_debounce");
+    let mut fires = 0;
+    // First observation only records.
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        if tab_size_stable_debounced(ui, id, 400.0) {
+            fires += 1;
+        }
+    });
+    output.textures_delta.clear();
+    assert_eq!(fires, 0);
+    // Size change arms the timer.
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            time: Some(1.0),
+            ..Default::default()
+        },
+        |ui| {
+            if tab_size_stable_debounced(ui, id, 420.0) {
+                fires += 1;
+            }
+        },
+    );
+    output.textures_delta.clear();
+    assert_eq!(fires, 0);
+    // Still changing — no fire.
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            time: Some(1.05),
+            ..Default::default()
+        },
+        |ui| {
+            if tab_size_stable_debounced(ui, id, 440.0) {
+                fires += 1;
+            }
+        },
+    );
+    output.textures_delta.clear();
+    assert_eq!(fires, 0);
+    // Stable past the debounce window.
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            time: Some(1.05 + TAB_RESIZE_DEBOUNCE_SECS + 0.01),
+            ..Default::default()
+        },
+        |ui| {
+            if tab_size_stable_debounced(ui, id, 440.0) {
+                fires += 1;
+            }
+        },
+    );
+    output.textures_delta.clear();
+    assert_eq!(fires, 1);
+    // Same size again does not re-fire.
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            time: Some(2.0),
+            ..Default::default()
+        },
+        |ui| {
+            if tab_size_stable_debounced(ui, id, 440.0) {
+                fires += 1;
+            }
+        },
+    );
+    output.textures_delta.clear();
+    assert_eq!(fires, 1);
+}
+
+#[test]
+fn stub_jump_and_fade_tips_stay_distinct() {
+    let stub = tr("tab.jump_active");
+    let fade_left = tr("tab.jump_active_left");
+    let fade_right = tr("tab.jump_active_right");
+    assert!(
+        stub.to_ascii_lowercase().contains("current"),
+        "active-stub … tip should name the current tab: {stub}"
+    );
+    assert_ne!(
+        stub, fade_left,
+        "fade keeps a directional tip, distinct from the stub-jump tip"
+    );
+    assert_ne!(stub, fade_right);
+}
+
+#[test]
+fn edge_ellipsis_hit_stays_inside_stub_footprint() {
+    let slot = egui::Rect::from_min_size(egui::pos2(40.0, 8.0), egui::vec2(320.0, 30.0));
+    let left = tab_edge_stub_rect(slot, 18.0, true).expect("left stub");
+    assert!(left.width() <= TAB_EDGE_STUB_MAX + 0.01);
+    assert!(left.left() >= slot.left() - 0.01);
+    assert!(left.right() <= slot.left() + TAB_EDGE_STUB_MAX + 0.01);
+    let right =
+        tab_edge_stub_rect(slot, TAB_EDGE_STUB_MAX + 16.0, false).expect("right stub capped");
+    assert!((right.width() - TAB_EDGE_STUB_MAX).abs() < 0.01);
+    assert!(right.right() <= slot.right() + 0.01);
+    assert!(right.left() >= slot.right() - TAB_EDGE_STUB_MAX - 0.01);
+    assert!(tab_edge_stub_rect(slot, 0.25, true).is_none());
+
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let stub = tab_edge_stub_rect(slot, 16.0, true).expect("stub");
+        let _ = paint_tab_edge_ellipsis(ui, slot, 16.0, true, false, "jump", "page");
+        let font = FontId::proportional(theme::size::caption());
+        let galley = ui
+            .painter()
+            .layout_no_wrap("…".to_owned(), font, egui::Color32::PLACEHOLDER);
+        let pad_x = ((stub.width() - galley.size().x) * 0.5).clamp(1.0, 4.0);
+        let size = egui::vec2(
+            (galley.size().x + 2.0 * pad_x).min(stub.width()),
+            galley.size().y + 8.0,
+        );
+        let hit = egui::Rect::from_center_size(stub.center(), size).intersect(stub);
+        assert!(
+            hit.left() >= stub.left() - 0.01
+                && hit.right() <= stub.right() + 0.01
+                && hit.top() >= stub.top() - 0.01
+                && hit.bottom() <= stub.bottom() + 0.01,
+            "hit {hit:?} must stay inside stub {stub:?}"
+        );
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn tab_title_floor_is_narrower_for_a_single_file_than_a_comparison() {
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let font = FontId::proportional(theme::size::dense());
+        let single = tab_face_title_floor(ui, "firmware.bin", &font);
+        let both = tab_face_title_floor(ui, "left.rs ↔ right.rs", &font);
+        assert!(
+            single + 8.0 < both,
+            "single-file floor {single} should be well below comparison floor {both}"
+        );
+        assert!(single > 1.0 && both > single);
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
 fn shortened_tab_labels_keep_both_filename_suffixes() {
     let ctx = egui::Context::default();
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -6419,11 +7034,21 @@ fn shortened_tab_labels_keep_both_filename_suffixes() {
         let title = format!("{prefix}before.rs ↔ {prefix}after.rs");
         let font = FontId::proportional(18.0);
         let label = fit_tab_text(ui, &title, &font, 220.0);
+        assert!(label.contains('…'), "{label}");
+        let mut sides = label.split(" ↔ ");
+        let left = sides.next().unwrap_or("");
+        let right = sides.next().unwrap_or("");
         assert!(
-            label.contains("before.rs ↔ ") && label.ends_with("after.rs"),
-            "{label}"
+            left.starts_with("shar") && right.starts_with("shar"),
+            "a shortened name should keep a readable start, got {label}"
         );
-        assert!(label.contains('…'));
+        assert!(
+            left.chars().take_while(|c| *c != '…').count() >= 4
+                && right.chars().take_while(|c| *c != '…').count() >= 4,
+            "keep at least four leading graphemes, got {label}"
+        );
+        assert!(left.ends_with(".rs") && right.ends_with(".rs"), "{label}");
+        assert_ne!(left, right, "{label}");
         let compact = "a.rs ↔ …model.rs";
         let width = ui.fonts_mut(|fonts| {
             fonts
@@ -6432,7 +7057,44 @@ fn shortened_tab_labels_keep_both_filename_suffixes() {
                 .x
         });
         let title = format!("a.rs ↔ {prefix}model.rs");
-        assert_eq!(fit_tab_text(ui, &title, &font, width + 1.0), compact);
+        let fitted = fit_tab_text(ui, &title, &font, width + 1.0);
+        assert!(fitted.starts_with("a.rs ↔ "), "{fitted}");
+        let right = fitted.split(" ↔ ").nth(1).unwrap_or("");
+        assert!(right.contains('…') && right.ends_with(".rs"), "{fitted}");
+        assert!(
+            right.starts_with("shar"),
+            "the shortened name should keep the start of the file name, got {fitted}"
+        );
+        let narrow = ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap("soft….bin".into(), font.clone(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        });
+        let software = fit_tab_text(ui, "software.bin", &font, narrow);
+        let firmware = fit_tab_text(ui, "firmware.bin", &font, narrow);
+        assert_ne!(software, firmware, "{software} vs {firmware}");
+        assert!(software.ends_with(".bin") && firmware.ends_with(".bin"));
+        assert!(
+            software.starts_with("so") && firmware.starts_with("fi"),
+            "{software} vs {firmware}"
+        );
+        let roomy = ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(
+                    "softwa…re.bin".into(),
+                    font.clone(),
+                    egui::Color32::PLACEHOLDER,
+                )
+                .size()
+                .x
+        });
+        let software = fit_tab_text(ui, "software.bin", &font, roomy);
+        let firmware = fit_tab_text(ui, "firmware.bin", &font, roomy);
+        assert!(
+            software.starts_with("soft") && firmware.starts_with("firm"),
+            "with a little more width the start should stay, got {software} vs {firmware}"
+        );
     });
     output.textures_delta.clear();
 }

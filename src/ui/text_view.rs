@@ -2256,14 +2256,18 @@ impl TextView {
             .panes
             .iter()
             .map(|p| {
-                let name = match (&p.doc.description, &p.doc.path) {
-                    (Some(d), _) => d.clone(),
-                    (None, Some(path)) => path
-                        .file_name()
-                        .map(|f| f.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                    (None, None) => tr("untitled").to_string(),
-                };
+                // A file is named by its filename, including one read as text
+                // (Word, spreadsheet, PDF, notebook, ELF). The description keeps
+                // the longer note for the pane, and names a side that has no file.
+                let name = p
+                    .doc
+                    .path
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| p.doc.description.clone())
+                    .unwrap_or_else(|| tr("untitled").to_string());
                 if p.doc.modified {
                     format!("{name}*")
                 } else {

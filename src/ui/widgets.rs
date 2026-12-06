@@ -381,6 +381,17 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
 }
 
 pub fn icon_button_enabled(ui: &mut Ui, enabled: bool, icon: Icon, tip: &str) -> Response {
+    icon_button_enabled_tips(ui, enabled, icon, tip, tip)
+}
+
+/// Like [`icon_button_enabled`], with a separate tooltip when the control cannot be used.
+pub fn icon_button_enabled_tips(
+    ui: &mut Ui,
+    enabled: bool,
+    icon: Icon,
+    tip: &str,
+    disabled_tip: &str,
+) -> Response {
     paint_button(
         ui,
         Some(icon),
@@ -392,7 +403,7 @@ pub fn icon_button_enabled(ui: &mut Ui, enabled: bool, icon: Icon, tip: &str) ->
         enabled,
     )
     .on_hover_text(tip)
-    .on_disabled_hover_text(tip)
+    .on_disabled_hover_text(disabled_tip)
 }
 
 /// [`icon_button`] whose tooltip adds `hint`, dimmed, below `tip`; it is named by `tip` alone.
