@@ -5670,7 +5670,7 @@ fn switcher_trail_slot_width(ui: &egui::Ui, hidden: usize, n_tabs: usize) -> f32
     }
     // Two digits cover typical overflow; beyond that the live label may shorten
     // slightly inside the slot rather than steal more strip width.
-    let reserved = n_tabs.saturating_sub(1).max(1).min(9);
+    let reserved = n_tabs.saturating_sub(1).clamp(1, 9);
     switcher_slot_width(ui, reserved)
 }
 
