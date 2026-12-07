@@ -218,7 +218,10 @@ pub fn lookup(alias: &str, port: Option<u16>, user: Option<&str>) -> Result<Reso
 
 /// The text of the configuration file at `path`. One another user could have written is refused
 /// when `own`, as `ssh` refuses it: it may name a command to run.
-fn read_config_file(path: &Path, own: bool) -> std::io::Result<String> {
+fn read_config_file(
+    path: &Path,
+    #[cfg_attr(not(unix), allow(unused_variables))] own: bool,
+) -> std::io::Result<String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
     #[cfg(unix)]
