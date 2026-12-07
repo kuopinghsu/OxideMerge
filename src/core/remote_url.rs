@@ -103,6 +103,10 @@ pub(crate) fn decode(text: &str, bad: impl Fn() -> String + Copy) -> Result<Stri
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let hex = text.get(i + 1..i + 3).with_context(bad)?;
+            // `from_str_radix` accepts a leading `+` or `-`; require two hex digits.
+            if !hex.as_bytes().iter().all(|b| b.is_ascii_hexdigit()) {
+                bail!(bad());
+            }
             out.push(u8::from_str_radix(hex, 16).ok().with_context(bad)?);
             i += 3;
         } else {

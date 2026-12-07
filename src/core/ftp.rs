@@ -389,10 +389,12 @@ fn client_identity(
 fn handshake(
     tcp: TcpStream,
     tls: &Tls,
+    cancel: &AtomicBool,
 ) -> Result<Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>> {
     let conn = rustls::ClientConnection::new(tls.config.clone(), tls.name.clone())?;
     let mut s = rustls::StreamOwned::new(conn, tcp);
     while s.conn.is_handshaking() {
+        check(cancel)?;
         if let Err(e) = s.conn.complete_io(&mut s.sock) {
             if let Some(why) = tls.refused.lock().ok().and_then(|mut r| r.take()) {
                 return Err(why);
@@ -400,6 +402,7 @@ fn handshake(
             return Err(anyhow::Error::from(e).context(tr("msg.ftps_handshake")));
         }
     }
+    check(cancel)?;
     Ok(Box::new(s))
 }
 
@@ -513,13 +516,13 @@ impl Control {
         }
     }
 
-    fn start_tls(&mut self) -> Result<()> {
+    fn start_tls(&mut self, cancel: &AtomicBool) -> Result<()> {
         let tls = self.tls.clone().context("TLS")?;
         let old = std::mem::replace(&mut self.stream, BufReader::new(Stream::Gone));
         let Stream::Plain(tcp) = old.into_inner() else {
             bail!("TLS");
         };
-        self.stream = BufReader::new(Stream::Tls(handshake(tcp, &tls)?));
+        self.stream = BufReader::new(Stream::Tls(handshake(tcp, &tls, cancel)?));
         Ok(())
     }
 
@@ -544,6 +547,7 @@ impl Control {
         if let Some(proxy) = &self.proxy {
             return super::net::connect(&self.host, port, Some(proxy), cancel);
         }
+        check(cancel)?;
         let tcp = TcpStream::connect_timeout(&SocketAddr::new(self.peer, port), CONNECT_TIMEOUT)?;
         tcp.set_read_timeout(Some(CONNECT_TIMEOUT))?;
         tcp.set_write_timeout(Some(CONNECT_TIMEOUT))?;
@@ -601,13 +605,19 @@ impl Control {
     /// Starts the transfer `line` asks for over a new data connection, secured once the server
     /// has said it is ready (it starts its side of the TLS handshake only then).
     fn transfer(&mut self, line: &str, cancel: &AtomicBool) -> Result<Stream> {
+        check(cancel)?;
         let (tcp, listener) = match self.active {
             true => (None, Some(self.listen()?)),
             false => (Some(self.open_data(cancel)?), None),
         };
+        check(cancel)?;
         let reply = self.cmd(line)?;
         if reply.code != 125 && reply.code != 150 {
             bail!("{reply}");
+        }
+        if let Err(e) = check(cancel) {
+            self.owed += 1;
+            return Err(e);
         }
         let tcp = match (tcp, listener) {
             (Some(tcp), _) => tcp,
@@ -621,7 +631,7 @@ impl Control {
             (None, None) => bail!("FTP"),
         };
         match self.tls.clone() {
-            Some(tls) => match handshake(tcp, &tls) {
+            Some(tls) => match handshake(tcp, &tls, cancel) {
                 Ok(s) => Ok(Stream::Tls(s)),
                 Err(e) => {
                     self.owed += 1;
@@ -661,9 +671,30 @@ impl Control {
         }
     }
 
+    /// Leaves a directory [`probe`] entered, back at the directory the session started in.
+    /// A session left inside the probed directory would resolve later names from there.
+    fn leave_dir(&mut self) -> Result<()> {
+        let home = match self.home.as_str() {
+            "" => "/",
+            home => home,
+        };
+        match self.cmd(&format!("CWD {home}")) {
+            Ok(reply) if reply.code == 250 => Ok(()),
+            Ok(reply) => {
+                self.broken = true;
+                bail!("{reply}")
+            }
+            Err(e) => {
+                self.broken = true;
+                Err(e)
+            }
+        }
+    }
+
     /// Whether `remote` is a folder, a file, or neither, without `MLST`.
     fn probe(&mut self, remote: &str) -> Result<Option<EntryKind>> {
         if self.cmd(&format!("CWD {remote}"))?.code == 250 {
+            self.leave_dir()?;
             return Ok(Some(EntryKind::Dir));
         }
         let size = self.cmd(&format!("SIZE {remote}"))?;
@@ -773,7 +804,7 @@ impl Client {
             broken: false,
         };
         if conn.protocol == Protocol::FtpsImplicit {
-            c.start_tls()?;
+            c.start_tls(cancel)?;
         }
         let hello = c.reply()?;
         if hello.code != 220 {
@@ -790,7 +821,7 @@ impl Client {
                     &[("server", shown.clone()), ("reply", reply.to_string())]
                 ));
             }
-            c.start_tls()?;
+            c.start_tls(cancel)?;
         }
         check(cancel)?;
         let user = c.cmd(&format!("USER {}", conn.user))?;
@@ -885,13 +916,21 @@ impl Client {
             .collect())
     }
 
-    fn file_stamp(c: &mut Control, remote: &str) -> Result<Option<RemoteStamp>> {
+    fn file_stamp(c: &mut Control, remote: &str, file_only: bool) -> Result<Option<RemoteStamp>> {
         if c.mlst {
-            return Ok(c.mlst(remote)?.map(|e| e.stamp.unwrap_or_default()));
+            return Ok(c
+                .mlst(remote)?
+                .filter(|entry| !file_only || entry.kind == Kind::File)
+                .map(|e| e.stamp.unwrap_or_default()));
         }
         let size = c.cmd(&format!("SIZE {remote}"))?;
         let size = match size.code {
-            213 => size.text.trim().parse().unwrap_or(0),
+            213 => size
+                .text
+                .trim()
+                .parse()
+                .with_context(|| format!("{}: {size}", tr("msg.ftp_bad_reply")))?,
+            550 if file_only => return Ok(None),
             550 => {
                 return Ok((c.probe(remote)? == Some(EntryKind::Dir)).then(RemoteStamp::default));
             }
@@ -927,19 +966,25 @@ struct Download<'a> {
 
 impl Download<'_> {
     /// After a TLS data connection that ended without a `close_notify`: fails unless the
-    /// server, asked, gives the size that came (or cannot say).
+    /// server confirms the exact number of bytes received.
     fn check_size(&mut self) -> Result<()> {
         let size = self.control.cmd(&format!("SIZE {}", self.remote))?;
-        match size.text.trim().parse::<u64>() {
-            Ok(n) if size.code == 213 && n != self.read => bail!(tr("msg.ftp_truncated")),
-            _ => Ok(()),
-        }
+        verify_download_size(&size, self.read)
     }
+}
+
+fn verify_download_size(reply: &Reply, received: u64) -> Result<()> {
+    anyhow::ensure!(
+        reply.code == 213 && reply.text.trim().parse::<u64>() == Ok(received),
+        "{}",
+        tr("msg.ftp_truncated")
+    );
+    Ok(())
 }
 
 impl Read for Download<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.done {
+        if self.done || buf.is_empty() {
             return Ok(0);
         }
         let n = self.data.read_data(buf, &mut self.unclean)?;
@@ -966,13 +1011,13 @@ impl Drop for Download<'_> {
 }
 
 impl RemoteFs for Client {
-    fn open_read(&self, remote: &str) -> Result<Box<dyn Read + '_>> {
+    fn open_read(&self, remote: &str, cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
         let cannot = || trf("msg.sftp_cannot_read", &[("path", remote.to_string())]);
-        let never = AtomicBool::new(false);
-        self.fresh(&never).with_context(cannot)?;
+        check(cancel)?;
+        self.fresh(cancel).with_context(cannot)?;
         let mut control = self.control.borrow_mut();
         let data = control
-            .transfer(&format!("RETR {remote}"), &never)
+            .transfer(&format!("RETR {remote}"), cancel)
             .with_context(cannot)?;
         Ok(Box::new(Download {
             data,
@@ -1058,7 +1103,7 @@ impl RemoteFs for Client {
     }
 
     fn stamp(&self, remote: &str) -> Result<Option<RemoteStamp>> {
-        Self::file_stamp(&mut self.control.borrow_mut(), remote)
+        Self::file_stamp(&mut self.control.borrow_mut(), remote, false)
             .with_context(|| trf("msg.sftp_cannot_read", &[("path", remote.to_string())]))
     }
 
@@ -1140,7 +1185,8 @@ impl RemoteWrite for Client {
         let written = {
             let mut c = self.control.borrow_mut();
             let mut buf = vec![0u8; CHUNK];
-            let sent = (|| -> Result<()> {
+            let sent = (|| -> Result<u64> {
+                let mut sent = 0u64;
                 loop {
                     check(cancel)?;
                     let n = from.read(&mut buf)?;
@@ -1148,22 +1194,39 @@ impl RemoteWrite for Client {
                         break;
                     }
                     data.write_all(&buf[..n])?;
+                    sent += n as u64;
                 }
                 data.finish_upload()?;
-                Ok(())
+                Ok(sent)
             })();
             drop(data);
             let done = c.finish();
-            sent.and(done)
+            sent.and_then(|n| done.map(|()| n))
         };
-        if let Err(e) = written {
-            let stamp = self.stamp(remote).ok().flatten();
-            return Err(e.context(cannot()).context(PartlyWritten {
-                path: remote.to_string(),
-                stamp,
-            }));
+        let sent = match written {
+            Ok(n) => n,
+            Err(e) => {
+                let stamp = self.stamp(remote).ok().flatten();
+                return Err(e.context(cannot()).context(PartlyWritten {
+                    path: remote.to_string(),
+                    stamp,
+                }));
+            }
+        };
+        // The transfer reply says the server accepted the bytes, not that it kept them.
+        // The file has to be there, and the same length as what was sent.
+        let stamp =
+            Self::file_stamp(&mut self.control.borrow_mut(), remote, true).with_context(cannot)?;
+        match stamp {
+            Some(stamp) if stamp.size == sent => Ok(stamp),
+            Some(stamp) => Err(anyhow::anyhow!(tr("msg.ftp_upload_unconfirmed"))
+                .context(cannot())
+                .context(PartlyWritten {
+                    path: remote.to_string(),
+                    stamp: Some(stamp),
+                })),
+            None => Err(anyhow::anyhow!(tr("msg.ftp_upload_unconfirmed")).context(cannot())),
         }
-        Ok(self.stamp(remote)?.unwrap_or_default())
     }
 
     fn make_dir(&self, remote: &str) -> Result<()> {
@@ -1341,6 +1404,100 @@ pub(crate) mod test_server;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unclean_ftps_download_requires_a_matching_size_reply() {
+        for (code, text, received, valid) in [
+            (213, "12", 12, true),
+            (213, "0", 0, true),
+            (213, "12", 11, false),
+            (213, "unknown", 12, false),
+            (502, "not implemented", 12, false),
+            (550, "12", 12, false),
+        ] {
+            let reply = Reply {
+                code,
+                text: text.to_string(),
+            };
+            assert_eq!(
+                verify_download_size(&reply, received).is_ok(),
+                valid,
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_acknowledged_ftp_upload_without_a_destination_is_unconfirmed() {
+        for mlst in [false, true] {
+            let server = ts::start(Options {
+                mlst,
+                discard_upload: true,
+                ..Default::default()
+            });
+            let never = AtomicBool::new(false);
+            let client = Client::connect(&conn(Protocol::Ftp, server.port), &never).unwrap();
+            let local = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(local.path(), "local content").unwrap();
+            let error = client
+                .put(local.path(), "/missing.txt", None, false, &never)
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains(tr("msg.ftp_upload_unconfirmed")),
+                "{error:#}"
+            );
+            assert!(!server.root.path().join("missing.txt").exists());
+        }
+    }
+
+    #[test]
+    fn a_short_ftp_upload_is_unconfirmed_and_a_retry_can_finish_it() {
+        for mlst in [false, true] {
+            let server = ts::start(Options {
+                mlst,
+                short_upload: Some(4),
+                ..Default::default()
+            });
+            let never = AtomicBool::new(false);
+            let client = Client::connect(&conn(Protocol::Ftp, server.port), &never).unwrap();
+            let local = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(local.path(), "local content").unwrap();
+            let error = client
+                .put(local.path(), "/short.txt", None, false, &never)
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains(tr("msg.ftp_upload_unconfirmed")),
+                "{error:#}"
+            );
+            let partial = error.downcast_ref::<PartlyWritten>().unwrap();
+            assert_eq!(
+                std::fs::read(server.root.path().join("short.txt")).unwrap(),
+                b"loca"
+            );
+            let stamp = client
+                .put(local.path(), "/short.txt", partial.stamp, false, &never)
+                .unwrap();
+            assert_eq!(stamp.size, "local content".len() as u64);
+            assert_eq!(
+                std::fs::read(server.root.path().join("short.txt")).unwrap(),
+                b"local content"
+            );
+        }
+    }
+
+    #[test]
+    fn probing_a_folder_returns_to_the_directory_it_started_in() {
+        let server = ts::start(Options::default());
+        std::fs::create_dir_all(server.root.path().join("data/sub")).unwrap();
+        let never = AtomicBool::new(false);
+        let client = Client::connect(&conn(Protocol::Ftp, server.port), &never).unwrap();
+        assert_eq!(client.kind("/data/sub").unwrap(), Some(EntryKind::Dir));
+        let pwd = client.control.borrow_mut().cmd("PWD").unwrap();
+        assert_eq!(quoted(&pwd.text).as_deref(), Some("/"));
+        assert!(client.kind("/data/missing").is_err());
+        let pwd = client.control.borrow_mut().cmd("PWD").unwrap();
+        assert_eq!(quoted(&pwd.text).as_deref(), Some("/"));
+    }
 
     #[test]
     fn replies_and_listings_are_read_as_servers_write_them() {

@@ -10,12 +10,13 @@ mod markdown;
 mod notebook;
 pub(crate) mod pdf;
 
-pub use markdown::{
-    docx_blocks, pdf_blocks, pin_slide_media_uris, pptx_blocks, unpin_slide_media_uris, xlsx_blocks,
-};
+#[cfg(test)]
+pub use markdown::PresentationPicture;
+pub use markdown::{docx_blocks, pdf_blocks, pptx_blocks, xlsx_blocks, PresentationBlocks};
 pub use pdf::NoTextLayer;
 
 use anyhow::{bail, Context, Result};
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -215,6 +216,17 @@ fn part(path: &Path, name: &str) -> Result<Vec<u8>> {
 fn optional_part(path: &Path, name: &str) -> Result<Option<Vec<u8>>> {
     let file = std::fs::File::open(path)?;
     let mut archive = zip::ZipArchive::new(file)?;
+    optional_archive_part(&mut archive, name)
+}
+
+fn archive_part(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Result<Vec<u8>> {
+    optional_archive_part(archive, name)?.with_context(|| format!("{name} is missing"))
+}
+
+fn optional_archive_part(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+    name: &str,
+) -> Result<Option<Vec<u8>>> {
     let entry = match archive.by_name(name) {
         Ok(entry) => entry,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
@@ -243,6 +255,87 @@ const ODF_TABLE: &str = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
 const MARKUP_COMPATIBILITY: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const STRICT_R: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+
+fn slide_namespace(ns: &str) -> &str {
+    match ns {
+        "http://purl.oclc.org/ooxml/presentationml/main" => P,
+        "http://purl.oclc.org/ooxml/drawingml/main" => A,
+        _ => ns,
+    }
+}
+
+fn package_xml(xml: &[u8]) -> Result<Cow<'_, str>> {
+    let (encoding, bom) = encoding_rs::Encoding::for_bom(xml).unwrap_or((encoding_rs::UTF_8, 0));
+    encoding
+        .decode_without_bom_handling_and_without_replacement(&xml[bom..])
+        .context("invalid XML character encoding")
+}
+
+/// Tracks the selected branch of each open PowerPoint AlternateContent element.
+#[derive(Default)]
+struct SlideAlternatives(Vec<(usize, bool)>);
+
+impl SlideAlternatives {
+    fn skip_start(
+        &mut self,
+        depth: usize,
+        local: &str,
+        reader: &quick_xml::NsReader<&[u8]>,
+        element: &quick_xml::events::BytesStart<'_>,
+    ) -> bool {
+        if local == "AlternateContent" {
+            self.0.push((depth, false));
+            return false;
+        }
+        let Some((parent, selected)) = self.0.last_mut() else {
+            return false;
+        };
+        if depth != *parent + 1 || !matches!(local, "Choice" | "Fallback") {
+            return false;
+        }
+        if *selected {
+            return true;
+        }
+        *selected = local == "Fallback"
+            || attribute(element, "Requires").is_some_and(|requires| {
+                // A few tokens are enough: a long list is not a real Office requirement, and
+                // resolving each against every binding would grow with their product.
+                const MAX_REQUIRES: usize = 32;
+                let mut prefixes = requires.split_whitespace();
+                let mut n = 0;
+                let mut ok = false;
+                for prefix in prefixes.by_ref() {
+                    n += 1;
+                    if n > MAX_REQUIRES {
+                        return false;
+                    }
+                    use quick_xml::name::{QName, ResolveResult};
+                    let name = format!("{prefix}:_");
+                    let (resolved, _) = reader.resolver().resolve_attribute(QName(&name));
+                    let known = match resolved {
+                        ResolveResult::Bound(ns) => {
+                            matches!(slide_namespace(ns.as_ref()), P | A | R | STRICT_R)
+                        }
+                        _ => false,
+                    };
+                    if !known {
+                        return false;
+                    }
+                    ok = true;
+                }
+                ok
+            });
+        !*selected
+    }
+
+    fn end(&mut self, depth: usize) {
+        if self.0.last().is_some_and(|(start, _)| *start == depth) {
+            self.0.pop();
+        }
+    }
+}
 
 /// An element's namespace and local name, so that a document is read by what its elements mean
 /// rather than by the prefix it happens to use for them.
@@ -298,96 +391,153 @@ fn document(path: &Path, cancel: Option<&AtomicBool>) -> Result<String> {
     }
 }
 
-/// The words of each slide of a PowerPoint package, in the order `ppt/presentation.xml` lists
-/// them, slides separated by a blank line.
+/// The words of each slide of a PowerPoint package, in the presentation's slide order.
 fn presentation(path: &Path, cancel: Option<&AtomicBool>) -> Result<String> {
-    let slides = slide_parts(path)?;
-    if slides.is_empty() {
-        bail!("the presentation lists no slides");
-    }
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let slides = slide_parts(&mut archive, cancel)?;
     let mut out = String::new();
-    let mut found = false;
     for (i, name) in slides.iter().enumerate() {
         check(cancel)?;
-        let Some(xml) = optional_part(path, name)? else {
-            continue;
-        };
-        found = true;
-        if i > 0 && !out.is_empty() {
-            while out.ends_with('\n') {
-                out.pop();
-            }
-            out.push_str("\n\n");
+        let xml = archive_part(&mut archive, name)?;
+        if i > 0 {
+            out.push('\n');
         }
-        out.push_str(&slide_text(&xml, cancel)?);
-        if out.len() > MAX_OUTPUT {
-            break;
+        let text = slide_text(&xml, cancel).with_context(|| format!("{name} cannot be read"))?;
+        let needs_newline = !text.ends_with('\n');
+        check_presentation_output(out.len() + text.len() + usize::from(needs_newline))?;
+        out.push_str(&text);
+        // Even a slide with no text occupies a line, in addition to the separator.
+        if needs_newline {
+            out.push('\n');
         }
-    }
-    if !found {
-        bail!("none of the slides the presentation lists is in the file");
     }
     Ok(out)
 }
 
-/// The slide parts of `ppt/presentation.xml`, in show order.
-pub(super) fn slide_parts(path: &Path) -> Result<Vec<String>> {
-    let xml = part(path, "ppt/presentation.xml")?;
-    let rels =
-        relationships(&optional_part(path, "ppt/_rels/presentation.xml.rels")?.unwrap_or_default());
+fn check_presentation_output(bytes: usize) -> Result<()> {
+    if bytes > MAX_OUTPUT {
+        bail!(
+            "PowerPoint comparison is incomplete because the extracted text exceeds {} MiB",
+            MAX_OUTPUT >> 20
+        );
+    }
+    Ok(())
+}
+
+/// Resolves every slide listed by the presentation.
+fn slide_parts(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<String>> {
+    let manifest = presentation_part_name(archive)?;
+    let xml = archive_part(archive, &manifest)?;
     let mut ids = Vec::new();
-    let source = String::from_utf8_lossy(&xml).into_owned();
+    let source = package_xml(&xml).with_context(|| format!("{manifest} cannot be read"))?;
     let mut reader = quick_xml::NsReader::from_str(&source);
     reader.config_mut().expand_empty_elements = true;
     let mut buf = Vec::new();
-    loop {
+    let mut depth = 0usize;
+    let mut root_seen = false;
+    for read in 0.. {
+        if read % CHECK_EVERY == 0 {
+            check(cancel)?;
+        }
         buf.clear();
         match reader.read_event_into(&mut buf) {
-            Ok(quick_xml::events::Event::Start(ref e))
-            | Ok(quick_xml::events::Event::Empty(ref e)) => {
+            Ok(quick_xml::events::Event::Start(ref e)) => {
                 let (ns, local) = named(&reader, e.name());
-                // `r:id` names the relationship; plain `id` is only PowerPoint's own slide id.
-                if ns.as_deref() == Some(P) && local == "sldId" {
-                    if let Some(rid) = attribute_ns(e, "id") {
-                        ids.push(rid);
+                let ns = ns.as_deref().map(slide_namespace);
+                if depth == 0 {
+                    if root_seen || ns != Some(P) || local != "presentation" {
+                        bail!("{manifest} is not a PowerPoint presentation");
                     }
+                    root_seen = true;
+                }
+                depth += 1;
+                // `r:id` names the relationship; plain `id` is only PowerPoint's own slide id.
+                if ns == Some(P) && local == "sldId" {
+                    ids.push(
+                        slide_relationship_id(&reader, e)
+                            .context("a listed slide has no relationship ID")?,
+                    );
                 }
             }
+            Ok(quick_xml::events::Event::End(_)) => depth -= 1,
             Ok(quick_xml::events::Event::Eof) => break,
             Ok(_) => {}
             Err(e) => bail!("{e}"),
         }
     }
-    let mut out = Vec::new();
-    for id in &ids {
-        if let Some((_, target)) = rels.iter().find(|(rid, _)| rid == id) {
-            if let Some(name) = part_name("ppt", target) {
-                out.push(name);
-            }
-        }
+    if depth != 0 {
+        bail!("{manifest} ended before all elements closed");
     }
-    if out.is_empty() {
-        for (_, target) in &rels {
-            if target.contains("slides/slide") {
-                if let Some(name) = part_name("ppt", target) {
-                    if !out.contains(&name) {
-                        out.push(name);
-                    }
-                }
-            }
-        }
+    if ids.is_empty() {
+        bail!("the presentation lists no slides");
     }
-    Ok(out)
+    let (folder, file) = manifest.rsplit_once('/').unwrap_or(("", &manifest));
+    let relationships = part_relationships_name(folder, file);
+    let xml = archive_part(archive, &relationships)?;
+    let mut rels = std::collections::HashMap::new();
+    read_package_relationships(&xml, |e, id, target| {
+        if internal_office_relationship(e, "/slide") {
+            rels.insert(id, target);
+        }
+    })
+    .with_context(|| format!("{relationships} cannot be read"))?;
+    ids.into_iter()
+        .map(|id| {
+            check(cancel)?;
+            let target = rels
+                .get(&id)
+                .with_context(|| format!("slide relationship {id} is missing or invalid"))?;
+            let name = part_name(folder, target)
+                .with_context(|| format!("slide relationship {id} has an invalid target"))?;
+            if archive.index_for_name(&name).is_none() {
+                bail!("{name} is missing");
+            }
+            Ok(name)
+        })
+        .collect()
 }
 
-/// Value of an attribute whose local name is `name` and that carries a namespace prefix
-/// (such as `r:id`), so it is not confused with an unprefixed attribute of the same local name.
-fn attribute_ns(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<String> {
+fn presentation_part_name(archive: &mut zip::ZipArchive<std::fs::File>) -> Result<String> {
+    let Some(xml) = optional_archive_part(archive, "_rels/.rels")? else {
+        // Older inputs may only contain the presentation and its own relationships.
+        return Ok("ppt/presentation.xml".to_string());
+    };
+    let mut presentations = Vec::new();
+    read_package_relationships(&xml, |e, _, target| {
+        if internal_office_relationship(e, "/officeDocument") {
+            presentations.push(target);
+        }
+    })
+    .context("_rels/.rels cannot be read")?;
+    let [target] = presentations.as_slice() else {
+        bail!("expected one internal officeDocument relationship in _rels/.rels");
+    };
+    part_name("", target).context("the officeDocument relationship has an invalid target")
+}
+
+fn internal_office_relationship(e: &quick_xml::events::BytesStart<'_>, suffix: &str) -> bool {
+    attribute(e, "Type").as_deref().is_some_and(|kind| {
+        [R, STRICT_R]
+            .iter()
+            .any(|ns| kind.strip_prefix(ns) == Some(suffix))
+    }) && attribute(e, "TargetMode")
+        .as_deref()
+        .is_none_or(|mode| mode == "Internal")
+}
+
+fn slide_relationship_id(
+    reader: &quick_xml::NsReader<&[u8]>,
+    e: &quick_xml::events::BytesStart<'_>,
+) -> Option<String> {
+    use quick_xml::name::ResolveResult;
     e.attributes().flatten().find_map(|a| {
-        let key = a.key.as_ref();
-        let key = std::str::from_utf8(key.as_bytes()).unwrap_or("");
-        let local = key.rsplit(':').next().unwrap_or(key);
-        (key.contains(':') && local == name).then(|| {
+        let (ns, local) = reader.resolver().resolve_attribute(a.key);
+        let relationship =
+            matches!(ns, ResolveResult::Bound(ns) if matches!(ns.as_ref(), R | STRICT_R));
+        (relationship && local.as_ref() == "id").then(|| {
             a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map_or_else(|_| a.value.to_string(), |v| v.into_owned())
         })
@@ -396,7 +546,7 @@ fn attribute_ns(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<Str
 
 /// The words of one slide's DrawingML: one line a paragraph.
 fn slide_text(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<String> {
-    let source = String::from_utf8_lossy(xml).into_owned();
+    let source = package_xml(xml)?;
     let mut reader = quick_xml::NsReader::from_str(&source);
     reader.config_mut().trim_text(false);
     reader.config_mut().expand_empty_elements = true;
@@ -407,6 +557,9 @@ fn slide_text(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<String> {
     let (mut runs, mut properties, mut words) = (0usize, 0usize, 0usize);
     let mut buf = Vec::new();
     let mut skipped = Vec::new();
+    let mut root_seen = false;
+    let mut depth = 0usize;
+    let mut alternatives = SlideAlternatives::default();
     for read in 0.. {
         if read % CHECK_EVERY == 0 {
             check(cancel)?;
@@ -415,14 +568,23 @@ fn slide_text(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<String> {
         match reader.read_event_into(&mut buf) {
             Ok(quick_xml::events::Event::Start(ref e)) => {
                 let (ns, local) = named(&reader, e.name());
-                // Markup Compatibility fallback holds the same words as the Choice before it.
-                if ns.as_deref() == Some(MARKUP_COMPATIBILITY) && local == "Fallback" {
+                let ns = ns.as_deref().map(slide_namespace);
+                if depth == 0 {
+                    if root_seen || ns != Some(P) || local != "sld" {
+                        bail!("expected a PowerPoint slide");
+                    }
+                    root_seen = true;
+                }
+                if ns == Some(MARKUP_COMPATIBILITY)
+                    && alternatives.skip_start(depth, &local, &reader, e)
+                {
                     let end = e.to_end().into_owned();
                     skipped.clear();
                     reader.read_to_end_into(end.name(), &mut skipped)?;
                     continue;
                 }
-                if ns.as_deref() == Some(A) {
+                depth += 1;
+                if ns == Some(A) {
                     match local.as_str() {
                         "p" => paragraphs += 1,
                         "r" => runs += 1,
@@ -435,8 +597,10 @@ fn slide_text(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<String> {
                 }
             }
             Ok(quick_xml::events::Event::End(ref e)) => {
+                depth -= 1;
+                alternatives.end(depth);
                 let (ns, local) = named(&reader, e.name());
-                if ns.as_deref() != Some(A) {
+                if ns.as_deref().map(slide_namespace) != Some(A) {
                     continue;
                 }
                 match local.as_str() {
@@ -458,6 +622,9 @@ fn slide_text(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<String> {
             Ok(quick_xml::events::Event::Text(e)) if words > 0 => {
                 out.push_str(&e.xml10_content());
             }
+            Ok(quick_xml::events::Event::CData(e)) if words > 0 => {
+                out.push_str(&e.xml10_content());
+            }
             Ok(quick_xml::events::Event::GeneralRef(e)) if words > 0 => {
                 out.push_str(&reference(&e));
             }
@@ -465,6 +632,12 @@ fn slide_text(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<String> {
             Ok(_) => {}
             Err(e) => bail!("{e}"),
         }
+    }
+    if depth != 0 {
+        bail!("slide XML ended before all elements closed");
+    }
+    if !root_seen {
+        bail!("expected a PowerPoint slide");
     }
     Ok(out)
 }
@@ -1152,6 +1325,15 @@ fn part_name(folder: &str, target: &str) -> Option<String> {
     (!names.is_empty()).then(|| names.join("/"))
 }
 
+/// The relationship ZIP item for a source part, including parts in the package root.
+fn part_relationships_name(folder: &str, file: &str) -> String {
+    if folder.is_empty() {
+        format!("_rels/{file}.rels")
+    } else {
+        format!("{folder}/_rels/{file}.rels")
+    }
+}
+
 /// The sheets of `xl/workbook.xml`: each name with the relationship that leads to its part.
 fn workbook_sheets(xml: &[u8]) -> Result<Vec<(String, Option<String>)>> {
     let source = String::from_utf8_lossy(xml).into_owned();
@@ -1180,29 +1362,50 @@ fn workbook_sheets(xml: &[u8]) -> Result<Vec<(String, Option<String>)>> {
 
 /// The relationship identifiers of a `.rels` part with what each leads to.
 fn relationships(xml: &[u8]) -> Vec<(String, String)> {
-    let source = String::from_utf8_lossy(xml).into_owned();
-    let mut reader = quick_xml::NsReader::from_str(&source);
-    reader.config_mut().expand_empty_elements = true;
     let mut out = Vec::new();
+    let _ = read_relationships(&String::from_utf8_lossy(xml), |_, id, target| {
+        out.push((id, target));
+    });
+    out
+}
+
+fn read_package_relationships(
+    xml: &[u8],
+    visit: impl FnMut(&quick_xml::events::BytesStart<'_>, String, String),
+) -> Result<()> {
+    read_relationships(&package_xml(xml)?, visit)
+}
+
+fn read_relationships(
+    source: &str,
+    mut visit: impl FnMut(&quick_xml::events::BytesStart<'_>, String, String),
+) -> Result<()> {
+    let mut reader = quick_xml::NsReader::from_str(source);
+    reader.config_mut().expand_empty_elements = true;
     let mut buf = Vec::new();
+    let mut depth = 0usize;
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf) {
-            Ok(quick_xml::events::Event::Start(ref e))
-            | Ok(quick_xml::events::Event::Empty(ref e)) => {
+            Ok(quick_xml::events::Event::Start(ref e)) => {
+                depth += 1;
                 let (ns, local) = named(&reader, e.name());
                 if ns.as_deref() == Some(RELS) && local == "Relationship" {
                     if let (Some(id), Some(target)) = (attribute(e, "Id"), attribute(e, "Target")) {
-                        out.push((id, target));
+                        visit(e, id, target);
                     }
                 }
             }
+            Ok(quick_xml::events::Event::End(_)) => depth -= 1,
             Ok(quick_xml::events::Event::Eof) => break,
             Ok(_) => {}
-            Err(_) => break,
+            Err(e) => return Err(e.into()),
         }
     }
-    out
+    if depth != 0 {
+        bail!("relationships XML ended before all elements closed");
+    }
+    Ok(())
 }
 
 /// The strings of `xl/sharedStrings.xml`, which cells refer to by number.
@@ -2485,8 +2688,8 @@ mod tests {
         );
         let presentation_rels = format!(
             r#"<Relationships xmlns="{rels}">
-            <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
-            <Relationship Id="rId2" Type="slide" Target="slides/slide2.xml"/>
+            <Relationship Id="rId2" Type="{r}/slide" Target="slides/slide2.xml"/>
+            <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/>
             </Relationships>"#
         );
         let slide = |text: &str| {
@@ -2514,12 +2717,233 @@ mod tests {
             Kind::Presentation.read(&path, None).unwrap(),
             "Hello\n\nWorld\n"
         );
+
+        let strict = |xml: &str| {
+            xml.replace(p, "http://purl.oclc.org/ooxml/presentationml/main")
+                .replace(a, "http://purl.oclc.org/ooxml/drawingml/main")
+                .replace(r, STRICT_R)
+        };
+        let strict_deck = zipped(
+            dir.path(),
+            "strict.pptx",
+            &[
+                ("ppt/presentation.xml", &strict(&presentation)),
+                (
+                    "ppt/_rels/presentation.xml.rels",
+                    &strict(&presentation_rels),
+                ),
+                ("ppt/slides/slide1.xml", &strict(&slide("Hello"))),
+                (
+                    "ppt/slides/slide2.xml",
+                    &strict(&slide("<![CDATA[Updated & revised]]>")),
+                ),
+            ],
+        );
+        assert_eq!(
+            Kind::Presentation.read(&strict_deck, None).unwrap(),
+            "Hello\n\nUpdated & revised\n"
+        );
+        let formatted = pptx_blocks(&strict_deck, None).unwrap().blocks;
+        assert_eq!(
+            formatted
+                .iter()
+                .map(|block| block.text.as_str())
+                .collect::<Vec<_>>(),
+            ["## Slide 1", "Hello", "## Slide 2", "Updated & revised"]
+        );
+
+        let manifest_without_link = presentation_rels.replace(
+            &format!(r#"<Relationship Id="rId2" Type="{r}/slide" Target="slides/slide2.xml"/>"#),
+            "",
+        );
+        for (rels, missing) in [
+            (&presentation_rels, "ppt/slides/slide2.xml is missing"),
+            (&manifest_without_link, "slide relationship rId2 is missing"),
+        ] {
+            let incomplete = zipped(
+                dir.path(),
+                "incomplete.pptx",
+                &[
+                    ("ppt/presentation.xml", &presentation),
+                    ("ppt/_rels/presentation.xml.rels", rels),
+                    ("ppt/slides/slide1.xml", &slide("Hello")),
+                ],
+            );
+            let text_error = Kind::Presentation.read(&incomplete, None).unwrap_err();
+            assert!(
+                format!("{text_error:#}").contains(missing),
+                "{text_error:#}"
+            );
+            let formatted_error = pptx_blocks(&incomplete, None).unwrap_err();
+            assert!(
+                format!("{formatted_error:#}").contains(missing),
+                "{formatted_error:#}"
+            );
+        }
+
+        let first_slide = slide("Hello");
+        let second_slide = slide("World");
+        let parts = [
+            (
+                "ppt/presentation.xml",
+                presentation.as_str(),
+                "</p:presentation>",
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                presentation_rels.as_str(),
+                "</Relationships>",
+            ),
+            ("ppt/slides/slide1.xml", first_slide.as_str(), "</p:sld>"),
+            ("ppt/slides/slide2.xml", second_slide.as_str(), "</p:sld>"),
+        ];
+        for (cut, (name, _, _)) in parts.iter().enumerate() {
+            let mut truncated: Vec<_> = parts.iter().map(|&(part, xml, _)| (part, xml)).collect();
+            let (_, xml, closing_tag) = parts[cut];
+            truncated[cut].1 = xml.strip_suffix(closing_tag).unwrap();
+            let damaged = zipped(dir.path(), "truncated.pptx", &truncated);
+            let text_error = Kind::Presentation.read(&damaged, None).unwrap_err();
+            let formatted_error = pptx_blocks(&damaged, None).unwrap_err();
+            for error in [text_error, formatted_error] {
+                let error = format!("{error:#}");
+                assert!(
+                    error.contains(name) && error.contains("ended before all elements closed"),
+                    "{error}"
+                );
+            }
+        }
     }
 
-    /// Markup Compatibility fallbacks and DrawingML tabs are read like Word: fallback words
-    /// once, tabs as spaces so adjacent runs do not stick together.
     #[test]
-    fn a_powerpoint_slide_skips_fallbacks_and_keeps_tabs_as_spaces() {
+    fn powerpoints_over_the_output_limit_report_an_incomplete_comparison() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = format!(
+            r#"<p:presentation xmlns:p="{P}" xmlns:r="{R}"><p:sldIdLst>
+            <p:sldId id="256" r:id="slide"/></p:sldIdLst></p:presentation>"#
+        );
+        let rels = format!(
+            r#"<Relationships xmlns="{RELS}">
+            <Relationship Id="slide" Type="{R}/slide" Target="slides/slide1.xml"/>
+            </Relationships>"#
+        );
+        let slide = format!(
+            r#"<p:sld xmlns:p="{P}" xmlns:a="{A}"><p:cSld><p:spTree>
+            <p:sp><p:txBody><a:p><a:r><a:t>{}</a:t></a:r></a:p></p:txBody></p:sp>
+            </p:spTree></p:cSld></p:sld>"#,
+            "x".repeat(MAX_OUTPUT)
+        );
+        let path = zipped(
+            dir.path(),
+            "too-long.pptx",
+            &[
+                ("ppt/presentation.xml", &manifest),
+                ("ppt/_rels/presentation.xml.rels", &rels),
+                ("ppt/slides/slide1.xml", &slide),
+            ],
+        );
+        for error in [
+            Kind::Presentation.read(&path, None).unwrap_err(),
+            pptx_blocks(&path, None).unwrap_err(),
+        ] {
+            assert!(
+                format!("{error:#}").contains("PowerPoint comparison is incomplete"),
+                "{error:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_powerpoint_package_resolves_its_root_relationship_and_reads_utf16_parts() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("renamed.pptx");
+        let root = format!(
+            r#"<Relationships xmlns="{RELS}">
+            <Relationship Id="r1" Type="{STRICT_R}/officeDocument" Target="/regional/deck.xml"/>
+            </Relationships>"#
+        );
+        let manifest = format!(
+            r#"<p:presentation xmlns:p="{P}" xmlns:r="{R}"><p:sldIdLst>
+            <p:sldId id="256" r:id="leading"/><p:sldId id="257" r:id="first"/>
+            <p:sldId id="258" r:id="middle"/><p:sldId id="259" r:id="second"/>
+            <p:sldId id="260" r:id="trailing"/></p:sldIdLst></p:presentation>"#
+        );
+        let rels = format!(
+            r#"<Relationships xmlns="{RELS}">
+            <Relationship Id="leading" Type="{R}/slide" Target="slides/leading.xml"/>
+            <Relationship Id="first" Type="{R}/slide" Target="slides/first.xml"/>
+            <Relationship Id="middle" Type="{R}/slide" Target="slides/middle.xml"/>
+            <Relationship Id="second" Type="{R}/slide" Target="../shared/second.xml"/>
+            <Relationship Id="trailing" Type="{R}/slide" Target="slides/trailing.xml"/>
+            </Relationships>"#
+        );
+        let slide = |text| {
+            format!(
+                r#"<p:sld xmlns:p="{P}" xmlns:a="{A}"><p:cSld><p:spTree>
+                <p:sp><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>
+                </p:spTree></p:cSld></p:sld>"#
+            )
+        };
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let blank = format!(r#"<p:sld xmlns:p="{P}"/>"#);
+        let xml_parts = [
+            ("_rels/.rels", root),
+            ("regional/deck.xml", manifest),
+            ("regional/_rels/deck.xml.rels", rels),
+            ("regional/slides/leading.xml", blank.clone()),
+            ("regional/slides/first.xml", slide("First 🐧")),
+            ("regional/slides/middle.xml", blank.clone()),
+            ("shared/second.xml", slide("Second 測試")),
+            ("regional/slides/trailing.xml", blank),
+        ];
+        for (i, (name, xml)) in xml_parts.into_iter().enumerate() {
+            let little_endian = i % 2 == 0;
+            let mut bytes = if little_endian {
+                vec![0xff, 0xfe]
+            } else {
+                vec![0xfe, 0xff]
+            };
+            let xml = format!(r#"<?xml version="1.0" encoding="UTF-16"?>{xml}"#);
+            for unit in xml.encode_utf16() {
+                bytes.extend(if little_endian {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            zip.start_file(name, options).unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        assert_eq!(
+            Kind::Presentation.read(&path, None).unwrap(),
+            "\n\nFirst 🐧\n\n\n\nSecond 測試\n\n\n"
+        );
+        assert_eq!(
+            pptx_blocks(&path, None)
+                .unwrap()
+                .blocks
+                .into_iter()
+                .map(|block| block.text)
+                .collect::<Vec<_>>(),
+            [
+                "## Slide 1",
+                "## Slide 2",
+                "First 🐧",
+                "## Slide 3",
+                "## Slide 4",
+                "Second 測試",
+                "## Slide 5"
+            ]
+        );
+    }
+
+    /// Both readers select a single supported branch and use the fallback where needed.
+    #[test]
+    fn a_powerpoint_slide_selects_alternate_content_and_keeps_tabs_as_spaces() {
         let dir = tempfile::tempdir().unwrap();
         let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
         let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -2533,17 +2957,28 @@ mod tests {
         );
         let presentation_rels = format!(
             r#"<Relationships xmlns="{rels}">
-            <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+            <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/>
             </Relationships>"#
         );
         let slide = format!(
             r#"<?xml version="1.0"?><p:sld xmlns:p="{p}" xmlns:a="{a}" xmlns:mc="{mc}">
             <p:cSld><p:spTree><p:sp><p:txBody>
               <a:p><a:r><a:t>Name</a:t></a:r><a:r><a:tab/></a:r><a:r><a:t>Value</a:t></a:r></a:p>
-              <a:p><a:r><mc:AlternateContent>
-                <mc:Choice Requires="a14"><a:t>once</a:t></mc:Choice>
-                <mc:Fallback><a:t>once</a:t></mc:Fallback>
+              <a:p><a:r><mc:AlternateContent xmlns:vendor="urn:example:unhandled">
+                <mc:Choice Requires="a vendor"><a:t>Unsupported choice</a:t></mc:Choice>
+                <mc:Choice Requires="a">
+                  <mc:AlternateContent>
+                    <mc:Choice Requires="vendor"><a:t>Unsupported nested choice</a:t></mc:Choice>
+                    <mc:Fallback><a:t>Nested fallback</a:t></mc:Fallback>
+                  </mc:AlternateContent>
+                </mc:Choice>
+                <mc:Choice Requires="p"><a:t>Later supported choice</a:t></mc:Choice>
+                <mc:Fallback><a:t>Unselected fallback</a:t></mc:Fallback>
               </mc:AlternateContent></a:r></a:p>
+              <mc:AlternateContent xmlns:vendor="urn:example:unhandled">
+                <mc:Choice Requires="vendor"><a:p><a:r><a:t>Unsupported paragraph</a:t></a:r></a:p></mc:Choice>
+                <mc:Fallback><a:p><a:r><a:t>Fallback paragraph</a:t></a:r></a:p></mc:Fallback>
+              </mc:AlternateContent>
             </p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
         );
         let path = zipped(
@@ -2556,8 +2991,20 @@ mod tests {
             ],
         );
         let text = Kind::Presentation.read(&path, None).unwrap();
-        assert_eq!(text.matches("once").count(), 1, "{text}");
-        assert!(text.contains("Name Value"), "{text}");
+        assert_eq!(text, "Name Value\nNested fallback\nFallback paragraph\n");
+        let formatted = pptx_blocks(&path, None).unwrap().blocks;
+        assert_eq!(
+            formatted
+                .iter()
+                .map(|block| block.text.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "## Slide 1",
+                "Name Value",
+                "Nested fallback",
+                "Fallback paragraph"
+            ]
+        );
     }
 
     /// A run of equal rows is recorded once, as the unused rows at the end of a sheet are.

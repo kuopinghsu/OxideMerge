@@ -588,7 +588,9 @@ pub fn without_ignored(
 ) -> crate::core::filter::FileFilter {
     use crate::core::filter::{FileFilter, Skipped};
     let mut paths = ignored(path, cancel).unwrap_or_default();
-    paths.extend(git::unexported(export).into_iter().map(|p| format!("{p}/")));
+    // `unexported` already marks folders with a trailing `/` and files without, as `Skipped`
+    // expects; do not add another `/` or files would be treated as directories and still shown.
+    paths.extend(git::unexported(export));
     if paths.is_empty() {
         return filter;
     }

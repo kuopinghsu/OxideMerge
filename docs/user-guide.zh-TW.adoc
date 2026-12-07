@@ -1863,8 +1863,10 @@ Markdown 儲存格或原始內容儲存格，並只比較該儲存格本身的�
 * ELF 檔案沒有大小限制：只會讀取其標頭、區段表與符號表，每一部分最多 64 MiB。
   由於兩個不同的建置仍可能讀出相同的內容，以「完整內容」進行資料夾比較時，程式檔會依位元組比較。
 * 一個 PDF 檔案解碼後的內容總計最多 1 GiB；需要更多的檔案會明確回報，而不會讀取。
-* 每個檔案讀出的文字最多 16 MiB，「文字」與「格式化」模式皆然；其餘部分會略過，並在結尾以一行說明。
-* 在「格式化」模式中，一個表格最多顯示 1,048,576 個儲存格與 1,024 欄；超過的列會略過，
+* 每個檔案讀出的文字最多 16 MiB，「文字」與「格式化」模式皆然。
+  PowerPoint 若因超過上限而無法完成比較，會顯示錯誤。其他格式會略過超出上限的文字，並在結尾說明。
+* 在「格式化」模式中，一個表格最多顯示 1,048,576 個儲存格與 1,024 欄。PowerPoint 表格超過上限時會顯示錯誤。
+  其他格式超過上限的列會略過，
   並在結尾以同樣的一行說明。元素超過 300 萬個的部分太大，無法以格式化顯示，會明確回報；「文字」
   模式仍可讀取。
 * 若活頁簿所列的工作表在檔案中都找不到，會明確回報，而不會當作空白比較。
@@ -4125,13 +4127,49 @@ OxideMerge 在 `PATH` 中，再執行：
 ----
 git fetch origin --tags
 git -c 'difftool.oxidemerge.cmd=oxidemerge "$LOCAL" "$REMOTE"' \
-  difftool --tool=oxidemerge --dir-diff REV1 REV2
+  difftool --tool=oxidemerge --dir-diff v0.9.9 v0.9.10
 ----
 
-將 `REV1` 和 `REV2` 換成提交雜湊值、標籤或分支名稱（例如 `origin/main`）。OxideMerge
-會開啟資料夾比較，列出已變更的檔案，左側為 `REV1`，右側為 `REV2`。若只要比較單一檔案，請將
-`--dir-diff REV1 REV2` 改為 `REV1 REV2 -- path/to/file`。`-c` 設定只對這次指令生效。OxideMerge
-內建的「檔案 → 其他比較 → 與修訂版本比較…」則是將一個修訂版本與工作複本比較。
+OxideMerge 會開啟資料夾比較，列出已變更的檔案，左側為 `v0.9.9`，右側為 `v0.9.10`。
+請依照要比較的內容，替換指令最後的兩個參數。
+
+[cols="2,2",options="header"]
+|===
+|比較內容 |使用的兩個參數
+|兩個發行標籤 |`v0.9.9 v0.9.10`
+|兩個提交雜湊值 |`OLD_SHA NEW_SHA`
+|單一提交所做的變更 |`SHA^ SHA`
+|===
+
+請將 `OLD_SHA`、`NEW_SHA` 和 `SHA` 換成實際的提交雜湊值。`SHA^` 代表 `SHA` 的第一個父提交，
+也就是檢視單一提交變更時的比較基準。任一側也可使用分支名稱，例如 `origin/main`。
+
+使用提交雜湊值比較 OxideMerge 的兩個指定提交。
+
+[source,sh]
+----
+git -c 'difftool.oxidemerge.cmd=oxidemerge "$LOCAL" "$REMOTE"' \
+  difftool --tool=oxidemerge --dir-diff e5220b1 5c3686b
+----
+
+將提交 `5c3686b` 與它的第一個父提交比較，即可檢視這次提交所做的變更。
+
+[source,sh]
+----
+git -c 'difftool.oxidemerge.cmd=oxidemerge "$LOCAL" "$REMOTE"' \
+  difftool --tool=oxidemerge --dir-diff 5c3686b^ 5c3686b
+----
+
+只開啟 `README.md`，比較它在兩個發行標籤之間的變更。
+
+[source,sh]
+----
+git -c 'difftool.oxidemerge.cmd=oxidemerge "$LOCAL" "$REMOTE"' \
+  difftool --tool=oxidemerge --no-prompt v0.9.9 v0.9.10 -- README.md
+----
+
+`-c` 設定只對使用它的那次指令生效。OxideMerge 內建的「檔案 → 其他比較 → 與修訂版本比較…」
+則是將一個修訂版本與工作複本比較。
 
 只要幾項設定，Git 就會在執行 `git difftool` 與 `git mergetool` 時開啟 OxideMerge。
 
@@ -4199,6 +4237,32 @@ merge-tool-cmd = oxidemerge
 請勿對 `svn diff` 傳入 `-x` 選項，否則 Subversion 會改傳這些選項，而不傳 `-u`。若 `oxidemerge` 不在
 `PATH` 中，請使用完整路徑。
 
+請在工作複本中執行下列範例，並換成您儲存庫中的修訂版號、標籤路徑與檔名。
+
+Subversion 使用整個儲存庫共用的修訂版號來識別提交。發行標籤通常是儲存庫 `tags` 目錄下的副本。
+
+[cols="2,3",options="header"]
+|===
+|比較內容 |接在 `svn diff --diff-cmd oxidemerge` 後的參數
+|兩個發行標籤 |`"^/tags/v1.0" "^/tags/v1.1"`
+|兩個修訂版本 |`-r 12:18 f.txt`
+|單一修訂版本所做的變更 |`-c 18 "^/"`
+|===
+
+[source,sh]
+----
+# 比較兩個發行標籤。
+svn diff --diff-cmd oxidemerge "^/tags/v1.0" "^/tags/v1.1"
+
+# 比較同一檔案的第 12 版與第 18 版。
+svn diff --diff-cmd oxidemerge -r 12:18 f.txt
+
+# 檢視第 18 版在整個儲存庫所做的變更。
+svn diff --diff-cmd oxidemerge -c 18 "^/"
+----
+
+若要將檔案與取出時的基底版本比較，請執行 `svn diff --diff-cmd oxidemerge f.txt`。
+
 在 Subversion 的衝突提示中選擇 *l*（launch），或執行 `svn update --accept launch`。OxideMerge
 以結束代碼 0 離開（也就是合併結果檔有變更）時，Subversion 會將衝突標示為已解決。未儲存就關閉視窗，
 衝突會維持未解決。
@@ -4230,6 +4294,36 @@ oxidemerge.checkchanged = true
 `hg oxidemerge -c REV` 會顯示單一變更集。請勿同時設定 `opts.oxidemerge`，否則 Mercurial 會忽略
 `diffargs`，標題也就不會顯示。`hg merge` 與 `hg resolve` 會開啟三方合併，中間為基底。設定
 `checkchanged` 後，若合併結果檔沒有變更，Mercurial 會詢問合併是否成功。
+
+完成上述設定後，請在 Mercurial 儲存庫中執行下列範例。
+
+[cols="2,3",options="header"]
+|===
+|比較內容 |接在 `hg oxidemerge` 後的參數
+|兩個發行標籤 |`-r v1.0 -r v1.1`
+|兩個變更集的雜湊值 |`-r OLD_NODE -r NEW_NODE`
+|單一變更集所做的變更 |`-c NODE`
+|===
+
+使用 `hg log -l 10` 查詢變更集的雜湊值，再用儲存庫中的實際雜湊值替換
+`OLD_NODE`、`NEW_NODE` 和 `NODE`。`-c` 會將指定的變更集與它的第一個父版本比較。
+
+[source,sh]
+----
+# 比較兩個發行標籤。
+hg oxidemerge -r v1.0 -r v1.1
+
+# 查詢第 12 版與第 18 版的雜湊值，再用雜湊值比較。
+old_node=$(hg log -r 12 --template '{node}') &&
+  new_node=$(hg log -r 18 --template '{node}') &&
+  hg oxidemerge -r "$old_node" -r "$new_node"
+
+# 檢視較新變更集所做的變更。
+hg oxidemerge -c "$new_node"
+----
+
+若只要比較單一檔案，請在指令末尾加上路徑，例如 `f.txt`。直接執行 `hg oxidemerge`
+可將本機變更與工作目錄的父版本比較。
 
 ==== Perforce
 
@@ -4286,6 +4380,61 @@ p4 會以空格切分 `P4DIFF`，因此每個標題請只用一個字詞。
 
 .窗格命名為 Depot 與 Workspace 的 `p4 diff`
 image::p4-diff.png[由 p4 diff 開啟的 OxideMerge]
+
+若要將工作區檔案與版本庫中的指定修訂版本比較，請執行下列指令。依照上述方式設定 `P4DIFF` 後，
+比較會在 OxideMerge 中開啟。`-f` 也會納入已同步、尚未開啟編輯的檔案。
+
+[source,sh]
+----
+p4 diff -f "f.txt#12"
+----
+
+Perforce 使用已提交的變更清單編號及各檔案的修訂版號來識別版本。發行標籤可選取發行時標記的版本。
+請在 Bash 或 Git Bash 中定義下列函式，便可用 OxideMerge 開啟版本庫中同一檔案的兩個版本。
+請將兩個 `p4 print` 指令中的 `//depot/main/f.txt` 換成要比較的版本庫檔案路徑。
+
+[source,sh]
+----
+p4_compare_file() {
+  local p4_samples
+  p4_samples=$(mktemp -d) || return
+  printf '%s\n' "$p4_samples"
+  MSYS2_ARG_CONV_EXCL='//' p4 print -q \
+    -o "$p4_samples/left.txt" "//depot/main/f.txt$1" &&
+  MSYS2_ARG_CONV_EXCL='//' p4 print -q \
+    -o "$p4_samples/right.txt" "//depot/main/f.txt$2" &&
+  oxidemerge --dl "$1" --dr "$2" --wl --wr \
+    "$p4_samples/left.txt" "$p4_samples/right.txt"
+}
+----
+
+`MSYS2_ARG_CONV_EXCL='//'` 可避免 Git Bash 將版本庫的檔案規格轉成 Windows 路徑。
+
+請在同一個命令殼層執行對應的範例，並換成版本庫中的實際標籤與編號。要比較的檔案必須在兩個版本中都存在。
+
+[cols="2,3",options="header"]
+|===
+|比較內容 |接在 `p4_compare_file` 後的參數
+|兩個發行標籤 |`'@release-1.0' '@release-1.1'`
+|同一檔案在兩個變更清單提交後的版本 |`'@12200' '@12345'`
+|單一變更清單對某個既有檔案所做的變更 |如果該清單提交了此檔案的第 12 版，請用 `'#11' '#12'`
+|===
+
+[source,sh]
+----
+# 比較兩個發行標籤所指定的版本。
+p4_compare_file '@release-1.0' '@release-1.1'
+
+# 比較兩個變更清單各自提交後的檔案內容。
+p4_compare_file '@12200' '@12345'
+
+# 查詢變更清單 12345 提交的檔案修訂版號。
+p4 describe -s 12345
+p4_compare_file '#11' '#12'
+----
+
+最後一個範例的右側使用 `p4 describe -s` 列出的修訂版號，左側則使用同一檔案的前一版。
+如有需要，請依 `p4 describe -s` 列出的檔案路徑修改函式。關閉 OxideMerge 後，可刪除函式所印出的暫存資料夾。
 
 合併衝突的步驟如下：
 

@@ -95,8 +95,13 @@ pub(crate) fn parse(blob: &[u8]) -> Result<HostCert, String> {
         b"ecdsa-sha2-nistp256-cert-v01@openssh.com"
         | b"ecdsa-sha2-nistp384-cert-v01@openssh.com"
         | b"ecdsa-sha2-nistp521-cert-v01@openssh.com" => {
+            let curve = r.string().ok_or_else(bad)?;
+            // The curve named inside must match the certificate type.
+            if curve != &kind[11..19] {
+                return Err(bad());
+            }
             put_string(&mut key, &kind[..19]);
-            put_string(&mut key, r.string().ok_or_else(bad)?);
+            put_string(&mut key, curve);
             put_string(&mut key, r.string().ok_or_else(bad)?);
         }
         b"ssh-rsa-cert-v01@openssh.com" => {
@@ -148,6 +153,12 @@ pub(crate) fn parse(blob: &[u8]) -> Result<HostCert, String> {
 /// may be patterns), valid now, with no critical option, and signed by its authority. `Err`
 /// says why not.
 pub(crate) fn check(cert: &HostCert, blob: &[u8], name: &str, now: u64) -> Result<(), String> {
+    // The signature first: otherwise a forged certificate naming a trusted CA's key could put
+    // attacker-chosen text into the error shown before the signature failed.
+    let signed = blob
+        .get(..cert.signed_len)
+        .ok_or_else(|| "malformed certificate".to_string())?;
+    verify_signature(&cert.ca, signed, &cert.signature)?;
     if cert.kind != HOST {
         return Err("not a host certificate".to_string());
     }
@@ -161,7 +172,12 @@ pub(crate) fn check(cert: &HostCert, blob: &[u8], name: &str, now: u64) -> Resul
             "issued for {}, not {name}",
             match cert.principals.is_empty() {
                 true => "no server".to_string(),
-                false => cert.principals.join(", "),
+                false => cert
+                    .principals
+                    .iter()
+                    .map(|p| p.escape_debug().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
             }
         ));
     }
@@ -174,7 +190,7 @@ pub(crate) fn check(cert: &HostCert, blob: &[u8], name: &str, now: u64) -> Resul
     if !cert.critical.is_empty() {
         return Err("has critical options".to_string());
     }
-    verify_signature(&cert.ca, &blob[..cert.signed_len], &cert.signature)
+    Ok(())
 }
 
 /// Checks `signature` (its SSH wire form) of `message` by the key `ca` (its wire form).
@@ -183,21 +199,31 @@ fn verify_signature(ca: &[u8], message: &[u8], signature: &[u8]) -> Result<(), S
     let mut s = Reader::new(signature);
     let alg = s.string().ok_or_else(bad)?;
     let sig = s.string().ok_or_else(bad)?;
+    if !s.done() {
+        return Err(bad());
+    }
     let mut k = Reader::new(ca);
     let ca_kind = k.string().ok_or_else(bad)?;
     let (scheme, key_alg, public_key, sig) = match (alg, ca_kind) {
-        (b"ssh-ed25519", b"ssh-ed25519") => (
-            SignatureScheme::ED25519,
-            alg_id::ED25519,
-            k.string().ok_or_else(bad)?.to_vec(),
-            sig.to_vec(),
-        ),
+        (b"ssh-ed25519", b"ssh-ed25519") => {
+            let key = k.string().ok_or_else(bad)?.to_vec();
+            if !k.done() {
+                return Err(bad());
+            }
+            (SignatureScheme::ED25519, alg_id::ED25519, key, sig.to_vec())
+        }
         (b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp256")
         | (b"ecdsa-sha2-nistp384", b"ecdsa-sha2-nistp384") => {
             k.string().ok_or_else(bad)?; // curve name
             let point = k.string().ok_or_else(bad)?.to_vec();
+            if !k.done() {
+                return Err(bad());
+            }
             let mut rs = Reader::new(sig);
             let (r, s) = (rs.string().ok_or_else(bad)?, rs.string().ok_or_else(bad)?);
+            if !rs.done() {
+                return Err(bad());
+            }
             let der = der_sequence(&[&der_integer(r), &der_integer(s)]);
             if alg == b"ecdsa-sha2-nistp256" {
                 (
@@ -218,6 +244,9 @@ fn verify_signature(ca: &[u8], message: &[u8], signature: &[u8]) -> Result<(), S
         (b"rsa-sha2-256" | b"rsa-sha2-512", b"ssh-rsa") => {
             let e = k.string().ok_or_else(bad)?;
             let n = k.string().ok_or_else(bad)?;
+            if !k.done() {
+                return Err(bad());
+            }
             let scheme = if alg == b"rsa-sha2-256" {
                 SignatureScheme::RSA_PKCS1_SHA256
             } else {

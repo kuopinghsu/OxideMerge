@@ -13,7 +13,7 @@ use super::remote::{
 };
 use crate::i18n::{tr, trf};
 use anyhow::{bail, Context, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -56,6 +56,61 @@ impl Tree {
                     .is_some_and(|r| r.starts_with('/'))
         })
     }
+}
+
+#[derive(Default)]
+struct UnsavedFiles {
+    hashes: HashSet<u64>,
+    /// Folded paths of destinations that could not be saved, and folders that already exist
+    /// under another spelling: a gone file or folder that folds to one of these must not be
+    /// deleted, or a case-only rename on a server that ignores case would remove the only copy.
+    paths: HashSet<String>,
+    unreadable: bool,
+}
+
+impl UnsavedFiles {
+    fn insert(&mut self, hash: Option<u64>) {
+        if let Some(hash) = hash {
+            self.hashes.insert(hash);
+        } else {
+            self.unreadable = true;
+        }
+    }
+
+    fn insert_path(&mut self, rel: &str) {
+        self.paths.insert(fold_path(rel));
+    }
+
+    fn may_need(&self, hash: u64) -> bool {
+        self.unreadable || self.hashes.contains(&hash)
+    }
+
+    /// Whether a gone file or folder at `rel` must stay: it folds to a destination that could
+    /// not be saved, or to a folder of one.
+    fn protects(&self, rel: &str) -> bool {
+        let gone = fold_path(rel);
+        self.paths.iter().any(|kept| {
+            kept == &gone
+                || kept.strip_prefix(&gone).is_some_and(|s| s.starts_with('/'))
+                || gone.strip_prefix(kept).is_some_and(|s| s.starts_with('/'))
+        })
+    }
+}
+
+/// A path as servers that ignore case and Unicode form tell it from others.
+fn fold_path(rel: &str) -> String {
+    rel.split('/')
+        .map(|part| super::fsutil::compose(part).to_lowercase())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Whether this path is the given folder or one of its descendants.
+fn at_or_below(path: &str, folder: &str) -> bool {
+    path == folder
+        || path
+            .strip_prefix(folder)
+            .is_some_and(|sub| sub.starts_with('/'))
 }
 
 /// The files and folders of `local`: regular files and folders only, without following links,
@@ -198,21 +253,41 @@ fn save_with(
         .filter(|rel| !tree.shadowed(rel))
         .collect();
 
-    // Files a folder made here takes the place of go first, so the folder can be made; every
-    // other deletion waits until all that is new is written, so that a file renamed here is
-    // never only deleted on the server.
-    let (in_the_way, gone_files): (Vec<_>, Vec<_>) = gone_files
+    // A file can be deleted early to make way for a directory only when it is not
+    // a possible source of an upload that has not been attempted yet.
+    let (in_the_way, mut gone_files): (Vec<_>, Vec<_>) = gone_files
         .into_iter()
         .partition(|(rel, _)| tree.dirs.contains(*rel));
-    for (rel, (stamp, hash)) in in_the_way {
+    let mut pending = UnsavedFiles::default();
+    if !in_the_way.is_empty() {
+        for (rel, path) in &tree.files {
+            if stopped(&mut out) {
+                return out;
+            }
+            let hash = file_hash(path);
+            if !manifest
+                .files
+                .get(rel)
+                .is_some_and(|(_, old)| hash == Some(*old))
+            {
+                pending.insert(hash);
+            }
+        }
+    }
+    for (rel, entry @ (stamp, hash)) in in_the_way {
         if stopped(&mut out) {
             break;
         }
-        delete_file(r, &at(rel), rel, *stamp, *hash, cancel, &mut out);
+        if pending.may_need(*hash) {
+            gone_files.push((rel, entry));
+        } else {
+            delete_file(r, &at(rel), rel, *stamp, *hash, cancel, &mut out);
+        }
     }
 
     // Folders made here, each before what is in it.
     let mut failed_dirs: Vec<String> = Vec::new();
+    let mut unsaved_dirs = UnsavedFiles::default();
     for rel in tree.dirs.difference(&manifest.dirs) {
         if stopped(&mut out) {
             break;
@@ -224,31 +299,38 @@ fn save_with(
             continue;
         }
         let path = at(rel);
-        let made = r.make_dir(&path).or_else(|e| match r.kind(&path) {
-            Ok(Some(super::remote::EntryKind::Dir)) => Ok(()),
-            _ => Err(e),
-        });
-        match made {
+        match r.make_dir(&path) {
             Ok(()) => {
                 out.manifest.dirs.insert(rel.clone());
             }
-            Err(e) => {
-                out.errors.push(format!("{e:#}"));
-                failed_dirs.push(rel.clone());
-            }
+            Err(e) => match r.kind(&path) {
+                // The folder is already there, possibly under another spelling: keep it, and
+                // do not delete that spelling later as though it were gone.
+                Ok(Some(super::remote::EntryKind::Dir)) => {
+                    out.manifest.dirs.insert(rel.clone());
+                    unsaved_dirs.insert_path(rel);
+                }
+                _ => {
+                    out.errors.push(format!("{e:#}"));
+                    failed_dirs.push(rel.clone());
+                }
+            },
         }
     }
 
     // Files edited or made here; those where a folder deleted here still is, once it is gone.
-    // What could not be written is remembered by its bytes: it may be a file moved here, whose
-    // old place then must not be deleted on the server yet.
-    let mut unsaved = std::collections::HashSet::new();
+    // What could not be written is remembered by its bytes and its path: it may be a file moved
+    // here, or renamed only by case, whose old place then must not be deleted on the server yet.
+    let mut unsaved = unsaved_dirs;
     let (failed, files): (Vec<_>, Vec<_>) = tree.files.iter().partition(|(rel, _)| {
         failed_dirs
             .iter()
             .any(|d| rel.starts_with(&format!("{d}/")))
     });
-    unsaved.extend(failed.into_iter().filter_map(|(_, p)| file_hash(p)));
+    for (rel, path) in failed {
+        unsaved.insert(file_hash(path));
+        unsaved.insert_path(rel);
+    }
     let (later, now): (Vec<_>, Vec<_>) = files
         .into_iter()
         .partition(|(rel, _)| gone_dirs.contains(rel));
@@ -256,7 +338,7 @@ fn save_with(
         if stopped(&mut out) {
             break;
         }
-        unsaved.extend(upload_file(
+        if let Err(hash) = upload_file(
             r,
             &at(rel),
             rel,
@@ -265,33 +347,101 @@ fn save_with(
             in_place,
             cancel,
             &mut out,
-        ));
+        ) {
+            unsaved.insert(hash);
+            unsaved.insert_path(rel);
+        }
     }
 
-    // Files deleted here, while each is still on the server as fetched.
+    // Before uploading a file that replaces a directory, remove only what blocks
+    // its destination. A possible source of any deferred upload stays in place.
+    let mut deferred = UnsavedFiles::default();
+    for (_, path) in &later {
+        if stopped(&mut out) {
+            return out;
+        }
+        deferred.insert(file_hash(path));
+    }
+    let blocks_upload = |rel: &str| later.iter().any(|(dest, _)| at_or_below(rel, dest));
+    let (blocking_dirs, gone_dirs): (Vec<_>, Vec<_>) =
+        gone_dirs.into_iter().partition(|rel| blocks_upload(rel));
+    let (blocking_files, gone_files): (Vec<_>, Vec<_>) =
+        gone_files.into_iter().partition(|(rel, (_, hash))| {
+            blocks_upload(rel)
+                && !deferred.may_need(*hash)
+                && !unsaved.may_need(*hash)
+                && !unsaved.protects(rel)
+        });
+    for (rel, (stamp, hash)) in blocking_files {
+        if stopped(&mut out) {
+            return out;
+        }
+        delete_file(r, &at(rel), rel, *stamp, *hash, cancel, &mut out);
+    }
+    for rel in blocking_dirs.into_iter().rev() {
+        if stopped(&mut out) {
+            return out;
+        }
+        if unsaved.protects(rel) {
+            out.manifest.dirs.remove(rel);
+            continue;
+        }
+        delete_dir(r, &at(rel), rel, manifest, &mut out);
+    }
+    for (rel, local_path) in later {
+        if stopped(&mut out) {
+            return out;
+        }
+        if let Err(hash) = upload_file(
+            r,
+            &at(rel),
+            rel,
+            local_path,
+            manifest,
+            in_place,
+            cancel,
+            &mut out,
+        ) {
+            unsaved.insert(hash);
+            unsaved.insert_path(rel);
+        }
+    }
+
+    // Unrelated deletions wait until all uploads have been attempted. This keeps the
+    // server's old copy of a moved file when its destination could not be saved, and of a
+    // file renamed only by case on a server that ignores the difference.
     for (rel, (stamp, hash)) in gone_files {
         if stopped(&mut out) {
-            break;
+            return out;
         }
-        if !unsaved.contains(hash) {
+        if !unsaved.may_need(*hash) && !unsaved.protects(rel) {
             delete_file(r, &at(rel), rel, *stamp, *hash, cancel, &mut out);
         }
     }
-
-    // Folders deleted here, each after what was in it. One made only to hold entries chosen
-    // of it has more in it on the server, which was never here to delete: it stays there.
     for rel in gone_dirs.into_iter().rev() {
         if stopped(&mut out) {
-            break;
+            return out;
         }
-        if manifest.partial.contains(rel) {
+        if unsaved.protects(rel) {
             out.manifest.dirs.remove(rel);
-            out.manifest.partial.remove(rel);
-            out.kept
-                .push(trf("msg.remote_kept_partial", &[("path", at(rel))]));
             continue;
         }
-        match r.remove_dir(&at(rel)) {
+        delete_dir(r, &at(rel), rel, manifest, &mut out);
+    }
+    out
+}
+
+/// A partial directory can contain server entries the fetch deliberately left out.
+fn delete_dir(r: &dyn Remote, path: &str, rel: &str, manifest: &Manifest, out: &mut Saved) {
+    if manifest.partial.contains(rel) {
+        out.manifest.dirs.remove(rel);
+        out.manifest.partial.remove(rel);
+        out.kept.push(trf(
+            "msg.remote_kept_partial",
+            &[("path", path.to_string())],
+        ));
+    } else {
+        match r.remove_dir(path) {
             Ok(()) => {
                 out.manifest.dirs.remove(rel);
                 out.deleted += 1;
@@ -299,23 +449,6 @@ fn save_with(
             Err(e) => out.errors.push(format!("{e:#}")),
         }
     }
-
-    for (rel, local_path) in later {
-        if stopped(&mut out) {
-            break;
-        }
-        let _ = upload_file(
-            r,
-            &at(rel),
-            rel,
-            local_path,
-            manifest,
-            in_place,
-            cancel,
-            &mut out,
-        );
-    }
-    out
 }
 
 /// Deletes the file `path` (`rel` in the manifest) deleted here, if it is still on the server
@@ -349,8 +482,8 @@ fn delete_file(
 }
 
 /// Uploads `local_path`, the file `rel` here, to `path` if it is new or changed since
-/// `manifest` was made, and the server's copy did not change meanwhile. Returns the hash of
-/// its bytes when it was not written.
+/// `manifest` was made, and the server's copy did not change meanwhile. A failed upload
+/// returns its hash if readable, so potential move sources stay on the server.
 #[allow(clippy::too_many_arguments)]
 fn upload_file(
     r: &dyn Remote,
@@ -361,17 +494,17 @@ fn upload_file(
     in_place: bool,
     cancel: &AtomicBool,
     out: &mut Saved,
-) -> Option<u64> {
+) -> std::result::Result<(), Option<u64>> {
     let Some(hash) = file_hash(local_path) else {
         out.errors.push(trf(
             "msg.sftp_cannot_read",
             &[("path", local_path.display().to_string())],
         ));
-        return None;
+        return Err(None);
     };
     // A new file is refused by `put` if someone made one there meanwhile.
     let expected = match manifest.files.get(rel) {
-        Some((_, fetched)) if *fetched == hash => return None,
+        Some((_, fetched)) if *fetched == hash => return Ok(()),
         Some((stamp, fetched)) => {
             // The stamp alone may not tell a change (`put` checks that much).
             if stamp.is_weak() {
@@ -382,11 +515,11 @@ fn upload_file(
                             "msg.sftp_changed_on_server",
                             &[("path", path.to_string())],
                         ));
-                        return Some(hash);
+                        return Err(Some(hash));
                     }
                     Err(e) => {
                         out.errors.push(format!("{e:#}"));
-                        return Some(hash);
+                        return Err(Some(hash));
                     }
                 }
             }
@@ -399,18 +532,18 @@ fn upload_file(
             out.left_over.extend(left_over.map(|l| l.to_string()));
             out.manifest.files.insert(rel.to_string(), (stamp, hash));
             out.uploaded += 1;
-            None
+            Ok(())
         }
         Err(e) => {
             // Expected as this upload left it, so saving again finishes it rather than
             // being refused; what it holds now is read back, as its stamp may not tell.
             if let Some(stamp) = e.downcast_ref::<PartlyWritten>().and_then(|p| p.stamp) {
-                if let Ok(now) = r.open_read(path).and_then(|f| hash_of(f, cancel)) {
+                if let Ok(now) = r.open_read(path, cancel).and_then(|f| hash_of(f, cancel)) {
                     out.manifest.files.insert(rel.to_string(), (stamp, now));
                 }
             }
             out.errors.push(format!("{e:#}"));
-            Some(hash)
+            Err(Some(hash))
         }
     }
 }
@@ -485,6 +618,58 @@ mod tests {
         let again = save_folder(&conn(), l, "/srv/data", &saved.manifest, &never).unwrap();
         assert_eq!((again.uploaded, again.deleted), (0, 0));
         assert_eq!(again.manifest, saved.manifest);
+        fake::uninstall();
+    }
+
+    #[test]
+    fn a_move_to_a_replaced_directory_keeps_its_source_until_the_upload_succeeds() {
+        let never = AtomicBool::new(false);
+        for fails in [true, false] {
+            let s = server();
+            fake::install(if fails {
+                s.write_fails("/srv/data/old")
+            } else {
+                s
+            });
+            let fetched = remote::fetch(&conn(), "/srv/data", &never).unwrap();
+            let manifest = fetched.manifest.unwrap();
+            std::fs::remove_dir_all(fetched.local.join("old")).unwrap();
+            std::fs::rename(fetched.local.join("b.txt"), fetched.local.join("old")).unwrap();
+
+            let saved =
+                save_folder(&conn(), &fetched.local, "/srv/data", &manifest, &never).unwrap();
+            if fails {
+                assert!(!saved.errors.is_empty());
+                assert_eq!(fake::entry("/srv/data/b.txt"), Some(Some(b"b".to_vec())));
+                assert!(saved.manifest.files.contains_key("b.txt"));
+            } else {
+                assert!(saved.errors.is_empty(), "{:?}", saved.errors);
+                assert_eq!(fake::entry("/srv/data/old"), Some(Some(b"b".to_vec())));
+                assert!(fake::was_removed("/srv/data/b.txt"));
+                assert!(!changed(&fetched.local, &saved.manifest));
+            }
+            fake::uninstall();
+        }
+    }
+
+    #[test]
+    fn a_replacement_cannot_delete_its_own_move_source_to_make_room() {
+        let never = AtomicBool::new(false);
+        fake::install(server());
+        let fetched = remote::fetch(&conn(), "/srv/data", &never).unwrap();
+        let manifest = fetched.manifest.unwrap();
+        let source = fetched.temp.path().join("moved");
+        std::fs::rename(fetched.local.join("old/c.txt"), &source).unwrap();
+        std::fs::remove_dir(fetched.local.join("old")).unwrap();
+        std::fs::rename(&source, fetched.local.join("old")).unwrap();
+
+        let saved = save_folder(&conn(), &fetched.local, "/srv/data", &manifest, &never).unwrap();
+        assert!(!saved.errors.is_empty());
+        assert_eq!(
+            fake::entry("/srv/data/old/c.txt"),
+            Some(Some(b"c".to_vec()))
+        );
+        assert!(saved.manifest.files.contains_key("old/c.txt"));
         fake::uninstall();
     }
 
@@ -707,6 +892,27 @@ mod tests {
             Some(Some(b"a edited".to_vec()))
         );
         assert!(!changed(&f.local, &again.manifest));
+        fake::uninstall();
+    }
+
+    /// A file renamed only by case and edited, whose new spelling cannot be uploaded, must not
+    /// delete the old spelling: on a server that ignores case those are the same file.
+    #[test]
+    fn a_case_only_rename_that_cannot_upload_keeps_the_servers_copy() {
+        let never = AtomicBool::new(false);
+        fake::install(server().write_fails("/srv/data/A.txt"));
+        let f = remote::fetch(&conn(), "/srv/data", &never).unwrap();
+        let manifest = f.manifest.clone().unwrap();
+        std::fs::rename(f.local.join("a.txt"), f.local.join("A.txt")).unwrap();
+        std::fs::write(f.local.join("A.txt"), "edited").unwrap();
+        let saved = save_folder(&conn(), &f.local, "/srv/data", &manifest, &never).unwrap();
+        assert!(
+            saved.errors.iter().any(|e| e.contains("/srv/data/A.txt")),
+            "{:?}",
+            saved.errors
+        );
+        assert_eq!(fake::entry("/srv/data/a.txt"), Some(Some(b"a".to_vec())));
+        assert!(!fake::was_removed("/srv/data/a.txt"));
         fake::uninstall();
     }
 

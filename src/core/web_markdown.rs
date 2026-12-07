@@ -4,6 +4,7 @@
 use super::diff::{inline_diff, DiffOptions};
 use super::web::{attr, attr_text, decode, has_attr, tokens, Token, BLOCK};
 use similar::{Algorithm, DiffTag};
+use std::io::Read;
 use std::ops::Range;
 use url::Url;
 
@@ -272,6 +273,9 @@ struct Converter {
     base: Option<Url>,
     /// The page itself, when comparing its own links by fragment in Formatted view.
     document_url: Option<Url>,
+    /// Whether the page was loaded from this computer: fixed at the start, so a `<base
+    /// href="file:///">` on a public page cannot open files here.
+    page_local: bool,
     /// Whether a `<base href>` set `base`: only the first one counts.
     based: bool,
     blocks: Vec<Block>,
@@ -320,11 +324,10 @@ impl Converter {
     /// [`Self::link_to`], with the address as resolved.
     fn absolute_link(&self, href: &str) -> Option<String> {
         let url = self.resolve(href);
-        let local_page = self.base.as_ref().is_none_or(|b| b.scheme() == "file");
         match Url::parse(&url) {
             Ok(u) => match u.scheme() {
                 "http" | "https" | "mailto" => Some(u.to_string()),
-                "file" if local_page && u.host_str().is_none_or(|h| h == "localhost") => {
+                "file" if self.page_local && u.host_str().is_none_or(|h| h == "localhost") => {
                     Some(u.to_string())
                 }
                 _ => None,
@@ -714,7 +717,7 @@ impl Converter {
                         let n = attr_text(attrs, "value")
                             .and_then(|v| v.trim().parse().ok())
                             .unwrap_or(*next);
-                        *next = n + 1;
+                        *next = n.saturating_add(1);
                         format!("{n}. ")
                     }
                     _ => "- ".to_string(),
@@ -954,8 +957,18 @@ impl Converter {
             if !meta.is_file() || meta.len() > MAX_PRINTED_PICTURE {
                 return None;
             }
+            // The size is checked again as the file is read: it may have grown since the
+            // check, and a partial fingerprint would not be the file.
+            let file = std::fs::File::open(&path).ok()?;
+            let mut bytes = Vec::new();
+            std::io::Read::take(file, MAX_PRINTED_PICTURE.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if bytes.len() as u64 > MAX_PRINTED_PICTURE {
+                return None;
+            }
             use sha2::Digest;
-            let digest = sha2::Sha256::digest(std::fs::read(&path).ok()?);
+            let digest = sha2::Sha256::digest(&bytes);
             Some(
                 digest[..4]
                     .iter()
@@ -1037,9 +1050,11 @@ fn convert_html(
     document_url: Option<&Url>,
     abort: &std::sync::atomic::AtomicBool,
 ) -> Option<Vec<Block>> {
+    let page = document_url.or(base);
     let mut c = Converter {
         base: base.cloned(),
         document_url: document_url.cloned(),
+        page_local: page.is_none_or(|u| u.scheme() == "file"),
         based: false,
         blocks: Vec::new(),
         line: String::new(),
@@ -2104,6 +2119,20 @@ mod tests {
         let local = Url::parse("file:///tmp/page.html").unwrap();
         let blocks = html_to_blocks("<a href='notes.txt'>n</a>", Some(&local));
         assert_eq!(blocks[0].text, "[n](file:///tmp/notes.txt)");
+        // A public page that points `<base>` at a file must not open files here.
+        let web = Url::parse("https://example.com/a/").unwrap();
+        let steal = r#"<head><base href="file:///"></head><a href="etc/passwd">x</a>
+            <img src="etc/passwd" alt="pic">"#;
+        let blocks =
+            formatted_html_to_blocks(steal, &web, &std::sync::atomic::AtomicBool::new(false))
+                .unwrap();
+        let text = blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!text.contains("file:"), "{text}");
+        assert!(!html_to_blocks(steal, Some(&web))[0].text.contains("file:"));
     }
 
     #[test]
@@ -2165,6 +2194,15 @@ mod tests {
                 (0, "4. Four"),
                 (1, "More of four"),
             ]
+        );
+        // The largest item number does not wrap around when the next one is worked out.
+        let blocks = html_to_blocks(
+            r#"<ol start="18446744073709551615"><li>a</li><li>b</li></ol>"#,
+            None,
+        );
+        assert_eq!(
+            blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+            ["18446744073709551615. a", "18446744073709551615. b"]
         );
     }
 

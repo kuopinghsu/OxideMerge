@@ -53,6 +53,8 @@ struct Glide {
 }
 
 pub struct MarkdownView {
+    /// Keeps cached slide previews available for the lifetime of the view.
+    _slide_media_pins: Vec<std::sync::Arc<std::fs::File>>,
     pages: Vec<Vec<Block>>,
     /// The pictures of each block of each page, as written in its Markdown.
     images: Vec<Vec<Vec<String>>>,
@@ -114,6 +116,7 @@ pub struct Prepared {
     pages: Vec<Vec<Block>>,
     /// The pictures of each block of each page, shown under its text.
     images: Vec<Vec<Vec<String>>>,
+    slide_media_pins: Vec<std::sync::Arc<std::fs::File>>,
     rows: Vec<Row>,
     marks: Vec<Vec<Option<Marks>>>,
     diffs: Vec<Range<usize>>,
@@ -121,8 +124,67 @@ pub struct Prepared {
 
 impl Prepared {
     /// `opts` says whether and how changed words are found, as in the text compare.
-    pub fn new(mut pages: Vec<Vec<Block>>, opts: &DiffOptions) -> Self {
+    pub fn new(pages: Vec<Vec<Block>>, opts: &DiffOptions) -> Self {
         let rows = web_markdown::align(&pages);
+        Self::with_aligned_rows(pages, rows, opts)
+    }
+
+    pub fn presentations(
+        documents: Vec<crate::core::extract::PresentationBlocks>,
+        opts: &DiffOptions,
+    ) -> Self {
+        let (mut pages, pictures): (Vec<_>, Vec<_>) = documents
+            .into_iter()
+            .map(|doc| (doc.blocks, doc.pictures))
+            .unzip();
+        // Align using the full digest, then restore the shorter caption before marking or drawing.
+        for (page, pictures) in pages.iter_mut().zip(&pictures) {
+            for (block, picture) in pictures {
+                page[*block].text.push_str(&picture.digest);
+            }
+        }
+        let rows = web_markdown::align(&pages);
+        for (page, pictures) in pages.iter_mut().zip(&pictures) {
+            for (block, picture) in pictures {
+                let text = &mut page[*block].text;
+                text.truncate(text.len() - picture.digest.len());
+            }
+        }
+        let mut prepared = Self::with_aligned_rows(pages, rows, opts);
+        for (side, pictures) in pictures.into_iter().enumerate() {
+            for (block, picture) in pictures {
+                if let Some((path, pin)) = picture.preview {
+                    if let Some(id) = crate::ui::page_images::register_slide_preview(&path, &pin) {
+                        if let Ok(uri) = url::Url::from_file_path(path) {
+                            let caption = &mut prepared.pages[side][block].text;
+                            *caption =
+                                format!("[{caption}]({})", web_markdown::destination(uri.as_str()));
+                        }
+                        prepared.images[side][block].push(id);
+                        prepared.slide_media_pins.push(pin);
+                    }
+                }
+            }
+        }
+        // A preview's opening link bracket shifts the marked caption by one source byte.
+        for (row, marks) in prepared.rows.iter().zip(&mut prepared.marks) {
+            for (side, mark) in marks.iter_mut().enumerate() {
+                if let (Some(block), Some(Marks::Text(ranges))) = (row.cells[side], mark) {
+                    if !prepared.images[side][block].is_empty()
+                        && prepared.pages[side][block].text.starts_with('[')
+                    {
+                        for range in ranges {
+                            range.start += 1;
+                            range.end += 1;
+                        }
+                    }
+                }
+            }
+        }
+        prepared
+    }
+
+    fn with_aligned_rows(mut pages: Vec<Vec<Block>>, rows: Vec<Row>, opts: &DiffOptions) -> Self {
         let mut marks = web_markdown::marks(&pages, &rows, opts);
         // Pictures are compared as written, `![alt](address)`, and shown as their alt text
         // with the picture under the block.
@@ -166,6 +228,7 @@ impl Prepared {
         Prepared {
             pages,
             images,
+            slide_media_pins: Vec::new(),
             rows,
             marks,
             diffs,
@@ -183,11 +246,27 @@ impl MarkdownView {
         let Prepared {
             pages,
             images,
+            slide_media_pins,
             rows,
             marks,
             diffs,
         } = prepared;
+        let mut shown_pictures = pictures(&images, &[], &[]);
+        if !slide_media_pins.is_empty() {
+            for (shown, uris) in shown_pictures
+                .iter_mut()
+                .flatten()
+                .zip(images.iter().flatten())
+            {
+                shown.extend(
+                    uris.iter()
+                        .filter(|uri| crate::ui::page_images::is_slide_preview(uri))
+                        .cloned(),
+                );
+            }
+        }
         MarkdownView {
+            _slide_media_pins: slide_media_pins,
             heights: vec![ESTIMATE; rows.len()],
             stable: Vec::new(),
             stable_for: (0.0, 0.0, 0),
@@ -195,7 +274,7 @@ impl MarkdownView {
             tables: Default::default(),
             shift: 0.0,
             pages,
-            pictures: pictures(&images, &[], &[]),
+            pictures: shown_pictures,
             images,
             names: labels.iter().map(|l| (l.clone(), String::new())).collect(),
             labels,
@@ -1017,6 +1096,9 @@ fn pictures(
                         .filter(|u| {
                             crate::ui::page_images::supported(u)
                                 && (web || !crate::ui::page_images::is_remote(u))
+                                // A page loaded from the web must not open files on this
+                                // computer, even when a `<base href="file:///">` rewrote them.
+                                && !(web && u.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("file:")))
                         })
                         .map(|u| {
                             if local && crate::ui::page_images::is_remote(&u) {
@@ -1063,16 +1145,16 @@ fn show_pictures(ui: &mut Ui, uris: &[String]) {
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         for u in uris.iter().filter(shown) {
-            ui.add(
+            let response = ui.add(
                 egui::Image::from_uri(u.as_str())
                     .fit_to_original_size(1.0)
                     .max_width(width)
                     .max_height(PICTURE_HEIGHT),
-            )
-            .on_hover_text({
+            );
+            if !crate::ui::page_images::is_slide_preview(u) {
                 let shown = crate::ui::page_images::split_local(u).0;
-                shown.get(..200).unwrap_or(shown)
-            });
+                response.on_hover_text(shown.get(..200).unwrap_or(shown));
+            }
         }
     });
 }
@@ -1818,6 +1900,10 @@ mod tests {
             pictures(&images, &[], &[])[0][0],
             ["data:image/png;base64,AA"]
         );
+        // A public page that names a file must not open it.
+        let steal = vec![vec![vec!["file:///etc/passwd".to_string()]]];
+        let public = [url::Url::parse("https://example.com/").unwrap()];
+        assert!(pictures(&steal, &public, &[false])[0][0].is_empty());
     }
 
     #[test]
@@ -2426,4 +2512,74 @@ mod tests {
         let back = v.convert(steady, &v.stable, &v.heights);
         assert!((back - top_of_last).abs() < 0.5, "{back}");
     }
+}
+#[test]
+fn slide_pictures_compare_by_full_digest_even_without_a_preview() {
+    use crate::core::extract::{PresentationBlocks, PresentationPicture};
+    use std::sync::Arc;
+
+    let pin = Arc::new(tempfile::tempfile().unwrap());
+    let same = "ab".repeat(32);
+    let dir = tempfile::tempdir().unwrap();
+    let left_path = dir.path().join("chart.png");
+    let right_path = dir.path().join("chart.PNG");
+    let left_uri = url::Url::from_file_path(&left_path).unwrap();
+    let document = |digest: &str, path: Option<&std::path::Path>| PresentationBlocks {
+        blocks: vec![Block {
+            depth: 0,
+            text: "*Image: Chart (abababab)*".to_string(),
+        }],
+        pictures: vec![(
+            0,
+            PresentationPicture {
+                digest: digest.to_string(),
+                preview: path.map(|path| (path.to_path_buf(), Arc::clone(&pin))),
+            },
+        )],
+    };
+    let equal = Prepared::presentations(
+        vec![
+            document(&same, Some(&left_path)),
+            document(&same, Some(&right_path)),
+            document(&same, None),
+        ],
+        &DiffOptions::default(),
+    );
+    assert!(equal.diffs.is_empty());
+    assert_ne!(equal.images[0][0], equal.images[1][0]);
+    assert!(crate::ui::page_images::is_slide_preview(
+        &equal.images[0][0][0]
+    ));
+    assert!(crate::ui::page_images::is_slide_preview(
+        &equal.images[1][0][0]
+    ));
+    assert!(equal.images[2][0].is_empty());
+    assert_eq!(equal.slide_media_pins.len(), 2);
+    assert_eq!(
+        equal.pages[0][0].text,
+        format!("[*Image: Chart (abababab)*]({left_uri})")
+    );
+    assert_eq!(equal.pages[2][0].text, "*Image: Chart (abababab)*");
+    let view = MarkdownView::from_prepared(equal, vec!["a".into(), "b".into(), "c".into()]);
+    assert_eq!(view.picture_uris().len(), 2);
+
+    let different = format!("{}{}", &same[..8], "cd".repeat(28));
+    let changed = Prepared::presentations(
+        vec![document(&same, None), document(&different, None)],
+        &DiffOptions::default(),
+    );
+    assert_eq!(changed.diffs, vec![0..1]);
+
+    let mut right = document(&same, None);
+    right.blocks[0].text = "*Image: Figure (abababab)*".to_string();
+    let changed_caption = Prepared::presentations(
+        vec![document(&same, Some(&left_path)), right],
+        &DiffOptions::default(),
+    );
+    let Some(Marks::Text(ranges)) = &changed_caption.marks[0][0] else {
+        panic!("expected a marked caption");
+    };
+    assert!(ranges
+        .iter()
+        .any(|range| { &changed_caption.pages[0][0].text[range.clone()] == "Chart" }));
 }

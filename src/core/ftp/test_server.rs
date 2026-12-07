@@ -34,6 +34,11 @@ pub struct Options {
     /// Ends each download and listing after this many bytes, without a TLS `close_notify`,
     /// as someone in between could, yet still says it all went.
     pub cut: Option<usize>,
+    /// Acknowledge STOR, but leave no file at the destination.
+    pub discard_upload: bool,
+    /// Acknowledge STOR after keeping only this many leading bytes. Cleared after one upload,
+    /// so a retry can write the file whole.
+    pub short_upload: Option<usize>,
     /// How long each command waits before it is answered, in milliseconds, as over a network
     /// that takes that long there and back.
     pub delay_ms: u64,
@@ -180,6 +185,11 @@ struct Session {
     passive: Option<TcpListener>,
     /// Where the client listens, in active mode, for the next transfer.
     active: Option<SocketAddr>,
+    /// The directory later relative names are resolved from. Absolute names still start at
+    /// the root; this only records where `CWD` left the session.
+    cwd: String,
+    /// [`Options::short_upload`], taken on the first upload so it happens once.
+    short_upload: Option<usize>,
 }
 
 impl Session {
@@ -198,6 +208,7 @@ impl Session {
         let mut s = Session {
             control: BufReader::new(stream),
             root,
+            short_upload: options.short_upload,
             options,
             tls,
             signed_in: false,
@@ -205,6 +216,7 @@ impl Session {
             protect: false,
             passive: None,
             active: None,
+            cwd: "/".to_string(),
         };
         s.send("220 test server ready")?;
         loop {
@@ -225,6 +237,17 @@ impl Session {
         out.write_all(line.as_bytes())?;
         out.write_all(b"\r\n")?;
         out.flush()
+    }
+
+    /// `arg` as an absolute FTP path. A relative argument is resolved from `cwd`.
+    fn ftp_cwd(cwd: &str, arg: &str) -> String {
+        if arg.starts_with('/') {
+            return arg.to_string();
+        }
+        match cwd {
+            "/" => format!("/{arg}"),
+            cwd => format!("{cwd}/{arg}"),
+        }
     }
 
     fn path(&self, arg: &str) -> Option<PathBuf> {
@@ -375,7 +398,7 @@ impl Session {
                 lines.push("211 End".to_string());
                 self.send(&lines.join("\r\n"))?;
             }
-            "PWD" => self.send("257 \"/\" is the current folder")?,
+            "PWD" => self.send(&format!("257 \"{}\" is current", self.cwd))?,
             "NOOP" => self.send("200 Still here")?,
             "EPSV" if self.options.epsv => {
                 let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -453,10 +476,16 @@ impl Session {
                 }
                 None => self.send("550 Not a file")?,
             },
-            "CWD" => match self.path(arg).filter(|p| p.is_dir()) {
-                Some(_) => self.send("250 OK")?,
-                None => self.send("550 Not a folder")?,
-            },
+            "CWD" => {
+                let next = Self::ftp_cwd(&self.cwd, arg);
+                match self.path(&next).filter(|p| p.is_dir()) {
+                    Some(_) => {
+                        self.cwd = next;
+                        self.send("250 OK")?;
+                    }
+                    None => self.send("550 Not a folder")?,
+                }
+            }
             "RETR" => match self.path(arg).filter(|p| p.is_file()) {
                 Some(p) => {
                     let bytes = std::fs::read(p)?;
@@ -478,7 +507,12 @@ impl Session {
                         Err(e) => return Err(e),
                     }
                     let _ = close(data);
-                    std::fs::write(p, bytes)?;
+                    if let Some(n) = self.short_upload.take() {
+                        bytes.truncate(n);
+                    }
+                    if !self.options.discard_upload {
+                        std::fs::write(p, bytes)?;
+                    }
                     self.send("226 Stored")?;
                 }
                 None => self.send("553 Bad name")?,

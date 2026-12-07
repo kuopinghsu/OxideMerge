@@ -10,6 +10,7 @@
 
 use crate::i18n::trf;
 use anyhow::{bail, Context, Result};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 /// Where an SSH connection goes and how it signs in, once the configuration had its say.
@@ -21,8 +22,9 @@ pub struct Resolved {
     pub host: String,
     pub port: u16,
     pub user: String,
-    /// Private keys to try (`IdentityFile`), in order.
-    pub identity_files: Vec<PathBuf>,
+    /// Private keys to try (`IdentityFile`), in order; `None` when none is named (the usual
+    /// `~/.ssh/id_*` are tried then), an empty list when `none` turned them off.
+    pub identity_files: Option<Vec<PathBuf>>,
     /// Whether only `identity_files` are tried, not every key `ssh-agent` holds.
     pub identities_only: bool,
     /// Jump hosts to go through, in order (`ProxyJump`).
@@ -49,7 +51,8 @@ struct Found {
     host_name: Option<String>,
     user: Option<String>,
     port: Option<String>,
-    identity_files: Vec<String>,
+    /// `None` until an `IdentityFile` is seen; `Some` then, empty after `none`.
+    identity_files: Option<Vec<String>>,
     identities_only: Option<bool>,
     /// `ProxyJump` or `ProxyCommand`, whichever came first: either one, `none` included,
     /// turns the other off.
@@ -66,96 +69,208 @@ enum Proxied {
 /// How deep `Include`s may nest, as in OpenSSH.
 const MAX_INCLUDE_DEPTH: usize = 16;
 
-/// The configuration files read, most important first, each with the folder a relative
-/// `Include` in it is in.
+/// The configuration files read, most important first: the path, the folder a relative
+/// `Include` in it is in, and whether the file is the user's own (checked as `ssh` checks it).
 #[cfg(not(test))]
-fn files() -> Vec<(PathBuf, PathBuf)> {
+fn files() -> Vec<(PathBuf, PathBuf, bool)> {
     let mut out = Vec::new();
     if let Some(home) = dirs::home_dir() {
         let ssh = home.join(".ssh");
-        out.push((ssh.join("config"), ssh));
+        out.push((ssh.join("config"), ssh, true));
     }
     if cfg!(unix) {
         out.push((
             PathBuf::from("/etc/ssh/ssh_config"),
             PathBuf::from("/etc/ssh"),
+            false,
         ));
     } else if let Some(data) = std::env::var_os("ProgramData") {
         let ssh = PathBuf::from(data).join("ssh");
-        out.push((ssh.join("ssh_config"), ssh));
+        out.push((ssh.join("ssh_config"), ssh, false));
     }
     out
 }
 
-/// Only the file a test sets, never the user's own.
+/// Only the file a test sets, never the user's own. Per-thread so parallel tests don't
+/// overwrite one another's path.
 #[cfg(test)]
-fn files() -> Vec<(PathBuf, PathBuf)> {
-    CONFIG_PATH
-        .lock()
-        .ok()
-        .and_then(|p| p.clone())
-        .map(|p| {
-            let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
-            vec![(p, dir)]
-        })
-        .unwrap_or_default()
+fn files() -> Vec<(PathBuf, PathBuf, bool)> {
+    CONFIG_PATH.with(|p| {
+        p.borrow()
+            .clone()
+            .map(|p| {
+                let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
+                vec![(p, dir, true)]
+            })
+            .unwrap_or_default()
+    })
 }
 
-/// The configuration file a test reads instead, for every thread.
+// The configuration file this test thread reads instead.
 #[cfg(test)]
-pub(crate) static CONFIG_PATH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+thread_local! {
+    pub(crate) static CONFIG_PATH: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// The local user's name, as `%u` and the user to sign in as when nothing else names one.
 pub fn local_user() -> String {
+    #[cfg(unix)]
+    if let Some(name) = unix_login_name() {
+        if !name.is_empty() {
+            return name;
+        }
+    }
     ["USER", "USERNAME"]
         .iter()
         .find_map(|v| std::env::var(v).ok().filter(|u| !u.is_empty()))
         .unwrap_or_default()
 }
 
+/// The login name of this process's user, as `ssh` takes it from the password database.
+#[cfg(unix)]
+fn unix_login_name() -> Option<String> {
+    // SAFETY: getuid cannot fail. getpwuid_r writes into `buf` and returns a pointer into it.
+    unsafe {
+        let uid = libc::getuid();
+        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut buf = vec![0u8; 1024];
+        let mut result = std::ptr::null_mut();
+        loop {
+            let rc = libc::getpwuid_r(
+                uid,
+                pwd.as_mut_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            );
+            if rc == libc::ERANGE {
+                buf.resize(buf.len().saturating_mul(2).max(1024), 0);
+                continue;
+            }
+            if rc != 0 || result.is_null() {
+                return None;
+            }
+            let name = std::ffi::CStr::from_ptr((*result).pw_name);
+            return Some(name.to_string_lossy().into_owned());
+        }
+    }
+}
+
 /// How a connection to `alias` goes. A `port` or `user` given wins over the configuration's,
 /// as one given to `ssh` on its command line does.
 pub fn lookup(alias: &str, port: Option<u16>, user: Option<&str>) -> Result<Resolved> {
-    for name in std::iter::once(alias).chain(user) {
-        if !valid_name(name) {
+    if !valid_name(alias) {
+        bail!(trf(
+            "msg.ssh_bad_name",
+            &[("name", alias.escape_debug().to_string())]
+        ));
+    }
+    if let Some(user) = user {
+        if !valid_user(user) {
             bail!(trf(
                 "msg.ssh_bad_name",
-                &[("name", name.escape_debug().to_string())]
+                &[("name", user.escape_debug().to_string())]
             ));
         }
     }
     let mut found = Found::default();
+    // A name from the password database or the environment that the shell would act on is not
+    // put into a `ProxyCommand` or used as the default login.
     let local = local_user();
-    for (path, dir) in files() {
-        let text = match std::fs::read(&path) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                return Err(e).context(trf(
-                    "msg.ssh_config_unreadable",
-                    &[("file", path.display().to_string())],
-                ))
-            }
-        };
-        let at = Reading {
-            alias,
-            user,
-            local: &local,
-            dir: &dir,
-        };
-        read(&text, &path, &at, true, 0, &mut found)?;
+    let local = if valid_user(&local) {
+        local
+    } else {
+        String::new()
+    };
+    let wants_final = Cell::new(false);
+    for final_pass in [false, true] {
+        if final_pass && !wants_final.get() {
+            break;
+        }
+        for (path, dir, own) in files() {
+            let text = match read_config_file(&path, own) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(e).context(trf(
+                        "msg.ssh_config_unreadable",
+                        &[("file", path.display().to_string())],
+                    ))
+                }
+            };
+            let at = Reading {
+                alias,
+                user,
+                local: &local,
+                dir: &dir,
+                final_pass,
+                wants_final: &wants_final,
+            };
+            read(&text, &path, &at, true, 0, &mut found)?;
+        }
+        if final_pass {
+            break;
+        }
     }
     resolve(alias, port, user, &local, found)
 }
 
-/// Whether `name`, a server or a user name given to connect with, is safe to put into a
-/// `ProxyCommand`, which the shell runs: as OpenSSH requires of the names given to it, nothing
-/// the shell treats specially (nor, on Windows, what `cmd` does), no spaces or control
-/// characters, and no leading `-`.
+/// The text of the configuration file at `path`. One another user could have written is refused
+/// when `own`, as `ssh` refuses it: it may name a command to run.
+fn read_config_file(path: &Path, own: bool) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    #[cfg(unix)]
+    if own {
+        use std::os::unix::fs::MetadataExt;
+        let md = file.metadata()?;
+        // SAFETY: getuid cannot fail.
+        let me = unsafe { libc::getuid() };
+        if (md.uid() != 0 && md.uid() != me) || md.mode() & 0o022 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "bad owner or permissions",
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    // UTF-16 would decode lossily into ignored lines, and a BOM alone would drop the first
+    // `Host` keyword so that block applied to every server.
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "UTF-16 configuration is not supported",
+        ));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
+
+/// Whether `name`, a server name given to connect with, is safe to put into a `ProxyCommand`,
+/// which the shell runs: as OpenSSH requires of the names given to it, nothing the shell treats
+/// specially (nor, on Windows, what `cmd` does), no spaces, path separators or control
+/// characters, no lone `..` (which would steer an `IdentityFile` path), and no leading `-`.
 fn valid_name(name: &str) -> bool {
-    let special = |c: char| "'`\"$\\;&<>|(){}".contains(c) || cfg!(windows) && "%^!".contains(c);
+    let special = |c: char| "'`\"$\\/;&<>|(){}".contains(c) || cfg!(windows) && "%^!".contains(c);
     !name.is_empty()
+        && name != ".."
         && !name.starts_with('-')
+        && !name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || special(c))
+}
+
+/// Whether `name` is a user name SSH accepts: as [`valid_name`], but a Windows domain user
+/// (`CORP\\alice`) is allowed; a trailing `\\` is not, as it would escape the next character
+/// in a shell. A `/` is refused so `%r` can't leave the intended folder of an `IdentityFile`.
+fn valid_user(name: &str) -> bool {
+    let special = |c: char| "'`\"$/;&<>|(){}".contains(c) || cfg!(windows) && "%^!".contains(c);
+    !name.is_empty()
+        && name != ".."
+        && !name.starts_with('-')
+        && !name.ends_with('\\')
         && !name
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || special(c))
@@ -168,6 +283,10 @@ struct Reading<'a> {
     local: &'a str,
     /// The folder a relative `Include` is in.
     dir: &'a Path,
+    /// Whether this reading is the second pass OpenSSH makes for `Match final`.
+    final_pass: bool,
+    /// Set when a `Match final` line is seen, so a second pass is made.
+    wants_final: &'a Cell<bool>,
 }
 
 /// The keyword of `line` (lowercase) and its arguments, as OpenSSH splits them: `keyword
@@ -186,48 +305,86 @@ fn split(line: &str) -> Option<(String, String)> {
     Some((keyword.to_ascii_lowercase(), rest.to_string()))
 }
 
-/// The arguments of `rest`, split at spaces outside double quotes, up to one starting with an
-/// unquoted `#`: the rest of the line is a comment, as for OpenSSH 8.7 and later.
-fn args(rest: &str) -> Vec<String> {
+/// The arguments of `rest`, split as OpenSSH 8.7 and later splits them: spaces outside quotes,
+/// single or double quotes, and `\\`, `\\"`, `\\'` or `\\ ` outside quotes; an unquoted `#`
+/// starts a comment. An unterminated quote fails.
+fn args(rest: &str) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let mut current = String::new();
-    let (mut quoted, mut any) = (false, false);
-    for c in rest.chars() {
-        match c {
-            '#' if !quoted && !any => break,
-            '"' => {
-                quoted = !quoted;
+    let mut quote: Option<char> = None;
+    let mut any = false;
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quote.is_none() && c == '#' && !any {
+            break;
+        }
+        if quote.is_none() && c == '\\' {
+            if let Some(&next) = chars.peek() {
+                if matches!(next, '"' | '\'' | '\\' | ' ') {
+                    current.push(chars.next().expect("peeked"));
+                    any = true;
+                    continue;
+                }
+            }
+        }
+        match quote {
+            Some(q) if c == q => {
+                quote = None;
                 any = true;
             }
-            c if c.is_whitespace() && !quoted => {
+            Some(_) => {
+                current.push(c);
+                any = true;
+            }
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                any = true;
+            }
+            None if c.is_whitespace() => {
                 if any {
                     out.push(std::mem::take(&mut current));
                     any = false;
                 }
             }
-            c => {
+            None => {
                 current.push(c);
                 any = true;
             }
         }
     }
+    if quote.is_some() {
+        bail!(trf(
+            "msg.ssh_config_unreadable",
+            &[("file", "unterminated quote".into())]
+        ));
+    }
     if any {
         out.push(current);
     }
-    out
+    Ok(out)
 }
 
-/// Whether `name` (in any case) matches a comma-separated list of patterns: one of them
-/// matching, and none negated with `!` matching.
-fn matches_list(name: &str, list: &str) -> bool {
-    let name = name.to_ascii_lowercase();
+/// Whether `name` matches a comma-separated list of patterns: one of them matching, and none
+/// negated with `!` matching. Host names are matched without regard to case; user names as
+/// written when `fold` is false.
+fn matches_list(name: &str, list: &str, fold: bool) -> bool {
+    let name = if fold {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_string()
+    };
     let mut matched = false;
     for pattern in list.split(',').filter(|p| !p.is_empty()) {
         let (negated, pattern) = match pattern.strip_prefix('!') {
             Some(p) => (true, p),
             None => (false, pattern),
         };
-        if super::remote::glob_match(name.as_bytes(), pattern.to_ascii_lowercase().as_bytes()) {
+        let pattern = if fold {
+            pattern.to_ascii_lowercase()
+        } else {
+            pattern.to_string()
+        };
+        if super::remote::glob_match(name.as_bytes(), pattern.as_bytes()) {
             if negated {
                 return false;
             }
@@ -248,14 +405,18 @@ fn match_holds(criteria: &[String], at: &Reading, found: &Found) -> bool {
         i += 1;
         let holds = match name.as_str() {
             "all" => true,
-            // This one reading is the last.
-            "final" => true,
+            // OpenSSH skips these on the first pass, then re-reads every file with them true.
+            "final" => {
+                at.wants_final.set(true);
+                at.final_pass
+            }
             "canonical" => false,
             "host" | "originalhost" | "user" | "localuser" => {
                 let Some(list) = criteria.get(i) else {
                     return false;
                 };
                 i += 1;
+                let fold = matches!(name.as_str(), "host" | "originalhost");
                 let value = match name.as_str() {
                     "host" => found
                         .host_name
@@ -270,7 +431,7 @@ fn match_holds(criteria: &[String], at: &Reading, found: &Found) -> bool {
                         .unwrap_or_else(|| at.local.to_string()),
                     _ => at.local.to_string(),
                 };
-                matches_list(&value, list)
+                matches_list(&value, list, fold)
             }
             // No tags are set here.
             "tagged" => {
@@ -304,21 +465,38 @@ fn read(
         };
         match keyword.as_str() {
             "host" => {
-                let patterns = args(&rest);
+                // Each argument is one pattern, as in OpenSSH: commas are literal.
+                let patterns = args(&rest)?;
                 let mut matched = false;
                 active = true;
+                let alias = at.alias.to_ascii_lowercase();
                 for p in &patterns {
                     match p.strip_prefix('!') {
-                        Some(n) if matches_list(at.alias, n) => active = false,
+                        Some(n)
+                            if super::remote::glob_match(
+                                alias.as_bytes(),
+                                n.to_ascii_lowercase().as_bytes(),
+                            ) =>
+                        {
+                            active = false;
+                        }
                         Some(_) => {}
-                        None => matched |= matches_list(at.alias, p),
+                        None => {
+                            matched |= super::remote::glob_match(
+                                alias.as_bytes(),
+                                p.to_ascii_lowercase().as_bytes(),
+                            );
+                        }
                     }
                 }
                 active &= matched;
                 continue;
             }
             "match" => {
-                active = match_holds(&args(&rest), at, found);
+                let criteria = args(&rest)?;
+                // OpenSSH rejects a `Match` with no criteria; treating it as always true would
+                // apply its block to every server.
+                active = !criteria.is_empty() && match_holds(&criteria, at, found);
                 continue;
             }
             _ if !active => continue,
@@ -329,12 +507,19 @@ fn read(
                         &[("file", path.display().to_string())],
                     ));
                 }
-                for pattern in args(&rest) {
+                for pattern in args(&rest)? {
                     for file in include_files(&pattern, at.dir) {
-                        let Ok(bytes) = std::fs::read(&file) else {
-                            continue;
+                        // Included files are the user's to write: checked as the user file is.
+                        let text = match read_config_file(&file, true) {
+                            Ok(text) => text,
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                            Err(e) => {
+                                return Err(e).context(trf(
+                                    "msg.ssh_config_unreadable",
+                                    &[("file", file.display().to_string())],
+                                ))
+                            }
                         };
-                        let text = String::from_utf8_lossy(&bytes);
                         read(&text, &file, at, true, depth + 1, found)?;
                     }
                 }
@@ -342,14 +527,25 @@ fn read(
             }
             _ => {}
         }
-        let first = args(&rest).into_iter().next();
+        let first = args(&rest)?.into_iter().next();
         match keyword.as_str() {
             "hostname" => set(&mut found.host_name, first),
             "user" => set(&mut found.user, first),
             "port" => set(&mut found.port, first),
-            "identityfile" => found.identity_files.extend(first),
+            "identityfile" => {
+                if let Some(v) = first {
+                    if v.eq_ignore_ascii_case("none") {
+                        // Clears every earlier key, as OpenSSH does; a later `IdentityFile`
+                        // may add again.
+                        found.identity_files = Some(Vec::new());
+                    } else {
+                        found.identity_files.get_or_insert_with(Vec::new).push(v);
+                    }
+                }
+            }
             "identitiesonly" if found.identities_only.is_none() => {
-                found.identities_only = first.map(|v| v.eq_ignore_ascii_case("yes"));
+                found.identities_only =
+                    first.map(|v| ["yes", "true"].iter().any(|y| v.eq_ignore_ascii_case(y)));
             }
             "proxyjump" if found.proxy.is_none() => {
                 found.proxy = first.map(Proxied::Jump);
@@ -360,7 +556,7 @@ fn read(
             }
             "hostkeyalias" => set(&mut found.host_key_alias, first),
             "userknownhostsfile" if found.known_hosts_files.is_none() => {
-                found.known_hosts_files = Some(args(&rest));
+                found.known_hosts_files = Some(args(&rest)?);
             }
             _ => {}
         }
@@ -379,7 +575,9 @@ fn set(slot: &mut Option<String>, value: Option<String>) {
 /// in any part of the path matching any name there, in order of name. As for `glob`, a name
 /// starting with `.` matches only a part starting with `.` too.
 fn include_files(pattern: &str, dir: &Path) -> Vec<PathBuf> {
-    let path = tilde(pattern);
+    let Some(path) = tilde(pattern) else {
+        return Vec::new();
+    };
     let path = if path.is_absolute() {
         path
     } else {
@@ -417,14 +615,15 @@ fn include_files(pattern: &str, dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// `path` with a leading `~` standing for the home folder.
-fn tilde(path: &str) -> PathBuf {
+/// `path` with a leading `~` standing for the home folder; `None` when a home is needed and
+/// none is known, so the entry is not resolved relative to an untrusted working directory.
+fn tilde(path: &str) -> Option<PathBuf> {
     match path.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
-            let home = dirs::home_dir().unwrap_or_default();
-            home.join(rest.trim_start_matches(['/', '\\']))
+            let home = dirs::home_dir()?;
+            Some(home.join(rest.trim_start_matches(['/', '\\'])))
         }
-        _ => PathBuf::from(path),
+        _ => Some(PathBuf::from(path)),
     }
 }
 
@@ -445,7 +644,11 @@ fn expand(text: &str, r: &Resolved, local: &str) -> String {
             Some('p') => out.push_str(&r.port.to_string()),
             Some('r') => out.push_str(&r.user),
             Some('u') => out.push_str(local),
-            Some('d') => out.push_str(&dirs::home_dir().unwrap_or_default().to_string_lossy()),
+            Some('d') => {
+                if let Some(home) = dirs::home_dir() {
+                    out.push_str(&home.to_string_lossy());
+                }
+            }
             Some('%') => out.push('%'),
             Some(other) => {
                 out.push('%');
@@ -495,8 +698,14 @@ fn jumps(text: &str) -> Result<Vec<Jump>> {
         let (host, port) = match host_port.strip_prefix('[') {
             Some(v6) => {
                 let (host, after) = v6.split_once(']').with_context(bad)?;
-                (host, after.strip_prefix(':'))
+                let port = match after {
+                    "" => None,
+                    a => Some(a.strip_prefix(':').with_context(bad)?),
+                };
+                (host, port)
             }
+            // An unbracketed IPv6 address has more than one `:`; OpenSSH rejects it here.
+            None if host_port.matches(':').count() > 1 => bail!(bad()),
             None => match host_port.rsplit_once(':') {
                 Some((h, p)) => (h, Some(p)),
                 None => (host_port, None),
@@ -547,12 +756,12 @@ fn resolve(
     if let Some(u) = user.map(str::to_string).or(found.user) {
         r.user = u;
     }
-    r.identity_files = found
-        .identity_files
-        .iter()
-        .filter(|f| !f.eq_ignore_ascii_case("none"))
-        .map(|f| tilde(&expand(f, &r, local)))
-        .collect();
+    r.identity_files = found.identity_files.map(|files| {
+        files
+            .iter()
+            .filter_map(|f| tilde(&expand(f, &r, local)))
+            .collect()
+    });
     r.identities_only = found.identities_only.unwrap_or(false);
     match found.proxy {
         Some(Proxied::Jump(j)) if !j.eq_ignore_ascii_case("none") => r.jumps = jumps(&j)?,
@@ -566,7 +775,7 @@ fn resolve(
         files
             .iter()
             .filter(|f| !f.eq_ignore_ascii_case("none"))
-            .map(|f| tilde(&expand(f, &r, local)))
+            .filter_map(|f| tilde(&expand(f, &r, local)))
             .collect()
     });
     Ok(r)
@@ -578,14 +787,22 @@ mod tests {
 
     fn read_str(text: &str, alias: &str, user: Option<&str>) -> Resolved {
         let dir = tempfile::tempdir().unwrap();
-        let at = Reading {
-            alias,
-            user,
-            local: "me",
-            dir: dir.path(),
-        };
+        let wants_final = Cell::new(false);
         let mut found = Found::default();
-        read(text, Path::new("config"), &at, true, 0, &mut found).unwrap();
+        for final_pass in [false, true] {
+            if final_pass && !wants_final.get() {
+                break;
+            }
+            let at = Reading {
+                alias,
+                user,
+                local: "me",
+                dir: dir.path(),
+                final_pass,
+                wants_final: &wants_final,
+            };
+            read(text, Path::new("config"), &at, true, 0, &mut found).unwrap();
+        }
         resolve(alias, None, user, "me", found).unwrap()
     }
 
@@ -611,7 +828,7 @@ Host !prod-old *
         assert_eq!(r.user, "deploy");
         let home = dirs::home_dir().unwrap();
         assert_eq!(
-            r.identity_files,
+            r.identity_files.as_deref().unwrap(),
             [
                 home.join(".ssh/prod_deploy_prod.example.com"),
                 PathBuf::from("/keys/with space")
@@ -691,7 +908,10 @@ Host prod # main db
             r.proxy_command.as_deref(),
             Some("nc prod 22 # kept as written")
         );
-        assert_eq!(args("a \"#b\" c#d # e"), ["a", "#b", "c#d"]);
+        assert_eq!(args("a \"#b\" c#d # e").unwrap(), ["a", "#b", "c#d"]);
+        assert_eq!(args(r"~/.ssh/my\ key").unwrap(), [r"~/.ssh/my key"]);
+        assert_eq!(args(r"'~/.ssh/my key'").unwrap(), ["~/.ssh/my key"]);
+        assert!(args("\"unterminated").is_err());
     }
 
     #[test]
@@ -710,10 +930,10 @@ Host prod # main db
             "Host web\n  Include conf.d/*.conf\nHost *\n  ProxyJump jump\n  Port 3\n",
         )
         .unwrap();
-        *CONFIG_PATH.lock().unwrap() = Some(config);
+        CONFIG_PATH.with(|p| *p.borrow_mut() = Some(config));
         let r = lookup("web", None, Some("ann")).unwrap();
         let other = lookup("other", Some(2222), None).unwrap();
-        *CONFIG_PATH.lock().unwrap() = None;
+        CONFIG_PATH.with(|p| *p.borrow_mut() = None);
         assert_eq!((r.host.as_str(), r.port), ("web.example", 2));
         assert!(r.jumps.is_empty(), "ProxyJump none came first");
         assert_eq!(other.port, 2222, "a port given wins");
@@ -771,12 +991,21 @@ Match !canonical
             "-oProxyCommand=x",
             "a b",
             "a{b,c}",
+            "../x",
+            "a/b",
         ] {
             assert!(lookup(name, None, None).is_err(), "{name}");
             assert!(lookup("h", None, Some(name)).is_err(), "{name}");
         }
         assert!(lookup("h", None, Some("a\nb")).is_err());
+        assert!(lookup("..", None, None).is_err());
+        assert!(lookup("h", None, Some("..")).is_err());
+        assert!(lookup("h", None, Some("a/b")).is_err());
         assert!(valid_name("host-1.example.com") && valid_name("[::1]") && valid_name("ann_b"));
+        // A Windows domain user is accepted; a trailing backslash is not.
+        assert!(valid_user(r"CORP\alice"));
+        assert!(!valid_user(r"alice\"));
+        assert!(lookup("h", None, Some(r"CORP\alice")).is_ok());
     }
 
     #[test]
@@ -802,6 +1031,8 @@ Match !canonical
     fn bad_jump_hosts_and_ports_are_refused() {
         assert!(jumps("user@:22").is_err());
         assert!(jumps("h:0").is_err());
+        assert!(jumps("[::1]junk").is_err());
+        assert!(jumps("::1").is_err());
         assert_eq!(
             jumps("ssh://[::1]:2200").unwrap(),
             [Jump {
@@ -811,14 +1042,95 @@ Match !canonical
             }]
         );
         let dir = tempfile::tempdir().unwrap();
+        let wants_final = Cell::new(false);
         let at = Reading {
             alias: "h",
             user: None,
             local: "me",
             dir: dir.path(),
+            final_pass: false,
+            wants_final: &wants_final,
         };
         let mut found = Found::default();
         read("Port nope", Path::new("c"), &at, true, 0, &mut found).unwrap();
         assert!(resolve("h", None, None, "me", found).is_err());
+    }
+
+    #[test]
+    fn identity_file_none_turns_default_keys_off_and_true_means_yes() {
+        let r = read_str("Host *\n  IdentityFile none\n", "h", None);
+        assert_eq!(r.identity_files.as_deref(), Some([].as_slice()));
+        // `none` clears earlier keys; a later file is kept alone.
+        let r = read_str(
+            "Host *\n  IdentityFile /tmp/a\n  IdentityFile none\n  IdentityFile /tmp/b\n",
+            "h",
+            None,
+        );
+        assert_eq!(
+            r.identity_files.as_deref(),
+            Some([PathBuf::from("/tmp/b")].as_slice())
+        );
+        let r = read_str("Host *\n  IdentitiesOnly true\n", "h", None);
+        assert!(r.identities_only);
+        let r = read_str("Host *\n  IdentitiesOnly false\n", "h", None);
+        assert!(!r.identities_only);
+    }
+
+    #[test]
+    fn match_final_fills_only_what_earlier_blocks_left_unset() {
+        let text = "\
+Match final
+    User from-final
+Host *
+    User from-host
+";
+        assert_eq!(read_str(text, "h", None).user, "from-host");
+        let text = "\
+Match final
+    Port 2200
+Host *
+    User ann
+";
+        let r = read_str(text, "h", None);
+        assert_eq!((r.user.as_str(), r.port), ("ann", 2200));
+    }
+
+    #[test]
+    fn host_patterns_keep_commas_literal_and_empty_match_never_holds() {
+        let text = "\
+Host a,b
+    Port 1
+Host *
+    Port 2
+Match
+    Port 3
+";
+        assert_eq!(read_str(text, "a", None).port, 2);
+        assert_eq!(read_str(text, "a,b", None).port, 1);
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_drop_the_first_host_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend(b"Host prod\n  HostName prod.example.com\nHost *\n  HostName other\n");
+        std::fs::write(&config, bytes).unwrap();
+        CONFIG_PATH.with(|p| *p.borrow_mut() = Some(config));
+        let r = lookup("prod", None, Some("ann")).unwrap();
+        CONFIG_PATH.with(|p| *p.borrow_mut() = None);
+        assert_eq!(r.host, "prod.example.com");
+    }
+
+    #[test]
+    fn match_user_keeps_case() {
+        let text = "\
+Match user ADMIN
+    Port 1
+Host *
+    Port 2
+";
+        assert_eq!(read_str(text, "h", Some("admin")).port, 2);
+        assert_eq!(read_str(text, "h", Some("ADMIN")).port, 1);
     }
 }

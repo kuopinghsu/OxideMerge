@@ -1923,28 +1923,6 @@ impl FormattedSession {
             self.job = None;
         }
     }
-
-    /// Replaces the view, releasing pins on cached PowerPoint pictures the previous view showed
-    /// and pinning those of the new one.
-    fn set_view(&mut self, key: FormattedKey, view: Result<MarkdownView, String>) {
-        self.release_slide_media();
-        if let Ok(v) = &view {
-            crate::core::extract::pin_slide_media_uris(&v.picture_uris());
-        }
-        self.view = Some((key, view));
-    }
-
-    fn release_slide_media(&mut self) {
-        if let Some((_, Ok(view))) = &self.view {
-            crate::core::extract::unpin_slide_media_uris(&view.picture_uris());
-        }
-    }
-}
-
-impl Drop for FormattedSession {
-    fn drop(&mut self) {
-        self.release_slide_media();
-    }
 }
 
 impl FormattedKey {
@@ -12274,6 +12252,13 @@ impl TextView {
             self.formatted.job = Some((
                 key,
                 super::analysis::Task::start(move |cancel, _| {
+                    if formatted_kind(&paths[0]) == Some(FormattedKind::Presentation) {
+                        let documents = paths
+                            .iter()
+                            .map(|path| crate::core::extract::pptx_blocks(path, Some(cancel)))
+                            .collect::<anyhow::Result<Vec<_>>>()?;
+                        return Ok((Prepared::presentations(documents, &opts), false));
+                    }
                     let mut inferred = false;
                     let pages = paths
                         .iter()
@@ -12286,9 +12271,6 @@ impl TextView {
                                     crate::core::extract::pdf_blocks(p, Some(cancel))?;
                                 inferred |= approximate;
                                 Ok(blocks)
-                            }
-                            Some(FormattedKind::Presentation) => {
-                                crate::core::extract::pptx_blocks(p, Some(cancel))
                             }
                             _ => crate::core::extract::docx_blocks(p, Some(cancel)),
                         })
@@ -12321,7 +12303,7 @@ impl TextView {
                         .is_some();
                     format!("{e:#}")
                 });
-            self.formatted.set_view(key, view);
+            self.formatted.view = Some((key, view));
         }
         if let Some((_, task)) = &self.formatted.job {
             task.status(ui);

@@ -396,10 +396,9 @@ impl<'a> Folds<'a> {
     }
 }
 
-/// How the scan matches names across sides where the file systems are not looked at: folders
-/// apart from files, and ignoring case and Unicode form where file systems usually do.
-pub(crate) fn name_key(name: &str, is_dir: bool) -> (bool, String) {
-    (!is_dir, NameFold::USUAL.key(name))
+/// How the scan matches names across sides: folders apart from files, and as `fold` matches them.
+pub(crate) fn name_key(fold: NameFold, name: &str, is_dir: bool) -> (bool, String) {
+    (!is_dir, fold.key(name))
 }
 
 /// Where a listed entry goes among the rows of its folder: files after folders, the name as

@@ -147,12 +147,15 @@ fn redacted(text: &str) -> String {
     }
 }
 
-/// `text` with the characters that would end a user name in a URL escaped.
+/// `text` with the characters that would end a user name in a URL escaped. Non-ASCII bytes are
+/// percent-encoded too: casting each to a character would garble names such as `josé`.
 fn escape(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
-            b'%' | b'@' | b':' | b'/' | b' ' => format!("%{b:02X}"),
-            _ => (b as char).to_string(),
+            b if b.is_ascii_graphic() && !matches!(b, b'%' | b'@' | b':' | b'/') => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
         })
         .collect()
 }
@@ -388,7 +391,7 @@ const MAX_HTTP_REPLY: usize = 16 << 10;
 /// byte at a time, so nothing the server sends through the tunnel right after is taken with it.
 fn http_connect(tcp: &mut Handshake, proxy: &Proxy, host: &str, port: u16) -> Result<()> {
     let target = server(host, port);
-    let mut request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
+    let mut auth = None;
     if let Some(user) = &proxy.user {
         let mut pair = format!("{user}:{}", proxy.password.as_deref().unwrap_or(""));
         let mut encoded = super::remote::encode_base64(pair.as_bytes());
@@ -396,7 +399,15 @@ fn http_connect(tcp: &mut Handshake, proxy: &Proxy, host: &str, port: u16) -> Re
         while !encoded.len().is_multiple_of(4) {
             encoded.push('=');
         }
-        request.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
+        auth = Some(encoded);
+    }
+    let auth_len = auth.as_ref().map_or(0, |e| 32 + e.len());
+    let mut request = String::with_capacity(32 + target.len() * 2 + auth_len);
+    use std::fmt::Write as _;
+    let _ = write!(request, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
+    if let Some(mut encoded) = auth {
+        // Written in place so the Authorization line is not left in a temporary `String`.
+        let _ = write!(request, "Proxy-Authorization: Basic {encoded}\r\n");
         wipe(&mut encoded);
     }
     request.push_str("\r\n");
@@ -457,7 +468,8 @@ pub(crate) fn socket_pair() -> Result<(TcpStream, TcpStream)> {
 }
 
 /// A connection carried by `command`'s standard input and output, run by the shell, as `ssh`
-/// runs a `ProxyCommand`. The program is stopped once the connection is closed.
+/// runs a `ProxyCommand`. Closing the connection stops the shell; on Unix the program is
+/// `exec`'d so it stops with it, and on Windows it usually exits once its input ends.
 pub(crate) fn command_stream(command: &str) -> Result<TcpStream> {
     let (ours, theirs) = socket_pair()?;
     #[cfg(windows)]
@@ -623,6 +635,13 @@ mod tests {
         assert_eq!(p.password.as_deref(), Some("s@cret"));
         assert_eq!(p.url(), "socks5://ann@proxy.example:1081");
         assert!(!format!("{p:?}").contains("cret"));
+        let p = Proxy::parse("socks5://jos%C3%A9@proxy.example").unwrap();
+        assert_eq!(p.user.as_deref(), Some("josé"));
+        assert_eq!(p.url(), "socks5://jos%C3%A9@proxy.example:1080");
+        assert_eq!(
+            Proxy::parse(&p.url()).unwrap().user.as_deref(),
+            Some("josé")
+        );
         let p = Proxy::parse("http://[::1]").unwrap();
         assert_eq!(
             (p.kind, p.host.as_str(), p.port),
@@ -636,6 +655,7 @@ mod tests {
             "socks5://",
             "socks5://h:0",
             "http://h/path",
+            "socks5://a%+F@h",
         ] {
             assert!(Proxy::parse(bad).is_err(), "{bad}");
         }

@@ -43,6 +43,26 @@ impl Side {
     }
 }
 
+/// How names are matched across `sides`: as the local volumes do when any side is local, and
+/// without folding when every side is a server, which keeps spellings apart.
+fn name_fold(sides: &[Side]) -> folder::NameFold {
+    let locals: Vec<PathBuf> = sides
+        .iter()
+        .filter_map(|side| match side {
+            Side::Local(path) => Some(path.clone()),
+            Side::Sftp(..) => None,
+        })
+        .collect();
+    if locals.is_empty() {
+        folder::NameFold {
+            case: false,
+            unicode: false,
+        }
+    } else {
+        folder::NameFold::of(&locals)
+    }
+}
+
 enum Source<'a> {
     Local(&'a Path),
     Sftp(Box<dyn Remote>, &'a str),
@@ -179,10 +199,10 @@ impl Source<'_> {
         }
     }
 
-    fn read(&self, rel: &str) -> Result<Box<dyn Read + '_>> {
+    fn read(&self, rel: &str, stop: &AtomicBool) -> Result<Box<dyn Read + '_>> {
         match self {
             Self::Local(root) => Ok(Box::new(std::fs::File::open(root.join(rel))?)),
-            Self::Sftp(fs, root) => fs.open_read(&remote_path(root, rel)),
+            Self::Sftp(fs, root) => fs.open_read(&remote_path(root, rel), stop),
         }
     }
 }
@@ -428,8 +448,9 @@ pub(crate) fn scan(
                 });
             }
         };
+        let fold = name_fold(sides);
         let done = scan_over(
-            &sources, &ahead_of, ahead, &connect, options, filter, stop, send,
+            &sources, &ahead_of, ahead, &connect, options, filter, stop, send, fold,
         );
         over.store(true, Ordering::Relaxed);
         ahead.finish();
@@ -449,6 +470,7 @@ fn scan_over(
     filter: &FileFilter,
     stop: &AtomicBool,
     mut send: impl FnMut(Vec<Row>),
+    fold: folder::NameFold,
 ) -> Result<()> {
     let sides = sources.len();
     let mut pending = vec![(String::new(), vec![Some(String::new()); sides], 0)];
@@ -479,7 +501,7 @@ fn scan_over(
                 // Never turn a server-supplied path component into a local path prefix.
                 if remote::local_name_ok(&entry.name) {
                     entries
-                        .entry(folder::name_key(&entry.name, entry.directory))
+                        .entry(folder::name_key(fold, &entry.name, entry.directory))
                         .or_default()
                         .entry(entry.name)
                         .or_insert_with(|| vec![None; sides])[side] = Some(entry.metadata);
@@ -817,7 +839,11 @@ fn verify_file(
         let mut same = true;
         for (source, rel) in sources.iter().zip(&rels).skip(1) {
             same = same
-                && equal_streams(&mut sources[0].read(rels[0])?, &mut source.read(rel)?, stop)?;
+                && equal_streams(
+                    &mut sources[0].read(rels[0], stop)?,
+                    &mut source.read(rel, stop)?,
+                    stop,
+                )?;
         }
         same
     };
@@ -859,18 +885,14 @@ mod tests {
 
     #[test]
     fn matching_sftp_metadata_can_hide_a_byte_difference() {
-        let right = if cfg!(any(windows, target_os = "macos")) {
-            "A.txt"
-        } else {
-            "a.txt"
-        };
-        let right = format!("/right/{right}");
+        // Two servers keep spellings apart: pair the same name on each side.
+        let right = "/right/a.txt";
         remote::fake::install(
             remote::fake::Server::new()
                 .dir("/left")
                 .dir("/right")
                 .file("/left/a.txt", "left")
-                .file(&right, "else")
+                .file(right, "else")
                 .dir("/left/excluded")
                 .file("/left/excluded/hidden.txt", "skip"),
         );
@@ -911,10 +933,7 @@ mod tests {
         .unwrap();
         assert_eq!(results.len(), 1);
         assert!(!results[0].1);
-        assert_eq!(
-            remote::fake::opened_paths(),
-            ["/left/a.txt", right.as_str()]
-        );
+        assert_eq!(remote::fake::opened_paths(), ["/left/a.txt", right]);
         remote::fake::uninstall();
     }
 
@@ -981,12 +1000,16 @@ mod tests {
         assert_eq!(row("sub").status, Status::Folder);
         assert!(row("same.txt").on_all() && row("sub/odd.txt").on_all());
         assert_eq!(row("same.txt").sizes, [Some(4); 3]);
-        if cfg!(any(windows, target_os = "macos")) {
+        if crate::core::fsutil::ignores_case(root.path()) {
             assert_eq!(
                 row("Case.txt").present,
                 [true; 3],
                 "one file, spelled two ways"
             );
+        } else {
+            assert!(row("Case.txt").present[0] && row("Case.txt").present[1]);
+            assert!(!row("Case.txt").present[2]);
+            assert!(row("case.TXT").present[2]);
         }
 
         let files: Vec<Row> = (rows.iter())

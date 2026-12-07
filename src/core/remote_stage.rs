@@ -52,6 +52,8 @@ pub(crate) trait Stage {
     /// How `path` is now, not following a symbolic link (which is not a file); `None` when
     /// nothing is there.
     fn meta(&self, path: &str) -> Result<Option<Meta>>;
+    /// Opens an existing file for verifying publication after an unconfirmed rename.
+    fn read_published(&self, path: &str) -> Result<Box<dyn Read + '_>>;
     /// Creates `path`, empty, with permissions `perm` (less the server's umask), and opens it
     /// to write and read. Fails when anything is there already, a link included.
     fn create(&self, path: &str, perm: u32) -> Result<Box<dyn NewFile + '_>>;
@@ -224,10 +226,15 @@ fn sha256_of(from: impl Read, cancel: &AtomicBool) -> Result<[u8; 32]> {
     }
 }
 
-/// Writes `local` to a new file beside `target`, created with permissions `perm`, checks it
-/// holds exactly what was sent, gives it the owner, group and permissions `keep` asks for,
-/// and returns its name and how it is; removes it again if any of that fails. With `keep`,
-/// failing to create the file or to give it those gives up without an error (`Ok(None)`).
+struct StagedCopy {
+    path: String,
+    meta: Meta,
+    digest: [u8; 32],
+}
+
+/// Writes `local` beside `target`, verifies the bytes, and applies the requested ownership and
+/// permissions. Returns the staging path, metadata and digest. Removes the copy on failure.
+/// With `keep`, failure to create the file or preserve its attributes can return `Ok(None)`.
 fn stage(
     s: &dyn Stage,
     local: &Path,
@@ -235,7 +242,7 @@ fn stage(
     perm: u32,
     keep: Option<((u32, u32), u32)>,
     cancel: &AtomicBool,
-) -> Result<Option<(String, Meta)>> {
+) -> Result<Option<StagedCopy>> {
     let tmp = temp_name(target, "new");
     let from = std::fs::File::open(local).with_context(|| {
         trf(
@@ -251,7 +258,11 @@ fn stage(
         Err(e) => return Err(e),
     };
     match fill(s, file, &tmp, target, from, keep, cancel) {
-        Ok(Some(made)) => Ok(Some((tmp, made))),
+        Ok(Some((meta, digest))) => Ok(Some(StagedCopy {
+            path: tmp,
+            meta,
+            digest,
+        })),
         Ok(None) => match s.remove(&tmp) {
             Ok(()) => Ok(None),
             Err(e) => Err(e.context(LeftOver { path: tmp })),
@@ -272,7 +283,7 @@ fn fill(
     from: std::fs::File,
     keep: Option<((u32, u32), u32)>,
     cancel: &AtomicBool,
-) -> Result<Option<Meta>> {
+) -> Result<Option<(Meta, [u8; 32])>> {
     let size = from.metadata()?.len();
     let mut from = Hashing::new(from);
     let written = file.write(&mut from, cancel, target)?;
@@ -318,7 +329,24 @@ fn fill(
     };
     file.close()?;
     still_named(made)?;
-    Ok(Some(made))
+    Ok(Some((made, hash)))
+}
+
+/// A missing staging name alone cannot confirm publication. Check the destination's bytes
+/// and metadata before reporting success or removing a backup.
+fn verify_published(
+    s: &dyn Stage,
+    target: &str,
+    staged: &StagedCopy,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    if s.meta(target)? != Some(staged.meta) {
+        return Ok(false);
+    }
+    let from = s
+        .read_published(target)?
+        .take(staged.meta.stamp.size.saturating_add(1));
+    Ok(sha256_of(from, cancel)? == staged.digest && s.meta(target)? == Some(staged.meta))
 }
 
 /// Uploads `local` as the new file `target`, which must not exist: written to a staged copy
@@ -336,23 +364,44 @@ pub(crate) fn create(
             &[("path", target.to_string())]
         ));
     }
-    let (tmp, made) =
-        stage(s, local, target, 0o644, None, cancel)?.expect("staged unless it fails");
+    let staged = stage(s, local, target, 0o644, None, cancel)?.expect("staged unless it fails");
     let published = (|| {
         check(cancel)?;
-        rename_timed(s, &tmp, target, false)
+        rename_timed(s, &staged.path, target, false)
     })();
-    if let Err(e) = published {
-        return Err(match s.remove(&tmp) {
-            Ok(()) => e,
-            Err(_) => e.context(LeftOver { path: tmp }),
+    let Some(err) = published.err() else {
+        // A rename keeps the size and modified time, so the staged copy's stamp is the file's.
+        return Ok(Saved {
+            stamp: staged.meta.stamp,
+            left_over: None,
         });
+    };
+    // A lost reply leaves the staged name either still in place or already published.
+    // Absence alone is not publication: the destination has to be that same file.
+    match s.meta(&staged.path) {
+        Ok(Some(_)) => Err(match s.remove(&staged.path) {
+            Ok(()) => err,
+            Err(_) => err.context(LeftOver { path: staged.path }),
+        }),
+        Ok(None) => match verify_published(s, target, &staged, cancel) {
+            Ok(true) => Ok(Saved {
+                stamp: staged.meta.stamp,
+                left_over: None,
+            }),
+            Ok(false) => Err(err.context(Uncertain {
+                path: target.to_string(),
+                left: Vec::new(),
+            })),
+            Err(verify) => Err(verify.context(Uncertain {
+                path: target.to_string(),
+                left: Vec::new(),
+            })),
+        },
+        Err(meta) => Err(meta.context(Uncertain {
+            path: target.to_string(),
+            left: vec![staged.path],
+        })),
     }
-    // A rename keeps the size and modified time, so the staged copy's stamp is the file's.
-    Ok(Saved {
-        stamp: made.stamp,
-        left_over: None,
-    })
 }
 
 /// Replaces the existing file `target`, which must still be as `expected`, with `local`'s
@@ -383,7 +432,7 @@ pub(crate) fn replace(
     let (Some(owner), Some(perm)) = (now.owner, now.perm) else {
         return Ok(None);
     };
-    let (tmp, made) = match stage(
+    let staged = match stage(
         s,
         local,
         target,
@@ -395,7 +444,8 @@ pub(crate) fn replace(
         Ok(None) => return Ok(None),
         Err(e) => return Err(unchanged(e)),
     };
-    let drop_tmp = |e: anyhow::Error| match s.remove(&tmp) {
+    let tmp = &staged.path;
+    let drop_tmp = |e: anyhow::Error| match s.remove(tmp) {
         Ok(()) => unchanged(e),
         Err(_) => unchanged(e).context(LeftOver { path: tmp.clone() }),
     };
@@ -412,7 +462,7 @@ pub(crate) fn replace(
     // then would fail.
     let done = |left_over| {
         Ok(Some(Saved {
-            stamp: made.stamp,
+            stamp: staged.meta.stamp,
             left_over,
         }))
     };
@@ -424,12 +474,19 @@ pub(crate) fn replace(
     };
 
     // In one step, where the server can rename over a file.
-    if let Err(e) = rename_timed(s, &tmp, target, true) {
-        match s.meta(&tmp) {
-            // Renamed after all, though the reply was lost.
-            Ok(None) => return done(None),
+    if let Err(e) = rename_timed(s, tmp, target, true) {
+        match s.meta(tmp) {
+            // The staged name is gone. Publish only when the destination is that file;
+            // a missing name is not enough, and it is not left behind to clean up.
+            Ok(None) => {
+                return match verify_published(s, target, &staged, cancel) {
+                    Ok(true) => done(None),
+                    Ok(false) => Err(uncertain(e, Vec::new())),
+                    Err(verify) => Err(uncertain(e.context(verify), Vec::new())),
+                };
+            }
             Ok(Some(_)) => {}
-            Err(_) => return Err(uncertain(e, vec![tmp])),
+            Err(_) => return Err(uncertain(e, vec![tmp.clone()])),
         }
     } else {
         return done(None);
@@ -442,14 +499,14 @@ pub(crate) fn replace(
             Ok(None) => match s.meta(target) {
                 // A server that renames no files, the original still as it was: written in
                 // place instead.
-                Ok(Some(m)) if m.is_file && m.stamp == expected => match s.remove(&tmp) {
+                Ok(Some(m)) if m.is_file && m.stamp == expected => match s.remove(tmp) {
                     Ok(()) => Ok(None),
-                    Err(_) => Err(unchanged(e).context(LeftOver { path: tmp })),
+                    Err(_) => Err(unchanged(e).context(LeftOver { path: tmp.clone() })),
                 },
                 Ok(_) => Err(drop_tmp(changed(target))),
                 Err(_) => Err(drop_tmp(e)),
             },
-            _ => Err(uncertain(e, vec![tmp, old])),
+            _ => Err(uncertain(e, vec![tmp.clone(), old])),
         };
     }
     let put_back = |e: anyhow::Error| match rename_timed(s, &old, target, false) {
@@ -463,7 +520,7 @@ pub(crate) fn replace(
     match s.meta(&old) {
         Ok(Some(m)) if m.is_file && m.stamp == expected => {}
         Ok(_) => return Err(put_back(changed(target))),
-        Err(e) => return Err(uncertain(e, vec![tmp, old])),
+        Err(e) => return Err(uncertain(e, vec![tmp.clone(), old])),
     }
     // The original is no longer needed; tried twice, as a lost reply may have removed it.
     let remove_old = || match s.remove(&old).is_ok()
@@ -473,11 +530,16 @@ pub(crate) fn replace(
         true => None,
         false => Some(LeftOver { path: old.clone() }),
     };
-    if let Err(e) = rename_timed(s, &tmp, target, false) {
-        return match s.meta(&tmp) {
+    if let Err(e) = rename_timed(s, tmp, target, false) {
+        return match s.meta(tmp) {
             Ok(Some(_)) => Err(put_back(e)),
-            Ok(None) => done(remove_old()),
-            Err(_) => Err(uncertain(e, vec![tmp, old])),
+            Ok(None) => match verify_published(s, target, &staged, cancel) {
+                Ok(true) => done(remove_old()),
+                // The original is still aside. The destination did not check out, so it stays.
+                Ok(false) => Err(uncertain(e, vec![old])),
+                Err(verify) => Err(uncertain(e.context(verify), vec![old])),
+            },
+            Err(_) => Err(uncertain(e, vec![tmp.clone(), old])),
         };
     }
     done(remove_old())
@@ -701,6 +763,13 @@ mod tests {
                 id,
                 kind: Self::kind(path),
             }))
+        }
+
+        fn read_published(&self, path: &str) -> Result<Box<dyn Read + '_>> {
+            let fault = self.step(format!("read published {}", Self::kind(path)))?;
+            let bytes = self.bytes(path).context("no such file")?;
+            self.reply(fault)?;
+            Ok(Box::new(std::io::Cursor::new(bytes)))
         }
 
         fn rename(&self, from: &str, to: &str, replace: bool) -> Result<()> {
@@ -1119,6 +1188,9 @@ mod tests {
         fn create(&self, p: &str, perm: u32) -> Result<Box<dyn NewFile + '_>> {
             self.mem.create(p, perm)
         }
+        fn read_published(&self, p: &str) -> Result<Box<dyn Read + '_>> {
+            self.mem.read_published(p)
+        }
         fn rename(&self, from: &str, to: &str, replace: bool) -> Result<()> {
             let done = self.mem.rename(from, to, replace);
             if Mem::kind(from) == "new" {
@@ -1164,6 +1236,73 @@ mod tests {
         assert!(has::<Unchanged>(&e), "{e:#}");
         assert_eq!(s.bytes(TARGET).unwrap(), b"original contents\n");
         assert!(s.others().is_empty(), "{:?}", s.others());
+    }
+
+    #[test]
+    fn a_missing_staged_copy_does_not_confirm_publication() {
+        let s = Mem::new().before("meta old", |files| {
+            files.retain(|path, _| Mem::kind(path) != "new");
+        });
+        let err = run(&s).unwrap_err();
+        let uncertain = err.downcast_ref::<Uncertain>().unwrap();
+        assert!(s.bytes(TARGET).is_none());
+        let [old] = uncertain.left.as_slice() else {
+            panic!("{uncertain:?}");
+        };
+        assert_eq!(s.bytes(old).as_deref(), Some(&b"original contents\n"[..]));
+    }
+
+    #[test]
+    fn a_lost_create_reply_is_confirmed_only_by_the_published_bytes() {
+        let (_dir, path) = local(NEW);
+        let s = Mem::new();
+        s.files.borrow_mut().remove(TARGET);
+        let lying = Lying {
+            lie: &[1],
+            ..Lying::new(&s)
+        };
+        let saved = create(&lying, &path, TARGET, &AtomicBool::new(false)).unwrap();
+        assert_eq!(saved.stamp, s.stamp(TARGET));
+        assert_eq!(s.bytes(TARGET).unwrap(), NEW);
+        assert!(s.others().is_empty(), "{:?}", s.others());
+
+        let s = Mem::new().before("read published target", |files| {
+            files.get_mut(TARGET).unwrap().bytes[0] ^= 1;
+        });
+        s.files.borrow_mut().remove(TARGET);
+        let lying = Lying {
+            lie: &[1],
+            ..Lying::new(&s)
+        };
+        let err = create(&lying, &path, TARGET, &AtomicBool::new(false)).unwrap_err();
+        let uncertain = err.downcast_ref::<Uncertain>().unwrap();
+        assert!(uncertain.left.is_empty(), "{uncertain:?}");
+        assert_ne!(s.bytes(TARGET).as_deref(), Some(NEW));
+    }
+
+    #[test]
+    fn a_lost_rename_reply_requires_matching_destination_bytes() {
+        let (_dir, path) = local(NEW);
+        let s = Mem::new().before("read published target", |files| {
+            files.get_mut(TARGET).unwrap().bytes[0] ^= 1;
+        });
+        let renamed = Lying {
+            lie: &[2],
+            ..Lying::new(&s)
+        };
+        let err = replace(
+            &renamed,
+            &path,
+            TARGET,
+            s.stamp(TARGET),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        let uncertain = err.downcast_ref::<Uncertain>().unwrap();
+        let [old] = uncertain.left.as_slice() else {
+            panic!("{uncertain:?}");
+        };
+        assert_eq!(s.bytes(old).as_deref(), Some(&b"original contents\n"[..]));
     }
 
     #[test]

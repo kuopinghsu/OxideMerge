@@ -2150,10 +2150,12 @@ toolbar still counts the differences of the text comparison, whereas *Next diffe
 * A PDF file can request at most 1 GiB of decoded content in total; a file that needs more is
   reported rather than read.
 * The text read from one file can be at most 16 MiB, in the *Text* and the *Formatted* modes alike.
-  The rest is left out, and a line at the end says so.
+  PowerPoint comparisons report an error if this limit would leave the comparison incomplete.
+  For other formats, the rest is left out, and a line at the end says so.
 * In the *Formatted* mode, a table shows at most 1,048,576 cells and 1,024 columns; the rows beyond
-  that are left out, with the same line at the end. A part of more than 3 million elements is too
-  large to show formatted and is reported; the *Text* mode still reads it.
+  that are left out, with the same line at the end. PowerPoint tables that exceed the limit
+  are reported as an error. A part of more than 3 million elements is too large to show formatted
+  and is reported; the *Text* mode still reads it.
 * A workbook in which none of the listed sheets can be found is reported rather than compared as
   empty.
 
@@ -4759,14 +4761,50 @@ POSIX shell. With OxideMerge on your `PATH`, run:
 ----
 git fetch origin --tags
 git -c 'difftool.oxidemerge.cmd=oxidemerge "$LOCAL" "$REMOTE"' \
-  difftool --tool=oxidemerge --dir-diff REV1 REV2
+  difftool --tool=oxidemerge --dir-diff v0.9.9 v0.9.10
 ----
 
-Replace `REV1` and `REV2` with commits, tags, or branch names such as `origin/main`. OxideMerge
-opens a folder comparison of the changed files, with `REV1` on the left and `REV2` on the right. To
-compare a single file, replace `--dir-diff REV1 REV2` with `REV1 REV2 -- path/to/file`. The `-c`
-setting applies only to this command. Within OxideMerge, *File → More comparisons → Compare with
-revision...* compares one revision with the working copy.
+OxideMerge opens a folder comparison of the changed files, with `v0.9.9` on the left and `v0.9.10`
+on the right. Replace the two tags at the end of the command with the revisions you want to compare.
+
+[cols="2,2",options="header"]
+|===
+|To compare |Use these two arguments
+|Two release tags |`v0.9.9 v0.9.10`
+|Two commit hashes |`OLD_SHA NEW_SHA`
+|The changes introduced by one commit |`SHA^ SHA`
+|===
+
+Replace `OLD_SHA`, `NEW_SHA`, and `SHA` with actual commit hashes. `SHA^` selects the first parent
+of `SHA`, which is the base for the single-commit comparison. You can also use branch names such
+as `origin/main` as either revision.
+
+Compare two specific OxideMerge commits by hash.
+
+[source,sh]
+----
+git -c 'difftool.oxidemerge.cmd=oxidemerge "$LOCAL" "$REMOTE"' \
+  difftool --tool=oxidemerge --dir-diff e5220b1 5c3686b
+----
+
+See what commit `5c3686b` changed by comparing it with its first parent.
+
+[source,sh]
+----
+git -c 'difftool.oxidemerge.cmd=oxidemerge "$LOCAL" "$REMOTE"' \
+  difftool --tool=oxidemerge --dir-diff 5c3686b^ 5c3686b
+----
+
+Open only `README.md` as it changed between the two release tags.
+
+[source,sh]
+----
+git -c 'difftool.oxidemerge.cmd=oxidemerge "$LOCAL" "$REMOTE"' \
+  difftool --tool=oxidemerge --no-prompt v0.9.9 v0.9.10 -- README.md
+----
+
+The `-c` setting applies only to the command that uses it. Within OxideMerge, *File → More
+comparisons → Compare with revision...* compares one revision with the working copy.
 
 With a few configuration settings, Git opens OxideMerge for both `git difftool` and `git mergetool`.
 
@@ -4839,6 +4877,34 @@ merge-tool-cmd = oxidemerge
 Do not pass `-x` options to `svn diff`, because Subversion then passes them instead of `-u`. Give
 the full path of `oxidemerge` when it is not on your `PATH`.
 
+Run these examples from a working copy. Replace the revision numbers, tag paths, and file name
+with ones from your repository.
+
+Subversion identifies commits by repository-wide revision numbers. Release tags are usually
+copies under the repository's `tags` directory.
+
+[cols="2,3",options="header"]
+|===
+|To compare |Arguments after `svn diff --diff-cmd oxidemerge`
+|Two release tags |`"^/tags/v1.0" "^/tags/v1.1"`
+|Two revisions |`-r 12:18 f.txt`
+|The changes introduced by one revision |`-c 18 "^/"`
+|===
+
+[source,sh]
+----
+# Compare two release tags.
+svn diff --diff-cmd oxidemerge "^/tags/v1.0" "^/tags/v1.1"
+
+# Compare revisions 12 and 18 of one file.
+svn diff --diff-cmd oxidemerge -r 12:18 f.txt
+
+# Show all repository changes introduced by revision 18.
+svn diff --diff-cmd oxidemerge -c 18 "^/"
+----
+
+To compare a file with its checked-out base revision, run `svn diff --diff-cmd oxidemerge f.txt`.
+
 At Subversion's conflict prompt, choose *l* (launch), or run `svn update --accept launch`.
 Subversion marks the conflict as resolved when OxideMerge exits with code 0, that is, when the
 merged file changed. Closing the window without saving leaves it unresolved.
@@ -4871,6 +4937,36 @@ comparison. `hg oxidemerge -c REV` shows one changeset. Do not also set `opts.ox
 then ignores `diffargs`, and the titles are lost. `hg merge` and `hg resolve` open a three-way merge
 with the base in the middle. With `checkchanged`, Mercurial asks whether the merge was successful
 when the merged file has not changed.
+
+After saving the configuration above, run these examples from your Mercurial repository.
+
+[cols="2,3",options="header"]
+|===
+|To compare |Arguments after `hg oxidemerge`
+|Two release tags |`-r v1.0 -r v1.1`
+|Two changeset hashes |`-r OLD_NODE -r NEW_NODE`
+|The changes introduced by one changeset |`-c NODE`
+|===
+
+Use `hg log -l 10` to find changeset hashes. Replace `OLD_NODE`, `NEW_NODE`, and `NODE` with
+hashes from your repository. The `-c` option compares the selected changeset with its first parent.
+
+[source,sh]
+----
+# Compare two release tags.
+hg oxidemerge -r v1.0 -r v1.1
+
+# Look up revisions 12 and 18, then compare their changeset hashes.
+old_node=$(hg log -r 12 --template '{node}') &&
+  new_node=$(hg log -r 18 --template '{node}') &&
+  hg oxidemerge -r "$old_node" -r "$new_node"
+
+# Show what the newer changeset introduced.
+hg oxidemerge -c "$new_node"
+----
+
+Add a path such as `f.txt` to any of these commands to compare only that file. Run `hg oxidemerge`
+without revision arguments to compare local changes with the working directory's parent.
 
 ==== Perforce
 
@@ -4930,6 +5026,65 @@ p4 splits `P4DIFF` at spaces, so keep each title to one word.
 
 .`p4 diff` with the panes named Depot and Workspace
 image::p4-diff.png[OxideMerge opened by p4 diff]
+
+Compare your workspace file with a specific depot revision. With `P4DIFF` set above, this opens
+OxideMerge. The `-f` flag also includes a synced file that is not open for edit.
+
+[source,sh]
+----
+p4 diff -f "f.txt#12"
+----
+
+Perforce uses submitted changelist numbers and per-file revision numbers to identify versions.
+Release labels select the revisions tagged for a release. Define the function below in Bash or
+Git Bash to open two depot copies of the same file in OxideMerge. Replace `//depot/main/f.txt`
+with the depot path of your file in both `p4 print` commands.
+
+[source,sh]
+----
+p4_compare_file() {
+  local p4_samples
+  p4_samples=$(mktemp -d) || return
+  printf '%s\n' "$p4_samples"
+  MSYS2_ARG_CONV_EXCL='//' p4 print -q \
+    -o "$p4_samples/left.txt" "//depot/main/f.txt$1" &&
+  MSYS2_ARG_CONV_EXCL='//' p4 print -q \
+    -o "$p4_samples/right.txt" "//depot/main/f.txt$2" &&
+  oxidemerge --dl "$1" --dr "$2" --wl --wr \
+    "$p4_samples/left.txt" "$p4_samples/right.txt"
+}
+----
+
+`MSYS2_ARG_CONV_EXCL='//'` keeps Git Bash from converting depot file specs to Windows paths.
+
+Run the matching example in the same shell. Replace the labels and numbers with values from
+your depot. Both versions of the file must exist.
+
+[cols="2,3",options="header"]
+|===
+|To compare |Arguments after `p4_compare_file`
+|Two release labels |`'@release-1.0' '@release-1.1'`
+|A file as of two submitted changelists |`'@12200' '@12345'`
+|What a single changelist changed in an edited file |`'#11' '#12'` if it submitted file revision 12
+|===
+
+[source,sh]
+----
+# Compare the versions selected by two release labels.
+p4_compare_file '@release-1.0' '@release-1.1'
+
+# Compare the file as it stood after each submitted changelist.
+p4_compare_file '@12200' '@12345'
+
+# Find the edited file's submitted revision in changelist 12345.
+p4 describe -s 12345
+p4_compare_file '#11' '#12'
+----
+
+In the last example, use the revision reported by `p4 describe -s` on the right and that file's
+preceding revision on the left. Replace the path in the function with the one reported by
+`p4 describe -s` if necessary. After closing OxideMerge, delete the temporary directory
+whose path the function printed.
 
 To merge a conflict:
 

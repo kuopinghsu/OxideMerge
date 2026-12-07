@@ -2498,7 +2498,7 @@ fn powerpoint_presentations_are_compared_as_their_text_and_stay_read_only() {
                 "ppt/_rels/presentation.xml.rels",
                 format!(
                     r#"<Relationships xmlns="{rels}">
-                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/>
                     </Relationships>"#
                 ),
             ),

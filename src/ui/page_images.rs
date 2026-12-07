@@ -8,8 +8,11 @@
 use egui::load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint};
 use egui::{ColorImage, Context, Id};
 use std::collections::{HashMap, VecDeque};
+use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 const ID: &str = concat!(module_path!(), "::PageImages");
@@ -22,6 +25,7 @@ const RETRY: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(60)];
 const MAX_SIDE: u32 = 1024;
 /// Longest side a picture may have to be decoded at all.
 const MAX_DECODE_SIDE: u32 = 16_384;
+const SLIDE_PREVIEW: &str = "oxidemerge-slide-preview:";
 
 enum Entry {
     Pending,
@@ -33,6 +37,8 @@ enum Entry {
 #[derive(Default)]
 struct State {
     entries: HashMap<String, Entry>,
+    /// Only previews registered by a Formatted PowerPoint view have a native path.
+    slide_previews: HashMap<String, (PathBuf, Weak<File>)>,
     /// Pictures waiting, local ones first and web ones second.
     queues: [VecDeque<String>; 2],
     workers: [usize; 2],
@@ -46,6 +52,31 @@ struct State {
 fn shared() -> &'static Arc<Mutex<State>> {
     static SHARED: OnceLock<Arc<Mutex<State>>> = OnceLock::new();
     SHARED.get_or_init(Arc::default)
+}
+
+pub fn is_slide_preview(uri: &str) -> bool {
+    uri.starts_with(SLIDE_PREVIEW)
+}
+
+pub fn register_slide_preview(path: &Path, pin: &Arc<File>) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let mut hash = DefaultHasher::new();
+    path.hash(&mut hash);
+    let uri = format!("{SLIDE_PREVIEW}{name}:{:016x}", hash.finish());
+    let mut state = shared().lock().ok()?;
+    if !state
+        .slide_previews
+        .get(&uri)
+        .is_some_and(|(_, pin)| pin.strong_count() > 0)
+    {
+        state
+            .slide_previews
+            .retain(|_, (_, pin)| pin.strong_count() > 0);
+        state
+            .slide_previews
+            .insert(uri.clone(), (path.to_path_buf(), Arc::downgrade(pin)));
+    }
+    Some(uri)
 }
 
 /// What a web picture's address starts with when it may load from this computer or a private
@@ -144,17 +175,30 @@ fn decode(bytes: &[u8]) -> Result<ColorImage, String> {
 /// Loads the pictures of queue `pool` until it is empty.
 fn work(state: Arc<Mutex<State>>, ctx: Context, pool: usize) {
     loop {
-        let Some((uri, abort)) = state.lock().ok().and_then(|mut s| {
+        let Some((uri, abort, preview)) = state.lock().ok().and_then(|mut s| {
             let next = s.queues[pool].pop_front();
             if next.is_none() {
                 s.workers[pool] -= 1;
             }
-            next.map(|uri| (uri, s.abort.clone()))
+            next.map(|uri| {
+                let preview = s
+                    .slide_previews
+                    .get(&uri)
+                    .and_then(|(path, pin)| Some((path.clone(), pin.upgrade()?)));
+                (uri, s.abort.clone(), preview)
+            })
         }) else {
             return;
         };
-        let (address, local_ok) = split_local(&uri);
-        let entry = crate::core::web::image_bytes(address, local_ok, &abort)
+        let bytes = if let Some((path, _pin)) = preview {
+            crate::core::web::cached_image_bytes(&path, &abort)
+        } else if is_slide_preview(&uri) {
+            Err(anyhow::anyhow!("slide preview is no longer available"))
+        } else {
+            let (address, local_ok) = split_local(&uri);
+            crate::core::web::image_bytes(address, local_ok, &abort)
+        };
+        let entry = bytes
             .map_err(|e| format!("{e:#}"))
             .and_then(|b| decode(&b))
             .map_or_else(
@@ -180,13 +224,21 @@ impl ImageLoader for PageImages {
     }
 
     fn load(&self, ctx: &Context, uri: &str, _: SizeHint) -> ImageLoadResult {
-        if !supported(uri) {
+        if !supported(uri) && !is_slide_preview(uri) {
             return Err(LoadError::NotSupported);
         }
         let mut s = self
             .state
             .lock()
             .map_err(|e| LoadError::Loading(e.to_string()))?;
+        if !supported(uri)
+            && !s
+                .slide_previews
+                .get(uri)
+                .is_some_and(|(_, pin)| pin.strong_count() > 0)
+        {
+            return Err(LoadError::NotSupported);
+        }
         match s.entries.get(uri) {
             Some(Entry::Ready(img)) => return Ok(ImagePoll::Ready { image: img.clone() }),
             Some(Entry::Failed(e, retry)) if Instant::now() < *retry => {
@@ -246,6 +298,52 @@ impl ImageLoader for PageImages {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_slide_previews_use_native_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview.png");
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([17, 31, 97, 255]))
+            .save(&path)
+            .unwrap();
+        let pin = Arc::new(File::open(&path).unwrap());
+        let id = register_slide_preview(&path, &pin).unwrap();
+        assert!(
+            !supported(&id),
+            "web markup must not admit internal preview IDs"
+        );
+
+        let ctx = Context::default();
+        let loader = PageImages {
+            state: shared().clone(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match loader.load(&ctx, &id, SizeHint::default()).unwrap() {
+                ImagePoll::Ready { image } => {
+                    assert_eq!(image.size, [1, 1]);
+                    break;
+                }
+                ImagePoll::Pending { .. } => {
+                    assert!(Instant::now() < deadline, "slide preview did not load");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+        drop(pin);
+        assert!(matches!(
+            loader.load(&ctx, &id, SizeHint::default()),
+            Err(LoadError::NotSupported)
+        ));
+        loader.forget(&id);
+        let error = crate::core::web::image_bytes(
+            "file://example.invalid/share/preview.png",
+            true,
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("not loaded"), "{error:#}");
+    }
 
     #[test]
     fn failed_web_pictures_are_tried_again_and_forgetting_stops_loads() {

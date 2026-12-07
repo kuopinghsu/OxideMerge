@@ -1,6 +1,7 @@
 //! Files and folders as they were in a Git revision, read with the `git` command.
 
 use anyhow::{bail, Context, Result};
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -176,7 +177,10 @@ pub(super) fn locate_with(
         abs.parent().context("no parent folder")?.to_path_buf()
     };
     let top = top(&dir)?;
-    let root = dunce_canonical(Path::new(String::from_utf8_lossy(&top).trim()))?;
+    // Only the trailing newline Git prints, not a real space in the folder's name.
+    let root = dunce_canonical(Path::new(
+        String::from_utf8_lossy(&top).trim_end_matches(['\n', '\r']),
+    ))?;
     let rel = abs
         .strip_prefix(&root)
         .with_context(|| format!("{} is not in {}", abs.display(), root.display()))?;
@@ -216,13 +220,38 @@ pub(super) fn check_rev(rev: &str) -> Result<&str> {
 
 /// Writes file `path` as it was in revision `rev` (a commit, branch, tag, `HEAD~2`, ...) to the
 /// new file `dest`, with the line endings and filters a checkout would apply, like the working
-/// copy it is compared to.
+/// copy it is compared to. Refuses a file larger than [`MAX_EXPORT_BYTES`], as a folder export
+/// would.
 pub fn save_file(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Result<()> {
     let rev = check_rev(rev)?;
     let (root, rel) = locate(path)?;
+    let object = format!("{rev}:{rel}");
+    let mut size_cmd = command(&root);
+    size_cmd.args(["cat-file", "-s", &object]);
+    let size = run_cancellable(size_cmd, cancel)?;
+    let size = String::from_utf8_lossy(&size)
+        .trim()
+        .parse::<u64>()
+        .unwrap_or(u64::MAX);
+    if size > MAX_EXPORT_BYTES {
+        bail!(
+            "stopped after {} GB; export a smaller revision or folder",
+            MAX_EXPORT_BYTES >> 30
+        );
+    }
     let mut cmd = command(&root);
-    cmd.args(["cat-file", "--filters", &format!("{rev}:{rel}")]);
-    run_to_file(cmd, dest, cancel)
+    cmd.args(["cat-file", "--filters", &object]);
+    run_to_file(cmd, dest, cancel)?;
+    // Git LFS may write more than the pointer `cat-file -s` reported.
+    let written = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    if written > MAX_EXPORT_BYTES {
+        let _ = std::fs::remove_file(dest);
+        bail!(
+            "stopped after {} GB; export a smaller revision or folder",
+            MAX_EXPORT_BYTES >> 30
+        );
+    }
+    Ok(())
 }
 
 /// Folder `path` as it was in revision `rev`, extracted to a temporary folder. Returns the
@@ -264,43 +293,67 @@ pub fn export_folder(
     }
     let copy = tree.join(&rel);
     std::fs::create_dir_all(&copy)?;
-    // Relative to the folder compared, as a filter reads paths.
+    // Relative to the folder compared, as a filter reads paths. Folders and submodules end
+    // with `/` so [`Skipped`] leaves them out as directories; files do not. Separated by NUL
+    // so a name that holds a newline cannot split into other paths.
     let within: Vec<String> = unexported
         .iter()
         .filter_map(|p| match rel.as_str() {
             "" => Some(p.clone()),
-            rel => p.strip_prefix(&format!("{rel}/")).map(str::to_string),
+            rel => {
+                let folder = p.ends_with('/');
+                let body = p.strip_suffix('/').unwrap_or(p.as_str());
+                body.strip_prefix(&format!("{rel}/"))
+                    .map(|rest| {
+                        if folder {
+                            format!("{rest}/")
+                        } else {
+                            rest.to_string()
+                        }
+                    })
+                    .or_else(|| {
+                        // The exported folder itself was left out.
+                        (body == rel).then(|| if folder { "/".into() } else { String::new() })
+                    })
+            }
         })
+        .filter(|p| !p.is_empty() && p != "/")
         .collect();
     if !within.is_empty() {
-        std::fs::write(dir.path().join(UNEXPORTED_LIST), within.join("\n"))?;
+        std::fs::write(dir.path().join(UNEXPORTED_LIST), within.join("\0"))?;
     }
     Ok((dir, copy))
 }
 
 /// The folder of an export that holds the revision's tree, and the file beside it that lists
-/// the submodules the export could not fill in, one path a line relative to the folder
-/// exported. Neither is inside the folder compared.
+/// paths the export could not materialize (submodules, case collisions, …), separated by NUL,
+/// relative to the folder exported. A folder or submodule ends with `/`. Neither file is
+/// inside the folder compared.
 const EXPORT_TREE: &str = "oxidemerge-tree";
 const UNEXPORTED_LIST: &str = "oxidemerge-unexported-submodules.txt";
 
-/// The submodules that [`export_folder`] could not fill in for the copy `copy` it returned,
-/// relative to `copy` with `/` separators: their recorded commit was not in their repository,
-/// for example. Each is left out of a compare on both sides. None for any other folder.
+/// Paths that [`export_folder`] could not materialize for the copy `copy` it returned,
+/// relative to `copy` with `/` separators: a folder or submodule ends with `/`. Each is left
+/// out of a compare on both sides. None for any other folder.
 pub fn unexported(copy: &Path) -> Vec<String> {
-    let export = copy.ancestors().find(|a| {
-        a.file_name().is_some_and(|n| n == EXPORT_TREE)
-            && a.parent()
-                .and_then(Path::file_name)
-                .is_some_and(|n| n.to_string_lossy().starts_with("oxidemerge-git-"))
-    });
+    // The outermost match: a revision may itself contain an `oxidemerge-tree` folder, and that
+    // must not supply the list of paths left out of the compare.
+    let export = copy
+        .ancestors()
+        .filter(|a| {
+            a.file_name().is_some_and(|n| n == EXPORT_TREE)
+                && a.parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|n| n.to_string_lossy().starts_with("oxidemerge-git-"))
+        })
+        .last();
     export
         .and_then(Path::parent)
-        .and_then(|dir| std::fs::read_to_string(dir.join(UNEXPORTED_LIST)).ok())
+        .and_then(|dir| std::fs::read(dir.join(UNEXPORTED_LIST)).ok())
         .map(|list| {
-            list.lines()
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
+            list.split(|&b| b == 0)
+                .filter(|e| !e.is_empty())
+                .map(|e| String::from_utf8_lossy(e).into_owned())
                 .collect()
         })
         .unwrap_or_default()
@@ -346,7 +399,7 @@ impl ExportBudget {
     }
 
     fn take_files(&mut self, n: usize) -> Result<()> {
-        self.files += n;
+        self.files = self.files.saturating_add(n);
         if self.files > self.max_files {
             bail!(
                 "stopped after {} files; export a smaller revision or folder",
@@ -357,7 +410,7 @@ impl ExportBudget {
     }
 
     fn take_bytes(&mut self, n: u64) -> Result<()> {
-        self.bytes += n;
+        self.bytes = self.bytes.saturating_add(n);
         if self.bytes > self.max_bytes {
             bail!(
                 "stopped after {} GB; export a smaller revision or folder",
@@ -366,6 +419,38 @@ impl ExportBudget {
         }
         Ok(())
     }
+}
+
+/// Whether a folder on the way to `rel` under `base`, or `rel` itself, is a symbolic link: a
+/// submodule path must not be created or deleted through one, or it would act outside the
+/// export's temporary folder.
+fn through_link(base: &Path, rel: &str) -> bool {
+    let mut at = base.to_path_buf();
+    rel.split('/').any(|part| {
+        if part.is_empty() || part == "." {
+            return false;
+        }
+        if part == ".." {
+            return true;
+        }
+        at.push(part);
+        std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink())
+    })
+}
+
+/// Records `path` (after `prefix`) as left out of the compare: a folder or submodule ends
+/// with `/` so the filter treats it as a directory.
+fn leave_out(unexported: &mut Vec<String>, prefix: &str, path: &str, folder: bool) {
+    let mut entry = format!("{prefix}{path}");
+    if folder && !entry.ends_with('/') {
+        entry.push('/');
+    }
+    unexported.push(entry);
+}
+
+/// Whether a path component is safe to write into the export folder.
+fn export_name_ok(part: &str) -> bool {
+    super::remote::local_name_ok(part) && !part.chars().any(|c| c.is_control())
 }
 
 /// Writes folder `rel` (empty for all) of revision `rev` of the repository at `root` into
@@ -387,8 +472,11 @@ fn checkout_into(
     let index = scratch.path().join("index");
     let with_index = |args: &[&str]| {
         let mut cmd = command(root);
+        // `protectNTFS` would refuse a whole-tree `read-tree` for one bad name elsewhere in
+        // the revision; the scratch index never reaches the real work tree, and names this
+        // volume cannot store are dropped below before `checkout-index`.
         cmd.env("GIT_INDEX_FILE", &index)
-            .arg("--literal-pathspecs")
+            .args(["-c", "core.protectNTFS=false", "--literal-pathspecs"])
             .args(args);
         cmd
     };
@@ -398,10 +486,15 @@ fn checkout_into(
         ls.extend(["--", rel]);
     }
     let listing = run_until(with_index(&ls), None, cancel)?;
-    let mut files = Vec::new();
-    let mut hashes = Vec::new();
-    let mut submodules = Vec::new();
-    let mut file_count: usize = 0;
+    struct Entry {
+        /// As Git listed it, so `checkout-index` finds the same name even when it is not UTF-8.
+        path_bytes: Vec<u8>,
+        /// UTF-8 form when the name is valid; fold keys and the left-out list use this.
+        path: Option<String>,
+        hash: Vec<u8>,
+        submodule: bool,
+    }
+    let mut entries = Vec::new();
     // entries are "mode hash stage<TAB>path"
     for entry in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
         let Some(tab) = entry.iter().position(|&b| b == b'\t') else {
@@ -412,20 +505,92 @@ fn checkout_into(
         // A submodule entry counts towards the budget too, even though its own content is
         // only bounded once it is recursed into below: otherwise a tree of countless submodule
         // entries, each needing only an empty folder here, would not be bounded at all.
-        file_count += 1;
-        if meta.starts_with(b"160000 ") {
-            submodules.push((
-                String::from_utf8_lossy(path).into_owned(),
-                String::from_utf8_lossy(hash).into_owned(),
-            ));
+        entries.push(Entry {
+            path_bytes: path.to_vec(),
+            path: std::str::from_utf8(path).ok().map(str::to_owned),
+            hash: hash.to_vec(),
+            submodule: meta.starts_with(b"160000 "),
+        });
+    }
+    budget.take_files(entries.len())?;
+
+    let mut skip = vec![false; entries.len()];
+    for (i, e) in entries.iter().enumerate() {
+        let Some(path) = e.path.as_deref() else {
+            // A non-UTF-8 name is still checked out as Git listed it; it cannot be left out
+            // of the compare by text path, and fold keys need UTF-8.
+            continue;
+        };
+        // Names this volume cannot store, or that would split the left-out list: skipped.
+        if path.split('/').any(|part| !export_name_ok(part)) {
+            skip[i] = true;
+            leave_out(unexported, prefix, path, e.submodule);
+        }
+    }
+    // Where the volume folds names, two paths that become one entry (including a file next to
+    // a folder of the same folded name) would overwrite each other with no warning from
+    // `checkout-index`; every involved entry is left out of the compare instead.
+    let fold = super::folder::NameFold {
+        case: super::fsutil::ignores_case(dest),
+        unicode: super::fsutil::ignores_normalization(dest),
+    };
+    if fold.folds() {
+        // fold key -> distinct spellings and the entries that claim them
+        let mut claims: HashMap<String, HashMap<String, HashSet<usize>>> = HashMap::new();
+        for (i, e) in entries.iter().enumerate() {
+            if skip[i] {
+                continue;
+            }
+            let Some(path) = e.path.as_deref() else {
+                continue;
+            };
+            let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+            for len in 1..=parts.len() {
+                let spelling = parts[..len].join("/");
+                let key = fold.key(&spelling);
+                claims
+                    .entry(key)
+                    .or_default()
+                    .entry(spelling)
+                    .or_default()
+                    .insert(i);
+            }
+        }
+        let mut collided = HashSet::new();
+        for spellings in claims.values() {
+            if spellings.len() > 1 {
+                for entries_here in spellings.values() {
+                    collided.extend(entries_here.iter().copied());
+                }
+            }
+        }
+        for i in collided {
+            skip[i] = true;
+            if let Some(path) = entries[i].path.as_deref() {
+                leave_out(unexported, prefix, path, entries[i].submodule);
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    let mut hashes = Vec::new();
+    let mut submodules = Vec::new();
+    for (i, e) in entries.into_iter().enumerate() {
+        if skip[i] {
+            continue;
+        }
+        if e.submodule {
+            let path = e
+                .path
+                .unwrap_or_else(|| String::from_utf8_lossy(&e.path_bytes).into_owned());
+            submodules.push((path, String::from_utf8_lossy(&e.hash).into_owned()));
         } else {
-            hashes.extend_from_slice(hash);
+            hashes.extend_from_slice(&e.hash);
             hashes.push(b'\n');
-            files.extend_from_slice(path);
+            files.extend_from_slice(&e.path_bytes);
             files.push(0);
         }
     }
-    budget.take_files(file_count)?;
     if !hashes.is_empty() {
         // sizes come back one per line, in the order the hashes were sent, before anything
         // is written to `dest`: a mistaken or huge revision is refused rather than filling
@@ -435,10 +600,11 @@ fn checkout_into(
             Some(hashes),
             cancel,
         )?;
-        let total: u64 = String::from_utf8_lossy(&sizes)
+        let total = String::from_utf8_lossy(&sizes)
             .lines()
             .filter_map(|l| l.trim().parse::<u64>().ok())
-            .sum();
+            .try_fold(0u64, u64::checked_add)
+            .unwrap_or(u64::MAX);
         budget.take_bytes(total)?;
     }
     if !files.is_empty() {
@@ -470,7 +636,14 @@ fn checkout_into(
             budget.lfs |= lfs_filtered(&with_index, files, cancel).unwrap_or(true);
         }
     }
+    // Do not call `remove_links_outside` here: submodules are not filled in yet, so a link
+    // into one (or back to the superproject from a nested call) would look like an escape.
+    // `through_link` refuses any submodule path that passes through a symlink.
     for (path, hash) in submodules {
+        if through_link(dest, &path) || through_link(root, &path) {
+            leave_out(unexported, prefix, &path, true);
+            continue;
+        }
         let target = dest.join(&path);
         std::fs::create_dir_all(&target)?;
         let work = root.join(&path);
@@ -495,7 +668,7 @@ fn checkout_into(
                 }
                 let _ = std::fs::remove_dir_all(&target);
                 std::fs::create_dir_all(&target)?;
-                unexported.push(format!("{prefix}{path}"));
+                leave_out(unexported, prefix, &path, true);
             }
         }
     }
@@ -595,7 +768,8 @@ pub fn recent_commits(path: &Path, n: usize, cancel: &AtomicBool) -> Vec<(String
         args.extend(["--", rel.as_str()]);
     }
     let mut cmd = command(&root);
-    cmd.args(&args);
+    // Without this, a name like `[ab].txt` is a pathspec pattern and matches other files.
+    cmd.arg("--literal-pathspecs").args(&args);
     run_cancellable(cmd, cancel)
         .map(|out| {
             String::from_utf8_lossy(&out)
@@ -1006,7 +1180,7 @@ mod tests {
             copy.join(".gitmodules").is_file(),
             "the rest of the folder is exported"
         );
-        assert_eq!(unexported(&copy), ["module"]);
+        assert_eq!(unexported(&copy), ["module/"]);
         assert!(copy.join("module").is_dir(), "left as an empty folder");
         assert_eq!(std::fs::read_dir(copy.join("module")).unwrap().count(), 0);
         // Left out on both sides of the compare, with the rest still compared.
@@ -1020,6 +1194,172 @@ mod tests {
         assert!(filter.include_file(".gitmodules", ".gitmodules"));
         // An export of a folder without such a submodule lists none.
         assert!(unexported(&repo).is_empty());
+    }
+
+    #[test]
+    fn recent_commits_treats_the_file_path_literally() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let never = AtomicBool::new(false);
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        std::fs::write(repo.join("[ab].txt"), "bracket\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "both"]);
+        std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
+        run(&["add", "a.txt"]);
+        run(&["commit", "-q", "-m", "only-a"]);
+        let commits = recent_commits(&repo.join("[ab].txt"), 5, &never);
+        assert_eq!(commits.len(), 1, "{commits:?}");
+        assert_eq!(commits[0].1, "both");
+    }
+
+    #[test]
+    fn case_colliding_names_are_left_out_of_an_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        if !crate::core::fsutil::ignores_case(repo) {
+            return;
+        }
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let never = AtomicBool::new(false);
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        // Plumbing can store both spellings even when the volume cannot.
+        std::fs::write(repo.join("blob-upper"), "UPPER\n").unwrap();
+        std::fs::write(repo.join("blob-lower"), "lower\n").unwrap();
+        let upper = String::from_utf8_lossy(&run(&["hash-object", "-w", "blob-upper"]))
+            .trim()
+            .to_string();
+        let lower = String::from_utf8_lossy(&run(&["hash-object", "-w", "blob-lower"]))
+            .trim()
+            .to_string();
+        run(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{upper},Makefile"),
+        ]);
+        run(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{lower},makefile"),
+        ]);
+        run(&["commit", "-q", "-m", "collide"]);
+        let (_tmp, copy) = export_folder(repo, "HEAD", &never).unwrap();
+        assert!(
+            !copy.join("Makefile").exists() && !copy.join("makefile").exists(),
+            "colliding names must not overwrite each other"
+        );
+        let left_out = unexported(&copy);
+        assert!(
+            left_out.iter().any(|p| p.eq_ignore_ascii_case("Makefile")),
+            "{left_out:?}"
+        );
+        assert!(
+            left_out.iter().all(|p| !p.ends_with('/')),
+            "colliding files must be skipped as files, not folders: {left_out:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_and_folder_that_fold_together_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        if !crate::core::fsutil::ignores_case(repo) {
+            return;
+        }
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let never = AtomicBool::new(false);
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("blob-file"), "FILE\n").unwrap();
+        std::fs::write(repo.join("blob-nested"), "nested\n").unwrap();
+        let file = String::from_utf8_lossy(&run(&["hash-object", "-w", "blob-file"]))
+            .trim()
+            .to_string();
+        let nested = String::from_utf8_lossy(&run(&["hash-object", "-w", "blob-nested"]))
+            .trim()
+            .to_string();
+        run(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{file},README"),
+        ]);
+        run(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{nested},readme/x"),
+        ]);
+        run(&["commit", "-q", "-m", "file-dir"]);
+        let (_tmp, copy) = export_folder(repo, "HEAD", &never).unwrap();
+        assert!(!copy.join("README").exists());
+        assert!(!copy.join("readme").exists());
+        let left_out = unexported(&copy);
+        assert!(
+            left_out.iter().any(|p| p.eq_ignore_ascii_case("README")),
+            "{left_out:?}"
+        );
+    }
+
+    /// A symlink and a submodule whose names fold together must not create or delete folders
+    /// outside the export's temporary folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_submodule_path_is_not_followed_through_a_symlink() {
+        let victim = tempfile::tempdir().unwrap();
+        let marker = victim.path().join("keep.txt");
+        std::fs::write(&marker, "keep\n").unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        if !crate::core::fsutil::ignores_case(repo) {
+            return;
+        }
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let never = AtomicBool::new(false);
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        std::os::unix::fs::symlink(victim.path(), repo.join("Evil")).unwrap();
+        run(&["add", "-A"]);
+        // A submodule entry at the folded spelling of the symlink.
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        run(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{hash},evil/proj"),
+        ]);
+        run(&["commit", "-q", "-m", "trap"]);
+        let (_tmp, copy) = export_folder(repo, "HEAD", &never).unwrap();
+        assert!(marker.is_file(), "the symlink target must not be deleted");
+        assert!(
+            !copy.join("Evil").exists() || !copy.join("Evil").is_symlink(),
+            "escaping link should be gone"
+        );
+        let _ = copy;
     }
 
     /// A tracked symlink pointing outside the repository is checked out as a real symlink by

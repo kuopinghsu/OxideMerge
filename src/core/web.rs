@@ -14,7 +14,7 @@ use std::time::Duration;
 use url::{Host, Url};
 
 const PAGE_LIMIT: u64 = 50 << 20;
-const RESOURCE_LIMIT: u64 = 20 << 20;
+pub(crate) const RESOURCE_LIMIT: u64 = 20 << 20;
 const MAX_RESOURCES: usize = 400;
 const DOWNLOAD_THREADS: usize = 8;
 /// File name of the page itself in a resource tree.
@@ -191,6 +191,10 @@ fn is_public_ip(ip: IpAddr) -> bool {
             } else if s[0] == 0x2002 {
                 // 6to4
                 is_public_ip(IpAddr::V4(embedded(s[1], s[2])))
+            } else if s[0] == 0x2001 && s[1] == 0 {
+                // Teredo: the client's IPv4 is the last 32 bits, with each bit flipped.
+                let client = !(u32::from(s[6]) << 16 | u32::from(s[7]));
+                is_public_ip(IpAddr::V4(std::net::Ipv4Addr::from(client)))
             } else {
                 !(v6.is_loopback()
                     || v6.is_unspecified()
@@ -363,6 +367,13 @@ pub fn image_bytes(uri: &str, local_ok: bool, abort: &AtomicBool) -> Result<Vec<
         bail!("{url}: HTTP {}", f.status);
     }
     Ok(f.bytes)
+}
+
+/// Reads an application-owned preview from its native path, including a redirected cache.
+/// Kept separate from the URL loader's checks on web content.
+pub(crate) fn cached_image_bytes(path: &std::path::Path, abort: &AtomicBool) -> Result<Vec<u8>> {
+    let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
+    Ok(read_limited(file, RESOURCE_LIMIT, abort)?)
 }
 
 /// Charset named in a `Content-Type` header or a `<meta>` tag.
@@ -747,6 +758,9 @@ fn push_collapsed(out: &mut String, s: &str) {
 /// separated by tabs. Hidden elements are left out.
 pub fn html_to_text(html: &str) -> String {
     let mut out = String::new();
+    // Cells seen in the current row. An empty one still counts, so the next cell is separated
+    // from it: otherwise `<td></td><td>y</td>` reads the same as `<td>y</td>`.
+    let mut cells = 0;
     for tok in super::web_markdown::visible_tokens(html) {
         match tok {
             Token::Text(t) => push_text(&mut out, t),
@@ -766,19 +780,26 @@ pub fn html_to_text(html: &str) -> String {
                         out.pop();
                     }
                     out.push('\n');
+                    if matches!(name.as_str(), "table" | "thead" | "tbody" | "tfoot" | "tr") {
+                        cells = 0;
+                    }
                 } else if !closing && (name == "td" || name == "th") {
                     while out.ends_with(' ') {
                         out.pop();
                     }
-                    out.push('\t');
+                    if cells > 0 {
+                        out.push('\t');
+                    }
+                    cells += 1;
                 }
             }
         }
     }
     let mut lines: Vec<&str> = Vec::new();
     for l in out.lines() {
-        let l = l.trim_matches([' ', '\t']);
-        if !l.is_empty() {
+        let l = l.trim_matches(' ');
+        // A row of empty cells is blank. A tab next to text is an empty cell.
+        if !l.is_empty() && !l.bytes().all(|b| b == b'\t') {
             lines.push(l);
         }
     }
@@ -973,10 +994,24 @@ fn sanitize(seg: &str) -> String {
         }
         s.truncate(cut);
     }
-    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
-        || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4);
-    if s.is_empty() || s == "." || s == ".." || reserved || s.ends_with(['.', ' ']) {
+    // Windows strips trailing dots and spaces, so `a.txt.` and `a.txt` are one file there.
+    while s.ends_with(['.', ' ']) {
+        s.pop();
+    }
+    // The stem Windows refuses, with trailing spaces ignored and the superscript digits it
+    // takes for `1`, `2` and `3`.
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM¹",
+        "COM²", "COM³", "LPT¹", "LPT²", "LPT³", "CONIN$", "CONOUT$",
+    ];
+    let stem = s
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    if s.is_empty() || RESERVED.contains(&stem.as_str()) {
         s.insert(0, '_');
     }
     s
@@ -1314,6 +1349,16 @@ mod tests {
             html_to_text(html),
             "Head line\nOne two\nA\nB ☺\nx\ty\na < b"
         );
+        // An empty cell at either end is still a cell: without it, the row matches one that
+        // never had that cell.
+        assert_eq!(
+            html_to_text("<table><tr><td></td><td>y</td></tr><tr><td>x</td><td></td></tr></table>"),
+            "\ty\nx\t"
+        );
+        assert_eq!(
+            html_to_text("<table><tr><td></td></tr><tr><td>a</td></tr></table>"),
+            "a"
+        );
     }
 
     #[test]
@@ -1482,6 +1527,13 @@ mod tests {
             p("https://example.com/docs/a%20b/con.txt"),
             Path::new("a b").join("_con.txt")
         );
+        // Windows stores `a.txt.` and `a.txt ` as `a.txt`, and `COM¹` as `COM1`.
+        assert_eq!(p("https://example.com/docs/a.txt."), Path::new("a.txt"));
+        assert_eq!(p("https://example.com/docs/a.txt%20"), Path::new("a.txt"));
+        assert_eq!(
+            p("https://example.com/docs/COM%C2%B9.txt"),
+            Path::new("_COM¹.txt")
+        );
         // Decoded slashes and dots never lead out of the tree.
         for u in [
             "https://example.com/docs/%2Fetc%2Fpasswd",
@@ -1613,6 +1665,7 @@ mod tests {
             "http://[::127.0.0.1]/",
             "http://[64:ff9b::7f00:1]/",
             "http://[2002:7f00:1::]/",
+            "http://[2001::80ff:fffe]/",
             "http://[fec0::1]/",
             "http://[ff02::1]/",
             "http://224.0.0.1/",
@@ -1634,6 +1687,7 @@ mod tests {
             "http://172.32.0.1/",
             "http://[64:ff9b::808:808]/",
             "http://[2002:808:808::]/",
+            "http://[2001::f7f7:f7f7]/",
         ] {
             assert!(!local(s), "{s}");
         }

@@ -359,7 +359,7 @@ pub(crate) fn still_as(
     // That second download is its own step: it can cost as much as the fetch did.
     let mut op = crate::perf_monitor::op("remote.upload.check");
     op.set("path", remote);
-    let same = hash_of(r.open_read(remote)?, cancel)? == hash;
+    let same = hash_of(r.open_read(remote, cancel)?, cancel)? == hash;
     op.set_bytes(stamp.size);
     Ok(same)
 }
@@ -1703,9 +1703,9 @@ fn any_key(
     cancel: &AtomicBool,
 ) -> Result<()> {
     let user = target.user.as_str();
-    let files = match target.identity_files.is_empty() {
-        true => default_identities(),
-        false => target.identity_files.clone(),
+    let files = match &target.identity_files {
+        None => default_identities(),
+        Some(files) => files.clone(),
     };
     let mut offered_keys: Vec<Vec<u8>> = Vec::new();
     if let Ok(mut agent) = sess.agent() {
@@ -1982,7 +1982,7 @@ impl Budget {
 /// either side). A seam so they can be tested without a real SFTP connection: [`fake::Server`]
 /// implements this trait too, in memory.
 pub(crate) trait RemoteFs {
-    fn open_read(&self, remote: &str) -> Result<Box<dyn Read + '_>>;
+    fn open_read(&self, remote: &str, cancel: &AtomicBool) -> Result<Box<dyn Read + '_>>;
     /// `(name, is_dir, is_file)` for each entry of `remote`, a folder: no more than `limit + 1`
     /// of them, so a caller sees there were too many without reading them all. Fails once
     /// `cancel` is set.
@@ -2317,8 +2317,8 @@ impl Read for KeptRead<'_> {
 }
 
 impl RemoteFs for Kept {
-    fn open_read(&self, remote: &str) -> Result<Box<dyn Read + '_>> {
-        let from = self.noting(self.sftp().open_read(remote))?;
+    fn open_read(&self, remote: &str, cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
+        let from = self.noting(self.sftp().open_read(remote, cancel))?;
         Ok(Box::new(KeptRead {
             from,
             failed: &self.failed,
@@ -2446,7 +2446,8 @@ fn read_dir(
 const MAX_LINK_LOOKUPS: usize = 256;
 
 impl RemoteFs for ssh2::Sftp {
-    fn open_read(&self, remote: &str) -> Result<Box<dyn Read + '_>> {
+    fn open_read(&self, remote: &str, cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
+        check(cancel)?;
         Ok(Box::new(self.open(Path::new(remote)).with_context(
             || trf("msg.sftp_cannot_read", &[("path", remote.to_string())]),
         )?))
@@ -2568,10 +2569,18 @@ impl RemoteFs for ssh2::Sftp {
     }
 }
 
-/// Whether `name`, a remote folder entry, can be a file name here: not a path of its own, and on
-/// Windows, none of the names or characters Windows refuses.
+/// Whether `name`, a remote folder entry, can be a file name here: not a path of its own, no
+/// longer than one path component may be, and on Windows, none of the names or characters
+/// Windows refuses.
 pub(super) fn local_name_ok(name: &str) -> bool {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+    // Linux and macOS allow 255 bytes. Windows allows 255 UTF-16 units, which for text outside
+    // ASCII is more than 255 bytes.
+    let too_long = if cfg!(windows) {
+        name.encode_utf16().count() > 255
+    } else {
+        name.len() > 255
+    };
+    if name.is_empty() || too_long || name == "." || name == ".." || name.contains(['/', '\0']) {
         return false;
     }
     if cfg!(windows) {
@@ -2590,6 +2599,27 @@ pub(super) fn local_name_ok(name: &str) -> bool {
         }
     }
     true
+}
+
+/// The name `parent` already stores `name` under, when this volume takes the two for one entry
+/// (`Data` for `data`, or `é` written another way). `None` when `parent` has nothing there.
+fn stored_name(parent: &Path, name: &str) -> std::io::Result<Option<String>> {
+    let wanted = parent.join(name);
+    if std::fs::symlink_metadata(&wanted).is_err() {
+        return Ok(None);
+    }
+    let mut found = None;
+    for entry in std::fs::read_dir(parent)? {
+        let entry = entry?;
+        let text = entry.file_name().into_string().unwrap_or_default();
+        if text == name {
+            return Ok(Some(text));
+        }
+        if found.is_none() && same_file::is_same_file(&wanted, entry.path()).unwrap_or(false) {
+            found = Some(text);
+        }
+    }
+    Ok(Some(found.unwrap_or_else(|| name.to_string())))
 }
 
 /// Downloads the file `remote` to `local`, returning the [`file_hash`] of what it wrote.
@@ -2641,7 +2671,7 @@ fn download_file(
     };
     budget.take_entry()?;
     let opened = timed.then(Instant::now);
-    let opened_file = fs.open_read(remote);
+    let opened_file = fs.open_read(remote, cancel);
     if let Some(t) = opened {
         parts.open_ms = t.elapsed().as_secs_f32() * 1000.0;
     }
@@ -3223,17 +3253,31 @@ fn fetch_selected_into(
         }
         let name = parts.pop().unwrap_or_default();
         let (mut at, mut dir) = (local.to_path_buf(), String::new());
+        let mut folded = false;
         for part in &parts {
+            // A volume that ignores case or Unicode form already has this directory under
+            // another spelling. Recording both would make a later save delete one of them.
+            if let Some(stored) = stored_name(&at, part)? {
+                if stored != *part {
+                    folded = true;
+                    break;
+                }
+            } else {
+                std::fs::create_dir(at.join(part))?;
+            }
             at.push(part);
+            if !at.is_dir() {
+                std::fs::create_dir(&at)?;
+            }
             if !dir.is_empty() {
                 dir.push('/');
             }
             dir.push_str(part);
-            if !at.is_dir() {
-                std::fs::create_dir(&at)?;
-            }
             manifest.dirs.insert(dir.clone());
             manifest.partial.insert(dir.clone());
+        }
+        if folded {
+            continue;
         }
         let target = at.join(name);
         // Left out, as a folder fetch leaves it out: a name this file system takes for one
@@ -3757,6 +3801,10 @@ impl super::remote_stage::Stage for ssh2::Sftp {
         )?))
     }
 
+    fn read_published(&self, path: &str) -> Result<Box<dyn Read + '_>> {
+        Ok(Box::new(self.open(Path::new(path))?))
+    }
+
     fn rename(&self, from: &str, to: &str, replace: bool) -> Result<()> {
         // Version 3 of the protocol (OpenSSH's) has no flags: its rename refuses to replace.
         let flags = match replace {
@@ -4274,7 +4322,8 @@ pub mod fake {
     }
 
     impl RemoteFs for Server {
-        fn open_read(&self, remote: &str) -> Result<Box<dyn Read + '_>> {
+        fn open_read(&self, remote: &str, cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
+            check(cancel)?;
             match self.entries.get(remote) {
                 Some(Some(bytes)) => Ok(Box::new(std::io::Cursor::new(bytes.clone()))),
                 Some(None) => bail!("{remote}: is a folder"),
@@ -4375,11 +4424,11 @@ pub mod fake {
     }
 
     impl RemoteFs for Conn {
-        fn open_read(&self, remote: &str) -> Result<Box<dyn Read + '_>> {
+        fn open_read(&self, remote: &str, cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
             let mut bytes = Vec::new();
             with(|s| {
                 s.opened.push(remote.to_string());
-                Ok(s.open_read(remote)?.read_to_end(&mut bytes)?)
+                Ok(s.open_read(remote, cancel)?.read_to_end(&mut bytes)?)
             })?;
             Ok(Box::new(std::io::Cursor::new(bytes)))
         }
@@ -4787,7 +4836,7 @@ mod tests {
             ),
         )
         .unwrap();
-        *super::super::ssh_config::CONFIG_PATH.lock().unwrap() = Some(config);
+        super::super::ssh_config::CONFIG_PATH.with(|p| *p.borrow_mut() = Some(config));
         let conn = |host: &str| RemoteConnection {
             protocol: Protocol::Sftp,
             host: host.into(),
@@ -4815,7 +4864,7 @@ mod tests {
         assert!(std::fs::read(remote).unwrap() == big);
         let back = fetch(&conn("jumped"), remote, &never).unwrap();
         assert!(std::fs::read(back.local).unwrap() == big);
-        *super::super::ssh_config::CONFIG_PATH.lock().unwrap() = None;
+        super::super::ssh_config::CONFIG_PATH.with(|p| *p.borrow_mut() = None);
     }
 
     // Against the same local test sshd as above, with `/tmp/sshtest/enckey` (passphrase `pw`)
@@ -4836,7 +4885,7 @@ mod tests {
             ),
         )
         .unwrap();
-        *super::super::ssh_config::CONFIG_PATH.lock().unwrap() = Some(config);
+        super::super::ssh_config::CONFIG_PATH.with(|p| *p.borrow_mut() = Some(config));
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = asked.clone();
         set_asker(Some(std::sync::Arc::new(
@@ -4855,7 +4904,7 @@ mod tests {
         };
         let fetched = fetch(&conn, "/tmp/sshtest/data_file.txt", &never);
         set_asker(None);
-        *super::super::ssh_config::CONFIG_PATH.lock().unwrap() = None;
+        super::super::ssh_config::CONFIG_PATH.with(|p| *p.borrow_mut() = None);
         assert_eq!(
             std::fs::read_to_string(fetched.unwrap().local).unwrap(),
             "hello remote\n"
@@ -5135,8 +5184,10 @@ mod tests {
         let twice = ["a.txt", "A.txt", "a.txt"].map(String::from);
         let f = fetch_selected(&conn, "/srv", &twice, &never, None).unwrap();
         let files = &f.manifest.as_ref().unwrap().files;
-        if cfg!(any(windows, target_os = "macos")) {
+        if crate::core::fsutil::ignores_case(&f.local) {
             assert_eq!(files.keys().collect::<Vec<_>>(), ["a.txt"]);
+        } else {
+            assert!(files.contains_key("a.txt") && files.contains_key("A.txt"));
         }
         assert!(!crate::core::remote_sync::changed(
             &f.local,
@@ -5150,6 +5201,93 @@ mod tests {
         assert!(format!("{e:#}").contains("/srv/nothing.txt"), "{e:#}");
         let bad = ["../etc/passwd".to_string()];
         assert!(fetch_selected(&conn, "/srv", &bad, &never, None).is_err());
+        fake::uninstall();
+    }
+
+    /// A chosen file whose folder is already here under another spelling is left on the server.
+    /// Recording both spellings would make a later save delete one of them, and on a volume
+    /// that ignores the difference that deletes the only copy.
+    #[test]
+    fn a_chosen_folder_already_here_under_another_spelling_is_left_on_the_server() {
+        let never = AtomicBool::new(false);
+        let conn = RemoteConnection {
+            protocol: Protocol::Sftp,
+            host: "h".into(),
+            port: 22,
+            user: "u".into(),
+            auth: Auth::Password(String::new()),
+            options: Default::default(),
+        };
+        let nfc = "caf\u{e9}";
+        let nfd = "cafe\u{301}";
+        fake::install(
+            fake::Server::new()
+                .dir("/srv")
+                .dir("/srv/data")
+                .file("/srv/data/c.txt", "c")
+                .dir("/srv/Data")
+                .file("/srv/Data/other.txt", "other")
+                .dir(&format!("/srv/{nfc}"))
+                .file(&format!("/srv/{nfc}/a.txt"), "a")
+                .dir(&format!("/srv/{nfd}"))
+                .file(&format!("/srv/{nfd}/b.txt"), "b"),
+        );
+        let items = ["data/c.txt", "Data/other.txt"].map(String::from);
+        let f = fetch_selected(&conn, "/srv", &items, &never, None).unwrap();
+        let manifest = f.manifest.as_ref().unwrap();
+        let listed = |dir: &str| {
+            let mut names: Vec<String> = std::fs::read_dir(f.local.join(dir))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        if crate::core::fsutil::ignores_case(&f.local) {
+            assert!(manifest.files.contains_key("data/c.txt"));
+            assert!(!manifest.files.contains_key("Data/other.txt"));
+            assert!(!manifest.dirs.contains("Data"));
+            assert_eq!(listed("data"), ["c.txt".to_string()]);
+        } else {
+            assert!(manifest.files.contains_key("data/c.txt"));
+            assert!(manifest.files.contains_key("Data/other.txt"));
+            assert!(manifest.dirs.contains("data") && manifest.dirs.contains("Data"));
+            assert_eq!(listed("data"), ["c.txt".to_string()]);
+            assert_eq!(listed("Data"), ["other.txt".to_string()]);
+        }
+        assert!(!crate::core::remote_sync::changed(&f.local, manifest));
+        let saved =
+            crate::core::remote_sync::save_folder(&conn, &f.local, "/srv", manifest, &never)
+                .unwrap();
+        assert!(saved.errors.is_empty(), "{:?}", saved.errors);
+        assert_eq!(fake::entry("/srv/data/c.txt"), Some(Some(b"c".to_vec())));
+        assert_eq!(
+            fake::entry("/srv/Data/other.txt"),
+            Some(Some(b"other".to_vec()))
+        );
+        assert!(fake::entry("/srv/data/other.txt").is_none());
+        assert!(!fake::was_removed("/srv/Data/other.txt"));
+
+        let items = [format!("{nfc}/a.txt"), format!("{nfd}/b.txt")];
+        let f = fetch_selected(&conn, "/srv", &items, &never, None).unwrap();
+        let manifest = f.manifest.as_ref().unwrap();
+        let folded = crate::core::fsutil::ignores_normalization(&f.local);
+        assert!(manifest.files.contains_key(&format!("{nfc}/a.txt")));
+        assert_eq!(
+            manifest.files.contains_key(&format!("{nfd}/b.txt")),
+            !folded
+        );
+        assert_eq!(manifest.dirs.contains(nfd), !folded);
+        assert!(!crate::core::remote_sync::changed(&f.local, manifest));
+        let saved =
+            crate::core::remote_sync::save_folder(&conn, &f.local, "/srv", manifest, &never)
+                .unwrap();
+        assert!(saved.errors.is_empty(), "{:?}", saved.errors);
+        assert_eq!(
+            fake::entry(&format!("/srv/{nfd}/b.txt")),
+            Some(Some(b"b".to_vec()))
+        );
+        assert!(!fake::was_removed(&format!("/srv/{nfd}/b.txt")));
         fake::uninstall();
     }
 
@@ -5684,7 +5822,7 @@ mod tests {
     }
 
     impl RemoteFs for CancellingFile<'_> {
-        fn open_read(&self, _remote: &str) -> Result<Box<dyn Read + '_>> {
+        fn open_read(&self, _remote: &str, _cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
             Ok(Box::new(CancelAfterFirstRead {
                 inner: std::io::Cursor::new(self.bytes.clone()),
                 cancel: self.cancel,
@@ -5726,7 +5864,7 @@ mod tests {
     }
 
     impl RemoteFs for OneBigFile {
-        fn open_read(&self, _remote: &str) -> Result<Box<dyn Read + '_>> {
+        fn open_read(&self, _remote: &str, _cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
             Ok(Box::new(std::io::Cursor::new(self.bytes.clone())))
         }
 
@@ -5743,7 +5881,7 @@ mod tests {
     struct ManyFiles(usize);
 
     impl RemoteFs for ManyFiles {
-        fn open_read(&self, _remote: &str) -> Result<Box<dyn Read + '_>> {
+        fn open_read(&self, _remote: &str, _cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
             Ok(Box::new(std::io::Cursor::new(b"x".to_vec())))
         }
 
@@ -5786,7 +5924,8 @@ mod tests {
     struct Wide(usize);
 
     impl RemoteFs for Wide {
-        fn open_read(&self, remote: &str) -> Result<Box<dyn Read + '_>> {
+        fn open_read(&self, remote: &str, cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
+            check(cancel)?;
             Ok(Box::new(std::io::Cursor::new(remote.as_bytes().to_vec())))
         }
 
@@ -5932,7 +6071,7 @@ mod tests {
     struct Links;
 
     impl RemoteFs for Links {
-        fn open_read(&self, _remote: &str) -> Result<Box<dyn Read + '_>> {
+        fn open_read(&self, _remote: &str, _cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
             unreachable!("no files")
         }
 
@@ -6307,6 +6446,13 @@ mod tests {
     #[test]
     fn remote_names_that_cannot_be_local_file_names_are_left_out() {
         assert!(local_name_ok("a.txt"));
+        assert!(local_name_ok(&"a".repeat(255)));
+        assert!(!local_name_ok(&"a".repeat(256)));
+        // `é` is two bytes and one UTF-16 unit: 200 of them fit on Windows and not on Linux or
+        // macOS, and 256 fit on none of them.
+        let accented = "é".repeat(200);
+        assert_eq!(local_name_ok(&accented), cfg!(windows));
+        assert!(!local_name_ok(&"é".repeat(256)));
         for bad in ["", ".", "..", "a/b", "a\0b"] {
             assert!(!local_name_ok(bad), "{bad:?}");
         }
@@ -6323,7 +6469,7 @@ mod tests {
     fn a_folder_nested_too_deep_stops_the_fetch() {
         struct Endless;
         impl RemoteFs for Endless {
-            fn open_read(&self, _remote: &str) -> Result<Box<dyn Read + '_>> {
+            fn open_read(&self, _remote: &str, _cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
                 unreachable!("only folders")
             }
             fn list_dir(

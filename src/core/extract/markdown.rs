@@ -21,18 +21,25 @@
 //! paragraphs, lists, tables and figures and the cells a table cell spans.
 
 use super::{
-    cell_at, check, optional_part, part, part_name, pdf, read_whole, reference, relationships,
-    shared_strings, slide_parts, MARKUP_COMPATIBILITY, MAX_OUTPUT, SHEET_NS, W,
+    archive_part, cell_at, check, check_presentation_output, optional_archive_part, optional_part,
+    package_xml, part, part_name, part_relationships_name, pdf, read_package_relationships,
+    read_whole, reference, relationships, shared_strings, slide_namespace, slide_parts,
+    SlideAlternatives, A as A_NS, MARKUP_COMPATIBILITY, MAX_OUTPUT, P, SHEET_NS, W,
 };
 use crate::core::web_markdown::{
     destination, escape_cell, escape_line_start, escapes, lay_out, Block, SpanCell, COVERED_ABOVE,
     COVERED_LEFT, MAX_TABLE_CELLS,
 };
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::Path;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+/// Digest and optional cached preview of a picture already read from a PowerPoint package.
+type PrintCache = HashMap<String, (String, Option<(PathBuf, Arc<File>)>)>;
 
 /// How deep elements are read; what is nested deeper is left out, so that a document cannot
 /// make the reading recurse without end.
@@ -78,41 +85,58 @@ pub fn docx_blocks(path: &Path, cancel: Option<&AtomicBool>) -> Result<Vec<Block
     Ok(with_cut_note(reader.blocks, reader.cut))
 }
 
-/// PresentationML and DrawingML namespaces.
-const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
-const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-
 /// The blocks of the PowerPoint presentation at `path`: a heading per slide, then its
 /// paragraphs and pictures (each as a description and fingerprint), without notes or masters.
-pub fn pptx_blocks(path: &Path, cancel: Option<&AtomicBool>) -> Result<Vec<Block>> {
-    let slides = slide_parts(path)?;
-    if slides.is_empty() {
-        bail!("the presentation lists no slides");
-    }
+#[derive(Debug)]
+pub struct PresentationBlocks {
+    pub blocks: Vec<Block>,
+    pub pictures: Vec<(usize, PresentationPicture)>,
+}
+
+#[derive(Debug)]
+pub struct PresentationPicture {
+    pub digest: String,
+    pub preview: Option<(std::path::PathBuf, Arc<File>)>,
+}
+
+pub fn pptx_blocks(path: &Path, cancel: Option<&AtomicBool>) -> Result<PresentationBlocks> {
+    pptx_blocks_in(path, cancel, slide_media_cache_dir().as_deref())
+}
+
+fn pptx_blocks_in(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    cache_dir: Option<&Path>,
+) -> Result<PresentationBlocks> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let slides = slide_parts(&mut archive, cancel)?;
     let mut blocks = Vec::new();
+    let mut pictures = Vec::new();
     let mut size = 0usize;
-    let mut cut = false;
-    let mut found = false;
-    let mut prints: HashMap<String, Option<String>> = HashMap::new();
+    let mut prints: PrintCache = HashMap::new();
     for (i, name) in slides.iter().enumerate() {
         check(cancel)?;
-        let Some(xml) = optional_part(path, name)? else {
-            continue;
-        };
-        found = true;
-        let tree = parse(&xml, cancel)?;
+        let xml = archive_part(&mut archive, name)?;
+        let tree =
+            parse_part(&xml, cancel, true).with_context(|| format!("{name} cannot be read"))?;
+        if !tree.is(P, "sld") {
+            bail!("{name} is not a PowerPoint slide");
+        }
         let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
-        let links: HashMap<String, String> =
-            optional_part(path, &format!("{folder}/_rels/{file}.rels"))?
-                .map(|xml| relationships(&xml).into_iter().collect())
-                .unwrap_or_default();
+        let rels = part_relationships_name(folder, file);
+        let mut links = HashMap::new();
+        if let Some(xml) = optional_archive_part(&mut archive, &rels)? {
+            read_package_relationships(&xml, |element, id, target| {
+                let external =
+                    super::attribute(element, "TargetMode").as_deref() == Some("External");
+                links.insert(id, SlideRelationship { target, external });
+            })
+            .with_context(|| format!("{rels} cannot be read"))?;
+        }
 
         let heading = format!("## Slide {}", i + 1);
         size += heading.len();
-        if size > MAX_OUTPUT {
-            cut = true;
-            break;
-        }
+        check_presentation_output(size)?;
         blocks.push(Block {
             depth: 0,
             text: heading,
@@ -120,39 +144,40 @@ pub fn pptx_blocks(path: &Path, cancel: Option<&AtomicBool>) -> Result<Vec<Block
 
         // Numbered list counters for this slide; a non-list paragraph resets them.
         let mut walk = SlideWalk {
-            path,
+            archive: &mut archive,
             folder,
             links: &links,
             prints: &mut prints,
             counters: [0; 9],
             blocks: &mut blocks,
+            pictures: &mut pictures,
+            cache_dir,
             size: &mut size,
-            cut: false,
             cancel,
         };
         walk.content(&tree, 0)?;
-        if walk.cut {
-            cut = true;
-            break;
-        }
     }
-    if !found {
-        bail!("none of the slides the presentation lists is in the file");
-    }
-    Ok(with_cut_note(blocks, cut))
+    Ok(PresentationBlocks { blocks, pictures })
 }
 
 /// State carried while walking one slide's shapes into Markdown blocks.
 struct SlideWalk<'a> {
-    path: &'a Path,
+    archive: &'a mut zip::ZipArchive<std::fs::File>,
     folder: &'a str,
-    links: &'a HashMap<String, String>,
-    prints: &'a mut HashMap<String, Option<String>>,
+    links: &'a HashMap<String, SlideRelationship>,
+    /// Digests and previews of pictures already read from the package, by part name.
+    prints: &'a mut PrintCache,
     counters: [u64; 9],
     blocks: &'a mut Vec<Block>,
+    pictures: &'a mut Vec<(usize, PresentationPicture)>,
+    cache_dir: Option<&'a Path>,
     size: &'a mut usize,
-    cut: bool,
     cancel: Option<&'a AtomicBool>,
+}
+
+struct SlideRelationship {
+    target: String,
+    external: bool,
 }
 
 impl SlideWalk<'_> {
@@ -160,29 +185,24 @@ impl SlideWalk<'_> {
     /// Markdown pipe tables; their cell paragraphs are not also listed as body text.
     fn content(&mut self, e: &Element, depth: usize) -> Result<()> {
         check(self.cancel)?;
-        if self.cut || *self.size > MAX_OUTPUT || depth > MAX_DEPTH {
-            self.cut |= *self.size > MAX_OUTPUT;
-            return Ok(());
+        if depth > MAX_DEPTH {
+            bail!("PowerPoint slide exceeds the supported nesting depth");
         }
         // A picture on the slide.
         if e.is(P, "pic") || (e.name == "pic" && e.ns.as_ref().contains("drawingml")) {
-            if let Some(shown) = slide_image(
-                self.path,
+            let (shown, picture) = slide_image(
+                self.archive,
                 e,
                 self.folder,
                 self.links,
                 self.prints,
+                self.cache_dir,
                 self.cancel,
-            )? {
-                *self.size += shown.len();
-                if *self.size > MAX_OUTPUT {
-                    self.cut = true;
-                    return Ok(());
-                }
-                self.blocks.push(Block {
-                    depth: 0,
-                    text: shown,
-                });
+            )?;
+            let index = self.blocks.len();
+            self.push_block(0, shown)?;
+            if let Some(picture) = picture {
+                self.pictures.push((index, picture));
             }
             return Ok(());
         }
@@ -190,15 +210,7 @@ impl SlideWalk<'_> {
         if e.is(A_NS, "tbl") {
             let table = slide_table(e, self.cancel)?;
             if !table.is_empty() {
-                *self.size += table.len();
-                if *self.size > MAX_OUTPUT {
-                    self.cut = true;
-                    return Ok(());
-                }
-                self.blocks.push(Block {
-                    depth: 0,
-                    text: table,
-                });
+                self.push_block(0, table)?;
             }
             return Ok(());
         }
@@ -208,18 +220,12 @@ impl SlideWalk<'_> {
             for child in e.elements() {
                 if child.is(A_NS, "p") {
                     self.emit_paragraph(child, style)?;
-                    if self.cut {
-                        break;
-                    }
                 }
             }
             return Ok(());
         }
         for child in e.elements() {
             self.content(child, depth + 1)?;
-            if self.cut {
-                break;
-            }
         }
         Ok(())
     }
@@ -241,15 +247,13 @@ impl SlideWalk<'_> {
                 (0, escape_line_start(&escape(&text)))
             }
         };
-        *self.size += line.len();
-        if *self.size > MAX_OUTPUT {
-            self.cut = true;
-            return Ok(());
-        }
-        self.blocks.push(Block {
-            depth: list_depth,
-            text: line,
-        });
+        self.push_block(list_depth, line)
+    }
+
+    fn push_block(&mut self, depth: usize, text: String) -> Result<()> {
+        *self.size += text.len();
+        check_presentation_output(*self.size)?;
+        self.blocks.push(Block { depth, text });
         Ok(())
     }
 }
@@ -261,16 +265,13 @@ impl SlideWalk<'_> {
 /// omits covered cells and expands `gridSpan` itself).
 fn slide_table(tbl: &Element, cancel: Option<&AtomicBool>) -> Result<String> {
     let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut cells = 0usize;
+    let mut width = 0usize;
     for tr in tbl.elements().filter(|e| e.is(A_NS, "tr")) {
         check(cancel)?;
-        if cells >= MAX_TABLE_CELLS {
-            break;
-        }
         let mut row = Vec::new();
         for tc in tr.elements().filter(|e| e.is(A_NS, "tc")) {
             if row.len() >= MAX_SHEET_COLUMNS {
-                break;
+                bail!("PowerPoint comparison is incomplete because a slide table exceeds {MAX_SHEET_COLUMNS} columns");
             }
             let text = if slide_tc_flag(tc, "vMerge") && !rows.is_empty() {
                 COVERED_ABOVE.to_string()
@@ -281,8 +282,10 @@ fn slide_table(tbl: &Element, cancel: Option<&AtomicBool>) -> Result<String> {
             };
             row.push(text);
         }
-        row.truncate(MAX_SHEET_COLUMNS);
-        cells += row.len();
+        width = width.max(row.len());
+        if (rows.len() + 1) * width > MAX_TABLE_CELLS {
+            bail!("PowerPoint comparison is incomplete because a slide table exceeds {MAX_TABLE_CELLS} cells");
+        }
         rows.push(row);
     }
     Ok(pipe_table(&rows))
@@ -297,10 +300,18 @@ fn slide_tc_flag(tc: &Element, name: &str) -> bool {
 /// The words of a table cell on one line.
 fn slide_cell_text(tc: &Element) -> String {
     let mut parts = Vec::new();
-    for p in tc.descendants().into_iter().filter(|e| e.is(A_NS, "p")) {
-        let text = slide_paragraph_text(p);
-        if !text.trim().is_empty() {
-            parts.push(text);
+    // Only the cell's own text bodies: nested paragraphs inside a run are already read with
+    // their parent, and collecting every descendant `a:p` would copy the same words once per
+    // nesting level until memory ran out.
+    for body in tc
+        .elements()
+        .filter(|e| e.name == "txBody" || e.is(A_NS, "txBody"))
+    {
+        for p in body.elements().filter(|e| e.is(A_NS, "p")) {
+            let text = slide_paragraph_text(p);
+            if !text.trim().is_empty() {
+                parts.push(text);
+            }
         }
     }
     parts.join(" ")
@@ -393,26 +404,28 @@ fn slide_paragraph_text(p: &Element) -> String {
             out.push(' ');
         } else if e.is(A_NS, "r") || e.is(A_NS, "fld") {
             out.push_str(&slide_paragraph_text(e));
+        } else if e.is(A_NS, "p") {
+            // A nested paragraph is its own block of words; not read again here.
         } else if e.is(A_NS, "pPr") || e.is(A_NS, "rPr") || e.is(A_NS, "endParaRPr") {
             // Properties, not words.
         } else {
-            // Containers such as `mc:AlternateContent` / `mc:Choice` after Fallback was stripped.
+            // Other containers can hold runs as well.
             out.push_str(&slide_paragraph_text(e));
         }
     }
     out
 }
 
-/// An image on a slide as Markdown the Formatted view can show: `![alt](file://… "fingerprint")`
-/// when its bytes can be written beside the temp dir, otherwise the italic fingerprint line.
+/// The picture caption, plus its content digest and a preview when it fits in the cache.
 fn slide_image(
-    path: &Path,
+    archive: &mut zip::ZipArchive<std::fs::File>,
     pic: &Element,
     folder: &str,
-    links: &HashMap<String, String>,
-    prints: &mut HashMap<String, Option<String>>,
+    links: &HashMap<String, SlideRelationship>,
+    prints: &mut PrintCache,
+    cache_dir: Option<&Path>,
     cancel: Option<&AtomicBool>,
-) -> Result<Option<String>> {
+) -> Result<(String, Option<PresentationPicture>)> {
     check(cancel)?;
     let described = pic
         .descendants()
@@ -424,197 +437,217 @@ fn slide_image(
                 .or_else(|| p.attr("name"))
         })
         .map(str::to_string);
-    let id = pic
+    let blip = pic
         .descendants()
         .into_iter()
-        .find(|e| e.is(A_NS, "blip") || e.name == "blip")
-        .and_then(|b| {
-            // Embedded first; `r:link` is a picture kept outside the package.
-            b.attr("embed")
-                .or_else(|| b.attr("link"))
-                .or_else(|| b.attr("id"))
-        });
+        .find(|e| e.is(A_NS, "blip") || e.name == "blip");
+    let Some(blip) = blip else {
+        return Ok((image_markdown(described.as_deref(), None), None));
+    };
+    // When both forms are present, compare the embedded copy.
+    let embed = blip.attr("embed").filter(|s| !s.is_empty());
+    let link = blip.attr("link").filter(|s| !s.is_empty());
+    let id = embed
+        .or(link)
+        .or_else(|| blip.attr("id").filter(|s| !s.is_empty()));
     let Some(id) = id else {
-        return Ok(Some(image_markdown(described.as_deref(), None)));
+        return Ok((image_markdown(described.as_deref(), None), None));
     };
-    let Some(target) = links.get(id).cloned() else {
-        return Ok(Some(image_markdown(described.as_deref(), None)));
+    let Some(relationship) = links.get(id) else {
+        if embed.is_some() || link.is_none() {
+            bail!("embedded PowerPoint picture relationship {id} is missing");
+        }
+        return Ok((image_markdown(described.as_deref(), None), None));
     };
-    let key = format!("{folder}\0{target}");
-    let bytes = slide_media_bytes(path, folder, &target);
-    let print = prints
-        .entry(key)
-        .or_insert_with(|| bytes.as_ref().map(|b| fingerprint(b)))
-        .clone();
+    let target = &relationship.target;
     let name = target
         .rsplit(['/', '\\'])
         .next()
         .filter(|n| !n.is_empty())
         .unwrap_or("image.bin");
-    // Like Word: when the picture bytes cannot be read, the part name still tells images apart.
-    let (Some(bytes), Some(print)) = (bytes, print) else {
-        return Ok(Some(image_markdown(described.as_deref(), Some(name))));
+    let external = relationship.external || target.contains("://");
+    if embed.is_none() && (link.is_some() || external) {
+        return Ok((image_markdown(described.as_deref(), Some(name)), None));
+    }
+    if external {
+        bail!("embedded PowerPoint picture relationship {id} points outside the package");
+    }
+    let part = part_name(folder, target).with_context(|| {
+        format!("embedded PowerPoint picture relationship {id} has an invalid target")
+    })?;
+    // A picture used on many slides is read once: decompressing it again for each reference
+    // would take far longer than comparing the deck.
+    if let Some((digest, preview)) = prints.get(&part) {
+        return Ok((
+            image_markdown(described.as_deref(), Some(&digest[..8])),
+            Some(PresentationPicture {
+                digest: digest.clone(),
+                preview: preview.clone(),
+            }),
+        ));
+    }
+    let bytes = match archive_part(archive, &part) {
+        Ok(bytes) => bytes,
+        Err(e) if format!("{e:#}").contains("is larger than") => {
+            // A picture too large to load still has a place in the compare by its name.
+            return Ok((image_markdown(described.as_deref(), Some(name)), None));
+        }
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("embedded PowerPoint picture {part} cannot be read"));
+        }
     };
-    if let Some(url) =
-        cache_slide_media(&bytes, name).and_then(|p| url::Url::from_file_path(p).ok())
-    {
-        let alt = described
-            .as_deref()
-            .unwrap_or("Image")
-            .chars()
-            .filter(|c| *c != '[' && *c != ']')
-            .collect::<String>();
-        let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
-        return Ok(Some(format!(
-            "![{alt}]({} \"{print}\")",
-            destination(url.as_str())
-        )));
-    }
-    Ok(Some(image_markdown(
-        described.as_deref(),
-        Some(print.as_str()),
-    )))
+    let digest = digest_hex(&bytes);
+    let preview = cache_dir.and_then(|dir| cache_slide_media_in(dir, &bytes, name, &digest));
+    prints.insert(part, (digest.clone(), preview.clone()));
+    Ok((
+        image_markdown(described.as_deref(), Some(&digest[..8])),
+        Some(PresentationPicture { digest, preview }),
+    ))
 }
 
-/// Bytes of a slide picture from a package part. External `r:link` targets (`file://`,
-/// absolute paths, or paths outside the package) are not read, as Word only fingerprints
-/// package media.
-fn slide_media_bytes(pptx: &Path, folder: &str, target: &str) -> Option<Vec<u8>> {
-    if target.contains("://") {
-        return None;
-    }
-    let part = part_name(folder, target)?;
-    optional_part(pptx, &part).ok().flatten()
-}
-
-/// Most bytes and files kept under the slide-media temp dir; older files are removed first.
+/// Most bytes and files kept in the per-user slide-media cache.
 const MAX_SLIDE_MEDIA_CACHE_BYTES: u64 = 64 << 20;
 const MAX_SLIDE_MEDIA_CACHE_FILES: usize = 256;
-/// Files younger than this are not evicted, so a Formatted view that still shows them is not
-/// left with a missing `file:` picture before it can pin them.
+/// Most previews one process keeps open at once: macOS often allows only 256 open files in
+/// total, and the rest of the compare needs some of them.
+const MAX_SLIDE_MEDIA_PINS: usize = 64;
+const SLIDE_MEDIA_LOCK: &str = ".lock";
+/// Keep recent unpinned previews for quick reopening.
 const SLIDE_MEDIA_GRACE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-fn slide_media_pins(
-) -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, usize>> {
-    static PINS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, usize>>,
-    > = std::sync::OnceLock::new();
-    PINS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+fn slide_media_cache_dir() -> Option<std::path::PathBuf> {
+    Some(dirs::cache_dir()?.join("OxideMerge").join("PowerPoint"))
 }
 
-fn slide_media_cache_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join("oxidemerge-pptx")
-}
-
-fn is_slide_media_cache_path(path: &Path) -> bool {
-    path.starts_with(slide_media_cache_dir())
-}
-
-fn file_uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
-    let url = url::Url::parse(uri).ok()?;
-    (url.scheme() == "file").then(|| url.to_file_path().ok())?
-}
-
-fn adjust_slide_media_pins(uris: &[String], delta: isize) {
-    if delta == 0 {
-        return;
+/// Shares a lock among views of this picture. The path is the cache path used for publication,
+/// before conversion to a file URL can change its spelling or strip a Windows path prefix.
+fn pin_slide_media(path: &Path) -> Option<Arc<File>> {
+    type Pins = Mutex<HashMap<std::path::PathBuf, Weak<File>>>;
+    static PINS: OnceLock<Pins> = OnceLock::new();
+    let mut pins = PINS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    pins.retain(|_, file| file.strong_count() != 0);
+    if let Some(file) = pins.get(path).and_then(Weak::upgrade) {
+        return Some(file);
     }
-    let mut pins = slide_media_pins().lock().unwrap_or_else(|e| e.into_inner());
-    for uri in uris {
-        let Some(path) = file_uri_to_path(uri) else {
-            continue;
-        };
-        if !is_slide_media_cache_path(&path) {
-            continue;
-        }
-        let count = pins.get(&path).copied().unwrap_or(0) as isize + delta;
-        if count <= 0 {
-            pins.remove(&path);
-        } else {
-            pins.insert(path, count as usize);
-        }
+    if pins.len() >= MAX_SLIDE_MEDIA_PINS {
+        return None;
     }
+    let file = File::open(path).ok()?;
+    file.try_lock_shared().ok()?;
+    let file = Arc::new(file);
+    pins.insert(path.to_path_buf(), Arc::downgrade(&file));
+    Some(file)
 }
 
-/// Pins cached slide pictures named by `file:` URIs so eviction leaves them while a Formatted
-/// view still shows them.
-pub fn pin_slide_media_uris(uris: &[String]) {
-    adjust_slide_media_pins(uris, 1);
-}
+/// Publishes a picture and takes its shared lock before letting another instance evict files.
+fn cache_slide_media_in(
+    dir: &Path,
+    bytes: &[u8],
+    name: &str,
+    digest: &str,
+) -> Option<(std::path::PathBuf, Arc<File>)> {
+    use crate::core::fsutil::{long_path, long_path_for};
+    use std::io::Write;
 
-/// Releases Formatted-view pins on cached slide pictures named by `file:` URIs.
-pub fn unpin_slide_media_uris(uris: &[String]) {
-    adjust_slide_media_pins(uris, -1);
-}
-
-/// Writes `bytes` under the process temp dir, named by the full SHA-256 of the picture, so the
-/// Formatted view can load it from a `file:` address without colliding with another picture.
-fn cache_slide_media(bytes: &[u8], name: &str) -> Option<std::path::PathBuf> {
-    // A single picture larger than the whole cache is not stored; the italic line remains.
-    if bytes.len() as u64 > MAX_SLIDE_MEDIA_CACHE_BYTES {
+    // Large images still have a fingerprint but cannot be loaded by the preview decoder.
+    if bytes.len() as u64 > crate::core::web::RESOURCE_LIMIT {
         return None;
     }
     let ext = std::path::Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("bin");
-    let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    let ext = if ext.is_empty() {
-        "bin".to_string()
-    } else {
-        ext
-    };
-    let dir = slide_media_cache_dir();
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join(format!("{}.{ext}", digest_hex(bytes)));
-    if path.is_file() {
-        return Some(path);
+    let mut ext: String = ext
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    // A long extension would make the cache file name longer than the volume allows.
+    if ext.len() > 10 {
+        ext.truncate(10);
     }
-    std::fs::write(&path, bytes).ok()?;
-    evict_slide_media_cache(&dir, &path);
-    path.is_file().then_some(path)
+    let ext = if ext.is_empty() { "bin" } else { &ext };
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(dir).ok()?;
+    // All instances sharing this directory must reserve space and publish under the same lock.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(SLIDE_MEDIA_LOCK))
+        .ok()?;
+    lock.lock().ok()?;
+    let path = dir.join(format!("{digest}.{ext}"));
+    if path.is_file() {
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+            let _ = file.set_modified(std::time::SystemTime::now());
+        }
+    } else {
+        if !reserve_slide_media_space(dir, bytes.len() as u64).ok()? {
+            return None;
+        }
+        let mut staged = tempfile::NamedTempFile::new_in(long_path_for(dir, 16)).ok()?;
+        staged.write_all(bytes).ok()?;
+        staged.persist_noclobber(long_path(&path)).ok()?;
+    }
+    let pin = pin_slide_media(&path)?;
+    Some((path, pin))
 }
 
-/// Drops the oldest cached slide pictures until the dir is within the size and file caps,
-/// without removing `keep`, pinned paths, or files still inside the grace period.
-fn evict_slide_media_cache(dir: &std::path::Path, keep: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime, u64)> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let meta = e.metadata().ok()?;
-            if !meta.is_file() {
-                return None;
+/// Makes room for one picture while keeping pinned and recently used files.
+fn reserve_slide_media_space(dir: &Path, incoming: u64) -> std::io::Result<bool> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() != SLIDE_MEDIA_LOCK {
+            let meta = entry.metadata()?;
+            if meta.is_file() {
+                files.push((entry.path(), meta.modified()?, meta.len()));
             }
-            Some((e.path(), meta.modified().ok()?, meta.len()))
-        })
-        .collect();
-    if files.len() <= MAX_SLIDE_MEDIA_CACHE_FILES
-        && files.iter().map(|(_, _, n)| *n).sum::<u64>() <= MAX_SLIDE_MEDIA_CACHE_BYTES
-    {
-        return;
-    }
-    files.sort_by_key(|(_, mtime, _)| *mtime);
-    let pins = slide_media_pins().lock().unwrap_or_else(|e| e.into_inner());
-    let now = std::time::SystemTime::now();
-    let mut total: u64 = files.iter().map(|(_, _, n)| *n).sum();
-    while files.len() > MAX_SLIDE_MEDIA_CACHE_FILES || total > MAX_SLIDE_MEDIA_CACHE_BYTES {
-        let Some(i) = files.iter().position(|(p, mtime, _)| {
-            p != keep
-                && !pins.contains_key(p)
-                && now
-                    .duration_since(*mtime)
-                    .is_ok_and(|d| d > SLIDE_MEDIA_GRACE)
-        }) else {
-            break;
-        };
-        let (path, _, len) = files.remove(i);
-        if std::fs::remove_file(&path).is_ok() {
-            total = total.saturating_sub(len);
         }
     }
+    let mut count = files.len();
+    let mut total: u64 = files.iter().map(|(_, _, len)| *len).sum();
+    let fits = |count, total| {
+        count < MAX_SLIDE_MEDIA_CACHE_FILES && total <= MAX_SLIDE_MEDIA_CACHE_BYTES - incoming
+    };
+    if fits(count, total) {
+        return Ok(true);
+    }
+
+    files.sort_by_key(|(_, mtime, _)| *mtime);
+    let now = std::time::SystemTime::now();
+    for (path, mtime, len) in files {
+        if now
+            .duration_since(mtime)
+            .is_ok_and(|age| age > SLIDE_MEDIA_GRACE)
+            && remove_unpinned_slide_media(&path)
+        {
+            count -= 1;
+            total -= len;
+            if fits(count, total) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn remove_unpinned_slide_media(path: &Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) else {
+        return false;
+    };
+    file.try_lock().is_ok() && std::fs::remove_file(path).is_ok()
 }
 
 /// `blocks` with a last one saying that the rest was left out, when it was.
@@ -705,11 +738,18 @@ impl Element {
     }
 }
 
-/// Reads a part into an element tree. What another reader shows in place of content it cannot
-/// show (`mc:Fallback`) is left out, as the text reading leaves it out.
+/// Reads a Word or spreadsheet part using the existing choice-first behavior.
 fn parse(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<Element> {
+    parse_part(xml, cancel, false)
+}
+
+fn parse_part(xml: &[u8], cancel: Option<&AtomicBool>, powerpoint: bool) -> Result<Element> {
     use quick_xml::events::Event;
-    let source = String::from_utf8_lossy(xml).into_owned();
+    let source = if powerpoint {
+        package_xml(xml)?
+    } else {
+        String::from_utf8_lossy(xml)
+    };
     let mut reader = quick_xml::NsReader::from_str(&source);
     reader.config_mut().trim_text(false);
     let mut stack = vec![Element::default()];
@@ -718,6 +758,7 @@ fn parse(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<Element> {
     let mut buf = Vec::new();
     let mut spaces: Vec<std::rc::Rc<str>> = Vec::new();
     let mut elements = 0usize;
+    let mut alternatives = SlideAlternatives::default();
     for read in 0.. {
         if read % CHECK_EVERY == 0 {
             check(cancel)?;
@@ -739,8 +780,22 @@ fn parse(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<Element> {
                     quick_xml::name::ResolveResult::Bound(n) => n.as_ref(),
                     _ => "",
                 };
+                let ns = slide_namespace(ns);
                 let name = name.as_ref().to_owned();
-                if (ns == MARKUP_COMPATIBILITY && name == "Fallback") || stack.len() > MAX_DEPTH {
+                if ns == MARKUP_COMPATIBILITY
+                    && if powerpoint {
+                        alternatives.skip_start(stack.len() - 1, &name, &reader, e)
+                    } else {
+                        name == "Fallback"
+                    }
+                {
+                    skipping = usize::from(!empty);
+                    continue;
+                }
+                if stack.len() > MAX_DEPTH {
+                    if powerpoint {
+                        bail!("PowerPoint slide exceeds the supported nesting depth");
+                    }
                     skipping = usize::from(!empty);
                     continue;
                 }
@@ -774,6 +829,7 @@ fn parse(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<Element> {
                     children: Vec::new(),
                 };
                 if empty {
+                    alternatives.end(stack.len() - 1);
                     if let Some(parent) = stack.last_mut() {
                         parent.children.push(Node::Element(element));
                     }
@@ -788,8 +844,19 @@ fn parse(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<Element> {
                 }
                 if stack.len() > 1 {
                     let done = stack.pop().unwrap_or_default();
+                    alternatives.end(stack.len() - 1);
                     if let Some(parent) = stack.last_mut() {
-                        parent.children.push(Node::Element(done));
+                        if powerpoint
+                            && done.ns.as_ref() == MARKUP_COMPATIBILITY
+                            && matches!(
+                                done.name.as_str(),
+                                "AlternateContent" | "Choice" | "Fallback"
+                            )
+                        {
+                            parent.children.extend(done.children);
+                        } else {
+                            parent.children.push(Node::Element(done));
+                        }
                     }
                 }
             }
@@ -800,7 +867,10 @@ fn parse(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<Element> {
             _ => {}
         }
     }
-    // A part cut short still gives what was read of it.
+    if powerpoint && (stack.len() != 1 || skipping != 0) {
+        bail!("slide XML ended before all elements closed");
+    }
+    // Other formatted readers can show the portion of an incomplete part that was read.
     while stack.len() > 1 {
         let done = stack.pop().unwrap_or_default();
         if let Some(parent) = stack.last_mut() {
@@ -3089,7 +3159,7 @@ mod tests {
                 "ppt/_rels/presentation.xml.rels",
                 format!(
                     r#"<Relationships xmlns="{rels}">
-                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/>
                     </Relationships>"#
                 )
                 .into_bytes(),
@@ -3138,20 +3208,26 @@ mod tests {
             zip.write_all(body).unwrap();
         }
         zip.finish().unwrap();
-        let blocks = pptx_blocks(file.path(), None).unwrap();
-        let print = fingerprint(b"pixels");
-        let texts: Vec<_> = blocks.iter().map(|b| b.text.as_str()).collect();
+        let cache = tempfile::tempdir().unwrap();
+        let formatted = pptx_blocks_in(file.path(), None, Some(cache.path())).unwrap();
+        let uncached = pptx_blocks_in(file.path(), None, None).unwrap();
+        let [(index, picture)] = formatted.pictures.as_slice() else {
+            panic!("expected one picture: {:?}", formatted.pictures);
+        };
+        let digest = digest_hex(b"pixels");
+        let texts: Vec<_> = formatted.blocks.iter().map(|b| b.text.as_str()).collect();
         assert_eq!(texts[0], "## Slide 1");
         assert!(texts.contains(&"Title"), "{texts:?}");
-        let image = texts
-            .iter()
-            .find(|t| t.contains("A photo") && t.contains(&print))
-            .unwrap_or_else(|| panic!("{texts:?}"));
-        let digest = digest_hex(b"pixels");
-        assert!(
-            image.starts_with("![A photo](") && image.contains("file:") && image.contains(&digest),
-            "expected a showable file picture named by full digest, got {image}"
+        assert_eq!(
+            texts[*index],
+            format!("*Image: A photo ({})*", &digest[..8])
         );
+        assert_eq!(picture.digest, digest);
+        let (path, _) = picture.preview.as_ref().unwrap();
+        assert_eq!(path, &cache.path().join(format!("{digest}.png")));
+        assert_eq!(formatted.blocks, uncached.blocks);
+        assert_eq!(uncached.pictures[0].1.digest, digest);
+        assert!(uncached.pictures[0].1.preview.is_none());
         let table = texts
             .iter()
             .find(|t| t.contains("| Region |"))
@@ -3162,6 +3238,19 @@ mod tests {
         assert!(
             !texts.contains(&"Region") && !texts.contains(&"North"),
             "table cells leaked as paragraphs: {texts:?}"
+        );
+
+        let broken = cache.path().join("corrupt.pptx");
+        let mut zip = zip::ZipArchive::new(file.reopen().unwrap()).unwrap();
+        let image = zip.by_name("ppt/media/image1.png").unwrap();
+        let mut bytes = std::fs::read(file.path()).unwrap();
+        bytes[image.data_start().unwrap() as usize] ^= 1;
+        std::fs::write(&broken, bytes).unwrap();
+        let error = pptx_blocks_in(&broken, None, None).unwrap_err();
+        assert!(
+            format!("{error:#}")
+                .contains("embedded PowerPoint picture ppt/media/image1.png cannot be read"),
+            "{error:#}"
         );
     }
 
@@ -3197,7 +3286,7 @@ mod tests {
                 "ppt/_rels/presentation.xml.rels",
                 format!(
                     r#"<Relationships xmlns="{rels}">
-                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/>
                     </Relationships>"#
                 ),
             ),
@@ -3207,7 +3296,7 @@ mod tests {
             zip.write_all(body.as_bytes()).unwrap();
         }
         zip.finish().unwrap();
-        let blocks = pptx_blocks(file.path(), None).unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap().blocks;
         let joined = blocks
             .iter()
             .map(|b| b.text.as_str())
@@ -3245,7 +3334,7 @@ mod tests {
                 "ppt/_rels/presentation.xml.rels",
                 format!(
                     r#"<Relationships xmlns="{rels}">
-                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/>
                     </Relationships>"#
                 ),
             ),
@@ -3274,7 +3363,7 @@ mod tests {
             zip.write_all(body.as_bytes()).unwrap();
         }
         zip.finish().unwrap();
-        let blocks = pptx_blocks(file.path(), None).unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap().blocks;
         let image_line = blocks
             .iter()
             .map(|b| b.text.as_str())
@@ -3330,7 +3419,7 @@ mod tests {
                 "ppt/_rels/presentation.xml.rels",
                 format!(
                     r#"<Relationships xmlns="{rels}">
-                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/>
                     </Relationships>"#
                 ),
             ),
@@ -3340,7 +3429,7 @@ mod tests {
             zip.write_all(body.as_bytes()).unwrap();
         }
         zip.finish().unwrap();
-        let blocks = pptx_blocks(file.path(), None).unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap().blocks;
         let table = blocks
             .iter()
             .map(|b| b.text.as_str())
@@ -3356,39 +3445,125 @@ mod tests {
         assert!(lines[2].contains("| F |"), "{table}");
     }
 
-    /// Cached slide pictures are named by the full digest and eviction keeps the file just
-    /// written when the directory is over the file cap.
     #[test]
-    fn slide_media_cache_uses_full_digest_and_keeps_the_new_file() {
-        let dir = std::env::temp_dir().join(format!("oxidemerge-pptx-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // Fill past the file cap with older placeholders.
+    fn slide_media_cache_reserves_a_file_slot_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
         for i in 0..MAX_SLIDE_MEDIA_CACHE_FILES {
-            let p = dir.join(format!("old{i}.bin"));
-            std::fs::write(&p, [i as u8]).unwrap();
-            let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-            let _ = filetime_set(&p, past);
+            std::fs::write(dir.path().join(format!("{i}.bin")), [i as u8]).unwrap();
         }
         let bytes = b"fresh-slide-picture";
-        let keep = dir.join(format!("{}.png", digest_hex(bytes)));
-        std::fs::write(&keep, bytes).unwrap();
-        evict_slide_media_cache(&dir, &keep);
-        assert!(keep.is_file(), "new picture must remain");
-        let left = std::fs::read_dir(&dir)
+        let digest = digest_hex(bytes);
+        let new_path = dir.path().join(format!("{digest}.png"));
+        assert!(cache_slide_media_in(dir.path(), bytes, "slide.png", &digest).is_none());
+        assert!(!new_path.exists());
+
+        let old = dir.path().join("0.bin");
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
             .unwrap()
-            .filter_map(|e| e.ok())
-            .count();
-        assert!(
-            left <= MAX_SLIDE_MEDIA_CACHE_FILES,
-            "cache should shrink to the file cap, left {left}"
+            .set_modified(std::time::SystemTime::now() - 2 * SLIDE_MEDIA_GRACE)
+            .unwrap();
+        assert_eq!(
+            cache_slide_media_in(dir.path(), bytes, "slide.png", &digest).map(|(path, _)| path),
+            Some(new_path.clone())
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!old.exists());
+        assert_eq!(std::fs::read(&new_path).unwrap(), bytes);
+        assert_eq!(
+            cache_slide_media_in(dir.path(), bytes, "same.PNG", &digest).map(|(path, _)| path),
+            Some(new_path)
+        );
     }
 
-    fn filetime_set(path: &std::path::Path, when: std::time::SystemTime) -> std::io::Result<()> {
-        let file = std::fs::File::options().write(true).open(path)?;
-        file.set_modified(when)
+    #[cfg(unix)]
+    #[test]
+    fn slide_media_cache_creates_a_private_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("OxideMerge").join("PowerPoint");
+        let bytes = b"private preview";
+        assert!(cache_slide_media_in(&dir, bytes, "slide.png", &digest_hex(bytes)).is_some());
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+
+    #[test]
+    fn slide_media_cache_leaves_oversized_previews_off_disk() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("previews");
+        let bytes = vec![0; crate::core::web::RESOURCE_LIMIT as usize + 1];
+        assert!(cache_slide_media_in(&dir, &bytes, "slide.png", &digest_hex(&bytes)).is_none());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn slide_media_cache_respects_the_byte_limit_and_pins() {
+        use std::io::{BufRead, Write};
+        use std::process::{Command, Stdio};
+
+        const TEST_PIN: &str = "OXIDEMERGE_TEST_SLIDE_MEDIA_PIN";
+        const READY: &str = "slide media pinned";
+        if let Some(path) = std::env::var_os(TEST_PIN) {
+            let pin = File::open(path).unwrap();
+            pin.lock_shared().unwrap();
+            println!("{READY}");
+            std::io::stdout().flush().unwrap();
+            std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.png");
+        let file = std::fs::File::create(&old).unwrap();
+        file.set_len(MAX_SLIDE_MEDIA_CACHE_BYTES).unwrap();
+        file.set_modified(std::time::SystemTime::now() - 2 * SLIDE_MEDIA_GRACE)
+            .unwrap();
+        drop(file);
+
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "core::extract::markdown::tests::slide_media_cache_respects_the_byte_limit_and_pins",
+                "--nocapture",
+            ])
+            .env(TEST_PIN, &old)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = std::io::BufReader::new(other.stdout.take().unwrap());
+        assert!((&mut output)
+            .lines()
+            .map_while(std::result::Result::ok)
+            .any(|line| line.contains(READY)));
+        let digest = digest_hex(b"new");
+        let rejected = cache_slide_media_in(dir.path(), b"new", "new.png", &digest);
+        assert!(rejected.is_none());
+        assert!(old.is_file());
+
+        drop(other.stdin.take());
+        assert!(other.wait().unwrap().success());
+        assert!(cache_slide_media_in(dir.path(), b"new", "new.png", &digest).is_some());
+        assert!(!old.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn slide_media_cache_publishes_and_pins_previews_on_long_windows_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = (0..5).fold(temp.path().to_path_buf(), |parent, i| {
+            parent.join(format!("{i}-{}", "x".repeat(55)))
+        });
+        let bytes = b"slide on a long path";
+        let (path, pin) =
+            cache_slide_media_in(&dir, bytes, "slide.png", &digest_hex(bytes)).unwrap();
+        let url = url::Url::from_file_path(crate::core::fsutil::long_path(&path)).unwrap();
+        let decoded = url.to_file_path().unwrap();
+        assert_eq!(std::fs::read(decoded).unwrap(), bytes);
+        assert!(!remove_unpinned_slide_media(&path));
+        drop(pin);
+        assert!(remove_unpinned_slide_media(&path));
     }
 
     /// Numbered and nested bulleted paragraphs keep their markers and list depth; tabs stay
@@ -3431,7 +3606,7 @@ mod tests {
                 "ppt/_rels/presentation.xml.rels",
                 format!(
                     r#"<Relationships xmlns="{rels}">
-                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/>
                     </Relationships>"#
                 )
                 .into_bytes(),
@@ -3443,7 +3618,7 @@ mod tests {
             zip.write_all(body).unwrap();
         }
         zip.finish().unwrap();
-        let blocks = pptx_blocks(file.path(), None).unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap().blocks;
         assert_eq!(blocks[0].text, "## Slide 1");
         assert_eq!(blocks[1].text, "1. One");
         assert_eq!(blocks[1].depth, 0);
@@ -3494,7 +3669,7 @@ mod tests {
                 "ppt/_rels/presentation.xml.rels",
                 format!(
                     r#"<Relationships xmlns="{rels}">
-                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/>
                     </Relationships>"#
                 ),
             ),
@@ -3504,7 +3679,7 @@ mod tests {
             zip.write_all(body.as_bytes()).unwrap();
         }
         zip.finish().unwrap();
-        let blocks = pptx_blocks(file.path(), None).unwrap();
+        let blocks = pptx_blocks(file.path(), None).unwrap().blocks;
         assert_eq!(blocks[1].text, "Plain");
         assert_eq!(blocks[1].depth, 0);
         assert_eq!(blocks[2].text, "1. First");
@@ -3516,7 +3691,7 @@ mod tests {
     /// When picture bytes cannot be read, the relationship target basename still distinguishes
     /// images, as Word does with the media part name.
     #[test]
-    fn a_powerpoint_formatted_view_names_unreadable_pictures_by_part() {
+    fn a_powerpoint_formatted_view_reports_missing_embedded_pictures() {
         let file = tempfile::Builder::new().suffix(".pptx").tempfile().unwrap();
         let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
         let options = zip::write::SimpleFileOptions::default();
@@ -3536,7 +3711,7 @@ mod tests {
                 "ppt/_rels/presentation.xml.rels",
                 format!(
                     r#"<Relationships xmlns="{rels}">
-                    <Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/>
+                    <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/>
                     </Relationships>"#
                 ),
             ),
@@ -3566,15 +3741,10 @@ mod tests {
         }
         // Relationship points at a part that is not in the package.
         zip.finish().unwrap();
-        let blocks = pptx_blocks(file.path(), None).unwrap();
-        let line = blocks
-            .iter()
-            .map(|b| b.text.as_str())
-            .find(|t| t.contains("Chart"))
-            .unwrap_or_else(|| panic!("{blocks:?}"));
+        let error = pptx_blocks(file.path(), None).unwrap_err();
         assert!(
-            line.contains("chart-a.png"),
-            "expected part basename in fallback, got {line}"
+            format!("{error:#}").contains("ppt/media/chart-a.png is missing"),
+            "{error:#}"
         );
     }
 }
