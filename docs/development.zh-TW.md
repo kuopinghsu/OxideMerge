@@ -76,7 +76,8 @@ macOS 與 Linux 的程式位於 `target/release/oxidemerge`，Windows 則為
 | `make check` | 依目前的建置設定，對所有目標執行型別檢查。 |
 | `make lint` | 執行 Clippy，並將警告視為錯誤。 |
 | `make test` | 執行單元測試、介面測試與指令列測試。 |
-| `make ci` | 依序執行 `check`、`lint` 與 `test`。 |
+| `make deny` | 執行與 CI 相同的相依套件檢查：授權、禁用、來源與安全公告（`cargo deny check`）。 |
+| `make ci` | 依序執行 `check`、`lint`、`test` 與 `deny`。 |
 | `make gui-smoke` | 建置發行版本、開啟實際視窗，並檢查比較結果。 |
 | `make docker-test` | 在 Docker 容器中執行 Linux 檢查，並使用實際的測試伺服器。請參閱 [Docker 測試環境](#docker-測試環境)。 |
 | `make check-platforms` | 對 Makefile 列出的 Windows、macOS 與 Linux 目標執行型別檢查。請先以 `rustup target add` 安裝各目標的標準函式庫。 |
@@ -289,7 +290,7 @@ gh workflow run ci.yml --ref <branch>
 
 - Windows 與 Linux 的視窗檢查使用 Mesa 軟體繪圖，Linux 另使用 Xvfb。
 - 測試失敗時，輸出內容會保留在工作流程執行結果的 `test-output-*` 檔案中。
-- 另有一項 `cargo deny` 工作會檢查相依套件。發現新的安全公告時，手動執行只會發出警告，發行標籤與每日執行則會失敗。
+- 另有一項 `cargo deny` 工作會檢查相依套件。發現新的安全公告時，手動執行只會發出警告，發行標籤與每日執行則會失敗。`make deny` 會執行相同的檢查。
   請參閱 [SECURITY.md](../SECURITY.md)（英文）。
 - 額外的隨機測試與效能測試為選用項目，版本發布不受其結果影響。
 

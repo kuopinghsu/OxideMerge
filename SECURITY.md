@@ -37,7 +37,14 @@ the following as **untrusted** and handles them without running anything they co
   type that is checked, that can't be read stops every connection. Every jump host a
   connection goes through (`ProxyJump` in `~/.ssh/config`) has its key checked the same way
   before anything is sent to it. A `ProxyCommand` from `~/.ssh/config` is run as `ssh` would
-  run it, by the shell, so a configuration file is trusted like a script; as with OpenSSH, a
+  run it, by the shell, so a configuration file is trusted like a script. The user's file,
+  and every file an `Include` names, is read only when no other account can write it, as
+  OpenSSH requires: on macOS and Linux the owner is you or root and neither the group nor
+  anyone else can write it; on Windows the owner is you, Administrators, or SYSTEM, and no
+  other account has a write entry in the file's access list (a missing access list, which
+  would allow everyone, is refused). The check is of the file already opened. The system
+  file (`/etc/ssh/ssh_config`, or `ProgramData\ssh\ssh_config` on Windows) is not checked
+  that way. A file that fails is not read, so its command does not run. As with OpenSSH, a
   host or user name holding characters the shell would act on, or starting with `-`, is
   refused before the command runs. Questions a server asks while signing in are shown with
   the server's name and without terminal control characters, answers are not echoed unless
@@ -134,11 +141,19 @@ commands can also access the network under their own configuration.
 ## Dependencies
 
 [`deny.toml`](deny.toml) lists the licenses that may be shipped and the security
-advisories that were reviewed, with the reason each one doesn't affect OxideMerge. CI runs
-[cargo-deny](https://github.com/EmbarkStudios/cargo-deny) on every push and pull request,
-and a release fails while any advisory is unreviewed. To check locally:
+advisories that were reviewed and accepted, with the reason each one does not affect
+OxideMerge. An advisory that has a fixed release is closed by upgrading; it is not added
+to that list. `serde_json` is kept at 1.0.157 or newer, which closes RUSTSEC-2026-0649
+and RUSTSEC-2026-0650.
+
+[cargo-deny](https://github.com/EmbarkStudios/cargo-deny) checks those licenses, bans,
+sources and advisories every day, and again on a release tag. A new advisory fails the
+daily run and a release. A run started by hand warns instead, and pull requests are not
+checked. To check locally:
 
 ```sh
 cargo install cargo-deny --locked
-cargo deny check
+make deny
 ```
+
+`make ci` runs this after the type check, Clippy and the tests.

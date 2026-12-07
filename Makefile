@@ -41,7 +41,7 @@ DIST_DIR    := dist/$(DIST_NAME)
 
 .PHONY: all help build release opt-size run run-release demo demo-text demo-3way demo-3way-merge demo-3way-folder demo-conflict \
         demo-web demo-web-text demo-web-headings demo-web-tables \
-        test gui-smoke docker-test check check-platforms lint fmt fmt-check ci install uninstall shell-register shell-unregister \
+        test gui-smoke docker-test check check-platforms lint deny fmt fmt-check ci install uninstall shell-register shell-unregister \
         languages dist appimage user-guide user-guide-pdf clean
 
 help:
@@ -69,8 +69,9 @@ help:
 	@echo '  check             Type-check all targets'
 	@echo '  check-platforms   Type-check for Windows, macOS and Linux'
 	@echo '  lint              Clippy with warnings treated as errors'
+	@echo '  deny              cargo-deny: licenses, bans, sources and advisories'
 	@echo '  fmt / fmt-check   Format the code / verify formatting'
-	@echo '  ci                check + lint + test'
+	@echo '  ci                check + lint + test + deny'
 	@echo '  install           cargo install into ~/.cargo/bin'
 	@echo '  uninstall         Remove the installed binary'
 	@echo '  shell-register    Install, then add the file manager entries (Explorer, Finder, Linux)'
@@ -147,13 +148,18 @@ check-platforms:
 lint:
 	$(CARGO) clippy --all-targets -- -D warnings
 
+# The CI Dependencies job. Advisories are published without a commit here, so check, lint
+# and test do not see them.
+deny:
+	$(CARGO) deny check
+
 fmt:
 	$(CARGO) fmt
 
 fmt-check:
 	$(CARGO) fmt --check
 
-ci: check lint test
+ci: check lint test deny
 
 install:
 	$(CARGO) install --path . --locked

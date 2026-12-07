@@ -80,7 +80,8 @@ web page samples, see [samples/web/README.md](../samples/web/README.md).
 | `make check` | Type-checks all targets in the current build configuration. |
 | `make lint` | Runs Clippy and treats warnings as errors. |
 | `make test` | Runs the unit, interface and command-line tests. |
-| `make ci` | Runs `check`, `lint` and `test`. |
+| `make deny` | Runs the CI dependency check: licenses, bans, sources and advisories (`cargo deny check`). |
+| `make ci` | Runs `check`, `lint`, `test` and `deny`. |
 | `make gui-smoke` | Builds a release, opens real windows and checks their comparison results. |
 | `make docker-test` | Runs the Linux checks in a Docker container, with real test servers. See [Docker test environment](#docker-test-environment). |
 | `make check-platforms` | Type-checks the Windows, macOS and Linux targets that the Makefile lists. First install their standard libraries with `rustup target add`. |
@@ -317,7 +318,7 @@ Some more details:
 - The Windows and Linux window checks use Mesa's software renderer. Linux also uses Xvfb.
 - When a test fails, its output is kept in a `test-output-*` file of the workflow run.
 - A separate `cargo deny` job checks the dependencies. A new advisory only warns in a manual run,
-  and fails a release tag or the daily run. See [SECURITY.md](../SECURITY.md).
+  and fails a release tag or the daily run. `make deny` runs the same check. See [SECURITY.md](../SECURITY.md).
 - The extra random tests and benchmarks are optional. Releases do not depend on them.
 
 ### Packages

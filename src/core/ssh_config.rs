@@ -296,6 +296,35 @@ fn reject_shared_config(file: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether `[ptr, ptr + n)` lies inside `[base, base + len)`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn range_in(base: usize, len: usize, ptr: usize, n: usize) -> bool {
+    let Some(end) = ptr.checked_add(n) else {
+        return false;
+    };
+    let Some(buf_end) = base.checked_add(len) else {
+        return false;
+    };
+    ptr >= base && end <= buf_end
+}
+
+/// `AclSize` and `AceCount` from the eight-byte ACL header. `AclSize` includes that header
+/// and must fit in the `available` bytes that follow it in the security descriptor.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn acl_span(header: [u8; 8], available: usize) -> Option<(usize, u16)> {
+    let acl_size = u16::from_le_bytes([header[2], header[3]]) as usize;
+    let ace_count = u16::from_le_bytes([header[4], header[5]]);
+    (acl_size >= 8 && acl_size <= available).then_some((acl_size, ace_count))
+}
+
+/// `AceType` and `AceSize` from the four-byte ACE header. `AceSize` includes that header
+/// and must fit in the `available` bytes left in the ACL.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ace_span(header: [u8; 4], available: usize) -> Option<(u8, usize)> {
+    let ace_size = u16::from_le_bytes([header[2], header[3]]) as usize;
+    (ace_size >= 4 && ace_size <= available).then_some((header[0], ace_size))
+}
+
 /// The open file's owner and DACL, as OpenSSH checks a user config on Windows: write access
 /// for any SID other than the user, Administrators, or SYSTEM is refused, and so is a missing
 /// DACL (which grants every access). The handle already opened is what is checked.
@@ -306,7 +335,7 @@ fn windows_config_is_private(file: &std::fs::File) -> std::io::Result<bool> {
     use windows_sys::Win32::Security::{
         AllocateAndInitializeSid, CopySid, EqualSid, FreeSid, GetAce, GetKernelObjectSecurity,
         GetLengthSid, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation,
-        TokenUser, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSID,
+        TokenUser, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSID,
         SECURITY_NT_AUTHORITY, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
@@ -448,12 +477,15 @@ fn windows_config_is_private(file: &std::fs::File) -> std::io::Result<bool> {
                 return Err(err);
             }
         }
-        let mut descriptor = vec![0u32; (needed as usize).div_ceil(4).max(1)];
+        // `length` is what this buffer allows the call to write. `needed` is overwritten
+        // with the size the call reports, which is not a bound on the allocation.
+        let length = needed;
+        let mut descriptor = vec![0u32; (length as usize).div_ceil(4).max(1)];
         if GetKernelObjectSecurity(
             file.as_raw_handle(),
             info,
             descriptor.as_mut_ptr().cast(),
-            needed,
+            length,
             &mut needed,
         ) == 0
         {
@@ -476,20 +508,46 @@ fn windows_config_is_private(file: &std::fs::File) -> std::io::Result<bool> {
         if present == 0 || dacl.is_null() {
             return Ok(false);
         }
+        // The ACL and each ACE are read only after their declared sizes are shown to lie
+        // inside this buffer. A size that runs past it is the file not being private.
+        let desc_base = descriptor.as_ptr() as usize;
+        let desc_len = (descriptor.len() * 4).min(length as usize);
+        let Some(desc_end) = desc_base.checked_add(desc_len) else {
+            return Ok(false);
+        };
+        let acl_ptr = dacl as usize;
+        if !range_in(desc_base, desc_len, acl_ptr, 8) {
+            return Ok(false);
+        }
+        let mut acl_header = [0u8; 8];
+        std::ptr::copy_nonoverlapping(acl_ptr as *const u8, acl_header.as_mut_ptr(), 8);
+        let Some((acl_size, ace_count)) = acl_span(acl_header, desc_end - acl_ptr) else {
+            return Ok(false);
+        };
         let mut writers = Vec::new();
-        for index in 0..(*dacl).AceCount as u32 {
+        for index in 0..u32::from(ace_count) {
             let mut ace = std::ptr::null_mut();
             if GetAce(dacl, index, &mut ace) == 0 || ace.is_null() {
                 return Err(std::io::Error::other("acl"));
             }
-            let header = &*(ace as *const ACE_HEADER);
+            let ace_ptr = ace as usize;
+            if !range_in(acl_ptr, acl_size, ace_ptr, 4) {
+                return Ok(false);
+            }
+            let mut ace_header = [0u8; 4];
+            std::ptr::copy_nonoverlapping(ace_ptr as *const u8, ace_header.as_mut_ptr(), 4);
+            let Some((ace_type, ace_size)) = ace_span(ace_header, acl_ptr + acl_size - ace_ptr)
+            else {
+                return Ok(false);
+            };
             // Allow ACEs. Deny, audit, and mandatory-label entries do not grant write.
-            if !matches!(header.AceType, 0 | 5 | 9 | 11) {
+            if !matches!(ace_type, 0 | 5 | 9 | 11) {
                 continue;
             }
-            // SAFETY: GetAce returned this ACE inside the DACL; AceSize is its length in bytes.
-            let ace = std::slice::from_raw_parts(ace as *const u8, header.AceSize as usize);
-            let Some((mask, sid)) = allow_ace_sid(ace, header) else {
+            // SAFETY: `ace_size` bytes at `ace_ptr` were just shown to lie inside the ACL,
+            // which lies inside `descriptor`. This slice is the only reference to them.
+            let ace = std::slice::from_raw_parts(ace_ptr as *const u8, ace_size);
+            let Some((mask, sid)) = allow_ace_sid(ace, ace_type, ace_size as u16) else {
                 return Ok(false);
             };
             if mask & WRITE_BITS != 0 {
@@ -502,22 +560,24 @@ fn windows_config_is_private(file: &std::fs::File) -> std::io::Result<bool> {
 
 /// The access mask and SID of an allow ACE, or `None` when the ACE is too short to trust.
 ///
-/// `ace` must be the AceSize bytes of one ACE. The returned SID points into that slice.
+/// `ace` must be the `ace_size` bytes of one ACE, and `ace_type` its `AceType`. The returned
+/// SID points into that slice.
 #[cfg(windows)]
 fn allow_ace_sid(
     ace: &[u8],
-    header: &windows_sys::Win32::Security::ACE_HEADER,
+    ace_type: u8,
+    ace_size: u16,
 ) -> Option<(u32, windows_sys::Win32::Security::PSID)> {
     use windows_sys::Win32::Security::{IsValidSid, PSID};
-    let size = header.AceSize as usize;
-    if ace.len() < size {
+    let size = ace_size as usize;
+    if size < 4 || ace.len() < size {
         return None;
     }
     let ace = &ace[..size];
     // ACCESS_ALLOWED_ACE and ACCESS_ALLOWED_CALLBACK_ACE are a 4-byte header, the mask,
     // then the SID. The object forms insert a flags word and up to two GUIDs before the SID.
     let mask = u32::from_le_bytes(ace.get(4..8)?.try_into().ok()?);
-    let sid_at = match header.AceType {
+    let sid_at = match ace_type {
         0 | 9 => 8,
         5 | 11 => {
             let flags = u32::from_le_bytes(ace.get(8..12)?.try_into().ok()?);
@@ -1292,41 +1352,51 @@ Match !canonical
         assert!(!config_is_private(ConfigOwner::Other, &[ConfigOwner::User]));
     }
 
+    /// An ACL or ACE whose declared size runs past the buffer that holds it is not readable.
+    #[test]
+    fn an_ace_that_runs_past_its_buffer_is_refused() {
+        assert!(range_in(100, 40, 100, 40));
+        assert!(range_in(100, 40, 130, 10));
+        assert!(!range_in(100, 40, 100, 41));
+        assert!(!range_in(100, 40, 99, 1));
+        assert!(!range_in(usize::MAX - 4, 8, usize::MAX - 2, 8));
+
+        assert_eq!(acl_span([2, 0, 8, 0, 0, 0, 0, 0], 8), Some((8, 0)));
+        assert_eq!(acl_span([2, 0, 28, 0, 1, 0, 0, 0], 28), Some((28, 1)));
+        assert_eq!(acl_span([2, 0, 7, 0, 0, 0, 0, 0], 8), None);
+        assert_eq!(acl_span([2, 0, 9, 0, 0, 0, 0, 0], 8), None);
+
+        assert_eq!(ace_span([0, 0, 20, 0], 20), Some((0, 20)));
+        assert_eq!(ace_span([5, 0, 4, 0], 4), Some((5, 4)));
+        assert_eq!(ace_span([0, 0, 3, 0], 20), None);
+        assert_eq!(ace_span([0, 0, 20, 0], 19), None);
+    }
+
     /// ACCESS_ALLOWED_ACE layout: header, mask, then the SID (Everyone = S-1-1-0).
     #[cfg(windows)]
     #[test]
     fn allow_ace_sid_reads_the_mask_and_sid_of_an_access_allowed_ace() {
-        use windows_sys::Win32::Security::{IsValidSid, ACE_HEADER};
+        use windows_sys::Win32::Security::IsValidSid;
         let ace = [
             0u8, 0, 20, 0, // ACCESS_ALLOWED_ACE, AceSize 20
             0x02, 0, 0, 0, // FILE_WRITE_DATA
             1, 1, 0, 0, 0, 0, 0, 1, // S-1-1-0
             0, 0, 0, 0,
         ];
-        let header = ACE_HEADER {
-            AceType: 0,
-            AceFlags: 0,
-            AceSize: 20,
-        };
-        let (mask, sid) = allow_ace_sid(&ace, &header).expect("allow ACE");
+        let (mask, sid) = allow_ace_sid(&ace, 0, 20).expect("allow ACE");
         assert_eq!(mask, 0x02);
         // SAFETY: `sid` points into `ace` for the duration of this call.
         assert_ne!(unsafe { IsValidSid(sid) }, 0);
         // A declared size past the buffer, or a buffer shorter than AceSize, is refused.
-        assert!(allow_ace_sid(&ace[..12], &header).is_none());
-        let short = ACE_HEADER {
-            AceType: 0,
-            AceFlags: 0,
-            AceSize: 12,
-        };
-        assert!(allow_ace_sid(&ace[..12], &short).is_none());
+        assert!(allow_ace_sid(&ace[..12], 0, 20).is_none());
+        assert!(allow_ace_sid(&ace[..12], 0, 12).is_none());
     }
 
     /// ACCESS_ALLOWED_OBJECT_ACE without object GUIDs: header, mask, flags, then the SID.
     #[cfg(windows)]
     #[test]
     fn allow_ace_sid_skips_object_ace_flags_before_the_sid() {
-        use windows_sys::Win32::Security::{IsValidSid, ACE_HEADER};
+        use windows_sys::Win32::Security::IsValidSid;
         let ace = [
             5u8, 0, 24, 0, // ACCESS_ALLOWED_OBJECT_ACE, AceSize 24
             0x02, 0, 0, 0, // FILE_WRITE_DATA
@@ -1334,12 +1404,7 @@ Match !canonical
             1, 1, 0, 0, 0, 0, 0, 1, // S-1-1-0
             0, 0, 0, 0,
         ];
-        let header = ACE_HEADER {
-            AceType: 5,
-            AceFlags: 0,
-            AceSize: 24,
-        };
-        let (mask, sid) = allow_ace_sid(&ace, &header).expect("object allow ACE");
+        let (mask, sid) = allow_ace_sid(&ace, 5, 24).expect("object allow ACE");
         assert_eq!(mask, 0x02);
         // SAFETY: `sid` points into `ace` for the duration of this call.
         assert_ne!(unsafe { IsValidSid(sid) }, 0);
