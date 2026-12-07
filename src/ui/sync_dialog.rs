@@ -12,7 +12,7 @@ use crate::i18n::{tr, trf};
 use crate::ui::file_dialog::Ask;
 use crate::ui::icons::Icon;
 use crate::ui::{theme, widgets};
-use egui::{vec2, Color32, Key, Margin, RichText, Sense, Stroke, Ui};
+use egui::{vec2, Color32, Key, Margin, RichText, Sense, Ui};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -268,7 +268,7 @@ impl SyncDialog {
                 widgets::dialog_title_info(ui, tr("folder_sync.title"))
             };
             self.roots_line(ui);
-            ui.add_space(theme::space::MD as f32);
+            ui.add_space(widgets::SECTION_GAP);
             match &mut self.state {
                 State::Unfinished(recovery) => {
                     let dealt_with = recovery.ui(ui);
@@ -572,7 +572,7 @@ impl SyncDialog {
     /// The two folders, each after the chip of its side.
     fn roots_line(&self, ui: &mut Ui) {
         let pal = widgets::pal(ui);
-        panel(ui).show(ui, |ui| {
+        widgets::dialog_list(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             for (s, name) in self.names.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -596,9 +596,10 @@ impl SyncDialog {
     fn policy_picker(&mut self, ui: &mut Ui, action: &mut Option<Step>, enabled: bool) {
         let pal = widgets::pal(ui);
         ui.add_enabled_ui(enabled, |ui| {
+            // Same radius as the pills inside, so the track and the selected pill share one shape.
             egui::Frame::new()
                 .fill(pal.control_group)
-                .corner_radius(theme::radius::LG)
+                .corner_radius(theme::radius::MD)
                 .inner_margin(Margin::same(theme::space::XXS))
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -713,7 +714,7 @@ impl SyncDialog {
         if self.shown.is_some_and(|a| plan.count(a) == 0) {
             self.shown = None;
         }
-        ui.add_space(theme::space::MD as f32);
+        ui.add_space(widgets::SECTION_GAP);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             let all = Some(plan.operations.len());
@@ -753,7 +754,7 @@ impl SyncDialog {
         if self.picked.is_some_and(|i| !listed.contains(&i)) {
             self.picked = None;
         }
-        panel(ui).show(ui, |ui| {
+        widgets::dialog_list(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 1.0;
             // As tall as the paths, which follow the size of the text style they are in.
@@ -869,10 +870,8 @@ impl SyncDialog {
     fn detail(&self, ui: &mut Ui, plan: &SyncPlan, o: &SyncOperation) {
         let pal = widgets::pal(ui);
         ui.add_space(theme::space::SM as f32);
-        egui::Frame::new()
-            .stroke(Stroke::new(1.0_f32, pal.border))
-            .corner_radius(theme::radius::MD)
-            .inner_margin(Margin::symmetric(theme::space::CONTROL, theme::space::MD))
+        widgets::dialog_list(ui)
+            .fill(Color32::TRANSPARENT)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
@@ -934,28 +933,16 @@ fn title(ui: &mut Ui) {
     widgets::dialog_heading(ui, tr("folder_sync.title"));
 }
 
-/// The rounded, tinted panel the folders and the list of operations sit in.
-fn panel(ui: &Ui) -> egui::Frame {
-    egui::Frame::new()
-        .fill(widgets::pal(ui).frame_background)
-        .corner_radius(theme::radius::MD)
-        .inner_margin(Margin::same(theme::space::SM))
-}
-
 /// A note across the dialog, tinted in `color` with `icon` before it: that this is only a
 /// preview, a warning, or how it ended.
 fn note(ui: &mut Ui, icon: Icon, color: Color32, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(widgets::tint(ui, color))
-        .corner_radius(theme::radius::MD)
-        .inner_margin(Margin::symmetric(theme::space::CONTROL, theme::space::SM))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_top(|ui| {
-                widgets::inline_icon(ui, icon, color);
-                ui.vertical(add);
-            });
+    widgets::dialog_note(widgets::tint(ui, color)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            widgets::inline_icon(ui, icon, color);
+            ui.vertical(add);
         });
+    });
 }
 
 /// One of a strip of choices, rounded, `height` tall; dimmed and out of reach when it is

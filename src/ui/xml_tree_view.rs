@@ -392,7 +392,7 @@ impl XmlTreeView {
                 {
                     self.step(diff, false);
                 }
-                ui.label(match at {
+                let place = match at {
                     Some(n) => trf(
                         "analysis.tree_position",
                         &[("n", (n + 1).to_string()), ("total", total.to_string())],
@@ -401,7 +401,8 @@ impl XmlTreeView {
                         "analysis.tree_position_none",
                         &[("total", total.to_string())],
                     ),
-                });
+                };
+                ui.label(egui::RichText::new(place).font(theme::semibold(theme::size::small())));
                 if widgets::icon_button(
                     ui,
                     super::icons::Icon::Next,

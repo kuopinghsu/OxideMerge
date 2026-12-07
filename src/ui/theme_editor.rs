@@ -717,21 +717,18 @@ impl ThemeEditor {
 /// editor's width instead of widening it.
 fn note(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32) {
     let p = pal(ui);
-    egui::Frame::new()
-        .fill(color.gamma_multiply(if ui.visuals().dark_mode { 0.16 } else { 0.10 }))
-        .inner_margin(egui::Margin::symmetric(theme::space::LG, theme::space::SM))
-        .corner_radius(theme::radius::SM)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_top(|ui| {
-                widgets::inline_icon(ui, icon, color);
-                ui.add(
-                    egui::Label::new(RichText::new(text).color(p.text))
-                        .wrap()
-                        .selectable(false),
-                );
-            });
+    let fill = color.gamma_multiply(if ui.visuals().dark_mode { 0.16 } else { 0.10 });
+    widgets::dialog_note(fill).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            widgets::inline_icon(ui, icon, color);
+            ui.add(
+                egui::Label::new(RichText::new(text).color(p.text))
+                    .wrap()
+                    .selectable(false),
+            );
         });
+    });
 }
 
 /// The strip of colors of a theme for the appearance (background, text, accent, removed and added

@@ -288,7 +288,7 @@ fn paint_button(
             let pos = egui::pos2(left + icon_w, rect.center().y - galley.size().y / 2.0);
             painter.galley(pos, galley, fg);
         }
-        focus_ring(ui, &resp, rect, theme::radius::MD);
+        focus_ring(ui, &resp, fill_rect, radius);
     }
     if usable {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1454,7 +1454,7 @@ pub fn chip_button_named(
             icons::paint(painter, chevron, Icon::Next, p.text_dim);
         }
         if resp.has_focus() {
-            focus_ring(ui, &resp, rect, theme::radius::MD);
+            focus_ring(ui, &resp, fill_rect, radius);
         }
     }
     if opts.openable {
@@ -2221,7 +2221,7 @@ pub fn dialog_title_close_tip(ui: &mut Ui, title: &str, tip: &str) -> Response {
         })
         .inner
     });
-    ui.add_space(6.0);
+    ui.add_space(theme::space::SM as f32);
     row.inner
 }
 
@@ -2344,7 +2344,7 @@ fn dialog_title_text(title: &str) -> egui::RichText {
 /// size and spacing as [`dialog_title`].
 pub fn dialog_heading(ui: &mut Ui, title: &str) {
     ui.label(dialog_title_text(title));
-    ui.add_space(6.0);
+    ui.add_space(theme::space::SM as f32);
 }
 
 /// Short hint under a dialog title: small and dim, so it never competes with the heading.
@@ -2373,15 +2373,57 @@ pub fn commit_button(ui: &mut Ui, label: &str, destructive: bool) -> Response {
 /// Gaps between the columns and rows of a dialog's form: a grid of labels and their fields.
 pub const FORM_SPACING: [f32; 2] = [theme::space::LG as f32, theme::space::MD as f32];
 
-/// Right-aligned dialog button row.
+/// Extra space before a new block in a dialog (after a hint, between a summary and a card,
+/// between a caption strip and the form). On top of the usual item spacing, so blocks sit
+/// further apart than lines in one block. A title's own trailing space is smaller
+/// ([`dialog_title`]); the footer leaves more room ([`dialog_footer`]).
+pub const SECTION_GAP: f32 = theme::space::MD as f32;
+
+/// Grouped block in a dialog: card corners and padding, with the standard border.
+pub fn dialog_card(ui: &Ui) -> egui::Frame {
+    let p = pal(ui);
+    egui::Frame::new()
+        .fill(p.frame_background)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(theme::radius::LG)
+        .inner_margin(Margin::same(theme::space::LG))
+}
+
+/// Short list in a dialog (paths, operations): the input corner, a border, and control padding.
+pub fn dialog_list(ui: &Ui) -> egui::Frame {
+    let p = pal(ui);
+    egui::Frame::new()
+        .fill(p.frame_background)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(theme::radius::MD)
+        .inner_margin(Margin::same(theme::space::CONTROL))
+}
+
+/// Tinted note in a dialog. `fill` is the caller's tint; the corner and padding are shared,
+/// and tighter than [`dialog_card`] so a note reads as a banner on a card, not as another card.
+pub fn dialog_note(fill: Color32) -> egui::Frame {
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(theme::radius::SM)
+        .inner_margin(Margin::symmetric(theme::space::LG, theme::space::SM))
+}
+
+/// Right-aligned dialog button row, with room above the buttons. In a bottom-up layout that
+/// room is added after the row, so it stays above the buttons instead of under them.
 pub fn dialog_footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    ui.add_space(10.0);
+    let bottom_up = ui.layout().main_dir() == egui::Direction::BottomUp;
+    if !bottom_up {
+        ui.add_space(theme::space::CONTROL as f32);
+    }
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing.x = theme::space::MD as f32;
             add(ui);
         });
     });
+    if bottom_up {
+        ui.add_space(theme::space::CONTROL as f32);
+    }
 }
 
 /// Where the pointer is, if it is over `ui`'s layer: not when a menu, popup or window open over

@@ -1003,9 +1003,12 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     let mut style = (*ctx.global_style()).clone();
 
     style.text_styles = [
-        (TextStyle::Small, FontId::proportional(size::caption())),
+        // `.small()` is the detail size, the same step as chips and the status bar.
+        // Captions keep [`size::caption`]. Menu rows use the control size so they match
+        // pick lists; dialog buttons paint body text themselves.
+        (TextStyle::Small, FontId::proportional(size::small())),
         (TextStyle::Body, FontId::proportional(size::body())),
-        (TextStyle::Button, FontId::proportional(size::body())),
+        (TextStyle::Button, FontId::proportional(size::control())),
         (TextStyle::Heading, semibold(size::heading())),
         (TextStyle::Monospace, FontId::monospace(size::mono())),
     ]
@@ -1046,10 +1049,10 @@ pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
     s.scroll.fade.strength = 0.0;
 
     if look.compact {
-        s.item_spacing = egui::vec2(step(space::SM), 3.0);
+        s.item_spacing = egui::vec2(step(space::SM), step(space::XS));
         s.button_padding = egui::vec2(step(space::MD), step(space::XXS));
         s.interact_size = egui::vec2(24.0, 22.0 + grow());
-        s.window_margin = Margin::same(14);
+        s.window_margin = Margin::same(space::XL);
     }
 
     style.interaction.tooltip_delay = 0.35;

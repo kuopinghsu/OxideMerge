@@ -162,7 +162,7 @@ impl SaveJob {
                 ui.label(RichText::new(b).monospace());
             }
             ui.label(RichText::new(side(&self.template.right)).monospace());
-            ui.add_space(8.0);
+            ui.add_space(widgets::SECTION_GAP);
             let mut name_r = None;
             egui::Grid::new("save_job_grid")
                 .num_columns(2)
@@ -248,7 +248,6 @@ impl SaveJob {
                         ui.end_row();
                     }
                 });
-            ui.add_space(4.0);
             widgets::checkbox(ui, &mut self.relative, tr("job.relative"));
             if self.kind != SaveKind::Compare && cfg!(unix) {
                 widgets::checkbox(ui, &mut self.copy_links, tr("folder_sync.copy_links"))
@@ -479,7 +478,7 @@ impl RunJob {
                 step = Some(RunStep::Close);
             }
             ui.label(RichText::new(self.path.display().to_string()).monospace());
-            ui.add_space(8.0);
+            ui.add_space(widgets::SECTION_GAP);
             match &self.state {
                 RunState::Confirm => {
                     let syncs: Vec<(usize, &Job)> = self
@@ -516,7 +515,7 @@ impl RunJob {
                         }
                     }
                     if !self.outside.is_empty() {
-                        ui.add_space(4.0);
+                        ui.add_space(widgets::SECTION_GAP);
                         ui.label(
                             RichText::new(tr("job.confirm_outside"))
                                 .color(pal.warning)

@@ -18,11 +18,9 @@ pub fn show(ctx: &egui::Context) -> bool {
     let response = widgets::modal(ctx, egui::Id::unique("about_dialog")).show(ctx, |ui| {
         widgets::fixed_dialog(ui, widgets::dialog_size::LARGE);
         title_bar(ui, tr("menu.about"), &mut close);
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.add_space(4.0);
         ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::space::XL as f32;
             widgets::logo(ui, 120.0);
-            ui.add_space(24.0);
             ui.vertical(body);
         });
         widgets::dialog_footer(ui, |ui| {
@@ -106,13 +104,12 @@ fn body(ui: &mut egui::Ui) {
 
 fn heading(ui: &mut egui::Ui, title: &str) {
     let color = widgets::pal(ui).text;
-    ui.add_space(12.0);
+    ui.add_space(theme::space::LG as f32);
     ui.label(
         RichText::new(title)
             .font(theme::semibold(theme::size::title()))
             .color(color),
     );
-    ui.add_space(1.0);
 }
 
 fn text(ui: &mut egui::Ui, line: &str) {

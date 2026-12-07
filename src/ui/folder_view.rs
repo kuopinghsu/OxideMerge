@@ -3039,26 +3039,22 @@ impl FolderView {
                 ],
             ));
             let list = |ui: &mut Ui, items: Vec<usize>| {
-                egui::Frame::new()
-                    .fill(pal.frame_background)
-                    .corner_radius(theme::radius::MD)
-                    .inner_margin(Margin::same(theme::space::CONTROL))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        for &i in items.iter().take(10) {
-                            ui.label(
-                                egui::RichText::new(self.items[i].rel_path())
-                                    .monospace()
-                                    .color(pal.text_dim),
-                            );
-                        }
-                        if items.len() > 10 {
-                            ui.label("…");
-                        }
-                    });
+                widgets::dialog_list(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for &i in items.iter().take(10) {
+                        ui.label(
+                            egui::RichText::new(self.items[i].rel_path())
+                                .monospace()
+                                .color(pal.text_dim),
+                        );
+                    }
+                    if items.len() > 10 {
+                        ui.label("…");
+                    }
+                });
             };
             if c.deletes > 0 {
-                ui.add_space(4.0);
+                ui.add_space(widgets::SECTION_GAP);
                 ui.label(tr("msg.folder_merge_deletes"));
                 list(
                     ui,
@@ -3066,7 +3062,7 @@ impl FolderView {
                 );
             }
             if c.conflicts > 0 {
-                ui.add_space(4.0);
+                ui.add_space(widgets::SECTION_GAP);
                 ui.label(
                     egui::RichText::new(trf(
                         "msg.folder_merge_conflicts",
@@ -3705,8 +3701,12 @@ impl FolderView {
         if let Some(options) = &self.snapshot_options {
             let copy = crate::ui::compare_profile::chip_copy(options, true);
             widgets::toolbar(ui, |ui| {
-                ui.label(tr("review.snapshot"));
-                ui.label(format!("{}: {}", tr("label.filter"), self.filter_spec));
+                let dense = FontId::proportional(theme::size::dense());
+                ui.label(egui::RichText::new(tr("review.snapshot")).font(dense.clone()));
+                ui.label(
+                    egui::RichText::new(format!("{}: {}", tr("label.filter"), self.filter_spec))
+                        .font(dense),
+                );
                 let _ = widgets::chip_button_named(
                     ui,
                     Icon::Lock,
@@ -5577,24 +5577,20 @@ impl FolderView {
                 let pal = widgets::pal(ui);
                 widgets::dialog_heading(ui, title);
                 ui.label(msg);
-                ui.add_space(4.0);
-                egui::Frame::new()
-                    .fill(pal.frame_background)
-                    .corner_radius(theme::radius::MD)
-                    .inner_margin(Margin::same(theme::space::CONTROL))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        for &i in op.targets.iter().take(10) {
-                            ui.label(
-                                egui::RichText::new(self.items[i].rel_path())
-                                    .monospace()
-                                    .color(pal.text_dim),
-                            );
-                        }
-                        if op.targets.len() > 10 {
-                            ui.label("…");
-                        }
-                    });
+                ui.add_space(widgets::SECTION_GAP);
+                widgets::dialog_list(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for &i in op.targets.iter().take(10) {
+                        ui.label(
+                            egui::RichText::new(self.items[i].rel_path())
+                                .monospace()
+                                .color(pal.text_dim),
+                        );
+                    }
+                    if op.targets.len() > 10 {
+                        ui.label("…");
+                    }
+                });
                 widgets::dialog_footer(ui, |ui| {
                     if widgets::commit_button(ui, commit, destructive).clicked() {
                         run = true;

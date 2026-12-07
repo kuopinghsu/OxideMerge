@@ -3,7 +3,7 @@
 use crate::i18n::{tr, trf};
 use crate::ui::commands::{EXIT_KEY, REPLACE_KEY};
 use crate::ui::{about, theme, widgets};
-use egui::{FontId, Key, Margin, Modifiers, RichText, Stroke, Vec2};
+use egui::{FontId, Key, Margin, Modifiers, RichText, Vec2};
 use std::path::Path;
 
 /// Inputs that do the same thing, and the language key of what they do.
@@ -172,8 +172,9 @@ const MOUSE: &[Section] = &[
 
 const KEYS: f32 = 196.0;
 const ACTION: f32 = 196.0;
-const GAP: f32 = 12.0;
-const PANEL_MARGIN: i8 = 14;
+const GAP: f32 = theme::space::LG as f32;
+/// Same padding as [`widgets::dialog_card`], so the panel width matches the card it is drawn in.
+const PANEL_MARGIN: i8 = theme::space::LG;
 /// Outer width of one panel, including its margin and outline.
 const PANEL: f32 = KEYS + GAP + ACTION + 2.0 * PANEL_MARGIN as f32 + 2.0;
 
@@ -355,7 +356,7 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocu
                 Some(widgets::segmented_height()),
             );
         });
-        ui.add_space(8.0);
+        ui.add_space(widgets::SECTION_GAP);
         let scope = focus.filter(|_| this_view);
         let keyboard = visible(KEYBOARD, false, scope, &state.search);
         let mouse = visible(MOUSE, true, scope, &state.search);
@@ -371,7 +372,7 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocu
                 .min_scrolled_height(max_height)
                 .show(ui, |ui| {
                     if keyboard.is_empty() && mouse.is_empty() {
-                        ui.add_space(8.0);
+                        ui.add_space(widgets::SECTION_GAP);
                         ui.label(
                             RichText::new(tr("palette.no_results"))
                                 .color(widgets::pal(ui).text_dim),
@@ -400,7 +401,7 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocu
                     });
                 });
             if let Some(path) = settings {
-                ui.add_space(10.0);
+                ui.add_space(widgets::SECTION_GAP);
                 ui.label(
                     RichText::new(trf(
                         "help.settings_file",
@@ -438,34 +439,29 @@ fn panel(
     mouse: bool,
 ) {
     let p = widgets::pal(ui);
-    egui::Frame::new()
-        .fill(p.frame_background)
-        .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(theme::radius::MD)
-        .inner_margin(Margin::same(PANEL_MARGIN))
-        .show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.set_width(KEYS + GAP + ACTION);
-                ui.spacing_mut().item_spacing = Vec2::new(GAP, 6.0);
-                ui.spacing_mut().interact_size.y = 18.0 + crate::ui::theme::grow();
+    widgets::dialog_card(ui).show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.set_width(KEYS + GAP + ACTION);
+            ui.spacing_mut().item_spacing = Vec2::new(GAP, theme::space::SM as f32);
+            ui.spacing_mut().interact_size.y = 18.0 + crate::ui::theme::grow();
+            ui.label(
+                RichText::new(title.to_uppercase())
+                    .font(theme::semibold(theme::size::small()))
+                    .color(p.text_dim),
+            );
+            for (heading, rows) in sections {
+                ui.add_space(widgets::SECTION_GAP);
                 ui.label(
-                    RichText::new(title.to_uppercase())
-                        .font(theme::semibold(theme::size::small()))
-                        .color(p.text_dim),
+                    RichText::new(tr(heading))
+                        .font(theme::semibold(theme::size::dense()))
+                        .color(p.text),
                 );
-                for (heading, rows) in sections {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(tr(heading))
-                            .font(theme::semibold(theme::size::dense()))
-                            .color(p.text),
-                    );
-                    for (inputs, action) in rows.iter().copied() {
-                        row(ui, &input_text(inputs, mouse), tr(action));
-                    }
+                for (inputs, action) in rows.iter().copied() {
+                    row(ui, &input_text(inputs, mouse), tr(action));
                 }
-            });
+            }
         });
+    });
 }
 
 fn row(ui: &mut egui::Ui, inputs: &str, action: &str) {

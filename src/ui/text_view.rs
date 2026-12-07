@@ -7341,6 +7341,9 @@ impl TextView {
                 if let Some((del, add)) = counts.filter(|&(d, a)| d + a > 0) {
                     let (added, removed) = (format!("+{add}"), format!("−{del}"));
                     let diff = theme::colors(ui.visuals().dark_mode).ui;
+                    // Monospace keeps the toolbar width stable as the counts change, so a tool
+                    // group does not jump between rows and shift the text pane under tests and
+                    // clicks.
                     ui.label(RichText::new(&added).monospace().color(diff.success));
                     ui.label(RichText::new(&removed).monospace().color(diff.danger))
                         .on_hover_text(trf(
@@ -7650,7 +7653,11 @@ impl TextView {
             ui.add_space(4.0);
             widgets::inline_icon(ui, icon, color);
             ui.add_space(4.0);
-            let said = ui.label(RichText::new(text).color(color).strong());
+            let said = ui.label(
+                RichText::new(text)
+                    .font(FontId::proportional(theme::size::dense()))
+                    .color(color),
+            );
             widgets::announce(ui, &said, false);
             let next = tr("merge.next_conflict");
             if left > 0

@@ -3345,18 +3345,14 @@ fn remote_chooser_list(ui: &mut egui::Ui, b: &mut RemoteBrowse, ask: &mut Browse
     // A folder that could not be opened says so over the one still shown, as does why the
     // last click did nothing.
     if let Some(e) = b.error.as_ref().or(b.note.as_ref()) {
-        egui::Frame::new()
-            .fill(p.danger.gamma_multiply(0.12))
-            .corner_radius(theme::radius::SM)
-            .inner_margin(Margin::symmetric(theme::space::MD, theme::space::SM))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    widgets::inline_icon(ui, Icon::Warning, p.danger);
-                    ui.add(egui::Label::new(egui::RichText::new(e).color(p.text)).wrap());
-                });
+        widgets::dialog_note(p.danger.gamma_multiply(0.12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                widgets::inline_icon(ui, Icon::Warning, p.danger);
+                ui.add(egui::Label::new(egui::RichText::new(e).color(p.text)).wrap());
             });
-        ui.add_space(4.0);
+        });
+        ui.add_space(theme::space::XS as f32);
     }
     if b.rows.is_empty() {
         remote_notice(
@@ -4760,12 +4756,14 @@ fn recent_card(ui: &mut egui::Ui, w: f32, paths: &[String]) -> egui::Response {
 }
 
 /// Marks a path field with what the typed path points to, and outlines it when nothing is there.
-/// Margin of the Open dialog's path fields, with room on the right for `path_status`.
+/// Margin of a path field that keeps a status mark inside its right end. The left and
+/// vertical padding match every other single-line field (the control padding), so a path
+/// field is the same height as the combo box or segmented control beside it.
 const PATH_FIELD_MARGIN: Margin = Margin {
-    left: 8,
+    left: theme::space::CONTROL,
     right: 28,
-    top: 5,
-    bottom: 5,
+    top: theme::space::XS,
+    bottom: theme::space::XS,
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -6786,7 +6784,7 @@ impl OxideMergeApp {
                 };
                 let file = p.archive.display().to_string();
                 ui.add(egui::Label::new(trf(key, &[("file", file)])).wrap());
-                ui.add_space(4.0);
+                ui.add_space(widgets::SECTION_GAP);
                 let mut field = None;
                 egui::Grid::new("archive_password_grid")
                     .num_columns(2)
@@ -7324,13 +7322,13 @@ impl OxideMergeApp {
                         ui.label(egui::RichText::new("→").color(pal(ui).text_dim));
                         step(ui, tr("remote.step_path"), host_done && signed);
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(widgets::SECTION_GAP);
                     if let Some(note) = d.note {
                         ui.horizontal_top(|ui| {
                             widgets::inline_icon(ui, Icon::Help, pal(ui).text_dim);
                             ui.add(egui::Label::new(tr(note)).wrap());
                         });
-                        ui.add_space(8.0);
+                        ui.add_space(widgets::SECTION_GAP);
                     }
                     egui::Grid::new("remote_grid")
                         .num_columns(2)
@@ -7559,10 +7557,8 @@ impl OxideMergeApp {
                             ui.end_row();
                         });
                     if d.protocol == remote::Protocol::Ftp {
-                        ui.add_space(4.0);
                         ui.colored_label(ui.visuals().warn_fg_color, tr("msg.ftp_plain_warning"));
                     }
-                    ui.add_space(4.0);
                     remote_advanced(ui, &mut d);
                     if d.protocol == remote::Protocol::Sftp {
                         widgets::checkbox(ui, &mut d.list_folder, tr("remote_compare.list_folder"))
@@ -7697,7 +7693,7 @@ impl OxideMergeApp {
             if !a.challenge.instructions.trim().is_empty() {
                 ui.label(a.challenge.instructions.trim());
             }
-            ui.add_space(4.0);
+            ui.add_space(widgets::SECTION_GAP);
             let mut fields = Vec::new();
             egui::Grid::new("remote_ask_grid")
                 .num_columns(2)
@@ -7902,7 +7898,6 @@ impl OxideMergeApp {
                     ));
                 }
                 parts.push(format!("{} s", load.started.elapsed().as_secs()));
-                ui.add_space(4.0);
                 ui.weak(parts.join("  ·  "));
                 widgets::dialog_footer(ui, |ui| {
                     if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
@@ -8713,7 +8708,7 @@ impl OxideMergeApp {
                     close = true;
                 }
                 widgets::dialog_hint(ui, tr("workspaces.hint"));
-                ui.add_space(10.0);
+                ui.add_space(widgets::SECTION_GAP);
                 let p = pal(ui);
                 egui::ScrollArea::vertical()
                     .max_height(LIST_HEIGHT)
@@ -8726,9 +8721,7 @@ impl OxideMergeApp {
                                 vec2(ui.available_width(), LIST_HEIGHT),
                                 Layout::top_down(Align::Center),
                                 |ui| {
-                                    ui.add_space(LIST_HEIGHT * 0.28);
-                                    widgets::inline_icon(ui, Icon::TabsHorizontal, p.text_dim);
-                                    ui.add_space(8.0);
+                                    ui.add_space(theme::space::XXL as f32);
                                     ui.label(
                                         egui::RichText::new(tr("workspaces.none"))
                                             .color(p.text_dim),
@@ -8737,10 +8730,10 @@ impl OxideMergeApp {
                             );
                             return;
                         }
-                        ui.spacing_mut().item_spacing.y = 8.0;
+                        // Same row gap as the Settings navigation and search results.
+                        ui.spacing_mut().item_spacing.y = f32::from(theme::space::XXS);
                         let list_w = ui.available_width();
-                        // Inner content width after the card's horizontal margins (12 + 12).
-                        let inner_w = (list_w - 24.0).max(1.0);
+                        let pad_x = f32::from(theme::space::CONTROL);
                         for (i, w) in self.cfg.workspaces.iter().enumerate() {
                             let tabs = w.tabs.len();
                             let hovered_id = ui.scope_id().with(("workspace_hover", i));
@@ -8748,55 +8741,51 @@ impl OxideMergeApp {
                                 .ctx()
                                 .data(|d| d.get_temp::<bool>(hovered_id))
                                 .unwrap_or(false);
-                            let fill = if hovered {
-                                p.frame_background.blend(p.item_hover)
-                            } else {
-                                p.frame_background
-                            };
-                            let stroke =
-                                Stroke::new(1.0_f32, if hovered { p.accent } else { p.border });
                             let mut row_open = false;
                             let mut row_delete = false;
                             let mut trash_rect = egui::Rect::NOTHING;
+                            // Flat row, the same face as a Settings result: control-size name,
+                            // small detail, hover fill, no card border.
                             let row = egui::Frame::new()
-                                .fill(fill)
-                                .stroke(stroke)
-                                .corner_radius(theme::radius::LG)
-                                .inner_margin(Margin::symmetric(12, 10))
+                                .fill(if hovered {
+                                    p.item_hover
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .corner_radius(theme::radius::MD)
+                                .inner_margin(Margin::symmetric(
+                                    theme::space::CONTROL,
+                                    theme::space::XS,
+                                ))
                                 .show(ui, |ui| {
-                                    // Short names must not shrink the card: pin every row to the list width.
-                                    ui.set_min_width(inner_w);
+                                    ui.set_min_width((list_w - 2.0 * pad_x).max(1.0));
                                     ui.horizontal(|ui| {
-                                        widgets::inline_icon(ui, Icon::TabsHorizontal, p.accent);
-                                        ui.add_space(8.0);
-                                        let trash_slot = theme::icon_px(28.0);
+                                        widgets::inline_icon(ui, Icon::TabsHorizontal, p.text_dim);
+                                        let trash_slot = theme::icon_px(30.0);
                                         let text_w = (ui.available_width() - trash_slot).max(80.0);
-                                        let name_h = (ui.spacing().interact_size.y * 2.0
-                                            + theme::size::small())
-                                        .max(36.0);
-                                        ui.allocate_ui_with_layout(
-                                            vec2(text_w, name_h),
-                                            Layout::top_down(Align::LEFT),
-                                            |ui| {
-                                                ui.set_width(text_w);
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(&w.name).font(
-                                                            theme::semibold(theme::size::control()),
+                                        ui.vertical(|ui| {
+                                            ui.set_width(text_w);
+                                            ui.spacing_mut().item_spacing.y =
+                                                f32::from(theme::space::XXS);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&w.name).font(
+                                                        FontId::proportional(
+                                                            theme::size::control(),
                                                         ),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                                ui.label(
-                                                    egui::RichText::new(trf(
-                                                        "workspaces.tabs",
-                                                        &[("n", tabs.to_string())],
-                                                    ))
-                                                    .size(theme::size::small())
-                                                    .color(p.text_dim),
-                                                );
-                                            },
-                                        );
+                                                    ),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(trf(
+                                                    "workspaces.tabs",
+                                                    &[("n", tabs.to_string())],
+                                                ))
+                                                .size(theme::size::small())
+                                                .color(p.text_dim),
+                                            );
+                                        });
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
@@ -8817,13 +8806,16 @@ impl OxideMergeApp {
                             // steal the delete click (egui gives input to the topmost widget).
                             let mut open_rect = row.response.rect;
                             if trash_rect.is_positive() {
-                                open_rect.max.x = trash_rect.min.x - 4.0;
+                                open_rect.max.x = trash_rect.min.x - f32::from(theme::space::XS);
                             }
                             let hit = ui.interact(
                                 open_rect,
                                 ui.scope_id().with(("workspace_open", i)),
                                 Sense::click(),
                             );
+                            if hit.has_focus() {
+                                widgets::focus_ring(ui, &hit, row.response.rect, theme::radius::MD);
+                            }
                             if hit.clicked() {
                                 row_open = true;
                             }
@@ -9793,7 +9785,7 @@ impl OxideMergeApp {
             let kinds: Vec<(RuleKind, &str)> =
                 RuleKind::ALL.iter().map(|&k| (k, tr(k.key()))).collect();
             widgets::segmented(ui, &mut d.draft.kind, &kinds);
-            ui.add_space(8.0);
+            ui.add_space(widgets::SECTION_GAP);
             let (a, b) = match d.draft.kind {
                 RuleKind::IgnoreLine => ("rules.lines", None),
                 RuleKind::Substitute => ("rules.find", Some("rules.replace")),
@@ -9807,7 +9799,6 @@ impl OxideMergeApp {
                         ui.add(
                             egui::TextEdit::singleline(text)
                                 .code_editor()
-                                .margin(vec2(8.0, 5.0))
                                 .desired_width(440.0),
                         );
                     };
@@ -9832,11 +9823,7 @@ impl OxideMergeApp {
                         });
                     ui.end_row();
                     ui.label(tr("rules.new_file"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut d.target)
-                            .margin(vec2(8.0, 5.0))
-                            .desired_width(440.0),
-                    );
+                    ui.add(egui::TextEdit::singleline(&mut d.target).desired_width(440.0));
                     ui.end_row();
                 });
             let shown_name = rules::display_name(&d.target);
@@ -12114,7 +12101,7 @@ impl OxideMergeApp {
                 keep = false;
             }
             widgets::dialog_hint(ui, tr("stats.hint"));
-            ui.add_space(8.0);
+            ui.add_space(widgets::SECTION_GAP);
             let p = pal(ui);
             let col_gap = 16.0_f32;
             let avail = ui.available_width();
@@ -12285,7 +12272,7 @@ impl OxideMergeApp {
                 keep = false;
             }
             widgets::dialog_hint(ui, tr("hint.git_compare"));
-            ui.add_space(8.0);
+            ui.add_space(widgets::SECTION_GAP);
             let mut path_r = None;
             let mut rev_r = None;
             egui::Grid::new("git_grid")
@@ -12297,7 +12284,6 @@ impl OxideMergeApp {
                         path_r = Some(
                             ui.add(
                                 egui::TextEdit::singleline(&mut d.path)
-                                    .margin(vec2(8.0, 5.0))
                                     .desired_width(ui.available_width() - 72.0),
                             ),
                         );
@@ -12318,7 +12304,6 @@ impl OxideMergeApp {
                     ui.horizontal(|ui| {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut d.rev)
-                                .margin(vec2(8.0, 5.0))
                                 .hint_text(d.rev_hint)
                                 .desired_width(ui.available_width() - 36.0),
                         );
@@ -15850,110 +15835,100 @@ impl OxideMergeApp {
                         ui.end_row();
                     }
                 });
-            ui.add_space(10.0);
-            egui::Frame::new()
-                .fill(p.frame_background)
-                .stroke(Stroke::new(1.0_f32, p.border))
-                .corner_radius(theme::radius::LG)
-                .inner_margin(Margin::same(theme::space::LG))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    egui::Grid::new("open_opts")
-                        .num_columns(2)
-                        .spacing(widgets::FORM_SPACING)
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new(tr("label.filter")).color(p.text_dim));
-                            // The filter's field and list button set the width of the lists
-                            // below, for their right edges to line up.
-                            let row_width = ui
-                                .horizontal(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut d.filter)
-                                            .margin(vec2(8.0, 4.0))
-                                            .desired_width(300.0),
-                                    );
-                                    egui::ComboBox::from_id_salt("open_filters")
-                                        .icon(widgets::combo_chevron)
-                                        .selected_text("")
-                                        .width(28.0)
-                                        .show_ui(ui, |ui| {
-                                            for f in &filters {
-                                                if widgets::combo_row(ui, d.filter == *f, f)
-                                                    .clicked()
-                                                {
-                                                    d.filter = f.clone();
-                                                }
+            ui.add_space(widgets::SECTION_GAP);
+            widgets::dialog_card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::Grid::new("open_opts")
+                    .num_columns(2)
+                    .spacing(widgets::FORM_SPACING)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(tr("label.filter")).color(p.text_dim));
+                        // The filter's field and list button set the width of the lists
+                        // below, for their right edges to line up.
+                        let row_width = ui
+                            .horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut d.filter).desired_width(300.0),
+                                );
+                                egui::ComboBox::from_id_salt("open_filters")
+                                    .icon(widgets::combo_chevron)
+                                    .selected_text("")
+                                    .width(28.0)
+                                    .show_ui(ui, |ui| {
+                                        for f in &filters {
+                                            if widgets::combo_row(ui, d.filter == *f, f).clicked() {
+                                                d.filter = f.clone();
                                             }
-                                        });
-                                })
-                                .response
-                                .rect
-                                .width();
-                            ui.end_row();
-                            ui.label(egui::RichText::new(tr("label.method")).color(p.text_dim));
-                            egui::ComboBox::from_id_salt("open_method")
-                                .icon(widgets::combo_chevron)
-                                .width(row_width)
-                                .selected_text(tr(d.method.key()))
-                                .show_ui(ui, |ui| {
-                                    for m in CompareMethod::ALL {
-                                        widgets::combo_value(ui, &mut d.method, m, tr(m.key()));
-                                    }
-                                });
-                            ui.end_row();
-                            ui.label(egui::RichText::new(tr("label.rules")).color(p.text_dim));
-                            let names: Vec<&str> =
-                                d.rule_names.iter().map(String::as_str).collect();
-                            let picked = rules::chosen(&d.rules, &names).map(str::to_string);
-                            let shown = match &picked {
-                                Some(name) => name.as_str(),
-                                None if d.rules.is_empty() => tr("rules.none"),
-                                None => rules::display_name(&d.rules),
-                            };
-                            egui::ComboBox::from_id_salt("open_rules")
-                                .icon(widgets::combo_chevron)
-                                .width(row_width)
-                                .selected_text(shown)
-                                .show_ui(ui, |ui| {
-                                    if widgets::combo_row(ui, d.rules.is_empty(), tr("rules.none"))
-                                        .clicked()
-                                    {
-                                        d.rules.clear();
-                                    }
-                                    for name in &d.rule_names {
-                                        let on = picked.as_ref() == Some(name);
-                                        if widgets::combo_row(ui, on, name).clicked() {
-                                            d.rules = name.clone();
                                         }
-                                    }
-                                })
-                                .response
-                                .on_hover_text(tr("tip.rules"));
-                            ui.end_row();
-                            ui.label(egui::RichText::new(tr("label.compare_as")).color(p.text_dim));
-                            let mut kind = d.kind;
-                            widgets::segmented(
-                                ui,
-                                &mut kind,
-                                &[
-                                    (None, kind_label(None)),
-                                    (Some(FileKind::Text), kind_label(Some(FileKind::Text))),
-                                    (Some(FileKind::Binary), kind_label(Some(FileKind::Binary))),
-                                    (Some(FileKind::Image), kind_label(Some(FileKind::Image))),
-                                    (Some(FileKind::Web), kind_label(Some(FileKind::Web))),
-                                ],
-                            );
-                            d.kind = kind;
-                            ui.end_row();
-                            ui.label("");
-                            ui.horizontal(|ui| {
-                                widgets::checkbox(ui, &mut d.recursive, tr("label.recursive"));
-                                ui.add_space(12.0);
-                                widgets::checkbox(ui, &mut d.three_way, tr("label.three_way"));
+                                    });
+                            })
+                            .response
+                            .rect
+                            .width();
+                        ui.end_row();
+                        ui.label(egui::RichText::new(tr("label.method")).color(p.text_dim));
+                        egui::ComboBox::from_id_salt("open_method")
+                            .icon(widgets::combo_chevron)
+                            .width(row_width)
+                            .selected_text(tr(d.method.key()))
+                            .show_ui(ui, |ui| {
+                                for m in CompareMethod::ALL {
+                                    widgets::combo_value(ui, &mut d.method, m, tr(m.key()));
+                                }
                             });
-                            ui.end_row();
+                        ui.end_row();
+                        ui.label(egui::RichText::new(tr("label.rules")).color(p.text_dim));
+                        let names: Vec<&str> = d.rule_names.iter().map(String::as_str).collect();
+                        let picked = rules::chosen(&d.rules, &names).map(str::to_string);
+                        let shown = match &picked {
+                            Some(name) => name.as_str(),
+                            None if d.rules.is_empty() => tr("rules.none"),
+                            None => rules::display_name(&d.rules),
+                        };
+                        egui::ComboBox::from_id_salt("open_rules")
+                            .icon(widgets::combo_chevron)
+                            .width(row_width)
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                if widgets::combo_row(ui, d.rules.is_empty(), tr("rules.none"))
+                                    .clicked()
+                                {
+                                    d.rules.clear();
+                                }
+                                for name in &d.rule_names {
+                                    let on = picked.as_ref() == Some(name);
+                                    if widgets::combo_row(ui, on, name).clicked() {
+                                        d.rules = name.clone();
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text(tr("tip.rules"));
+                        ui.end_row();
+                        ui.label(egui::RichText::new(tr("label.compare_as")).color(p.text_dim));
+                        let mut kind = d.kind;
+                        widgets::segmented(
+                            ui,
+                            &mut kind,
+                            &[
+                                (None, kind_label(None)),
+                                (Some(FileKind::Text), kind_label(Some(FileKind::Text))),
+                                (Some(FileKind::Binary), kind_label(Some(FileKind::Binary))),
+                                (Some(FileKind::Image), kind_label(Some(FileKind::Image))),
+                                (Some(FileKind::Web), kind_label(Some(FileKind::Web))),
+                            ],
+                        );
+                        d.kind = kind;
+                        ui.end_row();
+                        ui.label("");
+                        ui.horizontal(|ui| {
+                            widgets::checkbox(ui, &mut d.recursive, tr("label.recursive"));
+                            ui.add_space(12.0);
+                            widgets::checkbox(ui, &mut d.three_way, tr("label.three_way"));
                         });
-                });
+                        ui.end_row();
+                    });
+            });
             let mut ok_r = None;
             let mut cancel_r = None;
             widgets::dialog_footer(ui, |ui| {
@@ -16890,42 +16865,37 @@ impl OxideMergeApp {
                     open = false;
                 }
                 widgets::dialog_hint(ui, tr("filters.hint"));
-                ui.add_space(8.0);
+                ui.add_space(widgets::SECTION_GAP);
                 // Current filter stays visible above the library list.
                 let p = pal(ui);
-                egui::Frame::new()
-                    .fill(p.frame_background)
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .corner_radius(theme::radius::MD)
-                    .inner_margin(Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(tr("filters.current"))
-                                    .size(theme::size::small())
-                                    .color(p.text_dim),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&self.cfg.filter)
-                                        .font(theme::semibold(theme::size::control())),
-                                )
-                                .truncate(),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::bar_secondary_button_enabled(
-                                    ui,
-                                    can_clear,
-                                    tr("filters.clear"),
-                                )
-                                .clicked()
-                                {
-                                    apply = Some(default_filter.clone());
-                                }
-                            });
+                widgets::dialog_card(ui).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(tr("filters.current"))
+                                .size(theme::size::small())
+                                .color(p.text_dim),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&self.cfg.filter)
+                                    .font(theme::semibold(theme::size::control())),
+                            )
+                            .truncate(),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::bar_secondary_button_enabled(
+                                ui,
+                                can_clear,
+                                tr("filters.clear"),
+                            )
+                            .clicked()
+                            {
+                                apply = Some(default_filter.clone());
+                            }
                         });
                     });
-                ui.add_space(8.0);
+                });
+                ui.add_space(widgets::SECTION_GAP);
                 egui::Grid::new("filters_grid")
                     .num_columns(4)
                     .striped(true)
@@ -16950,9 +16920,9 @@ impl OxideMergeApp {
                             ui.end_row();
                         }
                     });
-                ui.add_space(6.0);
+                ui.add_space(widgets::SECTION_GAP);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.x = theme::space::SM as f32;
                     if widgets::ghost_button(ui, tr("filters.new")).clicked() {
                         if let Some(dir) = crate::config::config_dir().map(|d| d.join("Filters")) {
                             let mut k = 1;
@@ -17043,7 +17013,6 @@ impl OxideMergeApp {
                         path_r = Some(
                             ui.add(
                                 egui::TextEdit::singleline(&mut d.path)
-                                    .margin(vec2(8.0, 5.0))
                                     .desired_width(ui.available_width() - 40.0),
                             ),
                         );
