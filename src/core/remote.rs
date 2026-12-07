@@ -2800,9 +2800,13 @@ impl TreeFetch<'_> {
             } => {
                 // Read before the file, so a change made during the download shows as one
                 // later.
+                // One that cannot be read fails the fetch: a stamp made up here would never
+                // match the server's, and refuse every save of the file as changed there.
                 let stamp = match stamp {
                     Some(stamp) => stamp,
-                    None => fs.stamp(&remote).ok().flatten().unwrap_or_default(),
+                    None => fs
+                        .stamp(&remote)?
+                        .with_context(|| trf("msg.sftp_cannot_read", &[("path", remote.clone())]))?,
                 };
                 let hash = download_file(fs, &remote, &local, self.cancel, self.budget)?;
                 self.manifest().files.insert(rel, (stamp, hash));
@@ -2848,6 +2852,9 @@ impl TreeFetch<'_> {
                 || std::fs::symlink_metadata(&child_local).is_ok()
             {
                 self.budget.take_entry()?;
+                // The folder has more on the server than here, as for what a filter leaves
+                // out: deleting it here keeps it there, and says why.
+                self.manifest().partial.insert(rel.clone());
                 continue;
             }
             let child_remote = join(&remote, &e.name);
@@ -4244,6 +4251,10 @@ pub mod fake {
         write_fails: Vec<String>,
         /// Paths the next write to fails half way (see [`Server::partly_fails`]).
         partly_fails: Vec<String>,
+        /// Paths whose next read fails, once a write to them stopped half way (see
+        /// [`Server::partly_fails_unread`]).
+        unread_after_partly: Vec<String>,
+        unreadable: Vec<String>,
         /// Whether stamps have no time (see [`Server::weak_stamps`]).
         weak: bool,
     }
@@ -4269,6 +4280,13 @@ pub mod fake {
         pub fn partly_fails(mut self, path: &str) -> Self {
             self.partly_fails.push(path.to_string());
             self
+        }
+
+        /// As [`Server::partly_fails`], and reading the file back once then fails too, as when
+        /// the connection drops for good.
+        pub fn partly_fails_unread(mut self, path: &str) -> Self {
+            self.unread_after_partly.push(path.to_string());
+            self.partly_fails(path)
         }
 
         /// Files have sizes but no modified times, as on an FTP server without `MDTM`.
@@ -4427,6 +4445,10 @@ pub mod fake {
         fn open_read(&self, remote: &str, cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
             let mut bytes = Vec::new();
             with(|s| {
+                if let Some(i) = s.unreadable.iter().position(|p| p == remote) {
+                    s.unreadable.remove(i);
+                    bail!("connection lost");
+                }
                 s.opened.push(remote.to_string());
                 Ok(s.open_read(remote, cancel)?.read_to_end(&mut bytes)?)
             })?;
@@ -4526,6 +4548,9 @@ pub mod fake {
                 }
                 if let Some(i) = s.partly_fails.iter().position(|p| p == remote) {
                     s.partly_fails.remove(i);
+                    if s.unread_after_partly.iter().any(|p| p == remote) {
+                        s.unreadable.push(remote.to_string());
+                    }
                     let mut half = bytes.clone();
                     half.truncate(bytes.len() / 2);
                     s.entries.insert(remote.to_string(), Some(half));
@@ -5929,6 +5954,11 @@ mod tests {
             Ok(Box::new(std::io::Cursor::new(remote.as_bytes().to_vec())))
         }
 
+        /// Each file holds its own path, written once.
+        fn stamp(&self, remote: &str) -> Result<Option<RemoteStamp>> {
+            Ok(Some(RemoteStamp::new(remote.len() as u64, 1)))
+        }
+
         fn list_dir(
             &self,
             remote: &str,
@@ -5943,6 +5973,85 @@ mod tests {
                 (0..8).map(|i| (format!("f{i}"), false, true)).collect()
             })
         }
+    }
+
+    /// A folder holding `ok` and a file whose name is too long for this machine; its stamps
+    /// are told only when `stamped`.
+    struct Odd {
+        stamped: bool,
+    }
+
+    impl RemoteFs for Odd {
+        fn open_read(&self, remote: &str, _cancel: &AtomicBool) -> Result<Box<dyn Read + '_>> {
+            Ok(Box::new(std::io::Cursor::new(remote.as_bytes().to_vec())))
+        }
+
+        fn stamp(&self, remote: &str) -> Result<Option<RemoteStamp>> {
+            match self.stamped {
+                true => Ok(Some(RemoteStamp::new(remote.len() as u64, 1))),
+                false => bail!("SIZE timed out"),
+            }
+        }
+
+        fn list_dir(
+            &self,
+            _remote: &str,
+            _limit: usize,
+            _cancel: &AtomicBool,
+        ) -> Result<Vec<(String, bool, bool)>> {
+            Ok(vec![("ok".into(), false, true), ("n".repeat(300), false, true)])
+        }
+    }
+
+    impl RemoteWrite for Odd {
+        fn put(
+            &self,
+            _local: &Path,
+            _remote: &str,
+            _expected: Option<RemoteStamp>,
+            _in_place: bool,
+            _cancel: &AtomicBool,
+        ) -> Result<RemoteStamp> {
+            unreachable!("only read")
+        }
+
+        fn make_dir(&self, _remote: &str) -> Result<()> {
+            unreachable!("only read")
+        }
+
+        fn remove_file(&self, _remote: &str) -> Result<()> {
+            unreachable!("only read")
+        }
+
+        fn remove_dir(&self, _remote: &str) -> Result<()> {
+            unreachable!("only read")
+        }
+    }
+
+    /// A file whose stamp cannot be read fails the fetch, rather than being kept with a stamp
+    /// no save could match; a name left out marks its folder as holding more on the server.
+    #[test]
+    fn a_fetch_fails_without_a_stamp_and_marks_what_it_leaves_out() {
+        let never = AtomicBool::new(false);
+        let dir = tempfile::tempdir().unwrap();
+        let fetch = |stamped: bool, name: &str| {
+            download_tree(
+                &Odd { stamped },
+                "/odd",
+                &dir.path().join(name),
+                0,
+                &never,
+                &Budget::new(),
+                None,
+                None,
+            )
+        };
+        let err = fetch(false, "unstamped").unwrap_err();
+        assert!(format!("{err:#}").contains("SIZE timed out"), "{err:#}");
+
+        let manifest = fetch(true, "stamped").unwrap();
+        assert_eq!(manifest.files.keys().collect::<Vec<_>>(), ["ok"]);
+        assert!(manifest.partial.contains(""), "{:?}", manifest.partial);
     }
 
     impl RemoteWrite for Wide {

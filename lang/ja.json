@@ -86,6 +86,7 @@
   "msg.remote_ssh_config_hint": "~/.ssh/config のホスト別名、ユーザー、ポート、鍵、踏み台ホストに ssh と同じように従います。そこにある ProxyJump または ProxyCommand はプロキシの代わりになります。",
   "msg.remote_ask_server": "{server} からの質問:",
   "msg.proxy_bad": "プロキシのアドレスではありません: {proxy}。socks5://ホスト:ポート または http://ホスト:ポート と入力してください。",
+  "msg.proxy_user_colon": "HTTP プロキシでは「:」を含むユーザー名でサインインできません: {proxy}。SOCKS5 プロキシか別のユーザー名を使ってください。",
   "msg.proxy_url_password": "プロキシのアドレスにパスワードを含めることはできません。シェルの履歴やプロセス一覧に残ってしまいます。代わりに {var} を設定してください。",
   "msg.proxy_unreachable": "プロキシ {proxy} に接続できません",
   "msg.proxy_refused": "プロキシ {proxy} は {server} に接続しませんでした",

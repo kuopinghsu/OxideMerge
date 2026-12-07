@@ -86,6 +86,7 @@
   "msg.remote_ssh_config_hint": "會依照 ~/.ssh/config 中的主機別名、使用者、連接埠、金鑰與跳板主機，就像 ssh 一樣；其中的 ProxyJump 或 ProxyCommand 會取代代理伺服器。",
   "msg.remote_ask_server": "{server} 詢問：",
   "msg.proxy_bad": "不是代理伺服器位址：{proxy}。請寫成 socks5://主機:連接埠 或 http://主機:連接埠。",
+  "msg.proxy_user_colon": "HTTP 代理伺服器無法使用含有「:」的使用者名稱登入：{proxy}。請改用 SOCKS5 代理伺服器或其他使用者名稱。",
   "msg.proxy_url_password": "代理伺服器位址不可包含密碼：它會留在 shell 歷史記錄與程序清單中。請改為設定 {var}。",
   "msg.proxy_unreachable": "無法連線到代理伺服器 {proxy}",
   "msg.proxy_refused": "代理伺服器 {proxy} 沒有連線到 {server}",

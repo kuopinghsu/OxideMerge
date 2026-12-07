@@ -151,6 +151,13 @@ pub(crate) fn without_password(url: &str) -> String {
         if let Some((user, _)) = user.split_once(':') {
             return format!("{scheme}://{user}@{host}{path}");
         }
+        return url.to_owned();
+    }
+    // No `@` before the first `/`: a password with a `/` in it may have cut the authority
+    // short (`ann:p/w@h`). As `parse_with_password` tells it: a `:` outside brackets, and an
+    // `@` after. All before the last `@` is then hidden.
+    if !authority.starts_with('[') && authority.contains(':') && path.contains('@') {
+        return shown(url);
     }
     url.to_owned()
 }
@@ -288,6 +295,11 @@ fn sftp_input_decodes_password_and_preserves_the_encoded_address_without_it() {
     assert_eq!(
         without_password("sftp://[::1]/file@name"),
         "sftp://[::1]/file@name"
+    );
+    assert!(!without_password("sftp://ann:se/cret@host/file").contains("cret"));
+    assert_eq!(
+        without_password("sftp://host/a/b@c.txt"),
+        "sftp://host/a/b@c.txt"
     );
     assert_eq!(
         parse_input("sftp://[::1]/file@name").unwrap().0.path,

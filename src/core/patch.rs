@@ -702,11 +702,61 @@ impl FilePatch {
 
 fn header_name(rest: &str) -> String {
     let name = rest.split('\t').next().unwrap_or("").trim_end();
-    let name = name
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(name);
-    name.to_string()
+    match name.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        Some(quoted) => unquote(quoted),
+        None => name.to_string(),
+    }
+}
+
+/// A name Git wrote in quotes, its C-style escapes decoded: Git quotes a path with bytes
+/// outside ASCII (as octal, `\303\251` for `é`), a quote, a backslash or a control character.
+fn unquote(quoted: &str) -> String {
+    let mut bytes = Vec::with_capacity(quoted.len());
+    let mut rest = quoted.as_bytes();
+    while let Some((&b, after)) = rest.split_first() {
+        rest = after;
+        if b != b'\\' {
+            bytes.push(b);
+            continue;
+        }
+        let Some((&e, after)) = rest.split_first() else {
+            bytes.push(b'\\');
+            break;
+        };
+        rest = after;
+        let simple = match e {
+            b'a' => Some(0x07),
+            b'b' => Some(0x08),
+            b'f' => Some(0x0c),
+            b'n' => Some(b'\n'),
+            b'r' => Some(b'\r'),
+            b't' => Some(b'\t'),
+            b'v' => Some(0x0b),
+            b'"' | b'\\' => Some(e),
+            _ => None,
+        };
+        if let Some(c) = simple {
+            bytes.push(c);
+            continue;
+        }
+        let digits = std::iter::once(e)
+            .chain(rest.iter().copied())
+            .take(3)
+            .take_while(|d| (b'0'..=b'7').contains(d))
+            .count();
+        if digits == 3 {
+            let octal = |d: u8| u32::from(d - b'0');
+            let v = octal(e) * 64 + octal(rest[0]) * 8 + octal(rest[1]);
+            if let Ok(v) = u8::try_from(v) {
+                bytes.push(v);
+                rest = &rest[2..];
+                continue;
+            }
+        }
+        // Not an escape Git writes: kept as it stands.
+        bytes.extend([b'\\', e]);
+    }
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 fn parse_range(s: &str) -> Option<(usize, usize)> {
@@ -1177,6 +1227,24 @@ mod tests {
         let result = apply(&v(&["old", "tail"]), &files[0]);
         assert!(result.failed.is_empty());
         assert_eq!(result.final_newline, None);
+    }
+
+    #[test]
+    fn quoted_git_names_are_decoded() {
+        let text = "diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"\n\
+                    --- \"a/caf\\303\\251.txt\"\n\
+                    +++ \"b/caf\\303\\251.txt\"\n\
+                    @@ -1 +1 @@\n-x\n+y\n";
+        let files = parse_unified(text).unwrap();
+        assert_eq!(files[0].old_name, "a/café.txt");
+        assert_eq!(files[0].new_name, "b/café.txt");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("café.txt"), "x\n").unwrap();
+        assert_eq!(files[0].locate(dir.path()), Some(dir.path().join("café.txt")));
+        assert_eq!(unquote(r#"a\"b\\c\td"#), "a\"b\\c\td");
+        // What Git does not write is kept.
+        assert_eq!(unquote(r"a\qb\9\"), r"a\qb\9\");
+        assert_eq!(header_name("plain name.txt\t2024-01-01"), "plain name.txt");
     }
 
     #[test]

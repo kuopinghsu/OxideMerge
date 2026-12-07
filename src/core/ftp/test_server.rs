@@ -42,6 +42,9 @@ pub struct Options {
     /// How long each command waits before it is answered, in milliseconds, as over a network
     /// that takes that long there and back.
     pub delay_ms: u64,
+    /// `MLST` and `MLSD` leave out each file's size, and `SIZE` answers 550, as a server that
+    /// will not tell sizes does.
+    pub no_size: bool,
 }
 
 pub struct Server {
@@ -318,7 +321,7 @@ impl Session {
         ))
     }
 
-    fn fact_line(path: &Path, name: &str) -> Option<String> {
+    fn fact_line(&self, path: &Path, name: &str) -> Option<String> {
         let meta = std::fs::symlink_metadata(path).ok()?;
         let kind = if meta.file_type().is_symlink() {
             "OS.unix=slink:x".to_string()
@@ -327,11 +330,11 @@ impl Session {
         } else {
             "file".to_string()
         };
-        Some(format!(
-            "type={kind};size={};modify={}; {name}",
-            meta.len(),
-            mtime(path)
-        ))
+        let size = match self.options.no_size {
+            true => String::new(),
+            false => format!("size={};", meta.len()),
+        };
+        Some(format!("type={kind};{size}modify={}; {name}", mtime(path)))
     }
 
     fn list_line(path: &Path, name: &str) -> Option<String> {
@@ -431,7 +434,7 @@ impl Session {
             }
             "MLST" if self.options.mlst => match self.path(arg) {
                 Some(p) if std::fs::symlink_metadata(&p).is_ok() => {
-                    let line = Self::fact_line(&p, arg).unwrap_or_default();
+                    let line = self.fact_line(&p, arg).unwrap_or_default();
                     self.send(&format!("250-Listing {arg}\r\n {line}\r\n250 End"))?;
                 }
                 _ => self.send("550 No such file or folder")?,
@@ -450,7 +453,7 @@ impl Session {
                     .iter()
                     .filter_map(|n| {
                         if cmd == "MLSD" {
-                            Self::fact_line(&dir.join(n), n)
+                            self.fact_line(&dir.join(n), n)
                         } else {
                             Self::list_line(&dir.join(n), n)
                         }
@@ -462,6 +465,7 @@ impl Session {
                 send_data(data, text.as_bytes(), self.options.cut)?;
                 self.send("226 Done")?;
             }
+            "SIZE" if self.options.no_size => self.send("550 Not a file")?,
             "SIZE" => match self.path(arg).filter(|p| p.is_file()) {
                 Some(p) => {
                     let n = std::fs::metadata(p)?.len();

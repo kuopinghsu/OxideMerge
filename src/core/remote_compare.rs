@@ -298,12 +298,13 @@ fn status(entries: &[Option<Metadata>], directory: bool, tolerance: u64) -> Stat
 }
 
 /// How many more connections to make to every side, to read them over several at once: as
-/// many as the server that takes the fewest does.
+/// many as the server that takes the fewest does, none when one takes no more. A local side
+/// needs no connection, and does not count.
 fn more_connections(sides: &[Side]) -> usize {
     sides
         .iter()
+        .filter(|side| matches!(side, Side::Sftp(..)))
         .map(Side::more_connections)
-        .filter(|&more| more > 0)
         .min()
         .unwrap_or(0)
 }
@@ -498,8 +499,11 @@ fn scan_over(
                 .checked_sub(count)
                 .context(tr("remote_compare.limit"))?;
             for entry in listing {
-                // Never turn a server-supplied path component into a local path prefix.
-                if remote::local_name_ok(&entry.name) {
+                // A server's names are only ever joined to its own paths, never to a local
+                // one: only a name that is not one path component is left out. One this
+                // machine could not store (`a:b` on Windows) is still compared, rather than
+                // two folders shown alike that are not.
+                if one_component(&entry.name) {
                     entries
                         .entry(folder::name_key(fold, &entry.name, entry.directory))
                         .or_default()
@@ -562,6 +566,12 @@ fn scan_over(
         send(rows);
     }
     Ok(())
+}
+
+/// Whether `name`, listed in a folder, is a single path component: not empty, `.` or `..`, and
+/// without a `/` or a NUL.
+fn one_component(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
 }
 
 fn relative_child(parent: &str, name: &str) -> String {
@@ -935,6 +945,48 @@ mod tests {
         assert!(!results[0].1);
         assert_eq!(remote::fake::opened_paths(), ["/left/a.txt", right]);
         remote::fake::uninstall();
+    }
+
+    /// A file only one server has, with a name this machine could not store, is still shown:
+    /// the folders do not match.
+    #[test]
+    fn a_name_this_machine_cannot_store_is_still_compared() {
+        let long = "n".repeat(300);
+        let only_left = format!("/left/{long}");
+        remote::fake::install(
+            remote::fake::Server::new()
+                .dir("/left")
+                .dir("/right")
+                .file("/left/a.txt", "same")
+                .file("/right/a.txt", "same")
+                .file(&only_left, "x")
+                .file("/left/con.txt", "x"),
+        );
+        let conn = connection();
+        let sides = [
+            Side::Sftp(conn.clone(), "/left".into()),
+            Side::Sftp(conn, "/right".into()),
+        ];
+        let cancel = AtomicBool::new(false);
+        let mut rows = Vec::new();
+        scan(
+            &sides,
+            &FolderOptions::default(),
+            &FileFilter::default(),
+            &cancel,
+            |batch| rows.extend(batch),
+        )
+        .unwrap();
+        remote::fake::uninstall();
+        for name in [long.as_str(), "con.txt"] {
+            let row = rows.iter().find(|r| r.path == name).expect(name);
+            assert_eq!(row.status, Status::Only(0));
+        }
+
+        assert!(one_component("a:b.txt") && one_component("con.txt"));
+        for bad in ["", ".", "..", "a/b", "a\0b"] {
+            assert!(!one_component(bad), "{bad:?}");
+        }
     }
 
     #[test]

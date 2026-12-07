@@ -371,7 +371,10 @@ fn slide_table(tbl: &Element, cancel: Option<&AtomicBool>) -> Result<String> {
             } else if slide_tc_flag(tc, "hMerge") && !row.is_empty() {
                 COVERED_LEFT.to_string()
             } else {
-                escape_cell(&slide_cell_text(tc))
+                // As a Word cell: a line break is a space and Markdown is escaped, so that
+                // neither a break nor a `|` can split the row.
+                let text = slide_cell_text(tc);
+                escape_cell(&escape(&text.split_whitespace().collect::<Vec<_>>().join(" ")))
             };
             row.push(text);
         }
@@ -3408,6 +3411,21 @@ mod tests {
             !image_line.contains(&fingerprint(b"should-not-be-read")),
             "must not fingerprint the external file: {image_line}"
         );
+    }
+
+    /// A `|` or a line break in a slide table cell stays in its cell, as in a Word table.
+    #[test]
+    fn a_slide_table_cell_keeps_its_bars_and_breaks_inside_it() {
+        let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let xml = format!(
+            r#"<a:tbl xmlns:a="{a}"><a:tr>
+              <a:tc><a:txBody><a:p><a:r><a:t>A | B</a:t></a:r></a:p></a:txBody></a:tc>
+              <a:tc><a:txBody><a:p><a:r><a:t>Total</a:t></a:r><a:br/><a:r><a:t>42</a:t></a:r></a:p></a:txBody></a:tc>
+            </a:tr></a:tbl>"#
+        );
+        let tbl = parse(xml.as_bytes(), None).unwrap();
+        let table = slide_table(&tbl, None).unwrap();
+        assert_eq!(table, "| A \\| B | Total 42 |\n| --- | --- |");
     }
 
     /// DrawingML keeps one cell per grid column; hMerge/vMerge mark covered cells without

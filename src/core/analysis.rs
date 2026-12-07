@@ -129,7 +129,9 @@ fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
             | if i + 1 < parts.len() {
                 libc::O_DIRECTORY
             } else {
-                0
+                // A FIFO put in the file's place after it was checked would otherwise block
+                // the open until a writer appears; a regular file reads the same either way.
+                libc::O_NONBLOCK
             };
         // SAFETY: directory owns a live descriptor; name is NUL terminated; the returned
         // descriptor is uniquely owned by File and automatically closed on every path.

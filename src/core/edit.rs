@@ -124,7 +124,7 @@ pub type Pos = (usize, usize);
 /// the span still takes in all of it.
 pub fn clamp_end(lines: &[String], pos: Pos) -> Pos {
     let start = clamp(lines, pos);
-    if start.0 != pos.0 || start.1 >= pos.1 {
+    if lines.is_empty() || start.0 != pos.0 || start.1 >= pos.1 {
         return start;
     }
     let text = &lines[start.0];
@@ -455,6 +455,13 @@ pub fn move_lines(lines: &mut [String], first: usize, last: usize, up: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_document_clamps_to_its_start() {
+        assert_eq!(clamp_end(&[], (0, 3)), (0, 0));
+        assert_eq!(clamp_end(&[], (2, 0)), (0, 0));
+        assert_eq!(clamp(&[], (0, 3)), (0, 0));
+    }
 
     #[test]
     fn single_characters_and_numbers_are_minor_words() {

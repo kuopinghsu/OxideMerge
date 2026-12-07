@@ -258,7 +258,13 @@ fn save_with(
     let (in_the_way, mut gone_files): (Vec<_>, Vec<_>) = gone_files
         .into_iter()
         .partition(|(rel, _)| tree.dirs.contains(*rel));
-    let mut pending = UnsavedFiles::default();
+    // A file whose name is not Unicode cannot be uploaded; it may be one moved or renamed
+    // here, so no file gone here is deleted on the server, as for an unreadable one.
+    let unnamed = !tree.unnamed.is_empty();
+    let mut pending = UnsavedFiles {
+        unreadable: unnamed,
+        ..UnsavedFiles::default()
+    };
     if !in_the_way.is_empty() {
         for (rel, path) in &tree.files {
             if stopped(&mut out) {
@@ -322,6 +328,7 @@ fn save_with(
     // What could not be written is remembered by its bytes and its path: it may be a file moved
     // here, or renamed only by case, whose old place then must not be deleted on the server yet.
     let mut unsaved = unsaved_dirs;
+    unsaved.unreadable |= unnamed;
     let (failed, files): (Vec<_>, Vec<_>) = tree.files.iter().partition(|(rel, _)| {
         failed_dirs
             .iter()
@@ -538,8 +545,18 @@ fn upload_file(
             // Expected as this upload left it, so saving again finishes it rather than
             // being refused; what it holds now is read back, as its stamp may not tell.
             if let Some(stamp) = e.downcast_ref::<PartlyWritten>().and_then(|p| p.stamp) {
-                if let Ok(now) = r.open_read(path, cancel).and_then(|f| hash_of(f, cancel)) {
-                    out.manifest.files.insert(rel.to_string(), (stamp, now));
+                match r.open_read(path, cancel).and_then(|f| hash_of(f, cancel)) {
+                    Ok(now) => {
+                        out.manifest.files.insert(rel.to_string(), (stamp, now));
+                    }
+                    // Not read back: a stamp that tells changes is enough for the next save to
+                    // expect, with a hash that can match no local file (`!hash`), so that the
+                    // file still counts as changed and is uploaded again. A weak stamp needs the
+                    // real hash, so the old entry stays and the next save refuses the file.
+                    Err(_) if !stamp.is_weak() => {
+                        out.manifest.files.insert(rel.to_string(), (stamp, !hash));
+                    }
+                    Err(_) => {}
                 }
             }
             out.errors.push(format!("{e:#}"));
@@ -892,6 +909,53 @@ mod tests {
             Some(Some(b"a edited".to_vec()))
         );
         assert!(!changed(&f.local, &again.manifest));
+        fake::uninstall();
+    }
+
+    /// A file written half way that cannot be read back is still finished by saving again,
+    /// rather than refused as changed on the server.
+    #[test]
+    fn a_file_written_half_way_and_not_read_back_is_finished_by_saving_again() {
+        let never = AtomicBool::new(false);
+        fake::install(server().partly_fails_unread("/srv/data/a.txt"));
+        let f = remote::fetch(&conn(), "/srv/data", &never).unwrap();
+        let manifest = f.manifest.clone().unwrap();
+        std::fs::write(f.local.join("a.txt"), "a edited").unwrap();
+
+        let saved = save_folder(&conn(), &f.local, "/srv/data", &manifest, &never).unwrap();
+        assert_eq!(saved.errors.len(), 1, "{:?}", saved.errors);
+        assert_eq!(fake::entry("/srv/data/a.txt"), Some(Some(b"a ed".to_vec())));
+        assert!(changed(&f.local, &saved.manifest));
+
+        let again = save_folder(&conn(), &f.local, "/srv/data", &saved.manifest, &never).unwrap();
+        assert!(again.errors.is_empty(), "{:?}", again.errors);
+        assert_eq!(again.uploaded, 1);
+        assert_eq!(
+            fake::entry("/srv/data/a.txt"),
+            Some(Some(b"a edited".to_vec()))
+        );
+        assert!(!changed(&f.local, &again.manifest));
+        fake::uninstall();
+    }
+
+    /// A file renamed here to a name that is not Unicode cannot be uploaded, so the server's
+    /// copy under its old name is kept. Linux allows such names; macOS and Windows do not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_rename_to_a_name_that_is_not_unicode_keeps_the_servers_copy() {
+        use std::os::unix::ffi::OsStrExt;
+        let never = AtomicBool::new(false);
+        fake::install(server());
+        let f = remote::fetch(&conn(), "/srv/data", &never).unwrap();
+        let manifest = f.manifest.clone().unwrap();
+        let odd = std::ffi::OsStr::from_bytes(b"b\xff.txt");
+        std::fs::rename(f.local.join("b.txt"), f.local.join(odd)).unwrap();
+
+        let saved = save_folder(&conn(), &f.local, "/srv/data", &manifest, &never).unwrap();
+        assert!(!saved.errors.is_empty());
+        assert_eq!(fake::entry("/srv/data/b.txt"), Some(Some(b"b".to_vec())));
+        assert!(!fake::was_removed("/srv/data/b.txt"));
+        assert!(saved.manifest.files.contains_key("b.txt"));
         fake::uninstall();
     }
 

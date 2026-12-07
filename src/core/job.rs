@@ -266,6 +266,13 @@ impl Job {
             let p = PathBuf::from(&text);
             Ok(if p.is_absolute() { p } else { dir.join(p) }.into_os_string())
         };
+        // Reports and patches are written as local files, so a value that looks like a URL is a
+        // path beside the job file too, where `outputs` checks it.
+        let output = |field: &str, v: &str| -> Result<OsString, String> {
+            let text = expand(v).map_err(|e| format!("{field}: {e}"))?;
+            let p = PathBuf::from(&text);
+            Ok(if p.is_absolute() { p } else { dir.join(p) }.into_os_string())
+        };
         let mut args: Vec<OsString> = Vec::new();
         let mut opt = |name: &str, value: Option<OsString>| {
             let mut a = OsString::from(format!("--{name}"));
@@ -341,10 +348,10 @@ impl Job {
             opt("numeric-tolerance", text(&t.to_string()));
         }
         if let Some(r) = &self.report {
-            opt("report", Some(path("report", r)?));
+            opt("report", Some(output("report", r)?));
         }
         if let Some(p) = &self.patch {
-            opt("patch", Some(path("patch", p)?));
+            opt("patch", Some(output("patch", p)?));
         }
         if let Some(s) = &self.patch_style {
             opt("patch-style", text(s));
@@ -615,6 +622,28 @@ mod tests {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_report_named_like_a_url_is_written_beside_the_job_file() {
+        let dir = Path::new("/jobs");
+        let j = job(
+            r#"{"left": "https://example.com/a", "right": "b",
+                "report": "sftp://h/r.html", "patch": "https://h/p.diff"}"#,
+        )
+        .unwrap();
+        let a = args(&j.prepare(dir).unwrap());
+        let report = format!("--report={}", dir.join("sftp://h/r.html").display());
+        let patch = format!("--patch={}", dir.join("https://h/p.diff").display());
+        assert!(a.contains(&report), "{a:?}");
+        assert!(a.contains(&patch), "{a:?}");
+        // The compared URL is still passed as it is.
+        assert!(a.contains(&"https://example.com/a".to_string()), "{a:?}");
+        // And the outside check looks where the report is written.
+        assert_eq!(
+            j.outputs(dir),
+            [dir.join("sftp://h/r.html"), dir.join("https://h/p.diff")]
+        );
     }
 
     #[test]

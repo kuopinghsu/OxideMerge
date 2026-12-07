@@ -8,9 +8,11 @@
 //!   <side index="0" role="left" name="…"/> …
 //!   <rules name="…"/>                                     (when a rules file is used)
 //!   <statistics …/>
-//!   text:   <difference index="1" kind="changed|added|removed|left-only|right-only|both-same|conflict"
-//!                       ignored="false"><lines side="0" start="12" count="2"><line number="12">…</line>…</lines>…</difference>
-//!           <bookmark side="0" line="5">comment</bookmark>
+//!   text:   <differences>
+//!             <difference index="1" kind="changed|added|removed|left-only|right-only|both-same|compatible|conflict"
+//!                         ignored="false"><lines side="0" start="12" count="2"><line number="12">…</line>…</lines>…</difference> …
+//!           </differences>
+//!           <bookmarks><bookmark side="0" line="5">comment</bookmark> …</bookmarks>   (when there are bookmarks)
 //!           <table-match version="1" header="true" columns="position|name" order="left|right|key"
 //!                        ignore-order="false" abs-tolerance="0" rel-tolerance="0.01">
 //!             <key name="id"/> or <key column="3"/> …
@@ -18,8 +20,10 @@
 //!             <warning kind="duplicate_header|unpaired_columns|duplicate_keys|empty_keys"
 //!                      side="0" …/> …
 //!           </table-match>                            (a table whose rows were matched by key)
-//!   folder: <item path="…" name="…" folder="…" type="file|folder" status="identical|different|unique|error|other"
-//!                 description="…"><on side="0" date="…" size="…"/>…</item>
+//!   folder: <items>
+//!             <item path="…" name="…" folder="…" type="file|folder" status="identical|different|unique|error|other"
+//!                   description="…"><on side="0" date="…" size="…"/>…</item> …
+//!           </items>
 //! </comparison>
 //! ```
 //!

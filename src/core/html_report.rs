@@ -1756,10 +1756,32 @@ impl Redact {
     pub(crate) fn apply(&self, s: &str) -> String {
         let mut s = s.to_string();
         for (from, to) in &self.0 {
-            s = s.replace(from.as_str(), to);
+            s = replace_whole_path(&s, from, to);
         }
         s
     }
+}
+
+/// `s` with each `from` that ends where a path may end replaced by `to`. A match that a name
+/// goes on after, as `/a/proj` in `/a/proj-old`, is another path and is kept.
+fn replace_whole_path(s: &str, from: &str, to: &str) -> String {
+    let name_char = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '~' | '+' | '@');
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(from) {
+        let after = &rest[i + from.len()..];
+        let mut next = after.chars();
+        let goes_on = match next.next() {
+            Some('.') => next.next().is_some_and(|c| name_char(c) || c == '.'),
+            Some(c) => name_char(c),
+            None => false,
+        };
+        out.push_str(&rest[..i]);
+        out.push_str(if goes_on { from } else { to });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The value of a setting of a folder report: text, or a list, either in the code font.
@@ -2485,6 +2507,22 @@ fn folder_report_within(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_paths_replaces_whole_paths_only() {
+        let roots = [PathBuf::from("/home/u/proj"), PathBuf::from("/home/u/other")];
+        let redact = Redact::new(true, &roots, &roots);
+        let left = format!("[{}]", side_name(0, 2));
+        assert_eq!(
+            redact.apply("/home/u/proj/a.txt and /home/u/proj."),
+            format!("{left}/a.txt and {left}.")
+        );
+        assert_eq!(
+            redact.apply("/home/u/proj-old/data.csv /home/u/proj.bak"),
+            "/home/u/proj-old/data.csv /home/u/proj.bak"
+        );
+        assert_eq!(redact.apply("'/home/u/proj': denied"), format!("'{left}': denied"));
+    }
     use crate::core::diff::compute;
     use crate::core::filter::FileFilter;
     use crate::core::folder::{FolderOptions, Progress, Scanner};

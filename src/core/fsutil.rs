@@ -1174,6 +1174,11 @@ fn read_windows_dacl(
                 _ => return Err(err),
             }
         }
+        // A descriptor is never empty: a size of zero would leave `data` dangling for the
+        // conversion below.
+        if needed == 0 {
+            return Err(std::io::Error::other("empty security descriptor"));
+        }
         let length = needed;
         let mut descriptor = vec![0u32; (length as usize).div_ceil(4)];
         let data = descriptor.as_mut_ptr().cast();

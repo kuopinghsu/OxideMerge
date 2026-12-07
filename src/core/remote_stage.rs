@@ -253,8 +253,10 @@ fn stage(
     check(cancel)?;
     let file = match s.create(&tmp, perm) {
         Ok(file) => file,
-        // A folder the user may not create files in, whose file may still be writable.
-        Err(_) if keep.is_some() => return Ok(None),
+        // A folder the user may not create files in, whose file may still be writable. Only
+        // that: a full disk, a quota or a lost connection would fail a write in place too,
+        // part way, leaving the file partly written.
+        Err(e) if keep.is_some() && denied(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
     match fill(s, file, &tmp, target, from, keep, cancel) {
@@ -272,6 +274,21 @@ fn stage(
             Err(_) => e.context(LeftOver { path: tmp }),
         }),
     }
+}
+
+/// Whether `e` is the server refusing permission: SFTP's `SSH_FX_PERMISSION_DENIED`, or an
+/// I/O error saying so.
+fn denied(e: &anyhow::Error) -> bool {
+    /// `SSH_FX_PERMISSION_DENIED` of the SFTP protocol.
+    const FX_PERMISSION_DENIED: i32 = 3;
+    e.chain().any(|cause| {
+        cause
+            .downcast_ref::<ssh2::Error>()
+            .is_some_and(|e| e.code() == ssh2::ErrorCode::SFTP(FX_PERMISSION_DENIED))
+            || cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    })
 }
 
 /// The part of [`stage`] done through `file`, the staged copy `tmp`, once created.
@@ -495,8 +512,11 @@ pub(crate) fn replace(
     // Otherwise the original is renamed aside first.
     let old = temp_name(target, "old");
     if let Err(e) = rename_timed(s, target, &old, false) {
-        return match s.meta(&old) {
-            Ok(None) => match s.meta(target) {
+        match s.meta(&old) {
+            // Renamed after all, its reply lost: the save goes on, the original checked below
+            // and put back should anything fail.
+            Ok(Some(m)) if m.is_file && m.stamp == expected => {}
+            Ok(None) => return match s.meta(target) {
                 // A server that renames no files, the original still as it was: written in
                 // place instead.
                 Ok(Some(m)) if m.is_file && m.stamp == expected => match s.remove(tmp) {
@@ -506,8 +526,8 @@ pub(crate) fn replace(
                 Ok(_) => Err(drop_tmp(changed(target))),
                 Err(_) => Err(drop_tmp(e)),
             },
-            _ => Err(uncertain(e, vec![tmp.clone(), old])),
-        };
+            _ => return Err(uncertain(e, vec![tmp.clone(), old])),
+        }
     }
     let put_back = |e: anyhow::Error| match rename_timed(s, &old, target, false) {
         Ok(()) => drop_tmp(e),
@@ -576,6 +596,8 @@ mod tests {
         Drop,
         /// The server does it, then the connection drops before the reply arrives.
         LoseReply,
+        /// The server does it, but its reply is lost (a timeout); the connection stays up.
+        NoReply,
         /// The server does it and replies, then the connection drops.
         DropAfter,
         /// The connection drops after this percentage of the bytes was written.
@@ -735,6 +757,7 @@ mod tests {
                     self.down.set(true);
                     bail!("connection lost");
                 }
+                Some(Fault::NoReply) => bail!("no reply"),
                 Some(Fault::DropAfter) => self.down.set(true),
                 _ => {}
             }
@@ -752,7 +775,14 @@ mod tests {
 
         fn create(&self, path: &str, perm: u32) -> Result<Box<dyn NewFile + '_>> {
             let fault = self.step(format!("create {}", Self::kind(path)))?;
-            if !self.mkfile || self.files.borrow().contains_key(path) {
+            if !self.mkfile {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("{path}: cannot create"),
+                )
+                .into());
+            }
+            if self.files.borrow().contains_key(path) {
                 bail!("{path}: cannot create");
             }
             self.put(path, b"", self.me, perm & !0o022);
@@ -1105,6 +1135,32 @@ mod tests {
         let uncertain = e.downcast_ref::<Uncertain>().unwrap();
         let old = uncertain.left.iter().find(|p| p.contains("-old-")).unwrap();
         assert_eq!(s.bytes(old).unwrap(), b"original contents\n");
+    }
+
+    /// The original renamed aside, but the reply lost while the connection stays up: the save
+    /// goes on, rather than leaving the file missing under its hidden name.
+    #[test]
+    fn a_lost_reply_to_renaming_the_original_aside_still_saves() {
+        let s = Mem::new().fault("rename target>old", Fault::NoReply);
+        let saved = run(&s).unwrap().unwrap();
+        assert_eq!(s.bytes(TARGET).unwrap(), NEW);
+        assert_eq!(saved.stamp, s.stamp(TARGET));
+        assert!(saved.left_over.is_none());
+        assert!(s.others().is_empty(), "{:?}", s.others());
+    }
+
+    /// Only a refused permission writes the file in place instead; any other failure to create
+    /// the staged copy fails the save, leaving the file as it was.
+    #[test]
+    fn only_a_refused_permission_to_create_writes_in_place() {
+        let mut s = Mem::new();
+        s.mkfile = false;
+        assert!(run(&s).unwrap().is_none());
+
+        let s = Mem::new().fault("create new", Fault::Refuse);
+        let e = run(&s).unwrap_err();
+        assert!(has::<Unchanged>(&e), "{e:#}");
+        assert_eq!(s.bytes(TARGET).unwrap(), b"original contents\n");
     }
 
     #[test]

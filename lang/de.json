@@ -86,6 +86,7 @@
   "msg.remote_ssh_config_hint": "Host-Aliase, Benutzer, Ports, Schlüssel und Sprung-Hosts aus ~/.ssh/config werden wie von ssh befolgt; ein ProxyJump oder ProxyCommand dort tritt an die Stelle des Proxys.",
   "msg.remote_ask_server": "{server} fragt:",
   "msg.proxy_bad": "Keine Proxy-Adresse: {proxy}. Schreiben Sie socks5://host:port oder http://host:port.",
+  "msg.proxy_user_colon": "Ein HTTP-Proxy kann keinen Benutzernamen mit „:“ anmelden: {proxy}. Verwenden Sie einen SOCKS5-Proxy oder einen anderen Benutzernamen.",
   "msg.proxy_url_password": "Eine Proxy-Adresse darf kein Passwort enthalten: Es würde in Shell-Verläufen und Prozesslisten landen. Setzen Sie stattdessen {var}.",
   "msg.proxy_unreachable": "Keine Verbindung zum Proxy {proxy} möglich",
   "msg.proxy_refused": "Der Proxy {proxy} hat keine Verbindung zu {server} hergestellt",

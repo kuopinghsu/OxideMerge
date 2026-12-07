@@ -855,6 +855,11 @@ impl Client {
         if utf8 {
             c.cmd("OPTS UTF8 ON")?;
         }
+        // A server may leave facts out of `MLST` and `MLSD` until asked for them; without a
+        // size every file would look empty. One that refuses still answers what it can.
+        if c.mlst {
+            c.cmd("OPTS MLST type;size;modify;")?;
+        }
         let pwd = c.cmd("PWD")?;
         if pwd.code == 257 {
             if let Some(home) = quoted(&pwd.text) {
@@ -916,12 +921,34 @@ impl Client {
             .collect())
     }
 
+    /// Whether the listing of `remote`'s folder names it.
+    fn listed(&self, remote: &str, cancel: &AtomicBool) -> Result<bool> {
+        let trimmed = remote.trim_end_matches('/');
+        let (parent, name) = match trimmed.rfind('/') {
+            Some(0) => ("/", &trimmed[1..]),
+            Some(i) => (&trimmed[..i], &trimmed[i + 1..]),
+            None => (".", trimmed),
+        };
+        Ok(self.listing(parent, cancel)?.iter().any(|e| e.name == name))
+    }
+
     fn file_stamp(c: &mut Control, remote: &str, file_only: bool) -> Result<Option<RemoteStamp>> {
+        // A file `MLST` described without its size, which `SIZE` is asked for below: it is
+        // there, so a 550 to `SIZE` is a refusal to tell, not that it is gone.
+        let mut described = false;
         if c.mlst {
-            return Ok(c
-                .mlst(remote)?
-                .filter(|entry| !file_only || entry.kind == Kind::File)
-                .map(|e| e.stamp.unwrap_or_default()));
+            match c.mlst(remote)? {
+                Some(Entry {
+                    kind: Kind::File,
+                    stamp: None,
+                    ..
+                }) => described = true,
+                entry => {
+                    return Ok(entry
+                        .filter(|entry| !file_only || entry.kind == Kind::File)
+                        .map(|e| e.stamp.unwrap_or_default()))
+                }
+            }
         }
         let size = c.cmd(&format!("SIZE {remote}"))?;
         let size = match size.code {
@@ -930,6 +957,7 @@ impl Client {
                 .trim()
                 .parse()
                 .with_context(|| format!("{}: {size}", tr("msg.ftp_bad_reply")))?,
+            550 if described => bail!("{size}"),
             550 if file_only => return Ok(None),
             550 => {
                 return Ok((c.probe(remote)? == Some(EntryKind::Dir)).then(RemoteStamp::default));
@@ -1149,7 +1177,11 @@ impl RemoteWrite for Client {
                 &[("path", remote.to_string())]
             ));
         }
-        if expected.is_none() && now.is_some() {
+        // A 550 reply, that `now` reads as nothing there, may also mean the server would not say
+        // (no permission, a busy file): the folder's listing is to be without the name too, or
+        // a file there would be written over.
+        // A folder that cannot be listed (one only uploaded to) tells nothing more.
+        if expected.is_none() && (now.is_some() || self.listed(remote, cancel).unwrap_or(false)) {
             bail!(trf(
                 "msg.remote_created_meanwhile",
                 &[("path", remote.to_string())]
@@ -1331,8 +1363,11 @@ fn parse_mlsd(line: &str) -> Option<Entry> {
     Some(Entry {
         name,
         kind,
+        // Without a size the stamp is not known, rather than that of an empty file.
         stamp: (kind == Kind::File)
-            .then(|| RemoteStamp::new(size.unwrap_or(0), modified.unwrap_or(0))),
+            .then_some(size)
+            .flatten()
+            .map(|size| RemoteStamp::new(size, modified.unwrap_or(0))),
     })
 }
 
@@ -1356,19 +1391,25 @@ fn parse_mlst(line: &str) -> Option<Entry> {
 /// of IIS. Its time is too coarse to tell a change by, so it gives no stamp.
 fn parse_list(line: &str) -> Option<Entry> {
     // The start of each of the first `n` space-separated fields, then of the rest.
-    fn fields(line: &str, n: usize) -> Option<(Vec<&str>, &str)> {
+    /// With `one_space`, the rest starts after the single space that ends the last field, so
+    /// that a name starting with spaces keeps them.
+    fn fields(line: &str, n: usize, one_space: bool) -> Option<(Vec<&str>, &str)> {
         let mut out = Vec::new();
         let mut rest = line.trim_start();
-        for _ in 0..n {
+        for i in 0..n {
             let end = rest.find(' ')?;
             out.push(&rest[..end]);
-            rest = rest[end..].trim_start();
+            rest = match (one_space, i + 1 == n) {
+                (true, true) => &rest[end + 1..],
+                _ => rest[end..].trim_start(),
+            };
         }
         Some((out, rest))
     }
     let first = line.chars().next()?;
     if first.is_ascii_digit() {
-        let (f, name) = fields(line, 3)?;
+        // The `<DIR>` column is padded: the name starts after the spaces.
+        let (f, name) = fields(line, 3, false)?;
         let kind = if f[2].eq_ignore_ascii_case("<DIR>") {
             Kind::Dir
         } else {
@@ -1386,7 +1427,8 @@ fn parse_list(line: &str) -> Option<Entry> {
         'l' => Kind::Link,
         _ => return None,
     };
-    let (_, name) = fields(line, 8)?;
+    // `ls -l` puts one space between the time or year and the name.
+    let (_, name) = fields(line, 8, true)?;
     let name = match kind {
         Kind::Link => name.split(" -> ").next().unwrap_or(name),
         _ => name,
@@ -1533,6 +1575,9 @@ mod tests {
         );
         assert!(parse_mlsd("type=cdir; .").is_none());
         assert_eq!(parse_mlst("type=cdir; /srv/x").unwrap().kind, Kind::Dir);
+        // A file described without its size has no stamp, not an empty file's.
+        let e = parse_mlsd("type=file;modify=20250101120000; a.txt").unwrap();
+        assert_eq!((e.kind, e.stamp), (Kind::File, None));
         assert!(parse_mlst("size=3; /srv/x").is_none());
         assert_eq!(
             parse_mlsd("type=OS.unix=slink:/x;size=1; ln").unwrap().kind,
@@ -1546,6 +1591,8 @@ mod tests {
         let e = parse_list("lrwxrwxrwx 1 ann staff 3 Jan 1 12:00 ln -> sub").unwrap();
         assert_eq!((e.name.as_str(), e.kind), ("ln", Kind::Link));
         assert!(parse_list("total 8").is_none());
+        let e = parse_list("-rw-r--r-- 1 ann staff 5 Jan 1 12:00   spaced.txt").unwrap();
+        assert_eq!(e.name, "  spaced.txt");
         let e = parse_list("01-02-26  10:15AM       <DIR>          Old Stuff").unwrap();
         assert_eq!((e.name.as_str(), e.kind), ("Old Stuff", Kind::Dir));
         let e = parse_list("01-02-26  10:15AM                  42 notes.txt").unwrap();
@@ -1663,6 +1710,31 @@ mod tests {
             seed(server.root.path());
             round_trip(&conn(Protocol::Ftp, server.port), server.root.path());
         }
+    }
+
+    /// A file `MLST` describes without its size, and whose size `SIZE` will not tell, is
+    /// there: reading or writing it fails with the server's reply, never as a file gone.
+    #[test]
+    fn a_file_without_a_size_is_not_taken_for_one_gone() {
+        let server = ts::start(Options {
+            security: Security::Plain,
+            mlst: true,
+            epsv: true,
+            no_size: true,
+            ..Default::default()
+        });
+        seed(server.root.path());
+        let c = conn(Protocol::Ftp, server.port);
+        let never = AtomicBool::new(false);
+        let err = format!("{:#}", remote::fetch(&c, "/data/a.txt", &never).err().unwrap());
+        assert!(err.contains("550 Not a file"), "{err}");
+        let local = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(local.path(), "mine").unwrap();
+        let err = remote::upload(&c, local.path(), "/data/a.txt", None, None, &never)
+            .err()
+            .unwrap();
+        assert!(format!("{err:#}").contains("550 Not a file"), "{err:#}");
+        assert_eq!(read(server.root.path().join("data/a.txt")), "alpha");
     }
 
     #[test]

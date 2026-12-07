@@ -85,8 +85,11 @@ fn files() -> Vec<(PathBuf, PathBuf, bool)> {
             false,
         ));
     } else if let Some(data) = std::env::var_os("ProgramData") {
+        // Checked as the user's own is: unlike `/etc/ssh`, `%ProgramData%` lets any user make
+        // a folder in it, so where OpenSSH has not made `ssh` there, another user could, with a
+        // `ProxyCommand` this user would run.
         let ssh = PathBuf::from(data).join("ssh");
-        out.push((ssh.join("ssh_config"), ssh, false));
+        out.push((ssh.join("ssh_config"), ssh, true));
     }
     out
 }
@@ -145,7 +148,12 @@ fn unix_login_name() -> Option<String> {
                 &mut result,
             );
             if rc == libc::ERANGE {
-                buf.resize(buf.len().saturating_mul(2).max(1024), 0);
+                // No entry is this large; a library that keeps asking for more is refused
+                // rather than growing the buffer without end.
+                if buf.len() >= 1 << 20 {
+                    return None;
+                }
+                buf.resize(buf.len() * 2, 0);
                 continue;
             }
             if rc != 0 || result.is_null() {

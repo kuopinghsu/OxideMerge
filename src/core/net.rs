@@ -89,12 +89,19 @@ impl Proxy {
                 }
             }
             None => match host_port.rsplit_once(':') {
+                // An IPv6 address needs its brackets, or its last group would read as the port.
+                Some((host, _)) if host.contains(':') => bail!(bad()),
                 Some((host, port)) => (host, Some(port)),
                 None => (host_port, None),
             },
         };
         if host.is_empty() || host.contains([' ', '@']) {
             bail!(bad());
+        }
+        // Basic authentication ends the user name at its first `:` (RFC 7617), so the proxy
+        // would check another user and password than these.
+        if kind == ProxyKind::Http && user.as_deref().is_some_and(|u| u.contains(':')) {
+            bail!(trf("msg.proxy_user_colon", &[("proxy", shown.clone())]));
         }
         let port = match port {
             Some(p) => p.parse().ok().filter(|&p: &u16| p > 0).with_context(bad)?,
@@ -214,27 +221,22 @@ pub(crate) fn connect(
 /// Looks `host` up (failing with why it could not be) and tries each of its addresses in turn,
 /// giving the last one's failure to connect.
 fn direct(host: &str, port: u16, cancel: &AtomicBool) -> Result<std::io::Result<TcpStream>> {
-    let addrs = resolve(host, port)?;
+    let mut addrs = resolve(host, port)?;
     check(cancel)?;
     // Local services can listen on just one address family, and a loopback address may
     // silently drop connections (`localhost` is `::1` first, where a forwarded port often
-    // only answers on `127.0.0.1`): these are all tried at once, and the first to connect is
-    // taken, so that neither the 20 seconds nor a shorter wait for the one before delays it.
+    // only answers on `127.0.0.1`). Each address is tried in turn with a short limit, so one
+    // dropping silently costs only that, and the server never sees a second connection
+    // opened and given up.
     if addrs.len() > 1 && addrs.iter().all(|addr| addr.ip().is_loopback()) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        for addr in addrs {
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(TcpStream::connect_timeout(&addr, LOOPBACK_TIMEOUT));
-            });
-        }
-        drop(tx);
+        loopback_order(&mut addrs);
         let mut tcp = Err(std::io::Error::other("no address"));
-        for tried in rx {
-            tcp = tried;
+        for addr in &addrs {
+            tcp = TcpStream::connect_timeout(addr, LOOPBACK_TIMEOUT);
             if tcp.is_ok() {
                 break;
             }
+            check(cancel)?;
         }
         return Ok(tcp);
     }
@@ -247,6 +249,14 @@ fn direct(host: &str, port: u16, cancel: &AtomicBool) -> Result<std::io::Result<
         check(cancel)?;
     }
     Ok(tcp)
+}
+
+/// Puts IPv4 loopback addresses before IPv6 ones, keeping the order within each. A forwarded
+/// port or a local server answers on `127.0.0.1` more often than on `::1`, and Windows does
+/// not refuse a connection to a port nobody listens on at once: it tries again for about two
+/// seconds, so each address tried in vain there costs the whole [`LOOPBACK_TIMEOUT`].
+fn loopback_order(addrs: &mut [std::net::SocketAddr]) {
+    addrs.sort_by_key(|addr| !addr.is_ipv4());
 }
 
 /// How long connecting to one of this machine's own addresses may take.
@@ -656,6 +666,9 @@ mod tests {
             "socks5://h:0",
             "http://h/path",
             "socks5://a%+F@h",
+            // An IPv6 address without its brackets.
+            "socks5://2001:db8::5",
+            "socks5://::1:1080",
         ] {
             assert!(Proxy::parse(bad).is_err(), "{bad}");
         }
@@ -669,6 +682,26 @@ mod tests {
             let e = format!("{:#}", Proxy::parse(bad).unwrap_err());
             assert!(!e.contains("secret") && e.contains("ann:***@h"), "{e}");
         }
+        // Basic authentication cannot carry a `:` in the user name; SOCKS5 can.
+        let e = format!("{:#}", Proxy::parse("http://corp%3Aann:secret@h").unwrap_err());
+        assert_eq!(
+            e,
+            trf("msg.proxy_user_colon", &[("proxy", "http://corp%3Aann:***@h".into())])
+        );
+        let p = Proxy::parse("socks5://corp%3Aann@h").unwrap();
+        assert_eq!(p.user.as_deref(), Some("corp:ann"));
+    }
+
+    #[test]
+    fn ipv4_loopback_is_tried_first() {
+        let mut addrs: Vec<std::net::SocketAddr> = ["[::1]:22", "127.0.0.1:22", "127.0.0.2:22"]
+            .map(|a| a.parse().unwrap())
+            .to_vec();
+        loopback_order(&mut addrs);
+        assert_eq!(
+            addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            ["127.0.0.1:22", "127.0.0.2:22", "[::1]:22"]
+        );
     }
 
     #[test]

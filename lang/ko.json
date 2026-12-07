@@ -86,6 +86,7 @@
   "msg.remote_ssh_config_hint": "~/.ssh/config의 호스트 별칭, 사용자, 포트, 키, 점프 호스트를 ssh와 똑같이 따릅니다. 거기에 있는 ProxyJump 또는 ProxyCommand가 프록시를 대신합니다.",
   "msg.remote_ask_server": "{server}의 질문:",
   "msg.proxy_bad": "프록시 주소가 아닙니다: {proxy}. socks5://호스트:포트 또는 http://호스트:포트 형식으로 입력하세요.",
+  "msg.proxy_user_colon": "HTTP 프록시는 \":\"가 포함된 사용자 이름으로 로그인할 수 없습니다: {proxy}. SOCKS5 프록시나 다른 사용자 이름을 사용하세요.",
   "msg.proxy_url_password": "프록시 주소에는 암호를 넣을 수 없습니다. 셸 기록과 프로세스 목록에 남게 됩니다. 대신 {var}을(를) 설정하세요.",
   "msg.proxy_unreachable": "프록시 {proxy}에 연결할 수 없습니다",
   "msg.proxy_refused": "프록시 {proxy}가 {server}에 연결하지 않았습니다",

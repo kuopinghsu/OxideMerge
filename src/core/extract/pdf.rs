@@ -888,7 +888,14 @@ impl<'a> Document<'a> {
                 }
                 other => bail!("unsupported stream filter {other}"),
             };
+            // Cut at the most a stream is read for, what came after is not there: said so,
+            // rather than reading the rest as the whole stream.
             if body.len() > MAX_STREAM {
+                let why = || too_large_stream();
+                if whole {
+                    bail!("{}", why());
+                }
+                self.unreadable(why);
                 body.truncate(MAX_STREAM);
             }
             if let Some(parms) = parms.get(i).and_then(Object::as_dict) {
@@ -1732,6 +1739,13 @@ fn after_inline_image(content: &[u8], at: usize) -> usize {
 }
 
 /// Why a file is not read past the work it has asked for.
+fn too_large_stream() -> String {
+    format!(
+        "a part of the file is larger than {} MiB once decoded",
+        MAX_STREAM >> 20
+    )
+}
+
 fn too_much() -> String {
     format!(
         "the file needs more than {} MiB to be decoded",
@@ -1944,7 +1958,8 @@ fn glyph_char(name: &str) -> Option<char> {
 /// How the reading of a Flate stream ended.
 #[derive(PartialEq)]
 enum Inflated {
-    /// At the end the stream marks, or at the most bytes a stream is read for.
+    /// At the end the stream marks, or past the most bytes a stream is read for: the caller
+    /// tells that from the length, which is then more than [`MAX_STREAM`].
     Whole,
     /// Out of bytes before the end the stream marks.
     Cut,
@@ -1957,7 +1972,7 @@ fn inflate_as(body: &[u8], zlib: bool) -> (Vec<u8>, Inflated) {
     let mut reader = flate2::Decompress::new(zlib);
     let mut out = Vec::new();
     loop {
-        if out.len() >= MAX_STREAM {
+        if out.len() > MAX_STREAM {
             return (out, Inflated::Whole);
         }
         // Room to write into, so that a step that reads and writes nothing is out of bytes.
@@ -6011,6 +6026,27 @@ second page
 
     /// A compressed stream that runs out before its end keeps what it has, and says that some
     /// is missing; a tab in a string stays the space it is.
+    /// A stream that decodes to more than is read of one keeps what fits, and the text says
+    /// the rest is missing rather than passing for the whole page.
+    #[test]
+    fn a_stream_past_the_most_decoded_is_said_to_be_incomplete() {
+        let text_run = b"BT /F1 12 Tf 72 720 Td (early) Tj ET\n";
+        // Run-length packed: the text as it is, then runs of 128 spaces past the limit.
+        let mut packed = vec![(text_run.len() - 1) as u8];
+        packed.extend_from_slice(text_run);
+        for _ in 0..MAX_STREAM / 128 + 1 {
+            packed.extend_from_slice(&[129, b' ']);
+        }
+        packed.push(128);
+        let file = build(
+            &one_page(stream("/Filter /RunLengthDecode", &packed), HELVETICA),
+            "",
+        );
+        let read = text(&file).unwrap();
+        assert!(read.starts_with("early\n"), "{read}");
+        assert!(read.contains(&incomplete_note()), "{read}");
+    }
+
     #[test]
     fn a_compressed_stream_cut_short_in_its_data_is_said_to_be_incomplete() {
         let mut content = b"BT /F1 12 Tf 72 720 Td 14 TL\n".to_vec();

@@ -275,10 +275,24 @@ fn list_dir(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Ent
             )
         })?;
         let md = e.metadata()?;
+        if md.file_type().is_symlink() {
+            // A link is listed as a file, not walked into, and compared by what it points to:
+            // its size and date are the target's, as the compare reads it and a refresh
+            // finds them. A link to anything but a file (or to nothing) cannot be compared.
+            let target = std::fs::metadata(e.path()).ok().filter(|t| t.is_file());
+            v.push(Entry {
+                name,
+                is_dir: false,
+                special: target.is_none(),
+                size: target.as_ref().map_or(0, |t| t.len()),
+                mtime: target.and_then(|t| t.modified().ok()),
+            });
+            continue;
+        }
         v.push(Entry {
             name,
             is_dir: md.is_dir(),
-            special: !md.is_dir() && !md.is_file() && !md.file_type().is_symlink(),
+            special: !md.is_dir() && !md.is_file(),
             size: if md.is_dir() { 0 } else { md.len() },
             mtime: md.modified().ok(),
         });
@@ -1485,6 +1499,31 @@ pub fn status_counts(items: &[DirItem]) -> (usize, usize, usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_link_has_the_size_of_its_target_and_a_link_to_no_file_is_special() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.bin");
+        std::fs::write(&target, vec![7u8; 5000]).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join("file-link")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("gone"), dir.path().join("dangling")).unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("sub"), dir.path().join("dir-link")).unwrap();
+        let entries = list_dir(dir.path(), false, true).unwrap();
+        let entry = |name: &str| entries.iter().find(|e| e.name == name).unwrap();
+        let link = entry("file-link");
+        assert!(!link.is_dir && !link.special);
+        assert_eq!(link.size, 5000);
+        assert_eq!(
+            link.mtime,
+            std::fs::metadata(&target).unwrap().modified().ok()
+        );
+        for name in ["dangling", "dir-link"] {
+            let e = entry(name);
+            assert!(!e.is_dir && e.special, "{name}");
+        }
+    }
 
     #[test]
     fn structured_files_equal_by_structure_are_identical_only_when_asked() {

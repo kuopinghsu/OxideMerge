@@ -12,7 +12,23 @@ pub fn has_markers(path: &Path) -> bool {
     let Ok(bytes) = std::fs::read(path) else {
         return false;
     };
-    bytes.starts_with(b"<<<<<<<") || bytes.windows(8).any(|w| w == b"\n<<<<<<<")
+    bytes
+        .split(|&b| b == b'\n')
+        .any(|line| marker_bytes(line, b'<'))
+}
+
+/// Whether `line` is a conflict marker of `c`: the character seven times, alone or followed
+/// by a space and a label, as Git writes them. A longer run, such as a heading underline of
+/// `=`, is text.
+fn marker_bytes(line: &[u8], c: u8) -> bool {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    line.len() >= 7
+        && line[..7].iter().all(|&b| b == c)
+        && line.get(7).is_none_or(|&b| b == b' ')
+}
+
+fn is_marker(line: &str, c: u8) -> bool {
+    marker_bytes(line.as_bytes(), c)
 }
 
 pub struct ConflictParts {
@@ -44,15 +60,15 @@ pub fn parse(lines: &[String]) -> Option<ConflictParts> {
     };
     let mut state = State::Common;
     for l in lines {
-        if l.starts_with("<<<<<<<") && state == State::Common {
+        if is_marker(l, b'<') && state == State::Common {
             state = State::Mine;
             p.conflicts += 1;
-        } else if l.starts_with("|||||||") && state == State::Mine {
+        } else if is_marker(l, b'|') && state == State::Mine {
             state = State::Base;
             p.has_base = true;
-        } else if l.starts_with("=======") && (state == State::Mine || state == State::Base) {
+        } else if is_marker(l, b'=') && (state == State::Mine || state == State::Base) {
             state = State::Theirs;
-        } else if l.starts_with(">>>>>>>") && state == State::Theirs {
+        } else if is_marker(l, b'>') && state == State::Theirs {
             state = State::Common;
         } else {
             match state {
@@ -86,6 +102,23 @@ mod tests {
         assert_eq!(p.theirs, vec!["a", "theirs", "z"]);
         assert_eq!(p.base, vec!["a", "z"]);
         assert_eq!(p.conflicts, 1);
+    }
+
+    #[test]
+    fn longer_runs_of_marker_characters_are_text() {
+        let text = "Intro\n<<<<<<< HEAD\nTitle\n=========\nmine\n=======\nTitle\n=========\ntheirs\n>>>>>>> branch\r\n>>>>>>>>\n";
+        let lines: Vec<String> = text.lines().map(String::from).collect();
+        let p = parse(&lines).unwrap();
+        assert_eq!(p.mine, ["Intro", "Title", "=========", "mine", ">>>>>>>>"]);
+        assert_eq!(p.theirs, ["Intro", "Title", "=========", "theirs", ">>>>>>>>"]);
+        assert_eq!(p.conflicts, 1);
+        // An underline of `<` alone is not a conflict.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("u.txt");
+        std::fs::write(&file, "Title\n<<<<<<<<<<\n").unwrap();
+        assert!(!has_markers(&file));
+        std::fs::write(&file, "a\r\n<<<<<<<\r\nb\r\n").unwrap();
+        assert!(has_markers(&file));
     }
 
     #[test]

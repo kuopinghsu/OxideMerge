@@ -1400,12 +1400,13 @@ pub fn plan(
                     | (Kind::Link, Kind::Missing)
                     | (Kind::Missing, Kind::Link)
             );
-        let conflict = if !link
+        // A link first: the compare marks one to anything but a file as an error.
+        let conflict = if !link && (ks == Kind::Link || kd == Kind::Link) {
+            Some(Reason::Link)
+        } else if !link
             && (it.status == CmpStatus::Error || ks == Kind::Unreadable || kd == Kind::Unreadable)
         {
             Some(Reason::Unreadable)
-        } else if !link && (ks == Kind::Link || kd == Kind::Link) {
-            Some(Reason::Link)
         } else if ks == Kind::Other || kd == Kind::Other {
             Some(Reason::Special)
         } else if link && it.is_dir {
@@ -1631,10 +1632,11 @@ pub fn plan_two_way(
         let kinds = [left.kind, right.kind, base.kind];
         let problem = if counts[&fold(&rel)] > 1 {
             Some(Reason::NameClash)
+        } else if kinds.contains(&Kind::Link) {
+            // Before an error: the compare marks a link to anything but a file as one.
+            Some(Reason::Link)
         } else if kinds.contains(&Kind::Unreadable) || it.status == CmpStatus::Error {
             Some(Reason::Unreadable)
-        } else if kinds.contains(&Kind::Link) {
-            Some(Reason::Link)
         } else if kinds.contains(&Kind::Other) {
             Some(Reason::Special)
         } else if kinds.contains(&Kind::Dir) && kinds.contains(&Kind::File) {

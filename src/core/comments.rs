@@ -9,6 +9,8 @@ pub struct CommentSyntax {
     quotes: &'static [char],
     /// `'x'` is a character literal (C family), but a lone `'` (a Rust lifetime) is not a quote.
     char_literals: bool,
+    /// A backslash before a line marker makes it a character (`\%` in TeX), not a comment.
+    escaped_markers: bool,
 }
 
 const C: CommentSyntax = CommentSyntax {
@@ -16,90 +18,105 @@ const C: CommentSyntax = CommentSyntax {
     block: &[("/*", "*/")],
     quotes: &['"'],
     char_literals: true,
+    escaped_markers: false,
 };
 const SCRIPT: CommentSyntax = CommentSyntax {
     line: &["//"],
     block: &[("/*", "*/")],
     quotes: &['"', '\'', '`'],
     char_literals: false,
+    escaped_markers: false,
 };
 const CSS: CommentSyntax = CommentSyntax {
     line: &[],
     block: &[("/*", "*/")],
     quotes: &['"', '\''],
     char_literals: false,
+    escaped_markers: false,
 };
 const HASH: CommentSyntax = CommentSyntax {
     line: &["#"],
     block: &[],
     quotes: &['"', '\''],
     char_literals: false,
+    escaped_markers: false,
 };
 const INI: CommentSyntax = CommentSyntax {
     line: &[";", "#"],
     block: &[],
     quotes: &['"'],
     char_literals: false,
+    escaped_markers: false,
 };
 const SQL: CommentSyntax = CommentSyntax {
     line: &["--"],
     block: &[("/*", "*/")],
     quotes: &['\'', '"'],
     char_literals: false,
+    escaped_markers: false,
 };
 const LUA: CommentSyntax = CommentSyntax {
     line: &["--"],
     block: &[("--[[", "]]")],
     quotes: &['"', '\''],
     char_literals: false,
+    escaped_markers: false,
 };
 const HASKELL: CommentSyntax = CommentSyntax {
     line: &["--"],
     block: &[("{-", "-}")],
     quotes: &['"'],
     char_literals: false,
+    escaped_markers: false,
 };
 const MARKUP: CommentSyntax = CommentSyntax {
     line: &[],
     block: &[("<!--", "-->")],
     quotes: &[],
     char_literals: false,
+    escaped_markers: false,
 };
 const POWERSHELL: CommentSyntax = CommentSyntax {
     line: &["#"],
     block: &[("<#", "#>")],
     quotes: &['"', '\''],
     char_literals: false,
+    escaped_markers: false,
 };
 const LISP: CommentSyntax = CommentSyntax {
     line: &[";"],
     block: &[],
     quotes: &['"'],
     char_literals: false,
+    escaped_markers: false,
 };
 const TEX: CommentSyntax = CommentSyntax {
     line: &["%"],
     block: &[],
     quotes: &[],
     char_literals: false,
+    escaped_markers: true,
 };
 const VB: CommentSyntax = CommentSyntax {
     line: &["'"],
     block: &[],
     quotes: &['"'],
     char_literals: false,
+    escaped_markers: false,
 };
 const FORTRAN: CommentSyntax = CommentSyntax {
     line: &["!"],
     block: &[],
     quotes: &['"', '\''],
     char_literals: false,
+    escaped_markers: false,
 };
 const PHP: CommentSyntax = CommentSyntax {
     line: &["//", "#"],
     block: &[("/*", "*/")],
     quotes: &['"', '\''],
     char_literals: false,
+    escaped_markers: false,
 };
 const TERRAFORM: CommentSyntax = PHP;
 
@@ -177,10 +194,7 @@ pub fn strip<S: AsRef<str>>(lines: &[S], syn: &CommentSyntax) -> Vec<Stripped> {
                         None => break,
                     }
                 }
-                if syn.line.iter().any(|m| rest.starts_with(m)) {
-                    had_comment = true;
-                    break;
-                }
+                // Block openers first: Lua's `--[[` starts with its line marker `--`.
                 for &(open, close) in syn.block {
                     if rest.starts_with(open) {
                         had_comment = true;
@@ -188,6 +202,12 @@ pub fn strip<S: AsRef<str>>(lines: &[S], syn: &CommentSyntax) -> Vec<Stripped> {
                         i += open.len();
                         continue 'line;
                     }
+                }
+                let escaped = syn.escaped_markers
+                    && (line[..i].len() - line[..i].trim_end_matches('\\').len()) % 2 == 1;
+                if !escaped && syn.line.iter().any(|m| rest.starts_with(m)) {
+                    had_comment = true;
+                    break;
                 }
                 let ch = rest.chars().next().unwrap_or(' ');
                 let len = if syn.quotes.contains(&ch) {
@@ -254,6 +274,28 @@ mod tests {
             .into_iter()
             .map(|s| (s.code, s.comment_only))
             .collect()
+    }
+
+    #[test]
+    fn a_lua_block_comment_spans_its_lines() {
+        let out = codes(&["x = 1 --[[ start", "old note", "]] y = 2", "-- line"], "lua");
+        assert_eq!(out[0], ("x = 1".into(), false));
+        assert_eq!(out[1], ("".into(), true));
+        assert_eq!(out[2], (" y = 2".into(), false));
+        assert_eq!(out[3], ("".into(), true));
+    }
+
+    #[test]
+    fn an_escaped_percent_in_tex_is_text() {
+        let out = codes(
+            &["Revenue grew 50\\% in Q3. % note", "line\\\\% comment", "% only"],
+            "tex",
+        );
+        assert_eq!(out[0], ("Revenue grew 50\\% in Q3.".into(), false));
+        assert_eq!(out[1], ("line\\\\".into(), false));
+        assert_eq!(out[2], ("".into(), true));
+        // Without a comment the line is kept as it is.
+        assert_eq!(codes(&["50\\% off"], "tex")[0], ("50\\% off".into(), false));
     }
 
     #[test]

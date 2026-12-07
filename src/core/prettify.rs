@@ -82,6 +82,14 @@ pub fn format(text: &str, format: Format) -> Option<String> {
 /// JSON with two-space indentation and object keys in alphabetical order. A file of one value
 /// per line (JSON Lines) is formatted value by value.
 fn json(text: &str) -> Option<String> {
+    // A reformatted object keeps one value of each key: one that repeats a key is left as it
+    // is written, so that a difference in a copy the reformatting would drop still shows.
+    if !serde_json::Deserializer::from_str(text)
+        .into_iter::<NoRepeatedKeys>()
+        .all(|v| v.is_ok())
+    {
+        return None;
+    }
     let mut out = String::new();
     let values: Vec<serde_json::Value> = serde_json::Deserializer::from_str(text)
         .into_iter()
@@ -95,6 +103,55 @@ fn json(text: &str) -> Option<String> {
         out.push('\n');
     }
     Some(out)
+}
+
+/// A JSON value read only to check that no object in it has a key twice.
+struct NoRepeatedKeys;
+
+impl<'de> serde::Deserialize<'de> for NoRepeatedKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{self, MapAccess, SeqAccess, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = NoRepeatedKeys;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut seen = std::collections::HashSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key) {
+                        return Err(de::Error::custom("a key is repeated"));
+                    }
+                    map.next_value::<NoRepeatedKeys>()?;
+                }
+                Ok(NoRepeatedKeys)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<NoRepeatedKeys>()?.is_some() {}
+                Ok(NoRepeatedKeys)
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(NoRepeatedKeys)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(NoRepeatedKeys)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(NoRepeatedKeys)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(NoRepeatedKeys)
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(NoRepeatedKeys)
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(NoRepeatedKeys)
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 fn write_json(out: &mut String, v: &serde_json::Value, depth: usize) {
@@ -187,6 +244,20 @@ fn xml(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_with_a_repeated_key_is_left_as_written() {
+        assert_eq!(format(r#"{"timeout": 5, "timeout": 30}"#, Format::Json), None);
+        assert_eq!(format(r#"[{"a": {"b": 1, "b": 2}}]"#, Format::Json), None);
+        assert_eq!(format("{\"a\": 1}\n{\"a\": 1, \"a\": 1}\n", Format::Json), None);
+        // The same key in different objects, escaped spellings and exact numbers still format.
+        assert_eq!(
+            format(r#"{"b": {"a": 1}, "a": {"a": 12345678901234567890.5}}"#, Format::Json)
+                .unwrap(),
+            "{\n  \"a\": {\n    \"a\": 12345678901234567890.5\n  },\n  \"b\": {\n    \"a\": 1\n  }\n}\n"
+        );
+        assert_eq!(format(r#"{"a": 1, "a": 2}"#, Format::Json), None);
+    }
 
     #[test]
     fn an_html_page_is_not_taken_for_an_xml_document() {
