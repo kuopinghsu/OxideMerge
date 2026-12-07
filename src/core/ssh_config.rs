@@ -330,6 +330,7 @@ fn windows_config_is_private(file: &std::fs::File) -> std::io::Result<bool> {
     impl Drop for FreeSidGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: `self.0` is a SID from AllocateAndInitializeSid, which FreeSid releases.
                 unsafe {
                     FreeSid(self.0);
                 }
@@ -337,6 +338,8 @@ fn windows_config_is_private(file: &std::fs::File) -> std::io::Result<bool> {
         }
     }
 
+    // SAFETY: each pointer below is filled by the Win32 call just above it and is used only
+    // after that call succeeds. The buffers stay alive for every pointer into them.
     unsafe {
         let mut token = std::ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
@@ -345,6 +348,7 @@ fn windows_config_is_private(file: &std::fs::File) -> std::io::Result<bool> {
         struct CloseToken(windows_sys::Win32::Foundation::HANDLE);
         impl Drop for CloseToken {
             fn drop(&mut self) {
+                // SAFETY: `self.0` is the process token OpenProcessToken opened.
                 unsafe {
                     windows_sys::Win32::Foundation::CloseHandle(self.0);
                 }
@@ -483,7 +487,9 @@ fn windows_config_is_private(file: &std::fs::File) -> std::io::Result<bool> {
             if !matches!(header.AceType, 0 | 5 | 9 | 11) {
                 continue;
             }
-            let Some((mask, sid)) = allow_ace_sid(ace as *const u8, header) else {
+            // SAFETY: GetAce returned this ACE inside the DACL; AceSize is its length in bytes.
+            let ace = std::slice::from_raw_parts(ace as *const u8, header.AceSize as usize);
+            let Some((mask, sid)) = allow_ace_sid(ace, header) else {
                 return Ok(false);
             };
             if mask & WRITE_BITS != 0 {
@@ -495,21 +501,28 @@ fn windows_config_is_private(file: &std::fs::File) -> std::io::Result<bool> {
 }
 
 /// The access mask and SID of an allow ACE, or `None` when the ACE is too short to trust.
+///
+/// `ace` must be the AceSize bytes of one ACE. The returned SID points into that slice.
 #[cfg(windows)]
 fn allow_ace_sid(
-    ace: *const u8,
+    ace: &[u8],
     header: &windows_sys::Win32::Security::ACE_HEADER,
 ) -> Option<(u32, windows_sys::Win32::Security::PSID)> {
     use windows_sys::Win32::Security::{IsValidSid, PSID};
     let size = header.AceSize as usize;
+    if ace.len() < size {
+        return None;
+    }
+    let ace = &ace[..size];
+    // ACCESS_ALLOWED_ACE and ACCESS_ALLOWED_CALLBACK_ACE are a 4-byte header, the mask,
+    // then the SID. The object forms insert a flags word and up to two GUIDs before the SID.
+    let mask = u32::from_le_bytes(ace.get(4..8)?.try_into().ok()?);
     let sid_at = match header.AceType {
-        0 | 9 => 12,
+        0 | 9 => 8,
         5 | 11 => {
-            if size < 16 {
-                return None;
-            }
-            let flags = u32::from_le_bytes(unsafe { std::ptr::read_unaligned(ace.add(12).cast()) });
-            let mut at = 16usize;
+            let flags = u32::from_le_bytes(ace.get(8..12)?.try_into().ok()?);
+            let mut at = 12usize;
+            // ACE_OBJECT_TYPE_PRESENT, then ACE_INHERITED_OBJECT_TYPE_PRESENT.
             if flags & 1 != 0 {
                 at += 16;
             }
@@ -520,19 +533,14 @@ fn allow_ace_sid(
         }
         _ => return None,
     };
-    if sid_at + 8 > size {
-        return None;
-    }
-    let count = unsafe { *ace.add(sid_at + 1) } as usize;
+    let count = *ace.get(sid_at + 1)? as usize;
     let sid_len = 8 + 4 * count;
-    if sid_at + sid_len > size {
-        return None;
-    }
-    let sid = unsafe { ace.add(sid_at) as PSID };
+    let sid_bytes = ace.get(sid_at..sid_at + sid_len)?;
+    let sid = sid_bytes.as_ptr() as PSID;
+    // SAFETY: `sid` points at the in-bounds SID bytes above; IsValidSid only reads them.
     if unsafe { IsValidSid(sid) } == 0 {
         return None;
     }
-    let mask = u32::from_le_bytes(unsafe { std::ptr::read_unaligned(ace.add(8).cast()) });
     Some((mask, sid))
 }
 
@@ -1282,6 +1290,71 @@ Match !canonical
             assert!(!config_is_private(owner, &[ConfigOwner::Other]));
         }
         assert!(!config_is_private(ConfigOwner::Other, &[ConfigOwner::User]));
+    }
+
+    /// ACCESS_ALLOWED_ACE layout: header, mask, then the SID (Everyone = S-1-1-0).
+    #[cfg(windows)]
+    #[test]
+    fn allow_ace_sid_reads_the_mask_and_sid_of_an_access_allowed_ace() {
+        use windows_sys::Win32::Security::{IsValidSid, ACE_HEADER};
+        let ace = [
+            0u8, 0, 20, 0, // ACCESS_ALLOWED_ACE, AceSize 20
+            0x02, 0, 0, 0, // FILE_WRITE_DATA
+            1, 1, 0, 0, 0, 0, 0, 1, // S-1-1-0
+            0, 0, 0, 0,
+        ];
+        let header = ACE_HEADER {
+            AceType: 0,
+            AceFlags: 0,
+            AceSize: 20,
+        };
+        let (mask, sid) = allow_ace_sid(&ace, &header).expect("allow ACE");
+        assert_eq!(mask, 0x02);
+        // SAFETY: `sid` points into `ace` for the duration of this call.
+        assert_ne!(unsafe { IsValidSid(sid) }, 0);
+        // A declared size past the buffer, or a buffer shorter than AceSize, is refused.
+        assert!(allow_ace_sid(&ace[..12], &header).is_none());
+        let short = ACE_HEADER {
+            AceType: 0,
+            AceFlags: 0,
+            AceSize: 12,
+        };
+        assert!(allow_ace_sid(&ace[..12], &short).is_none());
+    }
+
+    /// ACCESS_ALLOWED_OBJECT_ACE without object GUIDs: header, mask, flags, then the SID.
+    #[cfg(windows)]
+    #[test]
+    fn allow_ace_sid_skips_object_ace_flags_before_the_sid() {
+        use windows_sys::Win32::Security::{IsValidSid, ACE_HEADER};
+        let ace = [
+            5u8, 0, 24, 0, // ACCESS_ALLOWED_OBJECT_ACE, AceSize 24
+            0x02, 0, 0, 0, // FILE_WRITE_DATA
+            0, 0, 0, 0, // no object-type GUIDs
+            1, 1, 0, 0, 0, 0, 0, 1, // S-1-1-0
+            0, 0, 0, 0,
+        ];
+        let header = ACE_HEADER {
+            AceType: 5,
+            AceFlags: 0,
+            AceSize: 24,
+        };
+        let (mask, sid) = allow_ace_sid(&ace, &header).expect("object allow ACE");
+        assert_eq!(mask, 0x02);
+        // SAFETY: `sid` points into `ace` for the duration of this call.
+        assert_ne!(unsafe { IsValidSid(sid) }, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_user_owned_config_file_passes_the_windows_privacy_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        std::fs::write(&config, "Host *\n  Port 22\n").unwrap();
+        assert!(
+            read_config_file(&config, true).is_ok(),
+            "a normal user-owned config must not be refused"
+        );
     }
 
     #[test]

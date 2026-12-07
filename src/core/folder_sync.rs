@@ -780,13 +780,22 @@ impl RootId {
             use std::os::unix::ffi::OsStrExt;
             let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
             let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+            // RootId stores eight bytes; fail the build if a target's fsid_t is not that size.
+            const _: () = assert!(std::mem::size_of::<libc::fsid_t>() == 8);
             // SAFETY: the name is nul terminated, and statfs initializes its output
-            // on success. fsid_t holds two 32-bit integers on the supported Unix targets.
+            // on success. fsid_t is eight bytes of plain integers on the supported targets.
             unsafe {
                 if libc::statfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
-                std::mem::transmute::<libc::fsid_t, [u8; 8]>(stat.assume_init().f_fsid)
+                let fsid = stat.assume_init().f_fsid;
+                let mut bytes = [0u8; 8];
+                std::ptr::copy_nonoverlapping(
+                    (&fsid as *const libc::fsid_t).cast::<u8>(),
+                    bytes.as_mut_ptr(),
+                    8,
+                );
+                bytes
             }
         };
         Ok(Self {
