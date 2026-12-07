@@ -216,26 +216,41 @@ pub fn lookup(alias: &str, port: Option<u16>, user: Option<&str>) -> Result<Reso
     resolve(alias, port, user, &local, found)
 }
 
+/// Who may own a user SSH config, or hold a write ACE on it, without the file being refused.
+///
+/// Used by the Windows ACL check. Other systems keep it for the policy test.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfigOwner {
+    User,
+    Administrator,
+    System,
+    Other,
+}
+
+/// Whether a user config may be trusted: owned by the user, an administrator, or the system,
+/// and not writable by anyone else. That is the Unix mode check (`owner is us or root`, and no
+/// group or world write) and the Windows ACL check OpenSSH makes before running `ProxyCommand`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn config_is_private(owner: ConfigOwner, writers: &[ConfigOwner]) -> bool {
+    matches!(
+        owner,
+        ConfigOwner::User | ConfigOwner::Administrator | ConfigOwner::System
+    ) && writers.iter().all(|writer| {
+        matches!(
+            writer,
+            ConfigOwner::User | ConfigOwner::Administrator | ConfigOwner::System
+        )
+    })
+}
+
 /// The text of the configuration file at `path`. One another user could have written is refused
 /// when `own`, as `ssh` refuses it: it may name a command to run.
-fn read_config_file(
-    path: &Path,
-    #[cfg_attr(not(unix), allow(unused_variables))] own: bool,
-) -> std::io::Result<String> {
+fn read_config_file(path: &Path, own: bool) -> std::io::Result<String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
-    #[cfg(unix)]
     if own {
-        use std::os::unix::fs::MetadataExt;
-        let md = file.metadata()?;
-        // SAFETY: getuid cannot fail.
-        let me = unsafe { libc::getuid() };
-        if (md.uid() != 0 && md.uid() != me) || md.mode() & 0o022 != 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "bad owner or permissions",
-            ));
-        }
+        reject_shared_config(&file)?;
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
@@ -249,6 +264,276 @@ fn read_config_file(
     }
     let text = String::from_utf8_lossy(&bytes);
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
+
+fn reject_shared_config(file: &std::fs::File) -> std::io::Result<()> {
+    let refused = || {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "bad owner or permissions",
+        )
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let md = file.metadata()?;
+        // SAFETY: getuid cannot fail.
+        let me = unsafe { libc::getuid() };
+        if (md.uid() != 0 && md.uid() != me) || md.mode() & 0o022 != 0 {
+            return Err(refused());
+        }
+    }
+    #[cfg(windows)]
+    {
+        if !windows_config_is_private(file)? {
+            return Err(refused());
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+    }
+    Ok(())
+}
+
+/// The open file's owner and DACL, as OpenSSH checks a user config on Windows: write access
+/// for any SID other than the user, Administrators, or SYSTEM is refused, and so is a missing
+/// DACL (which grants every access). The handle already opened is what is checked.
+#[cfg(windows)]
+fn windows_config_is_private(file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows_sys::Win32::Security::{
+        AllocateAndInitializeSid, CopySid, EqualSid, FreeSid, GetAce, GetKernelObjectSecurity,
+        GetLengthSid, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation,
+        TokenUser, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSID,
+        SECURITY_NT_AUTHORITY, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+        FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    const WRITE_BITS: u32 = FILE_WRITE_DATA
+        | FILE_APPEND_DATA
+        | FILE_WRITE_EA
+        | FILE_WRITE_ATTRIBUTES
+        | FILE_DELETE_CHILD
+        | DELETE
+        | WRITE_DAC
+        | WRITE_OWNER
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x4000_0000; // GENERIC_WRITE
+
+    struct FreeSidGuard(PSID);
+    impl Drop for FreeSidGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    FreeSid(self.0);
+                }
+            }
+        }
+    }
+
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        struct CloseToken(windows_sys::Win32::Foundation::HANDLE);
+        impl Drop for CloseToken {
+            fn drop(&mut self) {
+                unsafe {
+                    windows_sys::Win32::Foundation::CloseHandle(self.0);
+                }
+            }
+        }
+        let _token = CloseToken(token);
+        let mut needed = 0u32;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+        if needed == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut token_buf = vec![0u64; (needed as usize).div_ceil(8)];
+        if GetTokenInformation(
+            token,
+            TokenUser,
+            token_buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let token_user = &*(token_buf.as_ptr() as *const TOKEN_USER);
+        let sid_len = GetLengthSid(token_user.User.Sid);
+        if sid_len == 0 {
+            return Err(std::io::Error::other("user sid"));
+        }
+        // `u32` keeps the SID aligned: it holds 32-bit subauthorities.
+        let mut user_sid = vec![0u32; (sid_len as usize).div_ceil(4)];
+        if CopySid(sid_len, user_sid.as_mut_ptr().cast(), token_user.User.Sid) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let user_sid = user_sid.as_ptr() as PSID;
+
+        let mut admin = std::ptr::null_mut();
+        let mut system = std::ptr::null_mut();
+        // S-1-5-32-544 Administrators, S-1-5-18 SYSTEM.
+        if AllocateAndInitializeSid(
+            &SECURITY_NT_AUTHORITY,
+            2,
+            32,
+            544,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            &mut admin,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _admin = FreeSidGuard(admin);
+        if AllocateAndInitializeSid(
+            &SECURITY_NT_AUTHORITY,
+            1,
+            18,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            &mut system,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _system = FreeSidGuard(system);
+
+        let classify = |sid: PSID| -> ConfigOwner {
+            if EqualSid(sid, user_sid) != 0 {
+                ConfigOwner::User
+            } else if EqualSid(sid, admin) != 0 {
+                ConfigOwner::Administrator
+            } else if EqualSid(sid, system) != 0 {
+                ConfigOwner::System
+            } else {
+                ConfigOwner::Other
+            }
+        };
+
+        let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let mut needed = 0u32;
+        if GetKernelObjectSecurity(
+            file.as_raw_handle(),
+            info,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        ) == 0
+        {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+                return Err(err);
+            }
+        }
+        let mut descriptor = vec![0u32; (needed as usize).div_ceil(4).max(1)];
+        if GetKernelObjectSecurity(
+            file.as_raw_handle(),
+            info,
+            descriptor.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let data = descriptor.as_mut_ptr().cast();
+        let mut owner = std::ptr::null_mut();
+        let mut defaulted = 0;
+        if GetSecurityDescriptorOwner(data, &mut owner, &mut defaulted) == 0 || owner.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let owner = classify(owner);
+        let mut present = 0;
+        let mut dacl_defaulted = 0;
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        if GetSecurityDescriptorDacl(data, &mut present, &mut dacl, &mut dacl_defaulted) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // No DACL, or a NULL DACL, grants access to everyone.
+        if present == 0 || dacl.is_null() {
+            return Ok(false);
+        }
+        let mut writers = Vec::new();
+        for index in 0..(*dacl).AceCount as u32 {
+            let mut ace = std::ptr::null_mut();
+            if GetAce(dacl, index, &mut ace) == 0 || ace.is_null() {
+                return Err(std::io::Error::other("acl"));
+            }
+            let header = &*(ace as *const ACE_HEADER);
+            // Allow ACEs. Deny, audit, and mandatory-label entries do not grant write.
+            if !matches!(header.AceType, 0 | 5 | 9 | 11) {
+                continue;
+            }
+            let Some((mask, sid)) = allow_ace_sid(ace as *const u8, header) else {
+                return Ok(false);
+            };
+            if mask & WRITE_BITS != 0 {
+                writers.push(classify(sid));
+            }
+        }
+        Ok(config_is_private(owner, &writers))
+    }
+}
+
+/// The access mask and SID of an allow ACE, or `None` when the ACE is too short to trust.
+#[cfg(windows)]
+fn allow_ace_sid(
+    ace: *const u8,
+    header: &windows_sys::Win32::Security::ACE_HEADER,
+) -> Option<(u32, windows_sys::Win32::Security::PSID)> {
+    use windows_sys::Win32::Security::{IsValidSid, PSID};
+    let size = header.AceSize as usize;
+    let sid_at = match header.AceType {
+        0 | 9 => 12,
+        5 | 11 => {
+            if size < 16 {
+                return None;
+            }
+            let flags = u32::from_le_bytes(unsafe { std::ptr::read_unaligned(ace.add(12).cast()) });
+            let mut at = 16usize;
+            if flags & 1 != 0 {
+                at += 16;
+            }
+            if flags & 2 != 0 {
+                at += 16;
+            }
+            at
+        }
+        _ => return None,
+    };
+    if sid_at + 8 > size {
+        return None;
+    }
+    let count = unsafe { *ace.add(sid_at + 1) } as usize;
+    let sid_len = 8 + 4 * count;
+    if sid_at + sid_len > size {
+        return None;
+    }
+    let sid = unsafe { ace.add(sid_at) as PSID };
+    if unsafe { IsValidSid(sid) } == 0 {
+        return None;
+    }
+    let mask = u32::from_le_bytes(unsafe { std::ptr::read_unaligned(ace.add(8).cast()) });
+    Some((mask, sid))
 }
 
 /// Whether `name`, a server name given to connect with, is safe to put into a `ProxyCommand`,
@@ -982,6 +1267,21 @@ Match !canonical
         assert_eq!(r.user, "tagless");
         assert_eq!(r.host, "web.example%");
         assert_eq!(host_name("a%%hb%h", "x"), "a%hbx");
+    }
+
+    #[test]
+    fn a_config_someone_else_can_write_is_not_private() {
+        let trusted = [
+            ConfigOwner::User,
+            ConfigOwner::Administrator,
+            ConfigOwner::System,
+        ];
+        for owner in trusted {
+            assert!(config_is_private(owner, &trusted));
+            assert!(config_is_private(owner, &[]));
+            assert!(!config_is_private(owner, &[ConfigOwner::Other]));
+        }
+        assert!(!config_is_private(ConfigOwner::Other, &[ConfigOwner::User]));
     }
 
     #[test]

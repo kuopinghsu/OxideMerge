@@ -28,6 +28,28 @@ const MAX_OUTPUT: usize = 16 << 20;
 /// than unpacked, so that a small file cannot ask for a large amount of memory.
 const MAX_PART: u64 = 64 << 20;
 
+/// The most bytes hashed from one PowerPoint picture that is too large to load. Hashing uses a
+/// fixed buffer, so this can sit above [`MAX_PART`]. A picture past this is refused: a prefix
+/// hash would treat two different pictures as the same.
+pub(super) const MAX_PICTURE_HASH: u64 = 512 << 20;
+
+/// `archive_part` stopped because the part is larger than [`MAX_PART`].
+#[derive(Debug)]
+struct PartTooLarge;
+
+impl std::fmt::Display for PartTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("part is too large to load")
+    }
+}
+
+impl std::error::Error for PartTooLarge {}
+
+pub(super) fn part_is_oversize(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| cause.downcast_ref::<PartTooLarge>().is_some())
+}
+
 /// The largest PDF or RTF file read, since those are read whole.
 const MAX_FILE: u64 = 256 << 20;
 
@@ -232,7 +254,10 @@ fn optional_archive_part(
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("{name} cannot be read")),
     };
-    let too_large = || anyhow::anyhow!("{name} is larger than {} MiB", MAX_PART >> 20);
+    let too_large = || {
+        anyhow::Error::new(PartTooLarge)
+            .context(format!("{name} is larger than {} MiB", MAX_PART >> 20))
+    };
     if entry.size() > MAX_PART {
         return Err(too_large());
     }
@@ -243,6 +268,45 @@ fn optional_archive_part(
         return Err(too_large());
     }
     Ok(Some(bytes))
+}
+
+/// SHA-256 of part `name`, read in a fixed buffer. Fails once more than `limit` bytes have been
+/// unpacked, so a picture that will not fit in memory still has a fingerprint of its bytes.
+pub(super) fn archive_part_digest(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+    name: &str,
+    cancel: Option<&AtomicBool>,
+    limit: u64,
+) -> Result<String> {
+    use sha2::Digest;
+    let mut entry = match archive.by_name(name) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => bail!("{name} is missing"),
+        Err(e) => return Err(e).with_context(|| format!("{name} cannot be read")),
+    };
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        check(cancel)?;
+        let n = entry.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > limit {
+            bail!(
+                "PowerPoint comparison is incomplete because an embedded picture exceeds {} MiB",
+                limit >> 20
+            );
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// Namespaces, so that a document is read by what its elements mean rather than by the prefix
@@ -1308,21 +1372,61 @@ fn xlsx(path: &Path, cancel: Option<&AtomicBool>, shown: bool) -> Result<(String
 /// named from the top of the package, any other from `folder`. `None` for one that leads out of
 /// the package.
 fn part_name(folder: &str, target: &str) -> Option<String> {
-    let mut names: Vec<&str> = if target.starts_with('/') {
+    let mut names: Vec<String> = if target.starts_with(['/', '\\']) {
         Vec::new()
     } else {
-        folder.split('/').filter(|s| !s.is_empty()).collect()
+        folder
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
     };
-    for name in target.split('/') {
-        match name {
+    // Relationship targets are URIs: `/` and `\` separate parts, and each part may be
+    // percent-encoded (`image%201.png`). Decode after splitting so `%2F` cannot add a part.
+    for name in target.split(['/', '\\']) {
+        let name = percent_decode_segment(name)?;
+        match name.as_str() {
             "" | "." => {}
             ".." => {
                 names.pop()?;
             }
-            other => names.push(other),
+            _ => names.push(name),
         }
     }
     (!names.is_empty()).then(|| names.join("/"))
+}
+
+/// One URI path segment, percent-decoded. `None` when the encoding is not valid UTF-8 or the
+/// decoded text contains a separator, which would let one segment name more than one part.
+fn percent_decode_segment(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_digit(bytes[i + 1])?;
+            let lo = hex_digit(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let text = String::from_utf8(out).ok()?;
+    (!text.contains(['/', '\\', '\0'])).then_some(text)
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// The relationship ZIP item for a source part, including parts in the package root.
@@ -3494,6 +3598,21 @@ break</t></is></c></row>"#;
             Some("docProps/app.xml")
         );
         assert_eq!(part_name("xl", "../../outside.xml"), None);
+        assert_eq!(
+            part_name("ppt/slides", "../media/image%201.png").as_deref(),
+            Some("ppt/media/image 1.png")
+        );
+        assert_eq!(
+            part_name("ppt/slides", r"..\media\image%201.png").as_deref(),
+            Some("ppt/media/image 1.png")
+        );
+        assert_eq!(part_name("xl", "%2e%2e/%2e%2e/secret.xml"), None);
+        assert_eq!(part_name("xl", "worksheets%2Fsheet1.xml"), None);
+        assert_eq!(part_name("xl", "sheet%2.xml"), None);
+        assert_eq!(
+            part_name("ppt/slides", "%2e%2e/media/%2e/image%2Epng").as_deref(),
+            Some("ppt/media/image.png")
+        );
     }
 
     /// A PDF is read whole, so one far larger than any document is refused before it is read.

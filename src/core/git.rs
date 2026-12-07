@@ -453,6 +453,28 @@ fn export_name_ok(part: &str) -> bool {
     super::remote::local_name_ok(part) && !part.chars().any(|c| c.is_control())
 }
 
+/// Whether every component of a git path (slash-separated bytes, not necessarily UTF-8) can be
+/// written into the export folder. A path that is not Unicode is still checked component by
+/// component: otherwise one bad byte keeps a reserved Windows name such as `CON` from being seen.
+fn export_path_bytes_ok(path: &[u8]) -> bool {
+    !path.is_empty() && path.split(|b| *b == b'/').all(export_component_ok)
+}
+
+fn export_component_ok(part: &[u8]) -> bool {
+    if part.is_empty() || part == b"." || part == b".." || part.contains(&0) {
+        return false;
+    }
+    if part.iter().any(|b| *b < 0x20) {
+        return false;
+    }
+    match std::str::from_utf8(part) {
+        Ok(text) => export_name_ok(text),
+        // Windows paths are UTF-16. Raw bytes are how a reserved name is smuggled past a
+        // filter that only looks at Unicode paths, and checkout would still write them.
+        Err(_) => !cfg!(windows) && part.len() <= 255,
+    }
+}
+
 /// Writes folder `rel` (empty for all) of revision `rev` of the repository at `root` into
 /// `dest` as a checkout would, with its line endings and filters such as Git LFS, through a
 /// separate index so the repository's own index and working copy are left alone. Submodules
@@ -516,16 +538,17 @@ fn checkout_into(
 
     let mut skip = vec![false; entries.len()];
     for (i, e) in entries.iter().enumerate() {
-        let Some(path) = e.path.as_deref() else {
-            // A non-UTF-8 name is still checked out as Git listed it; it cannot be left out
-            // of the compare by text path, and fold keys need UTF-8.
-            continue;
-        };
         // Names this volume cannot store, or that would split the left-out list: skipped.
-        if path.split('/').any(|part| !export_name_ok(part)) {
-            skip[i] = true;
-            leave_out(unexported, prefix, path, e.submodule);
+        // Checked on the bytes git listed, so a non-UTF-8 path is not exempt.
+        if export_path_bytes_ok(&e.path_bytes) {
+            continue;
         }
+        skip[i] = true;
+        let shown = e
+            .path
+            .clone()
+            .unwrap_or_else(|| String::from_utf8_lossy(&e.path_bytes).into_owned());
+        leave_out(unexported, prefix, &shown, e.submodule);
     }
     // Where the volume folds names, two paths that become one entry (including a file next to
     // a folder of the same folded name) would overwrite each other with no warning from
@@ -804,6 +827,25 @@ pub fn resolve_commit(path: &Path, revision: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_non_utf8_git_path_cannot_hide_a_reserved_windows_name() {
+        assert!(export_path_bytes_ok(b"notes.txt"));
+        assert!(!export_path_bytes_ok(b"../outside"));
+        assert!(!export_path_bytes_ok(b"a/\0b"));
+        assert!(!export_path_bytes_ok(b"dir/../x"));
+        if cfg!(windows) {
+            assert!(!export_path_bytes_ok(b"CON"));
+            assert!(!export_path_bytes_ok(b"CON/\xFF"));
+            assert!(!export_path_bytes_ok(b"dir/file."));
+            assert!(!export_path_bytes_ok(b"dir/file. "));
+            assert!(!export_path_bytes_ok(b"\xFF"));
+        } else {
+            assert!(export_path_bytes_ok(b"CON"));
+            assert!(export_path_bytes_ok(b"dir/\xFF"));
+            assert!(!export_path_bytes_ok(b"CON/\xFF/../x"));
+        }
+    }
 
     #[test]
     fn a_cancelled_command_is_stopped_at_once() {

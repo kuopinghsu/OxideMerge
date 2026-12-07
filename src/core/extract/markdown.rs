@@ -108,6 +108,15 @@ fn pptx_blocks_in(
     cancel: Option<&AtomicBool>,
     cache_dir: Option<&Path>,
 ) -> Result<PresentationBlocks> {
+    pptx_blocks_limited(path, cancel, cache_dir, super::MAX_PART)
+}
+
+fn pptx_blocks_limited(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    cache_dir: Option<&Path>,
+    max_picture: u64,
+) -> Result<PresentationBlocks> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
     let slides = slide_parts(&mut archive, cancel)?;
     let mut blocks = Vec::new();
@@ -152,6 +161,7 @@ fn pptx_blocks_in(
             blocks: &mut blocks,
             pictures: &mut pictures,
             cache_dir,
+            max_picture,
             size: &mut size,
             cancel,
         };
@@ -171,6 +181,8 @@ struct SlideWalk<'a> {
     blocks: &'a mut Vec<Block>,
     pictures: &'a mut Vec<(usize, PresentationPicture)>,
     cache_dir: Option<&'a Path>,
+    /// Pictures larger than this are hashed instead of loaded.
+    max_picture: u64,
     size: &'a mut usize,
     cancel: Option<&'a AtomicBool>,
 }
@@ -197,6 +209,7 @@ impl SlideWalk<'_> {
                 self.links,
                 self.prints,
                 self.cache_dir,
+                self.max_picture,
                 self.cancel,
             )?;
             let index = self.blocks.len();
@@ -424,6 +437,7 @@ fn slide_image(
     links: &HashMap<String, SlideRelationship>,
     prints: &mut PrintCache,
     cache_dir: Option<&Path>,
+    max_picture: u64,
     cancel: Option<&AtomicBool>,
 ) -> Result<(String, Option<PresentationPicture>)> {
     check(cancel)?;
@@ -486,24 +500,53 @@ fn slide_image(
             }),
         ));
     }
-    let bytes = match archive_part(archive, &part) {
-        Ok(bytes) => bytes,
-        Err(e) if format!("{e:#}").contains("is larger than") => {
-            // A picture too large to load still has a place in the compare by its name.
-            return Ok((image_markdown(described.as_deref(), Some(name)), None));
+    let loaded = load_slide_picture(archive, &part, max_picture, cancel)?;
+    let (digest, preview) = match loaded {
+        Some(bytes) => {
+            let digest = digest_hex(&bytes);
+            let preview =
+                cache_dir.and_then(|dir| cache_slide_media_in(dir, &bytes, name, &digest));
+            (digest, preview)
         }
-        Err(e) => {
-            return Err(e)
-                .with_context(|| format!("embedded PowerPoint picture {part} cannot be read"));
-        }
+        // Too large to keep in memory. Hash the bytes: the file name is not the picture.
+        None => (
+            super::archive_part_digest(archive, &part, cancel, super::MAX_PICTURE_HASH)?,
+            None,
+        ),
     };
-    let digest = digest_hex(&bytes);
-    let preview = cache_dir.and_then(|dir| cache_slide_media_in(dir, &bytes, name, &digest));
     prints.insert(part, (digest.clone(), preview.clone()));
     Ok((
         image_markdown(described.as_deref(), Some(&digest[..8])),
         Some(PresentationPicture { digest, preview }),
     ))
+}
+
+/// The picture bytes when they fit in `max_picture`, or `None` when they must be hashed instead.
+fn load_slide_picture(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+    name: &str,
+    max_picture: u64,
+    cancel: Option<&AtomicBool>,
+) -> Result<Option<Vec<u8>>> {
+    check(cancel)?;
+    let declared = match archive.by_name(name) {
+        Ok(entry) => entry.size(),
+        Err(zip::result::ZipError::FileNotFound) => bail!("{name} is missing"),
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("embedded PowerPoint picture {name} cannot be read"))
+        }
+    };
+    if declared > max_picture {
+        return Ok(None);
+    }
+    match archive_part(archive, name) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if super::part_is_oversize(&e) => Ok(None),
+        Err(e) => {
+            Err(e).with_context(|| format!("embedded PowerPoint picture {name} cannot be read"))
+        }
+    }
 }
 
 /// Most bytes and files kept in the per-user slide-media cache.
@@ -3746,5 +3789,79 @@ mod tests {
             format!("{error:#}").contains("ppt/media/chart-a.png is missing"),
             "{error:#}"
         );
+    }
+
+    /// Two pictures past the in-memory limit still compare by their bytes, not by the shared name.
+    #[test]
+    fn oversized_slide_pictures_compare_by_digest() {
+        let picture = |bytes: &[u8]| {
+            let file = tempfile::Builder::new().suffix(".pptx").tempfile().unwrap();
+            let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            let p = "http://schemas.openxmlformats.org/presentationml/2006/main";
+            let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+            let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+            let rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+            for (name, body) in [
+                (
+                    "ppt/presentation.xml",
+                    format!(
+                        r#"<p:presentation xmlns:p="{p}" xmlns:r="{r}"><p:sldIdLst>
+                        <p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+                    ),
+                ),
+                (
+                    "ppt/_rels/presentation.xml.rels",
+                    format!(
+                        r#"<Relationships xmlns="{rels}">
+                        <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/>
+                        </Relationships>"#
+                    ),
+                ),
+                (
+                    "ppt/slides/slide1.xml",
+                    format!(
+                        r#"<p:sld xmlns:p="{p}" xmlns:a="{a}" xmlns:r="{r}">
+                        <p:cSld><p:spTree>
+                          <p:pic>
+                            <p:nvPicPr><p:cNvPr id="2" name="Photo" descr="Chart"/></p:nvPicPr>
+                            <p:blipFill><a:blip r:embed="rId1"/></p:blipFill>
+                          </p:pic>
+                        </p:spTree></p:cSld></p:sld>"#
+                    ),
+                ),
+                (
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    format!(
+                        r#"<Relationships xmlns="{rels}">
+                        <Relationship Id="rId1" Type="image" Target="../media/chart.png"/>
+                        </Relationships>"#
+                    ),
+                ),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(body.as_bytes()).unwrap();
+            }
+            zip.start_file("ppt/media/chart.png", options).unwrap();
+            zip.write_all(bytes).unwrap();
+            zip.finish().unwrap();
+            let doc = pptx_blocks_limited(file.path(), None, None, 8).unwrap();
+            let line = doc
+                .blocks
+                .iter()
+                .map(|b| b.text.as_str())
+                .find(|t| t.contains("Image:"))
+                .unwrap()
+                .to_string();
+            (line, doc.pictures[0].1.digest.clone())
+        };
+        let left = picture(b"left-chart-bytes");
+        let right = picture(b"right-chart-bytes");
+        assert_eq!(left.1, digest_hex(b"left-chart-bytes"));
+        assert_eq!(right.1, digest_hex(b"right-chart-bytes"));
+        assert_ne!(left.0, right.0);
+        assert!(left.0.contains(&left.1[..8]), "{}", left.0);
+        assert!(!left.0.contains("chart.png"), "{}", left.0);
+        assert!(left.1.len() == 64 && right.1.len() == 64);
     }
 }
