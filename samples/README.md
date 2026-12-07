@@ -36,7 +36,7 @@ Each pair below can also be opened on its own, for example
 | `images/chart.png` | A bar chart where one bar grew and two changed color. Try the side by side, overlay, swipe, blink and difference views. |
 | `images/gradient.ppm`, `images/stamp.pbm` | Netpbm images (binary PPM and plain-text PBM) with a few changed areas. The square at the bottom right of the gradient is one shade greener, which the eye cannot tell: the blink and difference views mark it, and the status bar shows both colors under the pointer. Zoom in on the small stamp. |
 | `bin/firmware.bin` | A mixed binary edit fixture. Insertions, deletions and overwritten bytes on the left shift matching data by offsets ranging from 1 byte behind to 21 bytes ahead. Enable **Moved blocks** to see 18 unchanged runs at shifted offsets. |
-| `docs/report.docx`, `docs/report.pdf`, `docs/budget.xlsx` | Compare documents and workbooks with the built-in readers. Try Text, Table and Formatted views; see [Document and workbook samples](#document-and-workbook-samples). |
+| `docs/report.docx`, `docs/report.pdf`, `docs/budget.xlsx`, `docs/slides.pptx` | Compare documents, workbooks and presentations with the built-in readers. Try Text, Table and Formatted views; see [Document and workbook samples](#document-and-workbook-samples). |
 | `docs/report.ipynb` | A Jupyter notebook read cell by cell: the second code cell has the same source on each side but a different execution count and output, so it compares equal; the third has a line added, and the closing note's wording changed. Outputs, execution counts and other run metadata never show up in the comparison. |
 | `prog/prog.elf` | Two 32-bit RISC-V programs for the same board, CoreMark on the left and Dhrystone on the right, read by the built-in ELF reader: the header, the program headers (segments with their addresses, sizes and flags), the section table, and the symbols sorted by name with their address, size, type, binding, visibility and section. The start-up code and memory map they share line up, the benchmark functions show as added and removed, and the shared functions show as moved to new addresses. |
 | `web/handbook.html` | Compare formatted headings, text, lists, pictures and tables. See [Web handbook sample](#web-handbook-sample). |
@@ -71,6 +71,15 @@ read-only; use the views to review content rather than edit the original documen
   changes without a change to the cell values, so it still appears as a difference.
 - A change to the Utilities Q2 fill color is ignored in all three views. To inspect the style
   change, open the workbook as an archive and compare `xl/worksheets/sheet2.xml`.
+
+**Presentation: `docs/slides.pptx`**
+
+- Three slides. The first has a changed sentence and a changed picture, the second nested
+  bullet lists with changed items, and the third a table where North's Q4 and West's Q3 figures
+  changed.
+- **Formatted** shows each slide as a heading with its paragraphs, lists, tables and pictures.
+  It finds the changed picture by its content fingerprint. **Text** compares the extracted text
+  only, so the picture change does not show there.
 
 ### Web handbook sample
 

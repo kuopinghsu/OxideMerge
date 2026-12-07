@@ -29,10 +29,10 @@ is independent of signing; `Info.plist` explains why OxideMerge asks.
 
 ## What CI does today
 
-The macOS job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) builds and
-tests `aarch64-apple-darwin` on every run, and opens real windows with
-`scripts/gui-smoke.sh` using that build. On pushes, and on manual runs with `packages`, it
-then:
+The macOS job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs for release
+tags and for manual runs; the daily run on `main` does not include it. It builds and tests
+`aarch64-apple-darwin` and opens real windows with `scripts/gui-smoke.sh` using that build.
+For release tags, and for manual runs with `packages`, it then:
 
 1. builds `x86_64-apple-darwin` and joins the two with `lipo`;
 2. fails unless `lipo -verify_arch arm64 x86_64` passes;
@@ -51,7 +51,7 @@ the AppImage and disk image marks, PDF start and end) with
 [`scripts/check-release.sh`](../scripts/check-release.sh), after the packages' trip
 through the artifact store, and publishes a `SHA256SUMS` file with them.
 
-Pull requests build no app.
+Pull requests and the daily run build no app.
 
 ## The Developer ID pipeline
 
@@ -107,8 +107,8 @@ entitlement for OxideMerge.
   report `source=Notarized Developer ID`. This belongs in the macOS job, which would fail
   otherwise: the release job runs on Linux, which has no `spctl`.
 
-Pull requests build no app, and those from forks get no secrets anyway, so only pushes to
-`main`, tags and manual runs with `packages` would be notarized.
+Pull requests and the daily run build no app, and pull requests from forks get no secrets
+anyway, so only release tags and manual runs with `packages` would be notarized.
 
 ## Decision
 

@@ -79,8 +79,12 @@ existing comparison reports. Standard comparisons remain unchanged.
   made the same change (same kind, base location and new value, and the same destination
   for moves), and `conflict` otherwise. Changes to different members of one object are
   separate entries and do not conflict. *Use left* / *Use right* copy that side's value
-  into the base pane with the verified edit above; the base is compared live, so there is
-  no apply-all. Parse errors name the side (`Left:`, `Base:`, `Right:`); the CLI exits 2
+  into the base pane with the verified edit above; the base is compared live. *Preview
+  non-conflicting merge* counts the entries that can be applied together, using the original
+  base file as the common ancestor; *Merge non-conflicting changes* applies them to the base
+  pane as one undo step. Conflicts, ambiguous matches, moves, insertions and removals at
+  positional paths, and entries whose base value was already edited in the pane are left for
+  review. Parse errors name the side (`Left:`, `Base:`, `Right:`); the CLI exits 2
   on errors, 1 when any entry exists and 0 when none does.
 - The folder option *Treat JSON, XML, TOML and YAML files with the same structure as
   identical* (`--structured`; off by default) applies only to the *Full contents* method.
@@ -236,7 +240,7 @@ attributes are unordered and child order, text whitespace and comments count.
 
 Type-aware dependency analysis (a name is matched to what a file imports by name, not
 resolved through types, methods or re-exports), semantic path ignore rules, moving array
-elements or merging every structured change at once, and cryptographic reviewer identity
+elements or merging conflicting structured changes automatically, and cryptographic reviewer identity
 are not provided. Folder auto merge checks every item before writing, keeps a copy of
 everything it replaces or deletes in a temporary folder, and undoes its changes when one
 fails or it is stopped; a crash or power loss during the merge can still leave it partly

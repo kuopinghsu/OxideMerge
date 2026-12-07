@@ -18,7 +18,8 @@ the following as **untrusted** and handles them without running anything they co
 - **Files and folders you compare**, including their names. Compares only read them;
   nothing is written until you save, copy, delete or merge, and folder merges re-check
   every file before changing it (see the user guide).
-- **Archives** (zip, tar, 7z) are extracted to a private temporary folder. Entries that
+- **Archives** (zip, tar, 7z, rar) are extracted to a private temporary folder. RAR archives
+  are read with the UnRAR library, compiled in, and are never written. Entries that
   would land outside it are skipped, and so are links that point outside the archive. An
   archive that unpacks to more than 8 GB or 500,000 files is refused. Edits are written
   back only into the archive they were extracted from (and, for an archive nested in

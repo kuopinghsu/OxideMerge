@@ -1,8 +1,8 @@
 ifdef::backend-pdf[= OxideMerge User Guide: Compare, review and merge files and folders]
 ifndef::backend-pdf[= OxideMerge User Guide]
 :description: How to compare, review and merge files and folders with OxideMerge.
-:revnumber: 0.9.10
-:revdate: 2026-11-27
+:revnumber: 0.9.11
+:revdate: 2026-12-07
 :doctype: book
 :toc: left
 :toclevels: 2
@@ -275,6 +275,11 @@ image::start.png[The OxideMerge start page]
 
 The start page has these parts:
 
+Start:: A row of common tasks. *Files / folders* and *3-way* choose a two-way or a three-way
+comparison in the form below. *Conflict* opens a file that contains conflict markers (see
+<<conflict-files>>), *SFTP / FTP* opens the server connection dialog (see <<remote-sftp>>),
+*Clipboard* compares the text on the clipboard, and *Sample* opens the sample folders described
+below.
 Compare files or folders:: Enter a *Left* path and a *Right* path.
 You can type or paste a path, or click the file and folder buttons next to the field. Click *3-way*
 to add a *Middle* path. Click *More options…* to open the *Select files or folders* dialog with
@@ -340,6 +345,10 @@ search titles and paths. The vertical list can be resized or collapsed to a narr
 window is too narrow for the comparison beside it, the list becomes that rail until there is room
 again, and the width you saved is kept. A search hides tabs that do not match, including the
 current one, until you clear it. Changing the layout does not reopen the comparison.
+When the tabs do not all fit, the controls at the ends of the row, or at the top and bottom of the
+list, scroll a page of tabs. When the current tab is out of view, the control on its side brings it
+back (*Show current tab*). The *Switch tab* button at the end of the tab row shows how many tabs are
+out of view.
 Status bar:: Shows whether the sides are different, and the current line or offset.
 The interface language is at the right end. The numbers of differences and items are shown in the
 toolbar and in the folder chips.
@@ -347,6 +356,8 @@ toolbar and in the folder chips.
 To work with tabs:
 
 * kbd:[Ctrl+Tab] and kbd:[Ctrl+Shift+Tab] go to the next and the previous tab.
+* *View → Switch tab…* (kbd:[Ctrl+Shift+A]), or the *Switch tab* button at the end of the tab row,
+  searches the open comparisons by name. Choose one to switch to it.
 * kbd:[Ctrl+W] or kbd:[Esc] closes the current tab. If a dialog, search bar, preview or editor is
   open, kbd:[Esc] closes it first. If the tab has unsaved changes, OxideMerge asks before it closes
   the tab.
@@ -2811,7 +2822,19 @@ are identical.
 === Comparison options
 
 Comparison options tell OxideMerge which kinds of text changes to treat as differences. *Compare →
-Compare options* has the most common options, and *Options → Compare* has all of them:
+Compare options* has the most common options, and *Options → Compare* has all of them.
+
+The *Compare* chip on the toolbar of text and folder comparisons shows the options in effect:
+*Defaults*, the name of the one option that differs, or *Custom (N)* when several do. Click it for a
+short menu: whitespace, *Ignore blank lines*, *Ignore case*, *Ignore numbers*, *Ignore comments*,
+*Ignore line endings*, *Ignore code pages*, *Prettify JSON/XML* and *Detect moved lines*. A change
+is saved in the options and applies to the open text comparisons and to new ones. Other open folder
+comparisons scan again with it, keeping the selected file and the docked comparison where they can.
+*Reset to defaults* restores only the options in this menu; line filters and other settings stay as
+they are. *More compare options…* opens the full options. When options outside the menu differ from
+the defaults, it reads *N more in Options…* and its tooltip lists them.
+
+The options are:
 
 Whitespace::
 *Compare*: whitespace counts. *Ignore changes*: a different amount of whitespace does not count.
@@ -5238,12 +5261,13 @@ explains how to add a language of your own.
 === Application options
 
 To open the options, choose *Edit → Options...*, or click the settings button (two sliders) at the
-top right. Use *Search settings* to find an option by name, and *Reset to defaults* to restore the
+top right. Use *Search settings* to find an option by its name or description, and *Reset to defaults* to restore the
 default values.
 
 The options are grouped as follows.
 
 General::
+* The page is grouped under *Appearance*, *Tabs*, *Editor* and *Session & safety*.
 * *Language*, *Theme* (*Light*, *Dark* or *Match system*), *Tab layout* and *Tab size*.
 * *Tab layout* is *Horizontal* or *Vertical*. *Sidebar width* sets the vertical list,
   from 180 to 360. *OK* keeps the choice and the width; *Cancel* restores both as they were when
@@ -5616,6 +5640,7 @@ field.
 |kbd:[F5] |Refresh
 |kbd:[Ctrl+W], kbd:[Ctrl+F4], kbd:[Esc] |Close the tab. kbd:[Esc] first closes an open dialog, search bar or editor
 |kbd:[Ctrl+Tab], kbd:[Ctrl+Shift+Tab] |Next or previous tab
+|kbd:[Ctrl+Shift+A] |Switch tab: search the open comparisons and switch to one
 |kbd:[Alt+F4] (kbd:[Cmd+Q] on macOS) |Exit. OxideMerge first asks about unsaved changes
 |kbd:[Ctrl+{plus}], kbd:[Ctrl+-], kbd:[Ctrl+0] |Zoom in, zoom out, reset the zoom
 |===

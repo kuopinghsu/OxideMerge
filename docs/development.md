@@ -62,11 +62,12 @@ The [Makefile](../Makefile) has short commands for common tasks. It requires GNU
 | `make` or `make release` | Builds an optimized program, quickly: `target/release/oxidemerge`. |
 | `make opt-size` | Builds the program tuned for size, as CI packages it (the `release-size` profile: `opt-level = "s"`, fat LTO, one codegen unit), into `target/release-size/`. It takes much longer. |
 | `make build` | Builds a debug program. |
-| `make run ARGS="a.txt b.txt"` | Runs the debug build with the given paths. |
+| `make run ARGS="a.txt b.txt"`, `make run-release ARGS="a.txt b.txt"` | Runs the debug or the release build with the given paths. |
 | `make demo`, `make demo-text`, `make demo-3way`, `make demo-3way-merge`, `make demo-3way-folder`, `make demo-conflict` | Opens sample comparisons. |
 | `make demo-web`, `make demo-web-text`, `make demo-web-headings`, `make demo-web-tables` | Opens sample web page comparisons. The last three show the *Formatted* mode. |
 | `make install`, `make uninstall` | Installs the program into Cargo's program folder (`~/.cargo/bin` by default), or removes it. |
-| `make shell-register` | Installs the program and registers the file manager integration. |
+| `make shell-register`, `make shell-unregister` | Installs the program and registers the file manager integration, or removes the file manager entries. |
+| `make languages` | Lists the available interface languages. |
 | `make clean` | Removes build output and local packages. |
 
 [samples/README.md](../samples/README.md) lists every sample and the feature that it shows. For the
@@ -484,7 +485,7 @@ workflow reads the changelog but does not change it.
 Before publishing, the workflow checks that the release does not exist yet. It also checks that all
 expected packages exist, and no other files. Each release names the source commit that it was built
 from, and GitHub lists the SHA-256 checksum of every file. For version 0.9.11, a release has exactly
-these files:
+these files, with `SHA256SUMS` listing the digests of the others:
 
 ```text
 oxidemerge-0.9.11-linux-arm64.AppImage
@@ -498,6 +499,7 @@ oxidemerge-0.9.11-user-guide.pdf
 oxidemerge-0.9.11-user-guide.zh-TW.pdf
 oxidemerge-0.9.11-windows-arm64.zip
 oxidemerge-0.9.11-windows-x64.zip
+SHA256SUMS
 ```
 
 ### Publish a release
@@ -506,7 +508,8 @@ These steps use version `0.9.11` as an example. Use the version that you want to
 
 1. Change `version` in `Cargo.toml`. Run `cargo build` to update `Cargo.lock`.
 2. Check the `0.9.11` section in `CHANGELOG.md`. In its heading, replace `Unreleased` with the
-   release date in the form `YYYY-MM-DD`.
+   release date in the form `YYYY-MM-DD`. Set `:revnumber:` and `:revdate:` at the top of both user
+   guides to the version and that date, as GitHub shows them there.
 3. Run `make fmt-check ci`. Check the release notes with `scripts/release-notes.sh 0.9.11`. Run
    `make user-guide-pdf`, so that the guides in `docs/dist/` show the new version.
 4. Commit, and push to `main`. Start a manual run of the CI workflow on `main`, which checks all

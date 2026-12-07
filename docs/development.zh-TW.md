@@ -58,11 +58,12 @@ macOS 與 Linux 的程式位於 `target/release/oxidemerge`，Windows 則為
 | `make` 或 `make release` | 快速建置最佳化的程式：`target/release/oxidemerge`。 |
 | `make opt-size` | 建置最佳化檔案大小的程式，與 CI 打包的相同（`release-size` 設定檔：`opt-level = "s"`、fat LTO、單一 codegen unit），輸出到 `target/release-size/`。建置時間長得多。 |
 | `make build` | 建置偵錯版本。 |
-| `make run ARGS="a.txt b.txt"` | 以指定的路徑執行偵錯版本。 |
+| `make run ARGS="a.txt b.txt"`、`make run-release ARGS="a.txt b.txt"` | 以指定的路徑執行偵錯版本或最佳化版本。 |
 | `make demo`、`make demo-text`、`make demo-3way`、`make demo-3way-merge`、`make demo-3way-folder`、`make demo-conflict` | 開啟範例比較。 |
 | `make demo-web`、`make demo-web-text`、`make demo-web-headings`、`make demo-web-tables` | 開啟網頁比較範例。後三者示範「格式化」模式。 |
 | `make install`、`make uninstall` | 將程式安裝到 Cargo 的程式資料夾（預設為 `~/.cargo/bin`），或從中移除。 |
-| `make shell-register` | 安裝程式，並註冊檔案管理員整合。 |
+| `make shell-register`、`make shell-unregister` | 安裝程式並註冊檔案管理員整合，或移除檔案管理員中的項目。 |
+| `make languages` | 列出可用的介面語言。 |
 | `make clean` | 移除建置結果與本機產生的套件。 |
 
 [samples/README.md](../samples/README.md) 列出每個範例及其示範的功能。網頁比較範例請參閱
@@ -433,7 +434,7 @@ SHA-1，PDF 必須完整。之後會將 `SHA256SUMS` 與套件一併發布。
 
 發布前，工作流程會確認該版本尚未發布，並確認所有預期的套件都已產生，且沒有多餘的檔案。
 每個版本都會註明建置時使用的原始碼提交，GitHub 也會列出每個檔案的 SHA-256 檢查碼。以 0.9.11 版為例，
-發行版本只包含下列檔案：
+發行版本只包含下列檔案，其中 `SHA256SUMS` 列出其他檔案的檢查碼：
 
 ```text
 oxidemerge-0.9.11-linux-arm64.AppImage
@@ -447,6 +448,7 @@ oxidemerge-0.9.11-user-guide.pdf
 oxidemerge-0.9.11-user-guide.zh-TW.pdf
 oxidemerge-0.9.11-windows-arm64.zip
 oxidemerge-0.9.11-windows-x64.zip
+SHA256SUMS
 ```
 
 ### 發布新版本
@@ -455,7 +457,7 @@ oxidemerge-0.9.11-windows-x64.zip
 
 1. 修改 `Cargo.toml` 中的 `version`，再執行 `cargo build` 更新 `Cargo.lock`。
 2. 檢查 `CHANGELOG.md` 中 `0.9.11` 的段落，將標題中的 `Unreleased` 改為 `YYYY-MM-DD`
-   格式的發行日期。
+   格式的發行日期。將兩份使用指南開頭的 `:revnumber:` 與 `:revdate:` 改為該版本與日期，GitHub 會顯示這兩項。
 3. 執行 `make fmt-check ci`，並以 `scripts/release-notes.sh 0.9.11` 檢查發行說明。執行
    `make user-guide-pdf`，讓 `docs/dist/` 中的指南顯示新版本。
 4. 提交並推送到 `main`。在 `main` 上手動執行持續整合工作流程（會檢查所有平台與套件），並等待它通過：

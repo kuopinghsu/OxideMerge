@@ -1,7 +1,7 @@
 # Feature Comparison: OxideMerge vs. WinMerge vs. Meld vs. Beyond Compare vs. Araxis Merge
 
-**Review date:** December 6, 2026\
-**OxideMerge reference:** `main` working tree with PowerPoint compare (ahead of `e5220b1`)\
+**Review date:** December 7, 2026\
+**OxideMerge reference:** `main` at `beacd65`\
 **Version:** 0.9.11 (`Unreleased` in CHANGELOG; the latest published release is 0.9.10, November 27, 2026).\
 **Other products, as documented on that date:** WinMerge 2.16.60.2, Meld 3.24.1, Beyond Compare 5.2.8 (Standard and Pro), Araxis Merge 2026.1 (Standard and Professional).
 
@@ -19,6 +19,11 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 > This is a documentation-based comparison, not hands-on feature or performance validation. ✅ does not imply equal depth, implementation quality, or usability. ❌ means the documentation reviewed did not establish a capability; it is not proof that the capability is impossible. Rows describing OxideMerge-specific features (journals, review decisions, impact analysis and similar) are ❌ for another product whenever its documentation describes nothing comparable.
 
 ## Revision notes
+
+**December 7, 2026**
+
+- OxideMerge: *Semantic three-way merge* moves from ◐ to ✅. The three-way Semantic view now previews and applies every non-conflicting change into the middle pane in one undoable edit (*Merge non-conflicting changes*), leaving conflicts, ambiguous matches, moves and changes that would overwrite edits in the middle pane for review (note 11). No competitor cell changed.
+- OxideMerge's other 0.9.11 changes leave the ratings as they were: two-way synchronization of local folders with a common ancestor folder (*Folder synchronization* was already ✅), pairing a left-only file with a right-only file in a folder comparison, key-matched comparison of one worksheet of a workbook, a vertical tab list and a tab switcher, and a toolbar menu of common compare options.
 
 **December 6, 2026**
 
@@ -198,7 +203,7 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 | Structural move detection | ✅ | ❌ | ❌ | ❌ | ❌ |
 | XPath-style search | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Semantic three-way conflict resolution | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Semantic three-way merge | ◐ | ❌ | ❌ | ❌ | ❌ |
+| Semantic three-way merge | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Source-linked tree navigation | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Structure-aware folder comparison | ✅ | ❌ | ❌ | ❌ | ❌ |
 
@@ -248,7 +253,7 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 8. **Inline / unified differences:** OxideMerge has an inline view; WinMerge shows the current difference in a separate pane, Meld and Beyond Compare can save unified patches (Beyond Compare also has interleaved reports), and Araxis Merge has a line-over-line detail panel.
 9. **Meld folder comparison:** do not conflate its three-way file and folder comparison with complete three-way folder merge and synchronization.
 10. **OxideMerge portable use:** an `oxidemerge.json` next to the program keeps the options, the `Rules` folder and the trusted server keys and certificates with the program. Synchronization recovery journals, WinMerge `Filters` and added `Languages` still go to the user's configuration folder; set `OXIDEMERGE_CONFIG_DIR` to keep those elsewhere too.
-11. **Semantic three-way:** OxideMerge's three-way Semantic view lists each JSON, XML, TOML or YAML path that changed on one side, both sides the same way, or in conflict, and *Use left* or *Use right* copies that side's value into the base pane, checking the result parses to the expected structure. There is no apply-all and moves are refused, so as an automatic merge it is ◐.
+11. **Semantic three-way:** OxideMerge's three-way Semantic view lists each JSON, XML, TOML or YAML path that changed on one side, both sides the same way, or in conflict, and *Use left* or *Use right* copies that side's value into the base pane, checking the result parses to the expected structure. *Preview non-conflicting merge* and *Merge non-conflicting changes* apply every change made on one side only, or the same on both, in one undoable edit, using the original base file as the common ancestor; conflicts, ambiguous matches, moves, insertions and removals at positional paths, and changes that would overwrite edits in the middle pane are left for review.
 12. **Araxis Merge 2026.1** removed the Perforce, Subversion and FTP file-system plugins (and the credential store they used); its read-only Git and Mercurial plugins remain, and it still works as the external comparison and merge tool of Perforce and Subversion clients, which is what its ✅ for those rows reflects.
 13. **Color themes:** OxideMerge's theme editor changes the interface and compare-view colors of the light and dark appearances, exports and imports them as JSON theme files (with `docs/theme.schema.json` for editors), and 26 themes ship in `assets/themes`. It also imports SourceGit theme files and can follow the KDE Plasma color scheme; the color-blind and high-contrast options still apply over a theme. WinMerge (2.16.x manual, *Options and configuration*, the *Colors > Color Schemes* page and the other *Colors >* pages) has color schemes: a *Color mode* of light, dark or following the system, a scheme for each (*Default* and *Modern* for light, *VS Dark* and *Solarized Dark* for dark, plus the user's own; *Midnight*, *Solarized Light* and *Twilight* ship in its `ColorSchemes` folder too), *Save current scheme* and *Delete current scheme* for the user's INI scheme files, and pages that change the difference, syntax, text, folder-compare and system colors one by one. Its manual describes no import or export of scheme files; the lists show the schemes in the `ColorSchemes` folder of the user data folder. Its dark mode came in 2.16.51. Meld's preferences have an interface style (system, light or dark, a preference since 3.21.1) and, with syntax highlighting on, a *Color Scheme* chooser of GtkSourceView style schemes; Meld ships its own light and dark schemes, which carry its difference colors. Its help documents no editor for single colors and no place for scheme files of one's own. Beyond Compare 5 switches between light and dark themes, or follows the operating system, and its *File View Color, Font Options* change the text and background color (and for some, bold or italic) of each element, differences and syntax among them, with a few folder-view colors on their own page; it documents no named schemes and no way to save, load or import colors apart from the other settings. Araxis Merge's feature list documents only customizable fonts and colours.
 
