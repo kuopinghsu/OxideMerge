@@ -202,16 +202,7 @@ impl SlideWalk<'_> {
         }
         // A picture on the slide.
         if e.is(P, "pic") || (e.name == "pic" && e.ns.as_ref().contains("drawingml")) {
-            let (shown, picture) = slide_image(
-                self.archive,
-                e,
-                self.folder,
-                self.links,
-                self.prints,
-                self.cache_dir,
-                self.max_picture,
-                self.cancel,
-            )?;
+            let (shown, picture) = self.slide_image(e)?;
             let index = self.blocks.len();
             self.push_block(0, shown)?;
             if let Some(picture) = picture {
@@ -268,6 +259,95 @@ impl SlideWalk<'_> {
         check_presentation_output(*self.size)?;
         self.blocks.push(Block { depth, text });
         Ok(())
+    }
+
+    /// The picture caption, plus its content digest and a preview when it fits in the cache.
+    fn slide_image(&mut self, pic: &Element) -> Result<(String, Option<PresentationPicture>)> {
+        check(self.cancel)?;
+        let described = pic
+            .descendants()
+            .into_iter()
+            .find(|e| e.name == "cNvPr")
+            .and_then(|p| {
+                p.attr("descr")
+                    .filter(|d| !d.trim().is_empty())
+                    .or_else(|| p.attr("name"))
+            })
+            .map(str::to_string);
+        let blip = pic
+            .descendants()
+            .into_iter()
+            .find(|e| e.is(A_NS, "blip") || e.name == "blip");
+        let Some(blip) = blip else {
+            return Ok((image_markdown(described.as_deref(), None), None));
+        };
+        // When both forms are present, compare the embedded copy.
+        let embed = blip.attr("embed").filter(|s| !s.is_empty());
+        let link = blip.attr("link").filter(|s| !s.is_empty());
+        let id = embed
+            .or(link)
+            .or_else(|| blip.attr("id").filter(|s| !s.is_empty()));
+        let Some(id) = id else {
+            return Ok((image_markdown(described.as_deref(), None), None));
+        };
+        let Some(relationship) = self.links.get(id) else {
+            if embed.is_some() || link.is_none() {
+                bail!("embedded PowerPoint picture relationship {id} is missing");
+            }
+            return Ok((image_markdown(described.as_deref(), None), None));
+        };
+        let target = &relationship.target;
+        let name = target
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|n| !n.is_empty())
+            .unwrap_or("image.bin");
+        let external = relationship.external || target.contains("://");
+        if embed.is_none() && (link.is_some() || external) {
+            return Ok((image_markdown(described.as_deref(), Some(name)), None));
+        }
+        if external {
+            bail!("embedded PowerPoint picture relationship {id} points outside the package");
+        }
+        let part = part_name(self.folder, target).with_context(|| {
+            format!("embedded PowerPoint picture relationship {id} has an invalid target")
+        })?;
+        // A picture used on many slides is read once: decompressing it again for each reference
+        // would take far longer than comparing the deck.
+        if let Some((digest, preview)) = self.prints.get(&part) {
+            return Ok((
+                image_markdown(described.as_deref(), Some(&digest[..8])),
+                Some(PresentationPicture {
+                    digest: digest.clone(),
+                    preview: preview.clone(),
+                }),
+            ));
+        }
+        let loaded = load_slide_picture(self.archive, &part, self.max_picture, self.cancel)?;
+        let (digest, preview) = match loaded {
+            Some(bytes) => {
+                let digest = digest_hex(&bytes);
+                let preview = self
+                    .cache_dir
+                    .and_then(|dir| cache_slide_media_in(dir, &bytes, name, &digest));
+                (digest, preview)
+            }
+            // Too large to keep in memory. Hash the bytes: the file name is not the picture.
+            None => (
+                super::archive_part_digest(
+                    self.archive,
+                    &part,
+                    self.cancel,
+                    super::MAX_PICTURE_HASH,
+                )?,
+                None,
+            ),
+        };
+        self.prints.insert(part, (digest.clone(), preview.clone()));
+        Ok((
+            image_markdown(described.as_deref(), Some(&digest[..8])),
+            Some(PresentationPicture { digest, preview }),
+        ))
     }
 }
 
@@ -427,98 +507,6 @@ fn slide_paragraph_text(p: &Element) -> String {
         }
     }
     out
-}
-
-/// The picture caption, plus its content digest and a preview when it fits in the cache.
-fn slide_image(
-    archive: &mut zip::ZipArchive<std::fs::File>,
-    pic: &Element,
-    folder: &str,
-    links: &HashMap<String, SlideRelationship>,
-    prints: &mut PrintCache,
-    cache_dir: Option<&Path>,
-    max_picture: u64,
-    cancel: Option<&AtomicBool>,
-) -> Result<(String, Option<PresentationPicture>)> {
-    check(cancel)?;
-    let described = pic
-        .descendants()
-        .into_iter()
-        .find(|e| e.name == "cNvPr")
-        .and_then(|p| {
-            p.attr("descr")
-                .filter(|d| !d.trim().is_empty())
-                .or_else(|| p.attr("name"))
-        })
-        .map(str::to_string);
-    let blip = pic
-        .descendants()
-        .into_iter()
-        .find(|e| e.is(A_NS, "blip") || e.name == "blip");
-    let Some(blip) = blip else {
-        return Ok((image_markdown(described.as_deref(), None), None));
-    };
-    // When both forms are present, compare the embedded copy.
-    let embed = blip.attr("embed").filter(|s| !s.is_empty());
-    let link = blip.attr("link").filter(|s| !s.is_empty());
-    let id = embed
-        .or(link)
-        .or_else(|| blip.attr("id").filter(|s| !s.is_empty()));
-    let Some(id) = id else {
-        return Ok((image_markdown(described.as_deref(), None), None));
-    };
-    let Some(relationship) = links.get(id) else {
-        if embed.is_some() || link.is_none() {
-            bail!("embedded PowerPoint picture relationship {id} is missing");
-        }
-        return Ok((image_markdown(described.as_deref(), None), None));
-    };
-    let target = &relationship.target;
-    let name = target
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|n| !n.is_empty())
-        .unwrap_or("image.bin");
-    let external = relationship.external || target.contains("://");
-    if embed.is_none() && (link.is_some() || external) {
-        return Ok((image_markdown(described.as_deref(), Some(name)), None));
-    }
-    if external {
-        bail!("embedded PowerPoint picture relationship {id} points outside the package");
-    }
-    let part = part_name(folder, target).with_context(|| {
-        format!("embedded PowerPoint picture relationship {id} has an invalid target")
-    })?;
-    // A picture used on many slides is read once: decompressing it again for each reference
-    // would take far longer than comparing the deck.
-    if let Some((digest, preview)) = prints.get(&part) {
-        return Ok((
-            image_markdown(described.as_deref(), Some(&digest[..8])),
-            Some(PresentationPicture {
-                digest: digest.clone(),
-                preview: preview.clone(),
-            }),
-        ));
-    }
-    let loaded = load_slide_picture(archive, &part, max_picture, cancel)?;
-    let (digest, preview) = match loaded {
-        Some(bytes) => {
-            let digest = digest_hex(&bytes);
-            let preview =
-                cache_dir.and_then(|dir| cache_slide_media_in(dir, &bytes, name, &digest));
-            (digest, preview)
-        }
-        // Too large to keep in memory. Hash the bytes: the file name is not the picture.
-        None => (
-            super::archive_part_digest(archive, &part, cancel, super::MAX_PICTURE_HASH)?,
-            None,
-        ),
-    };
-    prints.insert(part, (digest.clone(), preview.clone()));
-    Ok((
-        image_markdown(described.as_deref(), Some(&digest[..8])),
-        Some(PresentationPicture { digest, preview }),
-    ))
 }
 
 /// The picture bytes when they fit in `max_picture`, or `None` when they must be hashed instead.
