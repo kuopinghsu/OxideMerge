@@ -2724,7 +2724,7 @@ impl FolderView {
                     open = false;
                 }
                 widgets::dialog_hint(ui, tr("peek.hint"));
-                ui.separator();
+                ui.add_space(widgets::SECTION_GAP);
                 let pal = widgets::pal(ui);
                 let font = FontId::monospace(theme::size::small());
                 let row_h = ui.fonts_mut(|f| f.row_height(&font));

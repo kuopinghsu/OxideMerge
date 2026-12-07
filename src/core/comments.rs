@@ -278,7 +278,10 @@ mod tests {
 
     #[test]
     fn a_lua_block_comment_spans_its_lines() {
-        let out = codes(&["x = 1 --[[ start", "old note", "]] y = 2", "-- line"], "lua");
+        let out = codes(
+            &["x = 1 --[[ start", "old note", "]] y = 2", "-- line"],
+            "lua",
+        );
         assert_eq!(out[0], ("x = 1".into(), false));
         assert_eq!(out[1], ("".into(), true));
         assert_eq!(out[2], (" y = 2".into(), false));
@@ -288,7 +291,11 @@ mod tests {
     #[test]
     fn an_escaped_percent_in_tex_is_text() {
         let out = codes(
-            &["Revenue grew 50\\% in Q3. % note", "line\\\\% comment", "% only"],
+            &[
+                "Revenue grew 50\\% in Q3. % note",
+                "line\\\\% comment",
+                "% only",
+            ],
             "tex",
         );
         assert_eq!(out[0], ("Revenue grew 50\\% in Q3.".into(), false));

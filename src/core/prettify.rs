@@ -247,9 +247,15 @@ mod tests {
 
     #[test]
     fn json_with_a_repeated_key_is_left_as_written() {
-        assert_eq!(format(r#"{"timeout": 5, "timeout": 30}"#, Format::Json), None);
+        assert_eq!(
+            format(r#"{"timeout": 5, "timeout": 30}"#, Format::Json),
+            None
+        );
         assert_eq!(format(r#"[{"a": {"b": 1, "b": 2}}]"#, Format::Json), None);
-        assert_eq!(format("{\"a\": 1}\n{\"a\": 1, \"a\": 1}\n", Format::Json), None);
+        assert_eq!(
+            format("{\"a\": 1}\n{\"a\": 1, \"a\": 1}\n", Format::Json),
+            None
+        );
         // The same key in different objects, escaped spellings and exact numbers still format.
         assert_eq!(
             format(r#"{"b": {"a": 1}, "a": {"a": 12345678901234567890.5}}"#, Format::Json)

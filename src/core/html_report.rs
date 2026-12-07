@@ -2510,7 +2510,10 @@ mod tests {
 
     #[test]
     fn hiding_paths_replaces_whole_paths_only() {
-        let roots = [PathBuf::from("/home/u/proj"), PathBuf::from("/home/u/other")];
+        let roots = [
+            PathBuf::from("/home/u/proj"),
+            PathBuf::from("/home/u/other"),
+        ];
         let redact = Redact::new(true, &roots, &roots);
         let left = format!("[{}]", side_name(0, 2));
         assert_eq!(
@@ -2521,7 +2524,10 @@ mod tests {
             redact.apply("/home/u/proj-old/data.csv /home/u/proj.bak"),
             "/home/u/proj-old/data.csv /home/u/proj.bak"
         );
-        assert_eq!(redact.apply("'/home/u/proj': denied"), format!("'{left}': denied"));
+        assert_eq!(
+            redact.apply("'/home/u/proj': denied"),
+            format!("'{left}': denied")
+        );
     }
     use crate::core::diff::compute;
     use crate::core::filter::FileFilter;

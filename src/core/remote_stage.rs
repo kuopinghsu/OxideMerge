@@ -516,16 +516,18 @@ pub(crate) fn replace(
             // Renamed after all, its reply lost: the save goes on, the original checked below
             // and put back should anything fail.
             Ok(Some(m)) if m.is_file && m.stamp == expected => {}
-            Ok(None) => return match s.meta(target) {
-                // A server that renames no files, the original still as it was: written in
-                // place instead.
-                Ok(Some(m)) if m.is_file && m.stamp == expected => match s.remove(tmp) {
-                    Ok(()) => Ok(None),
-                    Err(_) => Err(unchanged(e).context(LeftOver { path: tmp.clone() })),
-                },
-                Ok(_) => Err(drop_tmp(changed(target))),
-                Err(_) => Err(drop_tmp(e)),
-            },
+            Ok(None) => {
+                return match s.meta(target) {
+                    // A server that renames no files, the original still as it was: written in
+                    // place instead.
+                    Ok(Some(m)) if m.is_file && m.stamp == expected => match s.remove(tmp) {
+                        Ok(()) => Ok(None),
+                        Err(_) => Err(unchanged(e).context(LeftOver { path: tmp.clone() })),
+                    },
+                    Ok(_) => Err(drop_tmp(changed(target))),
+                    Err(_) => Err(drop_tmp(e)),
+                }
+            }
             _ => return Err(uncertain(e, vec![tmp.clone(), old])),
         }
     }

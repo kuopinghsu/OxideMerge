@@ -2804,9 +2804,9 @@ impl TreeFetch<'_> {
                 // match the server's, and refuse every save of the file as changed there.
                 let stamp = match stamp {
                     Some(stamp) => stamp,
-                    None => fs
-                        .stamp(&remote)?
-                        .with_context(|| trf("msg.sftp_cannot_read", &[("path", remote.clone())]))?,
+                    None => fs.stamp(&remote)?.with_context(|| {
+                        trf("msg.sftp_cannot_read", &[("path", remote.clone())])
+                    })?,
                 };
                 let hash = download_file(fs, &remote, &local, self.cancel, self.budget)?;
                 self.manifest().files.insert(rel, (stamp, hash));
@@ -5999,7 +5999,10 @@ mod tests {
             _limit: usize,
             _cancel: &AtomicBool,
         ) -> Result<Vec<(String, bool, bool)>> {
-            Ok(vec![("ok".into(), false, true), ("n".repeat(300), false, true)])
+            Ok(vec![
+                ("ok".into(), false, true),
+                ("n".repeat(300), false, true),
+            ])
         }
     }
 

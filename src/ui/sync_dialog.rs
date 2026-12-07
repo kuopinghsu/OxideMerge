@@ -340,7 +340,7 @@ impl SyncDialog {
                     let e = e.clone();
                     self.policy_picker(ui, &mut action, true);
                     ui.add_space(theme::space::SM as f32);
-                    note(ui, Icon::Warning, pal.danger, |ui| {
+                    widgets::dialog_note_row(ui, Icon::Warning, pal.danger, |ui| {
                         ui.label(e);
                     });
                     widgets::dialog_footer(ui, |ui| {
@@ -382,7 +382,7 @@ impl SyncDialog {
                     };
                     let e = &plan.estimate;
                     if *second {
-                        note(ui, Icon::Warning, pal.danger, |ui| {
+                        widgets::dialog_note_row(ui, Icon::Warning, pal.danger, |ui| {
                             ui.label(
                                 RichText::new(trf(
                                     "folder_sync.confirm_large",
@@ -405,7 +405,7 @@ impl SyncDialog {
                         } else {
                             pal.accent
                         };
-                        note(ui, Icon::Warning, color, |ui| {
+                        widgets::dialog_note_row(ui, Icon::Warning, color, |ui| {
                             ui.label(
                                 RichText::new(trf(
                                     "folder_sync.confirm",
@@ -643,7 +643,7 @@ impl SyncDialog {
             }
         });
         ui.add_space(theme::space::SM as f32);
-        note(ui, Icon::Eye, pal.accent, |ui| {
+        widgets::dialog_note_row(ui, Icon::Eye, pal.accent, |ui| {
             ui.label(
                 RichText::new(tr("folder_sync.preview_only"))
                     .color(pal.accent)
@@ -657,7 +657,7 @@ impl SyncDialog {
         let pal = widgets::pal(ui);
         let e = &plan.estimate;
         if plan.changes() == 0 {
-            note(ui, Icon::Check, pal.success, |ui| {
+            widgets::dialog_note_row(ui, Icon::Check, pal.success, |ui| {
                 ui.label(tr("folder_sync.nothing"));
             });
         } else {
@@ -700,7 +700,7 @@ impl SyncDialog {
         }
         for w in &plan.warnings {
             ui.add_space(theme::space::XS as f32);
-            note(ui, Icon::Warning, pal.warning, |ui| {
+            widgets::dialog_note_row(ui, Icon::Warning, pal.warning, |ui| {
                 ui.label(w.text());
             });
         }
@@ -933,18 +933,6 @@ fn title(ui: &mut Ui) {
     widgets::dialog_heading(ui, tr("folder_sync.title"));
 }
 
-/// A note across the dialog, tinted in `color` with `icon` before it: that this is only a
-/// preview, a warning, or how it ended.
-fn note(ui: &mut Ui, icon: Icon, color: Color32, add: impl FnOnce(&mut Ui)) {
-    widgets::dialog_note(widgets::tint(ui, color)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_top(|ui| {
-            widgets::inline_icon(ui, icon, color);
-            ui.vertical(add);
-        });
-    });
-}
-
 /// One of a strip of choices, rounded, `height` tall; dimmed and out of reach when it is
 /// not `enabled`.
 fn pill(ui: &mut Ui, enabled: bool, selected: bool, label: &str, height: f32) -> egui::Response {
@@ -1114,7 +1102,7 @@ fn outcome_ui(ui: &mut Ui, outcome: &SyncOutcome) {
     let pal = widgets::pal(ui);
     match outcome {
         SyncOutcome::Applied { changes, kept } => {
-            note(ui, Icon::Check, pal.success, |ui| {
+            widgets::dialog_note_row(ui, Icon::Check, pal.success, |ui| {
                 ui.label(
                     RichText::new(trf("folder_sync.done", &[("n", changes.to_string())])).strong(),
                 );
@@ -1125,7 +1113,7 @@ fn outcome_ui(ui: &mut Ui, outcome: &SyncOutcome) {
             }
         }
         SyncOutcome::NotApplied(_, errors) => {
-            note(ui, Icon::Warning, pal.warning, |ui| {
+            widgets::dialog_note_row(ui, Icon::Warning, pal.warning, |ui| {
                 ui.label(RichText::new(tr("folder_sync.not_applied")).strong());
             });
             list(ui, errors.iter().map(String::as_str));
@@ -1140,14 +1128,14 @@ fn outcome_ui(ui: &mut Ui, outcome: &SyncOutcome) {
                 ),
                 Some(r) => trf("folder_sync.failed_undone", &[("reason", r.clone())]),
             };
-            note(ui, Icon::Warning, pal.warning, |ui| {
+            widgets::dialog_note_row(ui, Icon::Warning, pal.warning, |ui| {
                 ui.label(text);
             });
         }
         SyncOutcome::Stopped {
             reason, rollback, ..
         } => {
-            note(ui, Icon::Warning, pal.danger, |ui| {
+            widgets::dialog_note_row(ui, Icon::Warning, pal.danger, |ui| {
                 ui.label(
                     RichText::new(tr("folder_sync.recovery_required"))
                         .color(pal.danger)
@@ -1332,7 +1320,7 @@ impl Recovery {
         let mut chosen: Option<(usize, bool)> = None;
         for (i, u) in self.list.iter().enumerate() {
             ui.add_space(theme::space::XS as f32);
-            note(ui, Icon::Warning, pal.warning, |ui| {
+            widgets::dialog_note_row(ui, Icon::Warning, pal.warning, |ui| {
                 ui.label(RichText::new(tr("folder_sync.unfinished_title")).strong());
                 ui.label(trf(
                     "folder_sync.unfinished",

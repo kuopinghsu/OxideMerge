@@ -22,9 +22,7 @@ pub fn has_markers(path: &Path) -> bool {
 /// `=`, is text.
 fn marker_bytes(line: &[u8], c: u8) -> bool {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    line.len() >= 7
-        && line[..7].iter().all(|&b| b == c)
-        && line.get(7).is_none_or(|&b| b == b' ')
+    line.len() >= 7 && line[..7].iter().all(|&b| b == c) && line.get(7).is_none_or(|&b| b == b' ')
 }
 
 fn is_marker(line: &str, c: u8) -> bool {
@@ -110,7 +108,10 @@ mod tests {
         let lines: Vec<String> = text.lines().map(String::from).collect();
         let p = parse(&lines).unwrap();
         assert_eq!(p.mine, ["Intro", "Title", "=========", "mine", ">>>>>>>>"]);
-        assert_eq!(p.theirs, ["Intro", "Title", "=========", "theirs", ">>>>>>>>"]);
+        assert_eq!(
+            p.theirs,
+            ["Intro", "Title", "=========", "theirs", ">>>>>>>>"]
+        );
         assert_eq!(p.conflicts, 1);
         // An underline of `<` alone is not a conflict.
         let dir = tempfile::tempdir().unwrap();

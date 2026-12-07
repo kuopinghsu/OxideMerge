@@ -374,7 +374,9 @@ fn slide_table(tbl: &Element, cancel: Option<&AtomicBool>) -> Result<String> {
                 // As a Word cell: a line break is a space and Markdown is escaped, so that
                 // neither a break nor a `|` can split the row.
                 let text = slide_cell_text(tc);
-                escape_cell(&escape(&text.split_whitespace().collect::<Vec<_>>().join(" ")))
+                escape_cell(&escape(
+                    &text.split_whitespace().collect::<Vec<_>>().join(" "),
+                ))
             };
             row.push(text);
         }

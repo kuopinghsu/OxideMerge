@@ -1726,7 +1726,10 @@ mod tests {
         seed(server.root.path());
         let c = conn(Protocol::Ftp, server.port);
         let never = AtomicBool::new(false);
-        let err = format!("{:#}", remote::fetch(&c, "/data/a.txt", &never).err().unwrap());
+        let err = format!(
+            "{:#}",
+            remote::fetch(&c, "/data/a.txt", &never).err().unwrap()
+        );
         assert!(err.contains("550 Not a file"), "{err}");
         let local = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(local.path(), "mine").unwrap();

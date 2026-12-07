@@ -380,6 +380,27 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
     icon_button_enabled(ui, true, icon, tip)
 }
 
+/// Smallest size of an [`icon_button`] at the classic interface size.
+const ICON_BUTTON_MIN: Vec2 = Vec2::new(30.0, 28.0);
+
+/// Size an [`icon_button`] takes at the interface font in use: a row that holds them, or a
+/// field that leaves room for one after it, is measured with this rather than a fixed number.
+pub fn icon_button_size(ui: &Ui) -> Vec2 {
+    let text_h = ui.fonts_mut(|f| f.row_height(&FontId::proportional(theme::size::control())));
+    Vec2::new(
+        ICON_BUTTON_MIN.x.max(icon_size() + 20.0),
+        ICON_BUTTON_MIN.y.max(text_h + 8.0),
+    )
+}
+
+/// Width for a dialog's text field or combo box: `want` when there is room for it, otherwise
+/// what is left on the row after `trailing` (the controls that follow it), so a field never
+/// pushes a fixed-width dialog wider when the window is narrow, the interface font large or a
+/// translated label long.
+pub fn field_width(ui: &Ui, want: f32, trailing: f32) -> f32 {
+    want.min(ui.available_width() - trailing).max(60.0)
+}
+
 pub fn icon_button_enabled(ui: &mut Ui, enabled: bool, icon: Icon, tip: &str) -> Response {
     icon_button_enabled_tips(ui, enabled, icon, tip, tip)
 }
@@ -398,7 +419,7 @@ pub fn icon_button_enabled_tips(
         "",
         tip,
         FontId::proportional(theme::size::control()),
-        Vec2::new(30.0, 28.0),
+        ICON_BUTTON_MIN,
         Look::Ghost,
         enabled,
     )
@@ -2347,12 +2368,27 @@ pub fn dialog_heading(ui: &mut Ui, title: &str) {
     ui.add_space(theme::space::SM as f32);
 }
 
+/// Heading of a group of controls inside a dialog's page: body size in the title's semibold
+/// face, so it reads as a heading under the dialog title without competing with it.
+pub fn dialog_subheading(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).font(theme::semibold(theme::size::body())));
+}
+
 /// Short hint under a dialog title: small and dim, so it never competes with the heading.
 pub fn dialog_hint(ui: &mut Ui, text: &str) {
-    ui.label(
-        egui::RichText::new(text)
-            .size(theme::size::small())
-            .color(pal(ui).text_dim),
+    let dim = pal(ui).text_dim;
+    dialog_hint_colored(ui, text, dim);
+}
+
+/// [`dialog_hint`] in `color`, for a hint that turns into a warning.
+pub fn dialog_hint_colored(ui: &mut Ui, text: &str, color: Color32) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .size(theme::size::small())
+                .color(color),
+        )
+        .wrap(),
     );
 }
 
@@ -2406,6 +2442,18 @@ pub fn dialog_note(fill: Color32) -> egui::Frame {
         .fill(fill)
         .corner_radius(theme::radius::SM)
         .inner_margin(Margin::symmetric(theme::space::LG, theme::space::SM))
+}
+
+/// A [`dialog_note`] across the dialog, tinted with [`tint`] of `color`, with `icon` in that
+/// color before what `add` draws: the one look of a warning, error or success note.
+pub fn dialog_note_row(ui: &mut Ui, icon: Icon, color: Color32, add: impl FnOnce(&mut Ui)) {
+    dialog_note(tint(ui, color)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            inline_icon(ui, icon, color);
+            ui.vertical(add);
+        });
+    });
 }
 
 /// Right-aligned dialog button row, with room above the buttons. In a bottom-up layout that

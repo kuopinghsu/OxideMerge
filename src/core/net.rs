@@ -683,10 +683,16 @@ mod tests {
             assert!(!e.contains("secret") && e.contains("ann:***@h"), "{e}");
         }
         // Basic authentication cannot carry a `:` in the user name; SOCKS5 can.
-        let e = format!("{:#}", Proxy::parse("http://corp%3Aann:secret@h").unwrap_err());
+        let e = format!(
+            "{:#}",
+            Proxy::parse("http://corp%3Aann:secret@h").unwrap_err()
+        );
         assert_eq!(
             e,
-            trf("msg.proxy_user_colon", &[("proxy", "http://corp%3Aann:***@h".into())])
+            trf(
+                "msg.proxy_user_colon",
+                &[("proxy", "http://corp%3Aann:***@h".into())]
+            )
         );
         let p = Proxy::parse("socks5://corp%3Aann@h").unwrap();
         assert_eq!(p.user.as_deref(), Some("corp:ann"));

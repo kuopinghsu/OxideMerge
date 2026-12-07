@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
+/// Width of the Save job dialog's fields, at most.
+const FIELD_WIDTH: f32 = 340.0;
+
 /// What the job saved from a folder comparison does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveKind {
@@ -170,7 +173,10 @@ impl SaveJob {
                 .show(ui, |ui| {
                     ui.label(tr("job.name"));
                     name_r = Some(
-                        ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(340.0)),
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.name)
+                                .desired_width(widgets::field_width(ui, FIELD_WIDTH, 0.0)),
+                        ),
                     );
                     ui.end_row();
                     ui.label(tr("job.kind"));
@@ -209,7 +215,8 @@ impl SaveJob {
                         });
                         ui.vertical(|ui| {
                             ui.add(
-                                egui::TextEdit::singleline(&mut self.output).desired_width(340.0),
+                                egui::TextEdit::singleline(&mut self.output)
+                                    .desired_width(widgets::field_width(ui, FIELD_WIDTH, 0.0)),
                             );
                             ui.label(
                                 RichText::new(if self.kind == SaveKind::Compare {

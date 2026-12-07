@@ -169,7 +169,7 @@ impl ThemeEditor {
                 pal(ui).warning,
             );
         }
-        ui.add_space(4.0);
+        ui.add_space(f32::from(theme::space::XS));
         let preview_open = self
             .preview_open
             .unwrap_or_else(|| ui.ctx().content_rect().height() >= 580.0);
@@ -183,7 +183,7 @@ impl ThemeEditor {
             self.preview_open = Some(!preview_open);
             ui.ctx().request_repaint();
         }
-        ui.add_space(6.0);
+        ui.add_space(f32::from(theme::space::SM));
         ui.horizontal(|ui| {
             // Each section says how many of its colors are set, so changes are found again.
             let theme = edited(cfg, dark);
@@ -353,9 +353,9 @@ impl ThemeEditor {
         if !section.keys().iter().any(|k| listed(k)) {
             // Said, so an empty list doesn't look like a broken one, with the sections that
             // have colors the filter finds.
-            ui.add_space(6.0);
+            ui.add_space(f32::from(theme::space::SM));
             ui.weak(tr("palette.no_results"));
-            ui.add_space(6.0);
+            ui.add_space(f32::from(theme::space::SM));
             ui.horizontal_wrapped(|ui| {
                 for other in SECTIONS {
                     let found = other
@@ -384,7 +384,7 @@ impl ThemeEditor {
         let mono = FontId::monospace(theme::size::dense());
         let room = ui.available_height();
         let rows = |me: &mut Self, ui: &mut egui::Ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing.y = f32::from(theme::space::XXS);
             let keys = section.keys().iter().zip(shown);
             let keys = keys.filter(|(k, _)| listed(k));
             for (n, (&key, color)) in keys.enumerate() {
@@ -717,17 +717,12 @@ impl ThemeEditor {
 /// editor's width instead of widening it.
 fn note(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32) {
     let p = pal(ui);
-    let fill = color.gamma_multiply(if ui.visuals().dark_mode { 0.16 } else { 0.10 });
-    widgets::dialog_note(fill).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_top(|ui| {
-            widgets::inline_icon(ui, icon, color);
-            ui.add(
-                egui::Label::new(RichText::new(text).color(p.text))
-                    .wrap()
-                    .selectable(false),
-            );
-        });
+    widgets::dialog_note_row(ui, icon, color, |ui| {
+        ui.add(
+            egui::Label::new(RichText::new(text).color(p.text))
+                .wrap()
+                .selectable(false),
+        );
     });
 }
 

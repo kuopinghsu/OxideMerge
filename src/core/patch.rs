@@ -1240,7 +1240,10 @@ mod tests {
         assert_eq!(files[0].new_name, "b/café.txt");
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("café.txt"), "x\n").unwrap();
-        assert_eq!(files[0].locate(dir.path()), Some(dir.path().join("café.txt")));
+        assert_eq!(
+            files[0].locate(dir.path()),
+            Some(dir.path().join("café.txt"))
+        );
         assert_eq!(unquote(r#"a\"b\\c\td"#), "a\"b\\c\td");
         // What Git does not write is kept.
         assert_eq!(unquote(r"a\qb\9\"), r"a\qb\9\");

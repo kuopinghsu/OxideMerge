@@ -627,10 +627,8 @@ mod tests {
     #[test]
     fn a_report_named_like_a_url_is_written_beside_the_job_file() {
         let dir = Path::new("/jobs");
-        let j = job(
-            r#"{"left": "https://example.com/a", "right": "b",
-                "report": "sftp://h/r.html", "patch": "https://h/p.diff"}"#,
-        )
+        let j = job(r#"{"left": "https://example.com/a", "right": "b",
+                "report": "sftp://h/r.html", "patch": "https://h/p.diff"}"#)
         .unwrap();
         let a = args(&j.prepare(dir).unwrap());
         let report = format!("--report={}", dir.join("sftp://h/r.html").display());
