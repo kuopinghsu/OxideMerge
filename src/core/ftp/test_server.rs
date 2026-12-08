@@ -2,7 +2,7 @@
 //! thread per connection, passive or active transfers, and only the commands the client sends.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -140,18 +140,16 @@ fn accept_tls(
     Ok(Box::new(s))
 }
 
-fn close(stream: Stream) -> std::io::Result<()> {
-    match stream {
-        Stream::Plain(s) => s.shutdown(Shutdown::Both),
-        Stream::Tls(mut s) => {
-            s.conn.send_close_notify();
-            while s.conn.wants_write() {
-                s.conn.write_tls(&mut s.sock)?;
-            }
-            s.sock.shutdown(Shutdown::Both)
+fn close(mut stream: Stream) -> std::io::Result<()> {
+    if let Stream::Tls(s) = &mut stream {
+        s.conn.send_close_notify();
+        while s.conn.wants_write() {
+            s.conn.write_tls(&mut s.sock)?;
         }
-        Stream::Gone => Ok(()),
     }
+    // Drop the socket after sending the alert. The client can close its end as soon as it
+    // reads the alert, so a subsequent shutdown can race with it and prevent the FTP reply.
+    Ok(())
 }
 
 /// Sends `bytes` over `data` and closes it, or only their first `cut` without a `close_notify`.
@@ -161,12 +159,7 @@ fn send_data(mut data: Stream, bytes: &[u8], cut: Option<usize>) -> std::io::Res
         return close(data);
     };
     data.write_all(&bytes[..cut.min(bytes.len())])?;
-    data.flush()?;
-    match data {
-        Stream::Plain(s) => s.shutdown(Shutdown::Both),
-        Stream::Tls(s) => s.sock.shutdown(Shutdown::Both),
-        Stream::Gone => Ok(()),
-    }
+    data.flush()
 }
 
 fn mtime(path: &Path) -> String {

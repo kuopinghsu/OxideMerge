@@ -16318,7 +16318,7 @@ impl OxideMergeApp {
                                                         );
                                                     }
                                                 });
-                                            ui.horizontal(|ui| {
+                                            ui.horizontal_wrapped(|ui| {
                                                 egui::ComboBox::from_label(tr("view.theme"))
                                                     .icon(widgets::combo_chevron)
                                                     .selected_text(tr(c.theme.key()))
