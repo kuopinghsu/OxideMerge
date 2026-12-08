@@ -83,18 +83,103 @@ fn run_until(mut cmd: Command, input: Option<Vec<u8>>, cancel: &AtomicBool) -> R
 }
 
 /// Runs `cmd` with what it prints going straight into a new file `dest`, so a large file of a
-/// revision is never held in memory. Stops it as soon as `cancel` is set.
-pub(super) fn run_to_file(mut cmd: Command, dest: &Path, cancel: &AtomicBool) -> Result<()> {
+/// revision is never held in memory. Stops it as soon as `cancel` is set, and as soon as it
+/// has printed more than `max_bytes`, which the size it is asked about may not foretell: a
+/// filter such as Git LFS's writes far more than the pointer stored in the revision. A file
+/// cut short (the limit passed, a failed write, `cancel`) is removed, not left part way.
+pub(super) fn run_to_file(
+    mut cmd: Command,
+    dest: &Path,
+    max_bytes: u64,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    use std::time::{Duration, Instant};
     let program = cmd.get_program().to_string_lossy().into_owned();
-    let file = std::fs::File::create_new(dest).with_context(|| dest.display().to_string())?;
+    let mut file = std::fs::File::create_new(dest).with_context(|| dest.display().to_string())?;
     cmd.stdin(Stdio::null())
-        .stdout(Stdio::from(file))
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd
         .spawn()
         .with_context(|| format!("{program} could not be started"))?;
+    // Set when the copy ends before the output does: the limit passed, or a write failed.
+    let cut_short = std::sync::Arc::new(AtomicBool::new(false));
+    // Whether the limit was passed. Once the copy ends the pipe is closed, which also ends a
+    // command left writing to it.
+    let copier = {
+        let cut_short = std::sync::Arc::clone(&cut_short);
+        let out = child.stdout.take();
+        std::thread::spawn(move || -> std::io::Result<bool> {
+            let Some(out) = out else {
+                return Ok(false);
+            };
+            // One byte past the limit tells that it was passed.
+            let copied = std::io::copy(&mut out.take(max_bytes.saturating_add(1)), &mut file);
+            let over = copied.as_ref().is_ok_and(|&n| n > max_bytes);
+            if over || copied.is_err() {
+                cut_short.store(true, Ordering::Relaxed);
+            }
+            copied.map(|_| over)
+        })
+    };
     let stderr = drain(child.stderr.take());
-    let status = wait(&mut child, &program, cancel)?;
+    let stop = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    // Waits for the command to end and for its output to be read, which a process it started
+    // may keep open after it ended: `cancel` is heeded all the while.
+    let mut exited = None;
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            stop(&mut child);
+            // The pipe closes with the command, and what was left in it is written: given a
+            // moment to finish, so that the file is not written to after it is removed. A
+            // process the command started may hold the pipe for longer: not waited for.
+            let until = Instant::now() + Duration::from_secs(1);
+            while !copier.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = std::fs::remove_file(dest);
+            bail!("{program} was stopped");
+        }
+        if cut_short.load(Ordering::Relaxed) {
+            stop(&mut child);
+            break None;
+        }
+        if exited.is_none() {
+            exited = child.try_wait()?;
+        }
+        if let Some(status) = exited {
+            if copier.is_finished() && stderr.is_finished() {
+                break Some(status);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let copied = copier
+        .join()
+        .unwrap_or_else(|_| Err(std::io::Error::other("copy failed")));
+    match copied {
+        Ok(false) => {}
+        Ok(true) => {
+            let _ = std::fs::remove_file(dest);
+            bail!(
+                "stopped after {} GB; export a smaller revision or folder",
+                max_bytes >> 30
+            );
+        }
+        // The write failing first: the command then fails only for its output being cut off
+        // (often with nothing to say), so the write's error is the one that tells why.
+        Err(e) => {
+            let _ = std::fs::remove_file(dest);
+            return Err(anyhow::Error::from(e).context(dest.display().to_string()));
+        }
+    }
+    let Some(status) = status else {
+        // Only a copy cut short leaves no status, and that returned above.
+        bail!("{program} failed");
+    };
     let stderr = stderr.join().unwrap_or_default();
     finish(&program, status, Vec::new(), &stderr).map(drop)
 }
@@ -241,17 +326,8 @@ pub fn save_file(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Re
     }
     let mut cmd = command(&root);
     cmd.args(["cat-file", "--filters", &object]);
-    run_to_file(cmd, dest, cancel)?;
-    // Git LFS may write more than the pointer `cat-file -s` reported.
-    let written = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-    if written > MAX_EXPORT_BYTES {
-        let _ = std::fs::remove_file(dest);
-        bail!(
-            "stopped after {} GB; export a smaller revision or folder",
-            MAX_EXPORT_BYTES >> 30
-        );
-    }
-    Ok(())
+    // Git LFS may write more than the pointer `cat-file -s` reported: counted as it is written.
+    run_to_file(cmd, dest, MAX_EXPORT_BYTES, cancel)
 }
 
 /// Folder `path` as it was in revision `rev`, extracted to a temporary folder. Returns the
@@ -827,6 +903,64 @@ pub fn resolve_commit(path: &Path, revision: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command printing more than the limit is stopped and its file removed, however small
+    /// it said the file would be; one within the limit writes all of it; a failing one tells
+    /// its own error.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_written_by_a_command_is_bounded_as_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let never = AtomicBool::new(false);
+        let sh = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            cmd
+        };
+
+        let big = dir.path().join("big");
+        // `yes` never ends by itself: only the limit stops it.
+        let e = run_to_file(sh("yes"), &big, 1 << 20, &never).unwrap_err();
+        assert!(e.to_string().starts_with("stopped after"), "{e:#}");
+        assert!(!big.exists());
+
+        let exact = dir.path().join("exact");
+        run_to_file(sh("printf 1234"), &exact, 4, &never).unwrap();
+        assert_eq!(std::fs::read(&exact).unwrap(), b"1234");
+
+        let failed = dir.path().join("failed");
+        let e = run_to_file(sh("echo nope >&2; exit 3"), &failed, 4, &never).unwrap_err();
+        assert_eq!(e.to_string(), "nope");
+
+        let stopped = AtomicBool::new(true);
+        let slow = dir.path().join("slow");
+        let e = run_to_file(sh("printf part; sleep 5"), &slow, 4, &stopped).unwrap_err();
+        assert!(e.to_string().ends_with("was stopped"), "{e:#}");
+        assert!(!slow.exists());
+    }
+
+    /// A process the command started that keeps its output open after it ended is waited for,
+    /// as its output is part of the file, but `cancel` still stops the wait.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_whose_output_outlives_it_can_still_be_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("sh");
+        // The background `sleep` holds the output open; the shell itself ends at once.
+        cmd.args(["-c", "printf x; sleep 30 & exit 0"]);
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let later = std::sync::Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            later.store(true, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let dest = dir.path().join("held");
+        let e = run_to_file(cmd, &dest, 1 << 20, &cancel).unwrap_err();
+        assert!(e.to_string().ends_with("was stopped"), "{e:#}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(!dest.exists());
+    }
 
     #[test]
     fn a_non_utf8_git_path_cannot_hide_a_reserved_windows_name() {

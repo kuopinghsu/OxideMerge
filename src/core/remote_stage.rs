@@ -526,7 +526,7 @@ pub(crate) fn replace(
                     },
                     Ok(_) => Err(drop_tmp(changed(target))),
                     Err(_) => Err(drop_tmp(e)),
-                }
+                };
             }
             _ => return Err(uncertain(e, vec![tmp.clone(), old])),
         }

@@ -795,7 +795,9 @@ pub fn write_atomic_with_backup_warning(
         return Ok(None);
     }
     let target = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)?,
+        Ok(m) if m.file_type().is_symlink() => {
+            link_destination(path).with_context(|| writing(path))?
+        }
         _ => path.to_path_buf(),
     };
     let old = match std::fs::metadata(&target) {
@@ -816,6 +818,32 @@ pub fn write_atomic_with_backup_warning(
         backs_up(&target, backup),
     )
     .with_context(|| writing(path))
+}
+
+/// The file the symbolic link `path` leads to, through any links after it. A link to a file
+/// not there (yet) leads to the path it names, for the file to be made there, as an editor
+/// writing through the link would.
+fn link_destination(path: &Path) -> std::io::Result<PathBuf> {
+    match std::fs::canonicalize(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        found => return found,
+    }
+    let mut at = path.to_path_buf();
+    // As many links as Linux follows before giving up (`ELOOP`).
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() => {
+                let to = std::fs::read_link(&at)?;
+                // An absolute target replaces the path; a relative one is from the link's folder.
+                at = at.parent().map_or_else(|| to.clone(), |dir| dir.join(&to));
+            }
+            // Nothing there, or something made there meanwhile: written to as it is.
+            Ok(_) => return Ok(at),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(at),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("too many levels of symbolic links"))
 }
 
 pub fn saved_status(file: String, backup_warning: Option<std::io::Error>) -> String {
@@ -2157,6 +2185,36 @@ pub(crate) mod tests {
         } else {
             assert_eq!(long.as_ref(), deep.as_path());
         }
+    }
+
+    /// A link to a file not there yet makes that file, through a chain of relative links,
+    /// and leaves the links as they are. A missing folder on the way is told with the name.
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_dangling_link_makes_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("drafts")).unwrap();
+        let first = dir.path().join("notes.md");
+        std::os::unix::fs::symlink("hop.md", &first).unwrap();
+        std::os::unix::fs::symlink("drafts/notes.md", dir.path().join("hop.md")).unwrap();
+        write_atomic(&first, b"text").unwrap();
+        assert!(std::fs::symlink_metadata(&first)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("drafts/notes.md")).unwrap(),
+            "text"
+        );
+
+        let nowhere = dir.path().join("nowhere.md");
+        std::os::unix::fs::symlink("gone/x.md", &nowhere).unwrap();
+        let e = write_atomic(&nowhere, b"text").unwrap_err();
+        assert!(format!("{e:#}").contains("nowhere.md"), "{e:#}");
+
+        let looped = dir.path().join("loop.md");
+        std::os::unix::fs::symlink("loop.md", &looped).unwrap();
+        assert!(write_atomic(&looped, b"text").is_err());
     }
 
     #[test]

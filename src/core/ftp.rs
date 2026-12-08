@@ -1427,10 +1427,33 @@ fn parse_list(line: &str) -> Option<Entry> {
         'l' => Kind::Link,
         _ => return None,
     };
-    // `ls -l` puts one space between the time or year and the name.
-    let (_, name) = fields(line, 8, true)?;
+    // `ls -l` puts one space between the time or year and the name. Most servers write an
+    // owner and a group before the size; some leave the group out. Which one it is shows by
+    // where the month falls: the field after the size.
+    let month = |f: &str| {
+        [
+            "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+        ]
+        .iter()
+        .any(|m| f.eq_ignore_ascii_case(m))
+    };
+    let with_group = fields(line, 8, true).filter(|(f, _)| month(f[5]));
+    let without_group = || fields(line, 7, true).filter(|(f, _)| month(f[4]));
+    // A month in another language: taken as the usual form, with the group.
+    let (f, name) = with_group
+        .or_else(without_group)
+        .or_else(|| fields(line, 8, true))?;
     let name = match kind {
-        Kind::Link => name.split(" -> ").next().unwrap_or(name),
+        // The size of a link is the length of its target, which follows the last ` -> `: the
+        // link's own name may have a ` -> ` in it too. Without a usable size, the first one.
+        Kind::Link => {
+            let size = f[f.len() - 4].parse::<usize>().ok();
+            size.and_then(|n| name.len().checked_sub(n + 4))
+                .filter(|&end| name.is_char_boundary(end) && name[end..].starts_with(" -> "))
+                .map(|end| &name[..end])
+                .or_else(|| name.split(" -> ").next())
+                .unwrap_or(name)
+        }
         _ => name,
     };
     Some(Entry {
@@ -1590,6 +1613,21 @@ mod tests {
         assert_eq!((e.name.as_str(), e.kind), ("sub", Kind::Dir));
         let e = parse_list("lrwxrwxrwx 1 ann staff 3 Jan 1 12:00 ln -> sub").unwrap();
         assert_eq!((e.name.as_str(), e.kind), ("ln", Kind::Link));
+        // The target's length (the size) tells where the link's own name ends.
+        let e = parse_list("lrwxrwxrwx 1 ann staff 6 Jan 1 12:00 a -> b -> target").unwrap();
+        assert_eq!(e.name, "a -> b");
+        let e = parse_list("lrwxrwxrwx 1 ann staff 6 Jan 1 12:00 a -> b -> c").unwrap();
+        assert_eq!(e.name, "a");
+        // No group column.
+        let e = parse_list("-rw-r--r-- 1 ftp 1234 Jan 1 12:00 notes.txt").unwrap();
+        assert_eq!((e.name.as_str(), e.kind), ("notes.txt", Kind::File));
+        let e = parse_list("drwxr-xr-x 2 ftp 64 Mar 3 2025 my files").unwrap();
+        assert_eq!((e.name.as_str(), e.kind), ("my files", Kind::Dir));
+        let e = parse_list("lrwxrwxrwx 1 ftp 3 Jan 1 12:00 ln -> sub").unwrap();
+        assert_eq!((e.name.as_str(), e.kind), ("ln", Kind::Link));
+        // A name that itself starts with a month stays whole.
+        let e = parse_list("-rw-r--r-- 1 ann staff 5 Jan 1 12:00 Jan report").unwrap();
+        assert_eq!(e.name, "Jan report");
         assert!(parse_list("total 8").is_none());
         let e = parse_list("-rw-r--r-- 1 ann staff 5 Jan 1 12:00   spaced.txt").unwrap();
         assert_eq!(e.name, "  spaced.txt");

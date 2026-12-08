@@ -356,7 +356,7 @@ fn save_file(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Result
                 &["cat", "--decode", &rev, "--", &pattern],
                 Repo::Trusted,
             );
-            git::run_to_file(cmd, dest, cancel)
+            git::run_to_file(cmd, dest, MAX_EXPORTED_BYTES, cancel)
         }
     }
 }
@@ -619,7 +619,7 @@ fn svn_save(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Result<
             let rev = svn_rev(rev)?;
             let target = format!("{path}@");
             let cmd = svn_command(&cwd, &["cat", "-r", &rev, "--", &target]);
-            git::run_to_file(cmd, dest, cancel)
+            git::run_to_file(cmd, dest, MAX_EXPORTED_BYTES, cancel)
         }
         SvnTarget::Remote(node) => {
             let rev = svn_number(rev, &node)?;
@@ -640,7 +640,7 @@ fn svn_save(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Result<
             // Pegged at BASE, as a working-copy path is, so the file is followed across renames.
             let target = format!("{}@{}", node.url, node.base);
             let cmd = svn_command(&node.cwd, &["cat", "-r", &rev, "--", &target]);
-            git::run_to_file(cmd, dest, cancel)
+            git::run_to_file(cmd, dest, MAX_EXPORTED_BYTES, cancel)
         }
     }
 }
