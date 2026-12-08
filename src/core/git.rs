@@ -113,8 +113,27 @@ pub(super) fn run_to_file(
             let Some(out) = out else {
                 return Ok(false);
             };
+            // Not `io::copy`: on Linux that splices the pipe into the file and holds the
+            // inode lock while it waits for more. `remove_file` on cancel would then block
+            // until every process that inherited the pipe exited. A read into a buffer does
+            // not hold the lock, so the partial file can be removed while one still writes.
             // One byte past the limit tells that it was passed.
-            let copied = std::io::copy(&mut out.take(max_bytes.saturating_add(1)), &mut file);
+            let mut limited = out.take(max_bytes.saturating_add(1));
+            let mut buf = [0u8; 64 * 1024];
+            let mut total = 0u64;
+            let copied = loop {
+                match limited.read(&mut buf) {
+                    Ok(0) => break Ok(total),
+                    Ok(n) => {
+                        if let Err(e) = file.write_all(&buf[..n]) {
+                            break Err(e);
+                        }
+                        total += n as u64;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => break Err(e),
+                }
+            };
             let over = copied.as_ref().is_ok_and(|&n| n > max_bytes);
             if over || copied.is_err() {
                 cut_short.store(true, Ordering::Relaxed);
