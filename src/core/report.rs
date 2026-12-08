@@ -351,14 +351,16 @@ fn short_versus(names: &[String]) -> String {
 
 /// Folder report of `items`; HTML and XML reports also name the compare rules file `rules`
 /// ("" = none). A slideshow needs the files' differences: see [`folder_slideshow`].
+/// `redact` hides the folders' paths in what items say, such as an error naming a file.
 pub fn generate(
     items: &[&DirItem],
     roots: &[PathBuf],
     format: ReportFormat,
     rules: &str,
+    redact: &super::html_report::Redact,
 ) -> String {
     if format == ReportFormat::Xml {
-        return super::xml_report::folder_xml(items, roots, rules);
+        return super::xml_report::folder_xml(items, roots, rules, redact);
     }
     let panes = roots.len();
     let mut header: Vec<String> = vec![
@@ -382,7 +384,11 @@ pub fn generate(
     let rows: Vec<(CmpStatus, Vec<String>)> = items
         .iter()
         .map(|it| {
-            let mut r = vec![it.name.clone(), it.rel_dir.clone(), status_text(it, panes)];
+            let mut r = vec![
+                it.name.clone(),
+                it.rel_dir.clone(),
+                redact.apply(&status_text(it, panes)),
+            ];
             r.extend(it.mtime.iter().take(panes).map(|&t| fmt_time(t)));
             r.extend(it.size.iter().take(panes).map(|&s| fmt_size(s)));
             r.push(it.ext());
@@ -471,6 +477,36 @@ pub fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_paths_stay_hidden_in_error_text_of_every_format() {
+        let roots = [
+            PathBuf::from("/Users/ann/secret-project"),
+            PathBuf::from("/Users/ann/other"),
+        ];
+        let item = DirItem {
+            rel_dir: "src".into(),
+            name: "x.rs".into(),
+            is_dir: false,
+            exists: [true, true, false],
+            size: [Some(1), Some(1), None],
+            mtime: [None; 3],
+            status: CmpStatus::Error,
+            diff_side: None,
+            binary: false,
+            error: Some("cannot read /Users/ann/secret-project/src/x.rs".into()),
+            depth: 1,
+            parent: None,
+            children: Vec::new(),
+        };
+        let named = shown_roots(&roots, true);
+        let redact = super::super::html_report::Redact::new(true, &roots, &roots);
+        for format in [ReportFormat::Csv, ReportFormat::Text, ReportFormat::Xml] {
+            let out = generate(&[&item], &named, format, "", &redact);
+            assert!(!out.contains("secret-project"), "{format:?}: {out}");
+            assert!(out.contains("cannot read"), "{format:?}: {out}");
+        }
+    }
 
     #[test]
     fn csv_fields_stay_text() {

@@ -2037,6 +2037,7 @@ pub(crate) trait RemoteFs {
                 is_dir,
                 is_file,
                 stamp: None,
+                cut: false,
             })
             .collect())
     }
@@ -2048,6 +2049,10 @@ pub(crate) struct Listed {
     pub is_dir: bool,
     pub is_file: bool,
     pub stamp: Option<RemoteStamp>,
+    /// Not an entry but a mark that the listing ended early and may be missing names, as an
+    /// FTPS data connection closed without a `close_notify` can. It is neither a file nor a
+    /// folder, with an empty name, so a fetch counts it as one it could not read.
+    pub cut: bool,
 }
 
 /// What saving a file or a folder needs from the server, besides reading it.
@@ -2523,6 +2528,7 @@ impl RemoteFs for ssh2::Sftp {
                     is_dir: usable && stat.is_dir(),
                     is_file: usable && stat.is_file(),
                     stamp: (stat.is_file() && stat.size.is_some()).then(|| RemoteStamp::of(&stat)),
+                    cut: false,
                 }
             })
             .collect())
@@ -4257,6 +4263,8 @@ pub mod fake {
         unreadable: Vec<String>,
         /// Whether stamps have no time (see [`Server::weak_stamps`]).
         weak: bool,
+        /// Folders whose listing ends early (see [`Server::listing_cut`]).
+        cut: Vec<String>,
     }
 
     impl Server {
@@ -4287,6 +4295,13 @@ pub mod fake {
         pub fn partly_fails_unread(mut self, path: &str) -> Self {
             self.unread_after_partly.push(path.to_string());
             self.partly_fails(path)
+        }
+
+        /// Listing the folder `path` ends early, as an FTPS data connection closed without a
+        /// `close_notify` can: the listing carries the mark [`Listed::cut`].
+        pub fn listing_cut(mut self, path: &str) -> Self {
+            self.cut.push(path.to_string());
+            self
         }
 
         /// Files have sizes but no modified times, as on an FTP server without `MDTM`.
@@ -4475,15 +4490,30 @@ pub mod fake {
         ) -> Result<Vec<Listed>> {
             with(|s| {
                 s.kind(remote)?;
-                Ok(s.list_dir(remote, limit, cancel)?
+                let mut listed: Vec<Listed> = s
+                    .list_dir(remote, limit, cancel)?
                     .into_iter()
                     .map(|(name, is_dir, is_file)| Listed {
                         stamp: s.stamp(&join(remote, &name)),
                         name,
                         is_dir,
                         is_file,
+                        cut: false,
                     })
-                    .collect())
+                    .collect();
+                if s.cut.iter().any(|p| p == remote) {
+                    listed.insert(
+                        0,
+                        Listed {
+                            name: String::new(),
+                            is_dir: false,
+                            is_file: false,
+                            stamp: None,
+                            cut: true,
+                        },
+                    );
+                }
+                Ok(listed)
             })
         }
 

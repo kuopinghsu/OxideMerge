@@ -518,8 +518,13 @@ impl<'a> Document<'a> {
             let previous = trailer.get("Prev").and_then(Object::as_number);
             // A file updated in place may also have a stream of newer entries. Where it says
             // that is may be nonsense, so it is checked as the places in the chain are.
+            // Only a stream is followed: another table there could point on to another, and
+            // a long enough chain of them would recurse until the stack runs out.
             if let Some(Object::Number(x)) = trailer.get("XRefStm") {
-                if (0.0..self.bytes.len() as f64).contains(x) && seen.insert(*x as usize) {
+                if (0.0..self.bytes.len() as f64).contains(x)
+                    && !Lexer::new(self.bytes, *x as usize).take(b"xref")
+                    && seen.insert(*x as usize)
+                {
                     let _ = self.read_table(*x as usize, seen);
                 }
             }
@@ -5797,6 +5802,31 @@ second page
         patch(&mut file, b"/XRefStm", table);
         let past = file.len() + 10;
         patch(&mut file, b"/Prev", past);
+        assert_eq!(text(&file).unwrap(), "still here\n");
+    }
+
+    /// A table that names another table, which names another, and so on, is not followed down
+    /// the chain: only a stream is read with a table.
+    #[test]
+    fn a_long_chain_of_tables_naming_tables_does_not_overflow_the_stack() {
+        let content = b"BT /F1 12 Tf 72 720 Td (still here) Tj ET\n".to_vec();
+        let mut file = build(
+            &one_page(stream("", &content), HELVETICA),
+            " /XRefStm 0000000000",
+        );
+        // The table itself, not the `xref` in `startxref`.
+        let table = file.windows(6).rposition(|w| w == b"\nxref\n").unwrap() + 1;
+        let first = file.len();
+        patch(&mut file, b"/XRefStm", first);
+        let links = 50_000;
+        for i in 0..links {
+            let at = file.len();
+            let next = if i + 1 == links { at } else { at + 41 };
+            let section = format!("xref\ntrailer\n<< /XRefStm {next:010} >>\n\n\n");
+            assert_eq!(section.len(), 41);
+            file.extend_from_slice(section.as_bytes());
+        }
+        file.extend_from_slice(format!("startxref\n{table}\n%%EOF\n").as_bytes());
         assert_eq!(text(&file).unwrap(), "still here\n");
     }
 

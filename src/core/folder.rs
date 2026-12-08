@@ -729,11 +729,12 @@ impl<'a> Scanner<'a> {
                 } else {
                     CmpStatus::NotCompared
                 };
-            } else if !item.is_dir && all && item.status != CmpStatus::Error {
-                item.status = CmpStatus::Pending;
-                self.progress.total.fetch_add(1, Ordering::Relaxed);
-                walk.queue.push((idx, item.clone()));
             }
+            let queue = !item.is_dir && all && item.status != CmpStatus::Error;
+            if queue {
+                item.status = CmpStatus::Pending;
+            }
+            // A live view must get the item before any worker can report its result.
             if self.progress.live {
                 self.progress
                     .updates
@@ -741,6 +742,10 @@ impl<'a> Scanner<'a> {
                     .unwrap()
                     .items
                     .push(item.clone());
+            }
+            if queue {
+                self.progress.total.fetch_add(1, Ordering::Relaxed);
+                walk.queue.push((idx, item.clone()));
             }
             let (is_dir, exists) = (item.is_dir, item.exists);
             items.push(item);

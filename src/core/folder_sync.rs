@@ -3688,7 +3688,15 @@ fn roll_back(header: &Header, entries: &[Entry], fault: Faults) -> RollbackOutco
                 &[("path", e.path.clone())],
             )))
         } else if parents_match(header, e) {
-            undo(&header.dir, e, &target, &prefix, header.legacy(), fault)
+            undo(
+                &header.dir,
+                root,
+                e,
+                &target,
+                &prefix,
+                header.legacy(),
+                fault,
+            )
         } else if undone_in_removed_folder(header, e, &created) {
             Ok(false)
         } else {
@@ -3799,6 +3807,7 @@ fn remove_journal(dir: &Path, file: Locked) -> std::io::Result<()> {
 /// Puts back one path; whether it had to be changed.
 fn undo(
     dir: &Path,
+    root: &Path,
     e: &Entry,
     target: &Path,
     prefix: &str,
@@ -3946,10 +3955,8 @@ fn undo(
             _ => Err(not_ours()),
         },
         Before::Moved { from, via } => {
-            let root = target
-                .ancestors()
-                .nth(e.path.split('/').count())
-                .unwrap_or(target);
+            // The folder the journal names, not one worked out from `e.path`: a name with an
+            // empty piece (`a//b`) has more '/' than folders, and would lead above it.
             let from_rel = from;
             let from = under(root, from_rel);
             // Read from a file: only a name of the kind this writes, beside the target.
@@ -5089,6 +5096,22 @@ mod tests {
         );
     }
 
+    /// Where case counts, a destination with both spellings has two files: the one the source
+    /// does not have is deleted, not taken for a clash.
+    #[test]
+    fn a_destination_keeping_case_apart_deletes_the_other_spelling() {
+        let f = folders();
+        let (l, r) = (&f.roots[0], &f.roots[1]);
+        if ignores_case(r) {
+            return;
+        }
+        write(l, "readme", "same\n");
+        write(r, "readme", "same\n");
+        write(r, "README", "old\n");
+        let p = make(&f, MIRROR);
+        assert_eq!(ops(&p), [(Action::Delete, "README")]);
+    }
+
     #[test]
     fn a_rename_only_in_unicode_form_is_made_too() {
         let f = folders();
@@ -5713,7 +5736,10 @@ mod tests {
                 move_parents: Vec::new(),
             };
             assert!(
-                undo(&journal, &e, &target, ".t", false, &|_, _| Fault::None).is_err(),
+                undo(&journal, dir.path(), &e, &target, ".t", false, &|_, _| {
+                    Fault::None
+                })
+                .is_err(),
                 "{backup}"
             );
             assert!(!target.exists(), "{backup}");

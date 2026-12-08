@@ -432,7 +432,13 @@ impl Converter {
         };
         while self.open.len() > i {
             let o = self.open.pop().expect("open formatting");
-            let inner = self.line.split_off(o.start);
+            // The line may have been cut back since the mark opened (a cell or break in
+            // malformed markup): never split past its end or inside a character.
+            let mut start = o.start.min(self.line.len());
+            while !self.line.is_char_boundary(start) {
+                start -= 1;
+            }
+            let inner = self.line.split_off(start);
             let body = inner.trim();
             if body.is_empty() && !matches!(o.mark, Mark::Image(..)) {
                 self.line.push_str(&inner);
@@ -552,6 +558,8 @@ impl Converter {
             t.in_cell = true;
             t.span = (1, 1);
         }
+        // Formatting opened outside any cell does not carry into it.
+        self.open.clear();
         self.line.clear();
     }
 
@@ -1753,6 +1761,13 @@ mod tests {
             .map(|b| format!("{}{}", "  ".repeat(b.depth), b.text))
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    #[test]
+    fn formatting_left_open_across_a_cell_does_not_panic() {
+        let out = md("<table>foo<b>bar<td>x</b></table>");
+        assert!(out.contains('x'), "{out}");
+        md("<table><tr><td>a</td></tr>caf\u{e9}<i>\u{e9}\u{e9}<td>\u{e9}</i></table>");
     }
 
     #[test]

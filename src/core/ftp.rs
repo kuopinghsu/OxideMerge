@@ -869,7 +869,11 @@ impl Client {
         Ok(c)
     }
 
-    fn listing(&self, remote: &str, cancel: &AtomicBool) -> Result<Vec<Entry>> {
+    /// The entries of `remote`'s folder, and whether the listing is known to be whole: not
+    /// when an FTPS data connection ended without a `close_notify` part way through a line,
+    /// or before sending anything.
+    /// Some servers never send one, so a listing that ends on a whole line is believed.
+    fn listing(&self, remote: &str, cancel: &AtomicBool) -> Result<(Vec<Entry>, bool)> {
         let cannot = || trf("msg.sftp_cannot_list", &[("path", remote.to_string())]);
         self.fresh(cancel).with_context(cannot)?;
         let mut c = self.control.borrow_mut();
@@ -903,11 +907,14 @@ impl Client {
             c.finish().with_context(cannot)?;
         }
         read.with_context(cannot)?;
-        if unclean {
+        // Nothing at all is no whole line either: the connection may have ended before the
+        // first one.
+        let cut = unclean && text.last() != Some(&b'\n');
+        if cut {
             // A line cut short could name another file: `notes` for `notes.txt`.
             text.truncate(text.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1));
         }
-        Ok(String::from_utf8_lossy(&text)
+        let entries = String::from_utf8_lossy(&text)
             .lines()
             .filter_map(|line| {
                 let line = line.trim_end_matches('\r');
@@ -918,7 +925,8 @@ impl Client {
                 }
             })
             .filter(|e| !e.name.is_empty() && e.name != "." && e.name != "..")
-            .collect())
+            .collect();
+        Ok((entries, !cut))
     }
 
     /// Whether the listing of `remote`'s folder names it.
@@ -929,7 +937,11 @@ impl Client {
             Some(i) => (&trimmed[..i], &trimmed[i + 1..]),
             None => (".", trimmed),
         };
-        Ok(self.listing(parent, cancel)?.iter().any(|e| e.name == name))
+        Ok(self
+            .listing(parent, cancel)?
+            .0
+            .iter()
+            .any(|e| e.name == name))
     }
 
     fn file_stamp(c: &mut Control, remote: &str, file_only: bool) -> Result<Option<RemoteStamp>> {
@@ -1104,7 +1116,7 @@ impl RemoteFs for Client {
     ) -> Result<Vec<RemoteEntry>> {
         let mut lookups = 0;
         let mut out = Vec::new();
-        for e in self.listing(remote, cancel)? {
+        for e in self.listing(remote, cancel)?.0 {
             let kind = match e.kind {
                 Kind::Dir => EntryKind::Dir,
                 Kind::File => EntryKind::File,
@@ -1141,15 +1153,26 @@ impl RemoteFs for Client {
         limit: usize,
         cancel: &AtomicBool,
     ) -> Result<Vec<Listed>> {
-        let mut out: Vec<Listed> = self
-            .listing(remote, cancel)?
+        let (entries, whole) = self.listing(remote, cancel)?;
+        // A listing that may have been cut short gets one entry that is neither a file nor a
+        // folder, as a name that cannot be read does: a fetch then marks the folder as having
+        // more on the server, so what is missing here is not taken for gone there.
+        let unknown = (!whole).then(|| Listed {
+            name: String::new(),
+            is_dir: false,
+            is_file: false,
+            stamp: None,
+            cut: true,
+        });
+        let mut out: Vec<Listed> = unknown
             .into_iter()
-            .map(|e| Listed {
+            .chain(entries.into_iter().map(|e| Listed {
                 name: e.name,
                 is_dir: e.kind == Kind::Dir,
                 is_file: e.kind == Kind::File,
                 stamp: e.stamp,
-            })
+                cut: false,
+            }))
             .collect();
         out.truncate(limit.saturating_add(1));
         Ok(out)
@@ -1927,7 +1950,8 @@ mod tests {
         *remote::CERTS_PATH.lock().unwrap() = Some(file.clone());
         let never = AtomicBool::new(false);
         let hex: String = ts::CERT.iter().map(|b| format!("{b:02x}")).collect();
-        for (cut, whole) in [(3, false), (10_000, true)] {
+        // Cut before the first byte, part way through a line, and not at all.
+        for (cut, whole) in [(0, false), (3, false), (10_000, true)] {
             let server = ts::start(Options {
                 security: Security::Explicit,
                 mlst: true,
@@ -1950,7 +1974,28 @@ mod tests {
             let f = remote::fetch(&c, "/data", &never).unwrap();
             let names = std::fs::read_dir(&f.local).unwrap().count();
             assert_eq!(names, if whole { 2 } else { 0 });
+            // One cut part way through a line says it may have more, as a name that cannot be
+            // read does, so a fetch marks the folder as having more on the server. One that
+            // ends on a whole line is believed, as from a server that never sends the alert.
+            let client = Client::connect(&c, &never).unwrap();
+            let listed = client.list_dir_stamped("/data", 100, &never).unwrap();
+            let unknown = listed
+                .iter()
+                .any(|e| e.cut && e.name.is_empty() && !e.is_dir && !e.is_file);
+            assert_eq!(unknown, !whole);
         }
+        // A listing ended with a `close_notify` is whole.
+        let server = ts::start(Options {
+            security: Security::Explicit,
+            mlst: true,
+            epsv: true,
+            ..Default::default()
+        });
+        seed(server.root.path());
+        std::fs::write(&file, format!("127.0.0.1:{} {hex}\n", server.port)).unwrap();
+        let client = Client::connect(&conn(Protocol::Ftps, server.port), &never).unwrap();
+        let listed = client.list_dir_stamped("/data", 100, &never).unwrap();
+        assert!(listed.iter().all(|e| !e.name.is_empty() && !e.cut));
         *remote::CERTS_PATH.lock().unwrap() = None;
     }
 

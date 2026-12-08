@@ -3422,7 +3422,13 @@ impl FolderView {
                 &self.report_info(cfg),
             )
         } else {
-            report::generate(&items, &self.report_roots(cfg), format, self.used_rules())
+            report::generate(
+                &items,
+                &self.report_roots(cfg),
+                format,
+                self.used_rules(),
+                &self.report_redact(cfg),
+            )
         };
         self.report_notes(text, format, cfg)
     }

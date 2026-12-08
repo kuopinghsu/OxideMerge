@@ -176,7 +176,11 @@ impl TextDoc {
         if line + 1 == self.lines.len() && !self.final_newline {
             None
         } else if self.mixed_eol && self.original_eols.len() == self.lines.len() {
-            self.original_eols[line].or(Some(self.eol))
+            self.original_eols
+                .get(line)
+                .copied()
+                .flatten()
+                .or(Some(self.eol))
         } else {
             Some(self.eol)
         }

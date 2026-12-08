@@ -18301,6 +18301,12 @@ impl eframe::App for OxideMergeApp {
                     }
                     v.bulk_edit.take()
                 }
+                Content::Image(v) => {
+                    if let Some(prefs) = v.prefs_choice.take() {
+                        self.cfg.image_view = prefs;
+                    }
+                    None
+                }
                 Content::Binary(v) => {
                     if let Some(on) = v.moved_choice.take() {
                         self.cfg.binary_moved_blocks = on;

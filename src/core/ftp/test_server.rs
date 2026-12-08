@@ -140,23 +140,32 @@ fn accept_tls(
     Ok(Box::new(s))
 }
 
-fn close(mut stream: Stream) -> std::io::Result<()> {
+/// Ends `stream`, with a `close_notify` if it is TLS. Flush what was written first: a failure
+/// to send the alert is ignored here.
+fn close(mut stream: Stream) {
     if let Stream::Tls(s) = &mut stream {
         s.conn.send_close_notify();
+        // If the client has already closed its end, the alert cannot reach it; that must not
+        // keep the control reply from being sent.
         while s.conn.wants_write() {
-            s.conn.write_tls(&mut s.sock)?;
+            if s.conn.write_tls(&mut s.sock).is_err() {
+                break;
+            }
         }
     }
     // Drop the socket after sending the alert. The client can close its end as soon as it
     // reads the alert, so a subsequent shutdown can race with it and prevent the FTP reply.
-    Ok(())
 }
 
 /// Sends `bytes` over `data` and closes it, or only their first `cut` without a `close_notify`.
 fn send_data(mut data: Stream, bytes: &[u8], cut: Option<usize>) -> std::io::Result<()> {
     let Some(cut) = cut else {
         data.write_all(bytes)?;
-        return close(data);
+        // A TLS write only buffers: flush so a failure to deliver the payload still fails
+        // the transfer, rather than being taken for a lost `close_notify`.
+        data.flush()?;
+        close(data);
+        return Ok(());
     };
     data.write_all(&bytes[..cut.min(bytes.len())])?;
     data.flush()
@@ -503,7 +512,7 @@ impl Session {
                         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
                         Err(e) => return Err(e),
                     }
-                    let _ = close(data);
+                    close(data);
                     if let Some(n) = self.short_upload.take() {
                         bytes.truncate(n);
                     }

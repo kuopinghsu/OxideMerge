@@ -766,7 +766,11 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
                     &cfg.rules,
                     &info,
                 ),
-                f => core::report::generate(&files, &named, f, &cfg.rules),
+                f => {
+                    let redact =
+                        core::html_report::Redact::new(cli.report_hide_paths, paths, &shown);
+                    core::report::generate(&files, &named, f, &cfg.rules, &redact)
+                }
             };
             export(r, &text)?;
         }
@@ -813,7 +817,13 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
                 .collect();
             print!(
                 "{}",
-                core::report::generate(&changed, &shown, ReportFormat::Text, &cfg.rules)
+                core::report::generate(
+                    &changed,
+                    &shown,
+                    ReportFormat::Text,
+                    &cfg.rules,
+                    &core::html_report::Redact::new(false, &[], &[]),
+                )
             );
         }
         return Ok(if failed { 2 } else { u8::from(different) });

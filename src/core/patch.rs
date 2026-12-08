@@ -106,7 +106,14 @@ fn raw_lines(
     for (i, line) in doc.lines.iter().enumerate() {
         text.push_str(line);
         if let Some(eol) = doc.line_eol(i) {
-            let eol = eols.map_or(eol, |source| source.line_eol(i).unwrap_or(source.eol));
+            // `source` may have fewer lines than `doc`: past its end, use its usual ending.
+            let eol = eols.map_or(eol, |source| {
+                if i < source.lines.len() {
+                    source.line_eol(i).unwrap_or(source.eol)
+                } else {
+                    source.eol
+                }
+            });
             if eol == super::text::Eol::Cr {
                 return Err(format!("Cannot export/apply a text patch for {}: lone-CR line endings are not supported; use LF or CRLF.", doc.title()));
             }
@@ -1162,6 +1169,27 @@ mod tests {
                 .unwrap_err()
                 .contains("UTF-8")
         );
+    }
+
+    #[test]
+    fn mixed_eol_old_file_shorter_than_new_does_not_panic() {
+        let a = crate::core::text::TextDoc::from_text(None, "a\r\nb\nc\n");
+        let b = crate::core::text::TextDoc::from_text(None, "a\nb\nc\nd\n");
+        assert!(a.mixed_eol);
+        let input = PatchInput {
+            name_a: "a/f.txt",
+            name_b: "b/f.txt",
+            date_a: "",
+            date_b: "",
+            a: &a.lines,
+            b: &b.lines,
+            final_newline_a: true,
+            final_newline_b: true,
+        };
+        let opts = DiffOptions::default();
+        assert!(opts.ignore_eol);
+        let patch = make_doc_patch(&input, &[&a, &b], &opts, PatchStyle::Unified, 3).unwrap();
+        assert!(patch.contains("+d"), "{patch}");
     }
 
     #[test]

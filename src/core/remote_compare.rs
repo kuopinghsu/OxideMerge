@@ -148,7 +148,15 @@ impl Source<'_> {
                     .with_context(|| path.display().to_string())
             }
             Self::Sftp(fs, root) => {
-                let listed = fs.list_dir_stamped(&remote_path(root, rel), limit, stop)?;
+                let path = remote_path(root, rel);
+                let listed = fs.list_dir_stamped(&path, limit, stop)?;
+                // A listing that ended early would show what it is missing as gone from the
+                // server, and a sync could act on that: the compare fails instead.
+                anyhow::ensure!(
+                    !listed.iter().any(|e| e.cut),
+                    "{}",
+                    crate::i18n::trf("remote_compare.cut", &[("path", path.clone())])
+                );
                 let count = listed.len();
                 let entries = listed
                     .into_iter()
@@ -891,6 +899,35 @@ mod tests {
             auth: remote::Auth::Agent,
             options: Default::default(),
         })
+    }
+
+    /// A server listing that ended early fails the compare instead of showing what it is
+    /// missing as gone from the server, which a sync could then act on.
+    #[test]
+    fn a_listing_cut_short_fails_the_compare() {
+        remote::fake::install(
+            remote::fake::Server::new()
+                .dir("/left")
+                .dir("/right")
+                .file("/left/a.txt", "same")
+                .file("/right/a.txt", "same")
+                .listing_cut("/right"),
+        );
+        let conn = connection();
+        let sides = [
+            Side::Sftp(conn.clone(), "/left".into()),
+            Side::Sftp(conn, "/right".into()),
+        ];
+        let cancel = AtomicBool::new(false);
+        let err = scan(
+            &sides,
+            &FolderOptions::default(),
+            &FileFilter::default(),
+            &cancel,
+            |_| {},
+        )
+        .expect_err("a cut listing fails the compare");
+        assert!(format!("{err:#}").contains("/right"), "{err:#}");
     }
 
     #[test]

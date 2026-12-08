@@ -74,6 +74,45 @@ impl TabLayoutMode {
     }
 }
 
+/// What the image compare draws behind transparent pixels. Unknown values load as the
+/// checkerboard.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageBackground {
+    #[default]
+    Checker,
+    Light,
+    Dark,
+}
+
+/// The image compare's view settings, kept from one compare to the next. Missing or unreadable
+/// entries load as their defaults without touching the other settings.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct ImageViewPrefs {
+    /// The side-by-side panes pan together.
+    pub link_panes: bool,
+    /// Crosshairs at the pixel under the pointer and a card with its colors.
+    pub inspector: bool,
+    /// The list of difference regions below the images.
+    pub regions: bool,
+    /// Thumbnails of each region in that list.
+    pub thumbnails: bool,
+    pub background: ImageBackground,
+}
+
+impl Default for ImageViewPrefs {
+    fn default() -> Self {
+        ImageViewPrefs {
+            link_panes: true,
+            inspector: true,
+            regions: true,
+            thumbnails: false,
+            background: ImageBackground::Checker,
+        }
+    }
+}
+
 /// Saved width of the vertical tab list, in logical pixels.
 pub const VERTICAL_TAB_DEFAULT: f32 = 240.0;
 pub const VERTICAL_TAB_MIN: f32 = 180.0;
@@ -633,6 +672,7 @@ pub struct Config {
     pub patch_context: usize,
     pub image_threshold: u8,
     pub image_block: u32,
+    pub image_view: ImageViewPrefs,
     pub binary_bytes_per_line: usize,
     /// Binary compares look for blocks of bytes that moved to another offset.
     pub binary_moved_blocks: bool,
@@ -717,6 +757,7 @@ impl Default for Config {
             patch_context: 3,
             image_threshold: 0,
             image_block: 8,
+            image_view: ImageViewPrefs::default(),
             binary_bytes_per_line: 16,
             binary_moved_blocks: true,
             unpackers: vec![Unpacker {
@@ -784,6 +825,25 @@ pub fn unreadable() -> Option<&'static Unreadable> {
 }
 
 /// Drop or rewrite tab-layout values that would make the whole settings file unreadable.
+/// Drops the image view settings that would not load, so they take their defaults and the
+/// rest of the settings are kept.
+fn sanitize_image_view(value: &mut serde_json::Value) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    let Some(view) = obj.get_mut("image_view") else {
+        return;
+    };
+    let Some(view) = view.as_object_mut() else {
+        obj.remove("image_view");
+        return;
+    };
+    view.retain(|key, v| match key.as_str() {
+        "background" => matches!(v.as_str(), Some("checker" | "light" | "dark")),
+        _ => v.is_boolean(),
+    });
+}
+
 fn sanitize_tab_layout(value: &mut serde_json::Value) {
     let Some(obj) = value.as_object_mut() else {
         return;
@@ -903,6 +963,7 @@ impl Config {
             }
         }
         sanitize_tab_layout(&mut value);
+        sanitize_image_view(&mut value);
         let has_theme = value.get("theme").is_some();
         let old_color_blind =
             value.get("color_blind_colors").and_then(|v| v.as_bool()) == Some(true);
@@ -1128,6 +1189,36 @@ mod tests {
         let cfg = Config::parse(r#"{"language": "ja", "workspaces": [{"name": "x"}]}"#).unwrap();
         assert_eq!(cfg.language, "ja");
         assert_eq!(cfg.workspaces, vec![ws("x", 0)]);
+    }
+
+    #[test]
+    fn image_view_settings_round_trip_and_bad_values_keep_the_other_settings() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.image_view, ImageViewPrefs::default());
+        cfg.image_view = ImageViewPrefs {
+            link_panes: false,
+            inspector: false,
+            regions: false,
+            thumbnails: true,
+            background: ImageBackground::Dark,
+        };
+        cfg.image_block = 4;
+        let text = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(Config::parse(&text).unwrap().image_view, cfg.image_view);
+
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["image_view"]["background"] = "plaid".into();
+        value["image_view"]["thumbnails"] = 3.into();
+        let loaded = Config::parse(&value.to_string()).unwrap();
+        assert_eq!(loaded.image_view.background, ImageBackground::Checker);
+        assert!(!loaded.image_view.thumbnails);
+        assert!(!loaded.image_view.inspector);
+        assert_eq!(loaded.image_block, 4);
+
+        value["image_view"] = "nonsense".into();
+        let loaded = Config::parse(&value.to_string()).unwrap();
+        assert_eq!(loaded.image_view, ImageViewPrefs::default());
+        assert_eq!(loaded.image_block, 4);
     }
 
     #[test]

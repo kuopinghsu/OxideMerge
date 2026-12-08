@@ -210,8 +210,13 @@ fn status(st: CmpStatus) -> &'static str {
 }
 
 /// Report of a folder compare: every item with its status, and its date and size on each side
-/// it is on. `roots` names the compared folders.
-pub fn folder_xml(items: &[&DirItem], roots: &[PathBuf], rules: &str) -> String {
+/// it is on. `roots` names the compared folders; `redact` hides their paths in what items say.
+pub fn folder_xml(
+    items: &[&DirItem],
+    roots: &[PathBuf],
+    rules: &str,
+    redact: &super::html_report::Redact,
+) -> String {
     let n = roots.len();
     let names: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
     let mut out = String::new();
@@ -237,7 +242,7 @@ pub fn folder_xml(items: &[&DirItem], roots: &[PathBuf], rules: &str) -> String 
             esc(&it.rel_dir),
             if it.is_dir { "folder" } else { "file" },
             status(it.status),
-            esc(&status_text(it, n))
+            esc(&redact.apply(&status_text(it, n)))
         );
         for s in 0..n {
             if !it.exists[s] {
