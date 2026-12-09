@@ -1766,6 +1766,7 @@
   "tip.edit_side_by_side": "Abre la vista en paralelo con el cursor de texto en esta línea (Intro, F2 o doble clic en una línea)",
   "folder.compared_in": "Comparado en {s} s",
   "toolbar.differences": "Diferencias",
+  "toolbar.more": "Más herramientas",
   "toolbar.copy": "Copiar",
   "start.three_way": "3 vías",
   "start.three_way_tip": "Añadir una base común entre los dos lados para una combinación de 3 vías",

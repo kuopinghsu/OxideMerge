@@ -12666,8 +12666,11 @@ impl OxideMergeApp {
         let typing = going
             || widgets::typing(ctx)
             || ctx.memory(|m| m.has_focus(egui::Id::unique("vertical_tab_splitter")));
-        // Open menus, context menus and popups take Escape to close.
+        // A More menu opened in one tab is not shown open in another.
+        widgets::set_overflow_owner(ctx, self.tabs.get(self.active).map_or(0, |t| t.id));
+        // Open menus, context menus, popups and toolbars' More menus take Escape to close.
         let escape_reserved = egui::Popup::is_any_open(ctx)
+            || widgets::overflow_menu_open(ctx)
             || match self.tabs.get(self.active).map(|t| t.content.view()) {
                 Some(Content::Text(v)) => v.handles_escape(),
                 Some(Content::Binary(v)) => v.find.open || v.goto.is_some(),

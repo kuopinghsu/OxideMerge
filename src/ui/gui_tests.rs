@@ -11811,9 +11811,13 @@ fn controls_fit_scaled_and_narrow_windows() {
             ("right/a.txt", "one\n2\n3\n"),
             ("left/sub/b.txt", "x\n"),
             ("right/sub/b.txt", "y\n"),
+            ("a.csv", "id,name\n1,one\n2,two\n"),
+            ("b.csv", "id,name\n1,one\n2,TWO\n"),
         ],
     );
-    let views: [(&'static str, Option<OpenRequest>); 4] = [
+    std::fs::write(d.join("a.bin"), [0_u8; 64]).unwrap();
+    std::fs::write(d.join("b.bin"), [1_u8; 64]).unwrap();
+    let views: [(&'static str, Option<OpenRequest>); 6] = [
         ("fit_start", None),
         (
             "fit_text",
@@ -11828,6 +11832,8 @@ fn controls_fit_scaled_and_narrow_windows() {
             ]),
         ),
         ("fit_folders", compare(&[d.join("left"), d.join("right")])),
+        ("fit_binary", compare(&[d.join("a.bin"), d.join("b.bin")])),
+        ("fit_table", compare(&[d.join("a.csv"), d.join("b.csv")])),
     ];
     // Window sizes in points with their scale: the default window at 100%, 150% and 200%,
     // a smaller one at 150%, and the smallest window the app allows.
@@ -11845,11 +11851,22 @@ fn controls_fit_scaled_and_narrow_windows() {
             gui.screen = size;
             gui.ctx.set_pixels_per_point(scale);
             gui.frames(4);
-            crowded_controls(
-                &gui,
-                &format!("{name} {}x{} at {}%", size.x, size.y, scale * 100.0),
-                &mut found,
-            );
+            let view = format!("{name} {}x{} at {}%", size.x, size.y, scale * 100.0);
+            crowded_controls(&gui, &view, &mut found);
+            // Tools that don't fit go in a toolbar's More menu rather than on another row.
+            widgets::WRAPPED_TOOLBARS.with_borrow_mut(|w| w.clear());
+            gui.frames(1);
+            widgets::WRAPPED_TOOLBARS.with_borrow(|w| {
+                found.extend(w.iter().map(|r| {
+                    let inside: Vec<String> = gui
+                        .widgets
+                        .iter()
+                        .filter(|c| r.contains_rect(c.rect) && c.role != accesskit::Role::TextRun)
+                        .map(|c| format!("{:?} {:?} {:?}", c.role, c.label, c.rect))
+                        .collect();
+                    format!("{view}: a toolbar wraps at {r:?}: {inside:#?}")
+                }))
+            });
         }
     }
     assert!(found.is_empty(), "crowded controls: {found:#?}");
@@ -13724,4 +13741,104 @@ fn each_density_sets_the_heights_of_toolbars_tabs_rows_and_the_status_bar() {
             out.rect
         );
     }
+}
+
+/// A toolbar too narrow for its groups keeps one row: those that don't fit are in a menu behind
+/// a More button at its end, whose tools work as on the row, and which Escape closes.
+#[test]
+fn a_narrow_toolbar_puts_the_groups_that_dont_fit_in_a_more_menu() {
+    use crate::ui::commands::Cmd;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a.txt", "one\ntwo\nthree\n"),
+            ("b.txt", "one\nTWO\nthree\n"),
+        ],
+    );
+    let mut cfg = config();
+    cfg.language = "en".into();
+    let mut gui = Gui::with_config(
+        "toolbar_overflow",
+        cfg,
+        compare(&[d.join("a.txt"), d.join("b.txt")]),
+    );
+    gui.settle();
+    let more = tr("toolbar.more");
+    let undo = widgets::with_key(tr("cmd.undo"), Cmd::Undo.key());
+    assert!(!gui.shows(more), "all fit at {:?}", gui.screen);
+    let next = gui
+        .widget(&widgets::with_key(tr("cmd.next_diff"), Cmd::NextDiff.key()))
+        .rect;
+    assert!((gui.widget(&undo).rect.center().y - next.center().y).abs() < 4.0);
+    gui.screen = egui::vec2(640.0, 600.0);
+    gui.frames(6);
+    let button = gui.widget(more).rect;
+    assert!(
+        (button.center().y - next.center().y).abs() < 4.0,
+        "on the toolbar's row: {button:?}"
+    );
+    assert!(button.right() <= gui.screen.x, "{button:?}");
+    assert!(!gui.shows(&undo), "in the closed menu: {}", gui.describe());
+    gui.click(more);
+    gui.frames(2);
+    let item = gui.widget(&undo).rect;
+    assert!(item.top() > button.bottom(), "below the button: {item:?}");
+    let tip = Cmd::ToggleWrap.tip();
+    let wrap = tip
+        .rsplit_once("  (")
+        .map_or(tip.as_str(), |(name, _)| name);
+    assert_ne!(gui.widget(wrap).toggled, Some(accesskit::Toggled::True));
+    gui.click(wrap);
+    gui.frames(2);
+    assert_eq!(
+        gui.widget(wrap).toggled,
+        Some(accesskit::Toggled::True),
+        "clicked in the menu, which stays open: {}",
+        gui.describe()
+    );
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.frames(2);
+    assert!(!gui.shows(&undo), "Escape closes it");
+    assert_eq!(gui.app.tabs.len(), 1, "and not the tab");
+    // The keyboard, in the menu when it closes, comes back to the button.
+    gui.click(more);
+    gui.frames(2);
+    let focused = |gui: &Gui| {
+        gui.ctx
+            .memory(|m| m.focused())
+            .and_then(|f| gui.ctx.read_response(f))
+            .map(|r| r.rect)
+    };
+    let mut tabs = 0;
+    while focused(&gui).is_none_or(|r| r.top() <= button.bottom()) {
+        tabs += 1;
+        assert!(tabs < 60, "Tab never reached the menu");
+        gui.key(Modifiers::NONE, Key::Tab);
+        gui.frames(1);
+    }
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.frames(2);
+    assert_eq!(
+        focused(&gui),
+        Some(gui.widget(more).rect),
+        "the More button has the keyboard"
+    );
+    // A click outside, with the keyboard in the menu, leaves the keyboard to what was clicked.
+    gui.click(more);
+    gui.frames(2);
+    while focused(&gui).is_none_or(|r| r.top() <= button.bottom()) {
+        gui.key(Modifiers::NONE, Key::Tab);
+        gui.frames(1);
+    }
+    let next = widgets::with_key(tr("cmd.next_diff"), Cmd::NextDiff.key());
+    gui.click(&next);
+    gui.frames(2);
+    assert!(!gui.shows(&undo), "the click closes it");
+    assert_ne!(
+        focused(&gui),
+        Some(gui.widget(more).rect),
+        "the More button doesn't take the keyboard"
+    );
 }

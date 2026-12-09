@@ -77,11 +77,13 @@ pub enum Icon {
     TabsHorizontal,
     /// Tabs in a column down the left of the window.
     TabsVertical,
+    /// Three dots in a row: the tools a narrow toolbar has no room for.
+    More,
 }
 
 #[cfg(test)]
 impl Icon {
-    pub const ALL: [Icon; 62] = [
+    pub const ALL: [Icon; 63] = [
         Icon::First,
         Icon::Prev,
         Icon::Next,
@@ -144,6 +146,7 @@ impl Icon {
         Icon::RowsAligned,
         Icon::TabsHorizontal,
         Icon::TabsVertical,
+        Icon::More,
     ];
 }
 
@@ -394,6 +397,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             g.line(&[(14.0, 3.0), (14.0, 8.0), (19.0, 8.0)]);
             g.line(&[(9.0, 13.0), (16.0, 13.0)]);
             g.line(&[(9.0, 17.0), (16.0, 17.0)]);
+        }
+        Icon::More => {
+            for x in [4.0, 8.0, 12.0] {
+                pen.dot(x, 8.0, 1.3);
+            }
         }
         Icon::Plus => {
             g.line(&[(12.0, 4.0), (12.0, 20.0)]);

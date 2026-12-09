@@ -8423,14 +8423,15 @@ impl TextView {
                     },
                 );
             });
-            ui.add_space(4.0);
-            let tip = Cmd::HtmlReport.tip_if(self.keys_enabled);
-            if widgets::ghost_icon_button(ui, Icon::Export, tr("btn.export_html"))
-                .on_hover_text(tip)
-                .clicked()
-            {
-                self.export_request = true;
-            }
+            widgets::tool_extra(ui, |ui| {
+                let tip = Cmd::HtmlReport.tip_if(self.keys_enabled);
+                if widgets::ghost_icon_button(ui, Icon::Export, tr("btn.export_html"))
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    self.export_request = true;
+                }
+            });
             if !self.panel_tabs().is_empty() {
                 widgets::toolbar_end(ui, 34.0, |ui| {
                     widgets::drawer_toggle(ui, &mut self.drawer_open);
@@ -8492,23 +8493,28 @@ impl TextView {
                 self.next_diff(true);
             }
             if let Some(b) = cur.filter(|_| editable) {
-                widgets::toolbar_sep(ui);
-                let take = |ui: &mut Ui, icon, key| {
-                    widgets::bar_button(ui, true, icon, tr(key), false).clicked()
-                };
-                let from_left = take(ui, Some(Icon::CopyRight), "merge.take_left");
-                let both = conflict && take(ui, None, "merge.take_both");
-                let from_right = take(ui, Some(Icon::CopyLeft), "merge.take_right");
-                let resolve = open.is_some()
-                    && widgets::bar_button(
-                        ui,
-                        true,
-                        Some(Icon::Check),
-                        tr("merge.mark_resolved"),
-                        false,
-                    )
-                    .on_hover_text(tr("merge.mark_resolved_tip"))
-                    .clicked();
+                // What to take for the current difference: in the More menu when the bar is too
+                // narrow, unlike the conflicts left and saving.
+                let (from_left, both, from_right, resolve) = widgets::tool_extra(ui, |ui| {
+                    widgets::toolbar_sep(ui);
+                    let take = |ui: &mut Ui, icon, key| {
+                        widgets::bar_button(ui, true, icon, tr(key), false).clicked()
+                    };
+                    let from_left = take(ui, Some(Icon::CopyRight), "merge.take_left");
+                    let both = conflict && take(ui, None, "merge.take_both");
+                    let from_right = take(ui, Some(Icon::CopyLeft), "merge.take_right");
+                    let resolve = open.is_some()
+                        && widgets::bar_button(
+                            ui,
+                            true,
+                            Some(Icon::Check),
+                            tr("merge.mark_resolved"),
+                            false,
+                        )
+                        .on_hover_text(tr("merge.mark_resolved_tip"))
+                        .clicked();
+                    (from_left, both, from_right, resolve)
+                });
                 if from_left {
                     self.copy_block(b, 0, 1);
                 } else if both {

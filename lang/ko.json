@@ -1766,6 +1766,7 @@
   "tip.edit_side_by_side": "텍스트 커서를 이 줄에 둔 채 나란히 보기를 엽니다(Enter, F2 또는 줄을 두 번 클릭)",
   "folder.compared_in": "{s}초 만에 비교함",
   "toolbar.differences": "차이점",
+  "toolbar.more": "추가 도구",
   "toolbar.copy": "복사",
   "start.three_way": "3방향",
   "start.three_way_tip": "3방향 병합을 위해 양쪽 사이에 공통 기준을 추가합니다",

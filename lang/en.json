@@ -1766,6 +1766,7 @@
   "tip.edit_side_by_side": "Open the side-by-side view with the text cursor on this line (Enter, F2 or double-click a line)",
   "folder.compared_in": "Compared in {s} s",
   "toolbar.differences": "Differences",
+  "toolbar.more": "More tools",
   "toolbar.copy": "Copy",
   "start.three_way": "3-way",
   "start.three_way_tip": "Add a common base between the two sides for a 3-way merge",

@@ -3783,9 +3783,11 @@ impl FolderView {
             };
             let need = measured(ui, need_id);
             let compact = ui.available_width() < need.max(1180.0);
-            // Where even icons and short chips do not fit, the chips take a row of their own.
-            let compact_id = self.id.with("toolbar_compact_width");
-            let wrap = compact && ui.available_width() < measured(ui, compact_id);
+            // The chips at the right end, as last measured, are left room: the groups that
+            // would reach them go in the More menu. Where even that leaves too little, the
+            // chips take a row of their own.
+            let right_id = self.id.with(("toolbar_right_width", compact));
+            let wrap = !widgets::toolbar_reserve(ui, measured(ui, right_id) + 16.0) && compact;
             let labelled = |ui: &mut Ui, icon: Icon, label: &str| {
                 if compact {
                     widgets::icon_button(ui, icon, label)
@@ -4168,12 +4170,21 @@ impl FolderView {
                 });
                 widgets::chip_open(ui, &chip, shown.is_some());
             });
-            if !wrap {
-                let width = left_end - start_x + right.response.rect.width() + 16.0;
-                let id = if compact { compact_id } else { need_id };
+            let store = |id, width: f32| {
                 if (measured(ui, id) - width).abs() > 0.5 {
                     ui.data_mut(|d| d.insert_temp(id, (labels, width)));
                     ui.ctx().request_repaint();
+                }
+            };
+            if !wrap {
+                store(right_id, right.response.rect.width());
+                // The whole toolbar, which says whether icons are needed, when all of it was
+                // on the row.
+                if !compact && !widgets::toolbar_overflowing() {
+                    store(
+                        need_id,
+                        left_end - start_x + right.response.rect.width() + 16.0,
+                    );
                 }
             }
         });

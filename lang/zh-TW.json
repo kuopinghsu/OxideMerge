@@ -1766,6 +1766,7 @@
   "tip.edit_side_by_side": "開啟並排檢視，並將文字游標放在此行（Enter、F2 或按兩下某一行）",
   "folder.compared_in": "比較耗時 {s} 秒",
   "toolbar.differences": "差異",
+  "toolbar.more": "更多工具",
   "toolbar.copy": "複製",
   "start.three_way": "三方",
   "start.three_way_tip": "在兩側之間加入共同基礎，進行三方合併",

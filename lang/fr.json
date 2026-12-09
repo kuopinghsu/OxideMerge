@@ -1766,6 +1766,7 @@
   "tip.edit_side_by_side": "Ouvre la vue côte à côte avec le curseur de texte sur cette ligne (Entrée, F2 ou double-clic sur une ligne)",
   "folder.compared_in": "Comparé en {s} s",
   "toolbar.differences": "Différences",
+  "toolbar.more": "Plus d’outils",
   "toolbar.copy": "Copier",
   "start.three_way": "3 voies",
   "start.three_way_tip": "Ajouter une base commune entre les deux côtés pour une fusion à 3 voies",

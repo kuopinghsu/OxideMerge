@@ -1766,6 +1766,7 @@
   "tip.edit_side_by_side": "Öffnet die Ansicht nebeneinander mit dem Textcursor in dieser Zeile (Eingabe, F2 oder Doppelklick auf eine Zeile)",
   "folder.compared_in": "Verglichen in {s} s",
   "toolbar.differences": "Unterschiede",
+  "toolbar.more": "Weitere Werkzeuge",
   "toolbar.copy": "Kopieren",
   "start.three_way": "3-Wege",
   "start.three_way_tip": "Eine gemeinsame Basis zwischen beiden Seiten für eine 3-Wege-Zusammenführung hinzufügen",

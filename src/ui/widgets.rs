@@ -833,20 +833,107 @@ pub fn search_button(ui: &mut Ui, width: f32, hint: &str, keys: &str, label: &st
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Full-width toolbar strip with a bottom border. Controls that do not fit continue on another
-/// row, whole.
+/// The overflow of a [`toolbar`] being laid out: the [`tool_group`]s after the last that fits
+/// its row go in a menu behind a More button at the end of it, rather than on more rows.
+struct Overflow {
+    /// What the toolbar remembers is kept under this.
+    id: egui::Id,
+    /// The width of what [`toolbar_end`] lays out at the right of the row, as last laid out,
+    /// or what [`toolbar_reserve`] leaves.
+    end: f32,
+    /// Whether [`toolbar_end`] was laid out this frame, so that a width it no longer needs is
+    /// let go of.
+    end_seen: bool,
+    /// Set by [`toolbar_reserve`]: the first group goes in the menu too when the end needs its
+    /// room.
+    first_too: bool,
+    /// The groups the toolbar had last frame.
+    groups: usize,
+    enabled: bool,
+    /// Once a group doesn't fit: the More button, and the menu the groups that don't fit are
+    /// laid out in, unseen while it is closed so that their widths and state stay current,
+    /// with the place of its background.
+    menu: Option<(Response, Ui, egui::layers::ShapeIdx)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The toolbars that took more than one row, by the place of their first row, for tests
+    /// to find.
+    pub static WRAPPED_TOOLBARS: std::cell::RefCell<Vec<Rect>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// The overflows of the toolbars being laid out, the innermost last.
+    static OVERFLOWS: std::cell::RefCell<Vec<Overflow>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Full-width toolbar strip with a bottom border. The [`tool_group`]s that do not fit its row
+/// are in a menu behind a More button at its end; other controls that do not fit continue on
+/// another row, whole.
 pub fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal(ui);
+    // Toolbars side by side share the scope of the panel they are in: each is told apart by
+    // its order in it, counted afresh each pass.
+    let scope = ui.scope_id();
+    let pass = ui.ctx().cumulative_pass_nr();
+    let count_id = scope.with("toolbars");
+    let nth = ui.data_mut(|d| {
+        let (at, n) = d.get_temp_mut_or_insert_with(count_id, || (pass, 0usize));
+        if *at != pass {
+            (*at, *n) = (pass, 0);
+        }
+        *n += 1;
+        *n
+    });
+    let id = scope.with(("toolbar", nth));
     let r = egui::Frame::new()
         .fill(p.background)
         .inner_margin(Margin::symmetric(theme::space::MD, theme::space::XS))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.data_mut(|d| d.insert_temp(ui.scope_id().with("tool_groups"), 0usize));
+                let counter = id.with("tool_groups");
+                ui.data_mut(|d| d.insert_temp(counter, 0usize));
+                let (end, groups) = ui.data(|d| {
+                    (
+                        d.get_temp::<f32>(id.with("end")).unwrap_or(0.0),
+                        d.get_temp::<usize>(id.with("groups")).unwrap_or(0),
+                    )
+                });
+                OVERFLOWS.with_borrow_mut(|o| {
+                    o.push(Overflow {
+                        id,
+                        end,
+                        end_seen: false,
+                        first_too: false,
+                        groups,
+                        enabled: ui.is_enabled(),
+                        menu: None,
+                    })
+                });
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.spacing_mut().item_spacing.x = 2.0;
-                add(ui)
+                #[cfg(test)]
+                let top = ui.cursor().min.y;
+                let r = add(ui);
+                #[cfg(test)]
+                if ui.cursor().min.y > top + 0.5 {
+                    let row = ui.min_rect();
+                    WRAPPED_TOOLBARS.with_borrow_mut(|w| w.push(row));
+                }
+                let overflow = OVERFLOWS.with_borrow_mut(Vec::pop);
+                let groups = ui.data(|d| d.get_temp::<usize>(counter)).unwrap_or(0);
+                ui.data_mut(|d| d.insert_temp(id.with("groups"), groups));
+                if let Some(overflow) = overflow {
+                    if !overflow.end_seen {
+                        ui.data_mut(|d| d.remove::<f32>(id.with("end")));
+                    }
+                    finish_overflow(ui, overflow);
+                }
+                r
             })
             .inner
         });
@@ -859,9 +946,42 @@ pub fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     r.inner
 }
 
+/// Leaves `width` at the right end of the [`toolbar`] being laid out, for what its caller lays
+/// out there itself: the groups that would reach into it go in the More menu, the first
+/// too. False when even the More button leaves it too little room.
+pub fn toolbar_reserve(ui: &Ui, width: f32) -> bool {
+    let more = icon_button_size(ui).x + 8.0;
+    let fits = ui.available_width() >= more + width;
+    // Where it doesn't, the caller puts its end on a row of its own and the groups keep theirs.
+    if fits {
+        OVERFLOWS.with_borrow_mut(|o| {
+            if let Some(o) = o.last_mut() {
+                o.end = width;
+                o.first_too = true;
+            }
+        });
+    }
+    fits
+}
+
+/// Whether some groups of the [`toolbar`] being laid out are in its More menu.
+pub fn toolbar_overflowing() -> bool {
+    OVERFLOWS.with_borrow(|o| o.last().is_some_and(|o| o.menu.is_some()))
+}
+
 /// Lays out `add` from the right end of a toolbar row; on a row of its own when less than
-/// `width` is left on this one.
+/// `width` is left on this one. The groups before it leave it that width.
 pub fn toolbar_end<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    OVERFLOWS.with_borrow_mut(|o| {
+        if let Some(o) = o.last_mut() {
+            o.end_seen = true;
+            let id = o.id.with("end");
+            if ui.data(|d| d.get_temp::<f32>(id)) != Some(width) {
+                ui.data_mut(|d| d.insert_temp(id, width));
+                ui.ctx().request_repaint();
+            }
+        }
+    });
     if ui.max_rect().right() - ui.cursor().min.x < width {
         ui.end_row();
     }
@@ -880,16 +1000,25 @@ pub fn tool_group_if<R>(
     if shown {
         Some(tool_group(ui, caption, add))
     } else {
-        // Counted all the same, so the groups after it keep the widths remembered for them.
-        next_group_order(ui);
+        // Counted all the same, so the groups after it keep the widths remembered for them;
+        // it takes no room until shown again.
+        let order = next_group_order(ui);
+        ui.data_mut(|d| d.insert_temp(toolbar_id(ui).with(("tool_group", order)), 0.0_f32));
         None
     }
+}
+
+/// What the [`toolbar`] being laid out remembers is kept under this.
+fn toolbar_id(ui: &Ui) -> egui::Id {
+    OVERFLOWS
+        .with_borrow(|o| o.last().map(|o| o.id))
+        .unwrap_or_else(|| ui.scope_id())
 }
 
 /// The order of the next [`tool_group`] in its toolbar, counted afresh each frame.
 fn next_group_order(ui: &Ui) -> usize {
     ui.data_mut(|d| {
-        let id = ui.scope_id().with("tool_groups");
+        let id = toolbar_id(ui).with("tool_groups");
         debug_assert!(
             d.get_temp::<usize>(id).is_some(),
             "tool_group outside a toolbar"
@@ -907,16 +1036,26 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
     // A group starts a new toolbar row when it did not fit on this one last time. Groups are
     // told apart by their order in the toolbar, which counts them afresh each frame.
     let order = next_group_order(ui);
-    let width_id = ui.scope_id().with(("tool_group", order));
+    let width_id = toolbar_id(ui).with(("tool_group", order));
     let width: f32 = ui.data(|d| d.get_temp(width_id)).unwrap_or(0.0);
-    if ui.max_rect().right() - ui.cursor().min.x < width
-        && ui.cursor().min.x > ui.max_rect().min.x + 1.0
-    {
-        ui.end_row();
-    }
-    let start = ui.cursor().min.x;
     // Compact density tightens the gap between groups.
     let gap = if theme::look().compact { 2.0 } else { 4.0 };
+    let first_on_row = ui.cursor().min.x <= ui.max_rect().min.x + 1.0;
+    let add = match overflowed(
+        ui,
+        width_id,
+        order,
+        width,
+        gap,
+        first_on_row,
+        caption,
+        true,
+        add,
+    ) {
+        Ok(r) => return r,
+        Err(add) => add,
+    };
+    let start = ui.cursor().min.x;
     ui.add_space(gap);
     let caption = caption.map(|caption| {
         // Laid out the height of the outline beside it, as last drawn (it grows with the font):
@@ -977,6 +1116,289 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
         ui.ctx().request_repaint();
     }
     r.inner
+}
+
+/// Tools on a [`toolbar`]'s row without the outline of a [`tool_group`], such as a button on
+/// its own, which go in its overflow menu as a group does when they don't fit.
+pub fn tool_extra<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let order = next_group_order(ui);
+    let width_id = toolbar_id(ui).with(("tool_group", order));
+    let width: f32 = ui.data(|d| d.get_temp(width_id)).unwrap_or(0.0);
+    let gap = if theme::look().compact { 2.0 } else { 4.0 };
+    let first_on_row = ui.cursor().min.x <= ui.max_rect().min.x + 1.0;
+    let add = match overflowed(
+        ui,
+        width_id,
+        order,
+        width,
+        gap,
+        first_on_row,
+        None,
+        false,
+        add,
+    ) {
+        Ok(r) => return r,
+        Err(add) => add,
+    };
+    let start = ui.cursor().min.x;
+    ui.add_space(gap);
+    let r = ui.horizontal(add);
+    ui.add_space(gap);
+    let used = r.response.rect.right() + gap - start;
+    if (used - width).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(width_id, used));
+        ui.ctx().request_repaint();
+    }
+    r.inner
+}
+
+/// The inner margin of a toolbar's overflow menu.
+const OVERFLOW_MARGIN: f32 = 6.0;
+
+/// Lays out group `order` of the toolbar being laid out in its overflow menu, and gives what
+/// `add` returns, when it is the first group that doesn't fit the toolbar's row, leaving room
+/// for the More button, or comes after one: the groups are measured as last laid out. `Err`
+/// gives `add` back for the toolbar's row.
+#[allow(clippy::too_many_arguments)]
+fn overflowed<R, F: FnOnce(&mut Ui) -> R>(
+    ui: &mut Ui,
+    width_id: egui::Id,
+    order: usize,
+    width: f32,
+    gap: f32,
+    first_on_row: bool,
+    caption: Option<&str>,
+    outlined: bool,
+    add: F,
+) -> Result<R, F> {
+    let Some((id, end, groups, enabled, spilled, first_too)) = OVERFLOWS.with_borrow(|o| {
+        o.last().map(|o| {
+            (
+                o.id,
+                o.end,
+                o.groups,
+                o.enabled,
+                o.menu.is_some(),
+                o.first_too,
+            )
+        })
+    }) else {
+        return Err(add);
+    };
+    if !spilled {
+        // The first group stays, unless what the toolbar's caller lays out at the end needs
+        // its room, as does every group when all that are left fit.
+        if first_on_row && !first_too {
+            return Err(add);
+        }
+        let left = ui.max_rect().right() - ui.cursor().min.x - end;
+        let scope = id;
+        let rest: f32 = width
+            + ((order + 1)..=groups)
+                .map(|k| {
+                    ui.data(|d| d.get_temp::<f32>(scope.with(("tool_group", k))))
+                        .unwrap_or(0.0)
+                })
+                .sum::<f32>();
+        let more = icon_button_size(ui).x + 2.0 * gap;
+        if rest <= left || width + more <= left {
+            return Err(add);
+        }
+        let open_id = id.with("open");
+        let mut open = menu_open(ui.ctx(), open_id);
+        ui.add_space(gap);
+        let button = toggle_icon_button(
+            ui,
+            &mut open,
+            Some(Icon::More),
+            "",
+            crate::i18n::tr("toolbar.more"),
+        );
+        set_menu_open(ui.ctx(), open_id, open);
+        let menu = overflow_menu(ui, id, &button, open, enabled);
+        let bg = menu.painter().add(egui::Shape::Noop);
+        OVERFLOWS.with_borrow_mut(|o| {
+            if let Some(o) = o.last_mut() {
+                o.menu = Some((button, menu, bg));
+            }
+        });
+    }
+    let Some((button, mut menu, bg)) =
+        OVERFLOWS.with_borrow_mut(|o| o.last_mut().and_then(|o| o.menu.take()))
+    else {
+        return Err(add);
+    };
+    let row = menu.horizontal(|ui| {
+        if let Some(caption) = caption {
+            ui.label(
+                egui::RichText::new(caption)
+                    .size(theme::size::caption())
+                    .color(pal(ui).text_dim),
+            );
+        }
+        if outlined {
+            outlined_group(ui, add).inner
+        } else {
+            add(ui)
+        }
+    });
+    // Its width on the toolbar's row, as near as is known here.
+    let used = row.response.rect.width() + 2.0 * gap;
+    if ui
+        .data(|d| d.get_temp::<f32>(width_id))
+        .is_none_or(|w| (w - used).abs() > 0.5)
+    {
+        ui.data_mut(|d| d.insert_temp(width_id, used));
+        ui.ctx().request_repaint();
+    }
+    OVERFLOWS.with_borrow_mut(|o| {
+        if let Some(o) = o.last_mut() {
+            o.menu = Some((button, menu, bg));
+        }
+    });
+    Ok(row.inner)
+}
+
+/// The overflow menu of toolbar `id`, below its More button `button` and its right end under
+/// the button's while the window has room. Unseen, disabled and out of the window while it is
+/// closed.
+fn overflow_menu(ui: &Ui, id: egui::Id, button: &Response, open: bool, enabled: bool) -> Ui {
+    let screen = ui.ctx().content_rect();
+    let width: f32 = ui
+        .data(|d| d.get_temp(id.with("menu_width")))
+        .unwrap_or(0.0);
+    let left = (button.rect.right() - width)
+        .min(screen.right() - width)
+        .max(screen.left());
+    let top = button.rect.bottom() + 4.0;
+    let mut inner = Rect::from_min_max(
+        egui::pos2(left, top),
+        egui::pos2(screen.right(), screen.bottom().max(top + 1.0)),
+    )
+    .shrink(OVERFLOW_MARGIN);
+    if !open {
+        // Laid out well away from the window, where its unseen controls are in nothing's way.
+        inner = inner.translate(Vec2::new(0.0, -10.0 * screen.height().max(1000.0)));
+    }
+    let mut builder = egui::UiBuilder::new()
+        .layer_id(egui::LayerId::new(egui::Order::Foreground, id.with("menu")))
+        .max_rect(inner)
+        .layout(egui::Layout::top_down(egui::Align::Min));
+    if !open {
+        builder = builder.invisible();
+    }
+    let mut menu = Ui::new(ui.ctx().clone(), id.with("menu_ui"), builder);
+    menu.set_style(ui.style().clone());
+    // A gap between the groups, one under another.
+    menu.spacing_mut().item_spacing.y = theme::space::XS as f32;
+    if !enabled {
+        menu.disable();
+    }
+    menu
+}
+
+/// Draws a toolbar's overflow menu, when it is open, and closes it on Escape or a click
+/// outside it and its button.
+fn finish_overflow(ui: &mut Ui, overflow: Overflow) {
+    let open_id = overflow.id.with("open");
+    let Some((button, menu, bg)) = overflow.menu else {
+        // All fit: the menu opens closed when some don't again.
+        set_menu_open(ui.ctx(), open_id, false);
+        return;
+    };
+    let rect = menu.min_rect().expand(OVERFLOW_MARGIN);
+    let width_id = overflow.id.with("menu_width");
+    if ui
+        .data(|d| d.get_temp::<f32>(width_id))
+        .is_none_or(|w| (w - rect.width()).abs() > 0.5)
+    {
+        ui.data_mut(|d| d.insert_temp(width_id, rect.width()));
+        ui.ctx().request_repaint();
+    }
+    if !menu_open(ui.ctx(), open_id) {
+        return;
+    }
+    // Esc is the menu's while it is open, as it is a pop-up's, rather than closing the tab.
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique(OVERFLOW_OPEN), pass));
+    menu.painter().set(
+        bg,
+        pick_frame(ui)
+            .inner_margin(Margin::same(OVERFLOW_MARGIN as i8))
+            .paint(menu.min_rect()),
+    );
+    // Found by the pointer as an area is, so that what it holds can be clicked.
+    ui.ctx().memory_mut(|m| {
+        m.areas_mut().set_state(
+            menu.layer_id(),
+            egui::AreaState {
+                pivot_pos: Some(rect.min),
+                pivot: Align2::LEFT_TOP,
+                size: Some(rect.size()),
+                interactable: true,
+                ..Default::default()
+            },
+        )
+    });
+    // Whether the keyboard is in the menu, as last frame: Esc takes it away before it is read.
+    let inside_id = overflow.id.with("focus_inside");
+    let was_inside = ui.data(|d| d.get_temp::<bool>(inside_id)).unwrap_or(false);
+    let inside = ui
+        .ctx()
+        .memory(|m| m.focused())
+        .and_then(|f| ui.ctx().read_response(f))
+        .is_some_and(|r| r.layer_id == menu.layer_id());
+    ui.data_mut(|d| d.insert_temp(inside_id, inside));
+    let escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let outside = ui.input(|i| {
+        i.pointer.any_click()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !rect.contains(p) && !button.rect.contains(p))
+    }) && !egui::Popup::is_any_open(ui.ctx());
+    if escape || outside {
+        set_menu_open(ui.ctx(), open_id, false);
+        // Closed with Esc, the keyboard comes back to the button rather than stay on a hidden
+        // control; a click outside leaves it to what was clicked.
+        if escape && (inside || was_inside) {
+            button.request_focus();
+        }
+        ui.data_mut(|d| d.remove::<bool>(inside_id));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Set to the pass in which a toolbar's overflow menu was last drawn open.
+const OVERFLOW_OPEN: &str = "toolbar_overflow_open";
+/// What the open overflow menus belong to: one opened for another owner is closed.
+const OVERFLOW_OWNER: &str = "toolbar_overflow_owner";
+
+/// Whether a toolbar's More menu was open the pass before, so that Esc is left to it.
+pub fn overflow_menu_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(OVERFLOW_OPEN)))
+        .is_some_and(|pass| pass + 1 >= ctx.cumulative_pass_nr())
+}
+
+/// Says what the toolbars drawn from now on belong to, such as the tab shown: the More menus
+/// opened for another are shown closed, as toolbars in the same place share what they remember.
+pub fn set_overflow_owner(ctx: &egui::Context, owner: u64) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(OVERFLOW_OWNER), owner));
+}
+
+fn overflow_owner(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| d.get_temp(egui::Id::unique(OVERFLOW_OWNER)))
+        .unwrap_or(0)
+}
+
+fn menu_open(ctx: &egui::Context, open_id: egui::Id) -> bool {
+    let owner = overflow_owner(ctx);
+    ctx.data(|d| d.get_temp::<(bool, u64)>(open_id))
+        .is_some_and(|(open, of)| open && of == owner)
+}
+
+fn set_menu_open(ctx: &egui::Context, open_id: egui::Id, open: bool) {
+    let owner = overflow_owner(ctx);
+    ctx.data_mut(|d| d.insert_temp(open_id, (open, owner)));
 }
 
 /// Buttons side by side in the rounded outline of a [`tool_group`], for a row of tools
@@ -3354,6 +3776,20 @@ pub fn announce_as(ui: &egui::Ui, response: &egui::Response, spoken: &str, asser
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_more_menu_opened_for_one_tab_is_closed_for_another() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("more");
+        set_overflow_owner(&ctx, 1);
+        set_menu_open(&ctx, id, true);
+        assert!(menu_open(&ctx, id));
+        set_overflow_owner(&ctx, 2);
+        assert!(!menu_open(&ctx, id), "another tab shows it closed");
+        set_menu_open(&ctx, id, false);
+        set_overflow_owner(&ctx, 1);
+        assert!(!menu_open(&ctx, id), "and it stays closed");
+    }
 
     /// Runs a frame of a 400 × 300 window, showing a list of 30 items scrolling like a menu at
     /// the top left when `shown`, and says where its first item is.

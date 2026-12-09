@@ -1766,6 +1766,7 @@
   "tip.edit_side_by_side": "打开并排视图，并将文本光标放在此行（Enter、F2 或双击某一行）",
   "folder.compared_in": "比较用时 {s} 秒",
   "toolbar.differences": "差异",
+  "toolbar.more": "更多工具",
   "toolbar.copy": "复制",
   "start.three_way": "三方",
   "start.three_way_tip": "在两侧之间添加共同基准版本，进行三方合并",

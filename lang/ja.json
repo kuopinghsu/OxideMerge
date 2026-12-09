@@ -1766,6 +1766,7 @@
   "tip.edit_side_by_side": "テキスト カーソルをこの行に置いて、左右に並べた表示を開きます (Enter、F2、または行をダブルクリック)",
   "folder.compared_in": "{s} 秒で比較",
   "toolbar.differences": "差異",
+  "toolbar.more": "その他のツール",
   "toolbar.copy": "コピー",
   "start.three_way": "3 方向",
   "start.three_way_tip": "3 方向マージ用に、両側の共通ベースを追加します",

@@ -17,6 +17,13 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- A toolbar too narrow for its tools keeps to one row: the groups that don't fit, from the end,
+  go in a menu behind a *More tools* button at the end of the row instead of onto more rows. In a
+  three-way merge, the buttons that take a side for the current difference go there before the
+  conflicts left and *Save result*; in a folder comparison, the groups go there before the search
+  field and the method, rules, filter and compare chips.
+- Two toolbars of one view, such as a three-way merge's two, no longer share the widths each
+  remembers for its groups, which could start a group on a new row when it fit.
 - Compact and comfortable density each set the heights of the parts of a workspace: toolbar
   buttons 26 and 32 points, tabs 30 and 36, folder rows 24 and 30, one-line table rows 24 and 32,
   tree rows 22 and 28, and the status bar 22 and 28. The default, comfortable density is a little

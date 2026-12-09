@@ -586,6 +586,12 @@ The toolbar arranges its buttons in four groups:
 When the window is wide enough, the toolbar also shows the group names. The +/− numbers next to the
 difference number are the numbers of added and removed lines.
 
+The toolbar keeps to one row. When the window is too narrow for all of it, the groups that don't
+fit, from the end, are in a menu behind the *More tools* button (three dots) at the end of the row,
+where their buttons work as on the toolbar; the differences group stays on the row. Press kbd:[Esc]
+or click outside the menu to close it. The toolbars of the other comparisons do the same; in a
+folder comparison, the search field and the chips on the right stay on the row first.
+
 The location pane on the right shows an overview of the whole file; click anywhere in it to go to
 that place. Binary comparisons, the Formatted mode of web page comparisons and the Formatted view of
 documents also have a location pane.
