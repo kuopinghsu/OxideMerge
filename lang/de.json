@@ -1243,6 +1243,8 @@
   "color.ui.accent_pressed": "Akzent, gedrückt",
   "color.ui.accent_text": "Text auf Akzent",
   "color.ui.accent_text.tip": "Text auf Hauptschaltflächen",
+  "color.ui.focus": "Fokusrahmen",
+  "color.ui.focus.tip": "Umriss um das Bedienelement mit dem Tastaturfokus",
   "color.ui.success": "Erfolg",
   "color.ui.success.tip": "Identische Dateien und erledigte Aktionen",
   "color.ui.warning": "Warnung",

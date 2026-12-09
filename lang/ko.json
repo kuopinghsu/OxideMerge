@@ -1243,6 +1243,8 @@
   "color.ui.accent_pressed": "강조색(누를 때)",
   "color.ui.accent_text": "강조색 위의 텍스트",
   "color.ui.accent_text.tip": "주요 단추의 텍스트",
+  "color.ui.focus": "포커스 링",
+  "color.ui.focus.tip": "키보드 포커스가 있는 컨트롤을 두르는 윤곽선",
   "color.ui.success": "성공",
   "color.ui.success.tip": "동일한 파일과 완료된 작업",
   "color.ui.warning": "경고",

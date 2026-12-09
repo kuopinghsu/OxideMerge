@@ -13717,7 +13717,9 @@ impl OxideMergeApp {
             Sense::click_and_drag(),
         );
         let p = pal(ui);
-        let color = if resp.dragged() || resp.hovered() || resp.has_focus() {
+        let color = if resp.has_focus() && !resp.dragged() && !resp.hovered() {
+            p.focus
+        } else if resp.dragged() || resp.hovered() {
             p.accent
         } else {
             p.border
@@ -14397,7 +14399,7 @@ impl OxideMergeApp {
         let n_tabs = self.tabs.len();
         let faces = self.tab_faces();
         // One brief basename line; folder / path detail is on hover.
-        let tab_height = 30.0 + theme::grow();
+        let tab_height = theme::density::tab();
         let mut active_span: Option<egui::Rect> = None;
         // Tabs start on the left; open / layout controls stay on the right.
         let row = ui.allocate_ui_with_layout(
@@ -18103,11 +18105,24 @@ impl eframe::App for OxideMergeApp {
         let mut open_switch = false;
         // The status bar belongs to the window, as in Plasma, not to the bars above.
         let status = egui::Frame::new().fill(p.background);
-        egui::Panel::bottom("status")
-            .frame(status.inner_margin(Margin::symmetric(theme::space::LG, theme::space::XXS)))
-            .show(root, |ui| {
+        let status_h = theme::density::status_bar();
+        let panel = egui::Panel::bottom("status")
+            .frame(status.inner_margin(Margin::symmetric(theme::space::LG, theme::space::XXS)));
+        // As high as the density says; in focus mode it holds toolbar buttons, and grows to them.
+        let panel = if self.focus_diff {
+            panel.min_size(status_h)
+        } else {
+            panel.exact_size(status_h)
+        };
+        panel.show(root, |ui| {
+            let row = vec2(ui.available_width(), ui.available_height());
+            // Its line is as high as the bar's inside, not the height of a control, so the text
+            // sits in the middle of it.
+            ui.spacing_mut().interact_size.y = row.y;
+            ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
                 (leave_focus, open_switch) = self.status_bar(ui);
             });
+        });
         if leave_focus {
             self.toggle_focus_diff();
         }

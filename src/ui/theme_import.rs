@@ -541,6 +541,13 @@ pub fn kde(text: &str) -> Option<Imported> {
     // Flat buttons: the text as a tint, as a mid-tone hover color can match the track.
     d.set(Ui, "control_group_hover", tint(fg, 0.13));
     d.set(Ui, "control_group_pressed", tint(fg, 0.2));
+    // The ring of the focused control: the scheme's focus decoration, as Breeze draws it, when
+    // it isn't the accent the ring follows anyway.
+    if let Some(c) = get("View", "DecorationFocus").map(|c| over(c, window)) {
+        if Some(c) != accent.map(|a| over(a, window)) {
+            d.set(Ui, "focus", c);
+        }
+    }
     if let Some(c) = accent {
         d.set(Ui, "accent", over(c, window));
         d.set(Diff, "current_line", over(c, window));

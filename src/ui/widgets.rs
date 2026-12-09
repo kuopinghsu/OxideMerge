@@ -122,13 +122,13 @@ pub fn typing(ctx: &egui::Context) -> bool {
         .is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
 }
 
-/// Accent outline around a widget that has keyboard focus (focus only moves with Tab).
+/// Focus-colored outline around a widget that has keyboard focus (focus only moves with Tab).
 pub fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, radius: u8) {
     if resp.has_focus() {
         ui.painter().rect_stroke(
             rect.expand(1.5),
             radius as f32 + 1.5,
-            Stroke::new(2.0_f32, pal(ui).accent),
+            Stroke::new(2.0_f32, pal(ui).focus),
             StrokeKind::Outside,
         );
     }
@@ -380,16 +380,20 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
     icon_button_enabled(ui, true, icon, tip)
 }
 
-/// Smallest size of an [`icon_button`] at the classic interface size.
-const ICON_BUTTON_MIN: Vec2 = Vec2::new(30.0, 28.0);
+/// Smallest width of an [`icon_button`] at the classic interface size.
+const ICON_BUTTON_MIN_WIDTH: f32 = 30.0;
 
-/// Size an [`icon_button`] takes at the interface font in use: a row that holds them, or a
-/// field that leaves room for one after it, is measured with this rather than a fixed number.
+/// Size an [`icon_button`] takes at the interface font and density in use: a row that holds
+/// them, or a field that leaves room for one after it, is measured with this rather than a
+/// fixed number.
 pub fn icon_button_size(ui: &Ui) -> Vec2 {
     let text_h = ui.fonts_mut(|f| f.row_height(&FontId::proportional(theme::size::control())));
+    let height = theme::density::toolbar_button().max(text_h + 8.0);
     Vec2::new(
-        ICON_BUTTON_MIN.x.max(icon_size() + 20.0),
-        ICON_BUTTON_MIN.y.max(text_h + 8.0),
+        ICON_BUTTON_MIN_WIDTH
+            .max(icon_size() + 20.0)
+            .max(height + 4.0),
+        height,
     )
 }
 
@@ -419,7 +423,7 @@ pub fn icon_button_enabled_tips(
         "",
         tip,
         FontId::proportional(theme::size::control()),
-        ICON_BUTTON_MIN,
+        icon_button_size(ui),
         Look::Ghost,
         enabled,
     )
@@ -435,7 +439,7 @@ pub fn icon_button_hint(ui: &mut Ui, icon: Icon, tip: &str, hint: &str) -> Respo
         "",
         tip,
         FontId::proportional(theme::size::control()),
-        Vec2::new(30.0, 28.0),
+        icon_button_size(ui),
         Look::Ghost,
         true,
     )
@@ -470,7 +474,7 @@ pub fn ghost_button_named(ui: &mut Ui, label: &str, name: &str) -> Response {
         label,
         name,
         FontId::proportional(theme::size::control()),
-        Vec2::new(0.0, 28.0),
+        Vec2::new(0.0, theme::density::toolbar_button()),
         Look::Ghost,
         true,
     )
@@ -484,7 +488,7 @@ pub fn ghost_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
         label,
         label,
         FontId::proportional(theme::size::control()),
-        Vec2::new(0.0, 28.0),
+        Vec2::new(0.0, theme::density::toolbar_button()),
         Look::Ghost,
         true,
     )
@@ -617,7 +621,7 @@ pub fn bar_secondary_button_enabled(ui: &mut Ui, enabled: bool, label: &str) -> 
         label,
         label,
         FontId::proportional(theme::size::control()),
-        Vec2::new(0.0, 28.0),
+        Vec2::new(0.0, theme::density::toolbar_button()),
         Look::Secondary,
         enabled,
     )
@@ -648,7 +652,7 @@ pub fn toggle_icon_button(
         label,
         name,
         FontId::proportional(theme::size::control()),
-        Vec2::new(30.0, 28.0),
+        icon_button_size(ui),
         Look::Toggle(*on),
         true,
     )

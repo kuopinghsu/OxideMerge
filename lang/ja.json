@@ -1243,6 +1243,8 @@
   "color.ui.accent_pressed": "アクセント（押下時）",
   "color.ui.accent_text": "アクセント上の文字",
   "color.ui.accent_text.tip": "主要なボタンの文字",
+  "color.ui.focus": "フォーカスリング",
+  "color.ui.focus.tip": "キーボードフォーカスのあるコントロールを囲む枠線",
   "color.ui.success": "成功",
   "color.ui.success.tip": "同一のファイルと完了した操作",
   "color.ui.warning": "警告",

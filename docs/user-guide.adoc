@@ -563,6 +563,13 @@ Colors identify each kind of difference:
 * In a three-way comparison, unresolved conflicts are red.
 * Within a changed line, the words or characters that changed are highlighted.
 
+So that the kind of change can be told without its color, a sign beside the line number says it:
+`~` for a changed line, `+` for a line only on the right and `−` for a line only on the left of a
+two-way comparison, `↕` for a line moved elsewhere in the file and `!` for a line in an
+unresolved conflict, moved or not. In a three-way comparison a line on one side only is a change
+from the base, so it has `~`. The Table
+view's records carry the same signs.
+
 Choose a color-blind friendly theme in the theme editor to change these colors.
 
 Between the panes, a connector links the two sides of each difference, and the current difference is
@@ -5389,7 +5396,11 @@ General::
    at least 4.5:1, as WCAG requires for text. In every look, the text cursor has a contrast of at
    least 3:1 on every line color.
 ** *Reduce motion*: turns off animations.
-** *Compact density*: uses lower rows and less space.
+** *Compact density*: uses lower rows and less space. Compact and the default, comfortable
+   density each set the height of the toolbar buttons (26 and 32 points), tabs (30 and 36), folder
+   rows (24 and 30), one-line table rows (24 and 32), tree rows (22 and 28) and the status bar (22
+   and 28). The heights grow with a larger interface font, and a table's rows with a larger code
+   font.
 +
 You can also switch these three options from the command palette.
 +
@@ -5452,7 +5463,7 @@ warning sign beside its name: pointing at it gives its contrast with the color i
 on, and the least contrast that reads well. Text needs a contrast of 4.5:1 (WCAG AA): the
 interface's text on its backgrounds, text on the accent color and on the selected item, the
 tooltip text, and the compare text on its background and on every line color. Marks need 3:1:
-the success, warning, danger, accent and side colors on the window and field backgrounds, and
+the success, warning, danger, accent, focus and side colors on the window and field backgrounds, and
 the line numbers on theirs. Code needs 4.5:1 on the text background and 3:1 on the line colors.
 A translucent color is checked as it shows, over what it is drawn on. The warnings don't stop a
 theme from being used or exported.
@@ -5464,7 +5475,8 @@ The colors are in three groups:
   (grouped settings, pane and column headers, cards), `menu_background` (menus, drop-down lists
   and the command palette), `tooltip_background` and `tooltip_text`, `view_background` and
   `view_background_alt` (text fields, lists and their striped rows), `text`, `accent` and
-  `accent_text` (text on the accent color), `control` (buttons, combo boxes and checkboxes) and
+  `accent_text` (text on the accent color), `focus` (the ring around the control that has the
+  keyboard focus, the accent unless set), `control` (buttons, combo boxes and checkboxes) and
   its states, `control_group` (the track behind grouped buttons) and the states of the flat
   buttons on it, `item_hover`, `item_pressed` and `item_selected` (menu items and list rows), the
   identity colors of the left, middle and right sides, `folder_icon` and
@@ -5570,7 +5582,8 @@ light appearance, the dark one, or both:
   views* and *Syntax* groups, by the names the editor shows. Every color is optional: one that is
   left out keeps its built-in value, so a short file changes only the colors it names. An exported
   file lists every interface and compare-view color of both appearances, and the syntax colors
-  that are set.
+  that are set; `focus` is listed only when it is set, so that earlier versions of OxideMerge can
+  still read the file.
 * `$schema` names the JSON Schema of theme files, `docs/theme.schema.json` in the OxideMerge
   repository. Exported files have it, so editors such as VS Code complete the color names and
   mark mistakes as you type; OxideMerge itself ignores it.

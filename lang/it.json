@@ -1243,6 +1243,8 @@
   "color.ui.accent_pressed": "Accento, premuto",
   "color.ui.accent_text": "Testo sull'accento",
   "color.ui.accent_text.tip": "Testo dei pulsanti principali",
+  "color.ui.focus": "Anello di focus",
+  "color.ui.focus.tip": "Contorno del controllo che ha il focus della tastiera",
   "color.ui.success": "Successo",
   "color.ui.success.tip": "File identici e azioni completate",
   "color.ui.warning": "Avviso",

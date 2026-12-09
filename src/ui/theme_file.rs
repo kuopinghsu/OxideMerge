@@ -34,7 +34,7 @@ pub const EXT: &str = "json";
 const MAX_FILE: u64 = 1 << 20;
 
 /// The application colors, by their key under `ui`, in the order of [`ui_slots`].
-pub const UI_KEYS: [&str; 36] = [
+pub const UI_KEYS: [&str; 37] = [
     "bar_background",
     "background",
     "frame_background",
@@ -62,6 +62,7 @@ pub const UI_KEYS: [&str; 36] = [
     "accent_hover",
     "accent_pressed",
     "accent_text",
+    "focus",
     "success",
     "warning",
     "danger",
@@ -110,7 +111,7 @@ pub const DIFF_KEYS: [&str; 32] = [
 ];
 
 /// The colors of `p`, in the order of [`UI_KEYS`].
-pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 36] {
+pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 37] {
     let [left, middle, right] = &mut p.sides;
     let [checker_1, checker_2] = &mut p.transparency_checker;
     [
@@ -141,6 +142,7 @@ pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 36] {
         &mut p.accent_hover,
         &mut p.accent_pressed,
         &mut p.accent_text,
+        &mut p.focus,
         &mut p.success,
         &mut p.warning,
         &mut p.danger,
@@ -528,6 +530,11 @@ fn export_group(theme: &CustomTheme, dark: bool) -> String {
             .keys()
             .iter()
             .zip(colors)
+            // The focus ring is written only when set: following the accent it says nothing,
+            // and versions without it can still read the file.
+            .filter(|(k, _)| {
+                !(section == Section::Ui && **k == "focus" && !theme.ui.contains_key("focus"))
+            })
             .map(|(k, col)| {
                 let given = theme.rgba(section, k).unwrap_or_else(|| rgba(col));
                 format!("      \"{k}\": \"{}\"", hex(given))
@@ -642,18 +649,23 @@ fn drop_built_in(theme: &mut CustomTheme, dark: bool) {
     let plain = CustomTheme::default();
     let mut p = crate::ui::theme::custom_palette(dark, &plain);
     let built_in: Vec<String> = ui_slots(&mut p).map(|c| hex(rgba(*c))).into();
-    // Unset, the selected text follows the theme's own text: looked at once that is known.
+    // Unset, the selected text follows the theme's own text, and the focus ring its accent:
+    // looked at once those are known.
     let selected_text = theme.ui.remove("text_selected");
+    let focus = theme.ui.remove("focus");
     theme.ui.retain(|k, v| {
         UI_KEYS
             .iter()
             .position(|u| u == k)
             .is_none_or(|i| built_in[i] != *v)
     });
-    if let Some(given) = selected_text {
-        let follows = crate::ui::theme::custom_palette(dark, theme).text_selected;
-        if parse_color(&given) != Some(rgba(follows)) {
-            theme.ui.insert("text_selected".into(), given);
+    let follows = crate::ui::theme::custom_palette(dark, theme);
+    for (key, given, follows) in [
+        ("text_selected", selected_text, follows.text_selected),
+        ("focus", focus, follows.focus),
+    ] {
+        if let Some(given) = given.filter(|g| parse_color(g) != Some(rgba(follows))) {
+            theme.ui.insert(key.into(), given);
         }
     }
     // Looked at last: what it is without being set depends on the theme's other colors.
@@ -815,6 +827,17 @@ mod tests {
     }
 
     #[test]
+    fn the_focus_ring_is_written_only_when_set_so_older_versions_read_the_file() {
+        let (light, dark) = (sample(), dark_sample());
+        assert!(!export(&light.name, &light, &dark).contains("\"focus\""));
+        let mut set = light.clone();
+        set.ui.insert("focus".into(), "#00AA55".into());
+        let text = export(&set.name, &set, &dark);
+        assert!(text.contains("\"focus\": \"#00AA55\""));
+        assert_eq!(import(&text).unwrap().light, Some(set));
+    }
+
+    #[test]
     fn exported_themes_import_as_they_were() {
         let (light, dark) = (sample(), dark_sample());
         let text = export(&light.name, &light, &dark);
@@ -828,10 +851,11 @@ mod tests {
             }
         );
         assert_eq!(back.name(), "Soft \"grey\"");
-        // The file lists every color of both appearances, changed or not.
+        // The file lists every color of both appearances, changed or not, but the focus ring,
+        // which is written only when set.
         let v: Value = serde_json::from_str(&text).unwrap();
         for group in ["light", "dark"] {
-            assert_eq!(v[group]["ui"].as_object().unwrap().len(), UI_KEYS.len());
+            assert_eq!(v[group]["ui"].as_object().unwrap().len(), UI_KEYS.len() - 1);
             assert_eq!(v[group]["diff"].as_object().unwrap().len(), DIFF_KEYS.len());
         }
         assert_eq!(v["light"]["diff"]["search_match"], "#FFCC0080");

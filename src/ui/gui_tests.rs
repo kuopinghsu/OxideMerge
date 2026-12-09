@@ -13621,3 +13621,107 @@ fn code_font_size_is_previewed_and_cancelled_or_applied() {
     assert_eq!(gui.app.content_config().code_font.size, 30.0);
     assert_eq!(gui.app.cfg.code_font.size, 30.0);
 }
+
+/// The parts of a workspace are as high as the density in use says (section 12 of the design
+/// system): toolbar buttons, tabs, folder and table rows and the status bar.
+#[test]
+fn each_density_sets_the_heights_of_toolbars_tabs_rows_and_the_status_bar() {
+    // Compact, then comfortable: toolbar button, tab, folder, table and tree rows, status bar.
+    for (compact, [button, tab, folder_row, table_row, tree_row, status]) in [
+        (true, [26.0, 30.0, 24.0, 24.0, 22.0, 22.0]),
+        (false, [32.0, 36.0, 30.0, 32.0, 28.0, 28.0]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        write(
+            d,
+            &[
+                ("left/a.txt", "a\n"),
+                ("left/b.txt", "b\n"),
+                ("right/a.txt", "a\n"),
+                ("right/b.txt", "x\n"),
+                ("l.csv", "id,name\n1,a\n2,b\n3,c\n"),
+                ("r.csv", "id,name\n1,a\n2,x\n3,c\n"),
+                ("l.xml", "<root><alpha>1</alpha><beta>2</beta></root>"),
+                ("r.xml", "<root><alpha>1</alpha><beta>9</beta></root>"),
+            ],
+        );
+        let cfg = Config {
+            compact_density: compact,
+            language: "en".into(),
+            ..Config::default()
+        };
+        let mut gui = Gui::with_config(
+            "density_heights",
+            cfg,
+            compare_folders(&[d.join("left"), d.join("right")]),
+        );
+        gui.settle();
+        let near = |what: &str, got: f32, want: f32| {
+            assert!(
+                (got - want).abs() < 0.6,
+                "compact {compact}: {what} {got}, not {want}"
+            );
+        };
+        let top = |gui: &Gui, label: &str| gui.widget(label).rect.top();
+        near(
+            "folder row",
+            top(&gui, "b.txt") - top(&gui, "a.txt"),
+            folder_row,
+        );
+        near("tab", gui.widget("left ↔ right").rect.height(), tab);
+        let open = tr("menu.open").trim_end_matches(['.', '…']);
+        let open = gui.widget(&widgets::with_key(open, Cmd::Open.key()));
+        near("toolbar button", open.rect.height(), button);
+        // The status bar's text sits in its middle, at the window's foot.
+        let ready = gui.widget("English").rect.center().y;
+        // Measured by its text, whose box is centered to within a point.
+        let bar = 2.0 * (gui.screen.y - ready);
+        assert!(
+            (bar - status).abs() <= 1.0,
+            "compact {compact}: status bar {bar}, not {status}"
+        );
+        gui.app
+            .open(compare(&[d.join("l.csv"), d.join("r.csv")]).unwrap());
+        gui.settle();
+        gui.click(tr("view.mode_table"));
+        gui.settle();
+        // The record numbers of rows 2 and 3, in the table's first column.
+        let at = |label: &str| {
+            let first = gui.widget("1").rect.left();
+            gui.widgets
+                .iter()
+                .find(|w| w.label == label && (w.rect.left() - first).abs() < 0.5)
+                .map(|w| w.rect.top())
+                .unwrap_or_else(|| panic!("no row {label}"))
+        };
+        let (two, three) = (at("2"), at("3"));
+        near("table row", three - two, table_row);
+        gui.app
+            .open(compare(&[d.join("l.xml"), d.join("r.xml")]).unwrap());
+        gui.settle();
+        gui.click(tr("view.mode_tree"));
+        gui.settle();
+        let row = |label: &str| {
+            gui.widgets
+                .iter()
+                .find(|w| w.role == accesskit::Role::ListItem && w.label.contains(label))
+                .map(|w| w.rect.top())
+                .unwrap_or_else(|| panic!("no tree row {label}: {}", gui.describe()))
+        };
+        near("tree row", row("<alpha>") - row("<root>"), tree_row);
+        // In focus mode the status bar holds the way out, a toolbar button, whole.
+        gui.app.toggle_focus_diff();
+        gui.settle();
+        let out = gui.widget(&widgets::with_key(
+            tr("cmd.focus_diff_tip"),
+            Cmd::FocusDiff.key(),
+        ));
+        near("focus mode's button", out.rect.height(), button);
+        assert!(
+            out.rect.bottom() <= gui.screen.y && out.rect.top() >= gui.screen.y - button - 8.0,
+            "compact {compact}: {:?}",
+            out.rect
+        );
+    }
+}

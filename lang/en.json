@@ -1243,6 +1243,8 @@
   "color.ui.accent_pressed": "Accent, pressed",
   "color.ui.accent_text": "Text on accent",
   "color.ui.accent_text.tip": "Text on main buttons",
+  "color.ui.focus": "Focus ring",
+  "color.ui.focus.tip": "Outline around the control that has the keyboard focus",
   "color.ui.success": "Success",
   "color.ui.success.tip": "Identical files and things done",
   "color.ui.warning": "Warning",

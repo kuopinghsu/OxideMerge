@@ -761,7 +761,9 @@ impl XmlTreeView {
     fn rows_ui(&mut self, ui: &mut Ui, diff: &TreeDiff, titles: [&str; 2]) {
         self.update_visible(diff);
         let colors = theme::colors(ui.visuals().dark_mode);
-        let height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+        // A row and the space after it make the density's row.
+        let body = ui.text_style_height(&egui::TextStyle::Body);
+        let height = (theme::density::tree_row() - ui.spacing().item_spacing.y).max(body + 2.0);
         ui.horizontal(|ui| {
             let half = (ui.available_width() - GUTTER) / 2.0;
             for (side, title) in titles.iter().enumerate() {

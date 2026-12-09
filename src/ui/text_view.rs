@@ -70,6 +70,10 @@ enum HlNote {
 
 /// Modification time of a document's file. Documents with a description (unpacked or
 /// generated text) do not mirror their file, so they are not watched.
+/// Where the sign of a changed line starts in the gutter of the text compare, after the
+/// bookmark and edit marks.
+const SIGN_X: f32 = 10.0;
+
 const MAC: bool = cfg!(target_os = "macos");
 
 /// Whether `m` moves or deletes by word: Option on macOS (`mac`), Ctrl on Windows and Linux,
@@ -7735,6 +7739,38 @@ impl TextView {
         })
     }
 
+    /// The sign of a changed line of pane `p`, which tells what changed without its color, as
+    /// the Table view's: `+` added and `−` removed (in a two-way comparison), `~` changed, `↕`
+    /// moved and `!` in an unresolved conflict, which outweighs a move.
+    fn row_sign(&self, r: usize, p: usize) -> Option<&'static str> {
+        let row = &self.diff.rows[r];
+        let b = row.block()?;
+        let blk = &self.diff.blocks[b];
+        let l = row.line(p)?;
+        if blk.ignored {
+            return None;
+        }
+        // A conflict still to resolve outweighs the move.
+        if self.is_open_conflict(b) {
+            return Some("!");
+        }
+        if self.diff.moved[p].contains(&l) {
+            return Some("↕");
+        }
+        if self.n() == 3
+            && matches!(
+                (blk.kind, p),
+                (BlockKind::LeftOnly, 2) | (BlockKind::RightOnly, 0)
+            )
+        {
+            return None;
+        }
+        if self.n() == 2 && blk.one_sided() {
+            return Some(if p == 0 { "−" } else { "+" });
+        }
+        Some("~")
+    }
+
     fn row_bar(&self, r: usize, p: usize, c: &Colors) -> Option<Color32> {
         let row = &self.diff.rows[r];
         let b = row.block()?;
@@ -12023,11 +12059,14 @@ impl TextView {
             return;
         }
         let line_height = cfg.code_px() + 6.0;
+        // A one-line row is as high as the density says, or its line and a little room when
+        // the code font is too big for that; each further line adds a line.
+        let first_line = theme::density::table_row().max(line_height + 2.0);
         let heights: Vec<f32> = visible
             .iter()
             .map(|&i| {
                 let row = &self.table.diff.rows[i];
-                (0..n)
+                let lines = (0..n)
                     .filter_map(|p| {
                         row.line(p)
                             .map(|r| &self.table.docs[p].as_ref().unwrap().records[r])
@@ -12035,9 +12074,8 @@ impl TextView {
                     .flat_map(|r| &r.cells)
                     .map(|s| s.lines().count().clamp(1, 8))
                     .max()
-                    .unwrap_or(1) as f32
-                    * line_height
-                    + 8.0
+                    .unwrap_or(1) as f32;
+                (lines - 1.0) * line_height + first_line
             })
             .collect();
         let cursor = self.table_cursor();
@@ -14256,11 +14294,15 @@ impl TextView {
             .to_string()
             .len()
             .max(3);
-        let gutter_w = if cfg.show_line_numbers {
-            (digits as f32 + 1.0) * char_w + 6.0
-        } else {
-            6.0
-        };
+        // The bookmark and edit marks, then a column for the sign of a changed line, so that
+        // what changed is told apart without its color, then the line number.
+        let gutter_w = SIGN_X
+            + char_w
+            + if cfg.show_line_numbers {
+                (digits as f32 + 0.5) * char_w + 6.0
+            } else {
+                2.0
+            };
         let text_w = pane_w - gutter_w - 2.0;
         let tab = cfg.tab_size;
         let wrap_cols = if wrap {
@@ -14797,6 +14839,15 @@ impl TextView {
                         Rect::from_min_size(pos2(x0 + 6.0, y), vec2(3.0, row_h)),
                         0.0,
                         c.ui.accent,
+                    );
+                }
+                if let Some(sign) = self.row_sign(r, p).filter(|_| seg == 0) {
+                    gp.text(
+                        pos2(x0 + SIGN_X + char_w / 2.0, y + row_h / 2.0),
+                        Align2::CENTER_CENTER,
+                        sign,
+                        font.clone(),
+                        c.gutter_text,
                     );
                 }
                 if cfg.show_line_numbers && seg == 0 {
@@ -17772,6 +17823,36 @@ mod tests {
         TextView::new(docs, &Config::default())
     }
 
+    #[test]
+    fn changed_lines_carry_a_sign_that_says_what_changed_without_color() {
+        let v = two_way("a\nb\nc\nold\n", "a\nB\nc\n");
+        let sign = |v: &TextView, p: usize, line: usize| {
+            let r = (0..v.diff.rows.len())
+                .find(|&r| v.diff.rows[r].line(p) == Some(line))
+                .unwrap();
+            v.row_sign(r, p)
+        };
+        assert_eq!(sign(&v, 0, 0), None, "unchanged");
+        assert_eq!(sign(&v, 0, 1), Some("~"));
+        assert_eq!(sign(&v, 1, 1), Some("~"));
+        assert_eq!(sign(&v, 0, 3), Some("−"), "only on the left");
+        let v = two_way("a\n", "a\nnew\n");
+        assert_eq!(sign(&v, 1, 1), Some("+"), "only on the right");
+        let three = |a: &str, base: &str, b: &str| {
+            let docs = [a, base, b].map(|t| TextDoc::from_text(None, t)).to_vec();
+            TextView::new(docs, &Config::default())
+        };
+        let v = three("a\nL\nc\n", "a\nb\nc\n", "a\nR\nc\n");
+        assert_eq!(sign(&v, 0, 1), Some("!"), "in conflict");
+        assert_eq!(sign(&v, 2, 1), Some("!"));
+        let v = three("a\nc\n", "a\nc\n", "a\nnew\nc\n");
+        assert_eq!(
+            sign(&v, 2, 1),
+            Some("~"),
+            "one side of three: a change from the base"
+        );
+    }
+
     fn lines(v: &TextView, p: usize) -> Vec<&str> {
         v.panes[p].doc.lines.iter().map(String::as_str).collect()
     }
@@ -18565,7 +18646,7 @@ mod tests {
         };
         // The y of each display line of the left pane, and the x where its text starts.
         let mut ys: Vec<(edit::Pos, f32)> = Vec::new();
-        for y in (0..300).step_by(2) {
+        for y in (0..400).step_by(2) {
             if let Some(pos) = click(&mut v, pos2(400.0, y as f32)) {
                 if ys.last().is_none_or(|&(p, _)| p != pos) {
                     ys.push((pos, y as f32 + 1.0));
@@ -20752,7 +20833,7 @@ beta
         // the bottom edge.
         frame(&mut v, &ctx, vec![]);
         frame(&mut v, &ctx, vec![]);
-        let from = pos2(200.0, 120.0);
+        let from = pos2(200.0, 160.0);
         frame(
             &mut v,
             &ctx,

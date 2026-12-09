@@ -133,6 +133,41 @@ pub fn grow() -> f32 {
         .round()
 }
 
+/// Heights of the parts of a workspace for the density in use (see [`Look::compact`]), in
+/// logical points: compact, as for a comparison worked through, or comfortable. Each grows with
+/// the interface font, as [`grow`] says.
+pub mod density {
+    use super::{grow, look};
+
+    fn pick(compact: f32, comfortable: f32) -> f32 {
+        (if look().compact { compact } else { comfortable }) + grow()
+    }
+    /// A toolbar's buttons.
+    pub fn toolbar_button() -> f32 {
+        pick(26.0, 32.0)
+    }
+    /// The tab bar's tabs.
+    pub fn tab() -> f32 {
+        pick(30.0, 36.0)
+    }
+    /// A row of a folder comparison.
+    pub fn folder_row() -> f32 {
+        pick(24.0, 30.0)
+    }
+    /// A one-line row of a table comparison, at the default code font.
+    pub fn table_row() -> f32 {
+        pick(24.0, 32.0)
+    }
+    /// A row of a tree, from one to the next.
+    pub fn tree_row() -> f32 {
+        pick(22.0, 28.0)
+    }
+    /// The status bar.
+    pub fn status_bar() -> f32 {
+        pick(22.0, 28.0)
+    }
+}
+
 /// Corner radii, for `CornerRadius::same` and the painter.
 pub mod radius {
     /// Marks inside text and small badges.
@@ -217,6 +252,9 @@ pub struct Palette {
     /// Text on `item_selected`: selected rows and the selected entry of a list.
     pub text_selected: Color32,
     pub accent: Color32,
+    /// The ring around the control that has the keyboard focus: the accent unless a theme sets
+    /// its own.
+    pub focus: Color32,
     pub accent_hover: Color32,
     pub accent_pressed: Color32,
     pub accent_text: Color32,
@@ -261,11 +299,22 @@ impl Look {
     }
 }
 
+#[cfg(not(test))]
 static LOOK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+// Tests run in parallel; one choosing a density must not change the sizes others measure.
+#[cfg(test)]
+thread_local! {
+    static LOOK: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
 
 /// The look in use, set by [`apply`].
 pub fn look() -> Look {
-    Look::from_bits(LOOK.load(std::sync::atomic::Ordering::Relaxed))
+    #[cfg(not(test))]
+    let bits = LOOK.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let bits = LOOK.get();
+    Look::from_bits(bits)
 }
 
 /// Extra height of a text row beyond its font, by density.
@@ -341,6 +390,10 @@ fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
     if !custom.sets_ui("text_selected") {
         p.text_selected = p.text;
     }
+    let own_focus = custom.sets_ui("focus");
+    if !own_focus {
+        p.focus = p.accent;
+    }
     if look.high_contrast {
         if dark {
             p.bar_background = rgb(0x000000);
@@ -375,6 +428,9 @@ fn palette_with(dark: bool, look: Look, custom: &Overrides) -> Palette {
             p.accent_pressed = rgb(0x18216E);
         }
         p.text_selected = p.text;
+        if !own_focus {
+            p.focus = p.accent;
+        }
     }
     p
 }
@@ -406,6 +462,7 @@ fn base_palette(dark: bool) -> Palette {
             text_disabled: rgb(0x5C616B),
             text_selected: rgb(0xE4E6EA),
             accent: rgb(0x7B93FF),
+            focus: rgb(0x7B93FF),
             accent_hover: rgb(0x93A6FF),
             accent_pressed: rgb(0xAEBCFF),
             accent_text: rgb(0x10131F),
@@ -442,6 +499,7 @@ fn base_palette(dark: bool) -> Palette {
             text_disabled: rgb(0xAEB3BC),
             text_selected: rgb(0x1D2128),
             accent: rgb(0x4E62E0),
+            focus: rgb(0x4E62E0),
             accent_hover: rgb(0x3F52CC),
             accent_pressed: rgb(0x3343AE),
             accent_text: rgb(0xFFFFFF),
@@ -992,7 +1050,10 @@ pub const SCROLL_THUMB_HOVER: f32 = 0.6;
 /// Installs the visual style (colors, spacing, rounding, typography) for the given mode and
 /// look; the look also applies to [`palette`] and [`colors`] from now on.
 pub fn apply(ctx: &egui::Context, dark: bool, look: Look) {
+    #[cfg(not(test))]
     LOOK.store(look.bits(), std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    LOOK.set(look.bits());
     // Pin egui's own theme so it never swaps in its stock style behind ours.
     ctx.set_theme(if dark {
         egui::Theme::Dark
@@ -1219,6 +1280,26 @@ mod tests {
             readable(Color32::from_gray(30), white, Color32::BLACK, 4.5),
             Color32::from_gray(30)
         );
+    }
+
+    #[test]
+    fn the_focus_ring_follows_the_accent_unless_a_theme_sets_its_own() {
+        for dark in [false, true] {
+            for high_contrast in [false, true] {
+                let look = Look {
+                    high_contrast,
+                    ..Look::default()
+                };
+                let mut theme = CustomTheme::default();
+                theme.ui.insert("accent".into(), "#AA5500".into());
+                let p = palette_with(dark, look, &Overrides::of(&theme));
+                assert_eq!(p.focus, p.accent);
+                theme.ui.insert("focus".into(), "#00AA55".into());
+                let p = palette_with(dark, look, &Overrides::of(&theme));
+                assert_eq!(p.focus, rgb(0x00AA55));
+                assert_ne!(p.focus, p.accent);
+            }
+        }
     }
 
     #[test]

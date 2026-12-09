@@ -1243,6 +1243,8 @@
   "color.ui.accent_pressed": "Нажатый акцент",
   "color.ui.accent_text": "Текст на акценте",
   "color.ui.accent_text.tip": "Текст основных кнопок",
+  "color.ui.focus": "Рамка фокуса",
+  "color.ui.focus.tip": "Контур вокруг элемента с фокусом клавиатуры",
   "color.ui.success": "Успех",
   "color.ui.success.tip": "Одинаковые файлы и выполненные действия",
   "color.ui.warning": "Предупреждение",

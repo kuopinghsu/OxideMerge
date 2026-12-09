@@ -78,6 +78,7 @@ fn pairs() -> Vec<(Slot, Vec<(Slot, f32)>)> {
         "warning",
         "danger",
         "accent",
+        "focus",
         "side_left",
         "side_middle",
         "side_right",

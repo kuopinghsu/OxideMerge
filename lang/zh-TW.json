@@ -1243,6 +1243,8 @@
   "color.ui.accent_pressed": "強調色（按下時）",
   "color.ui.accent_text": "強調色上的文字",
   "color.ui.accent_text.tip": "主要按鈕上的文字",
+  "color.ui.focus": "焦點框",
+  "color.ui.focus.tip": "具有鍵盤焦點的控制項周圍的外框",
   "color.ui.success": "成功",
   "color.ui.success.tip": "相同的檔案與已完成的動作",
   "color.ui.warning": "警告",

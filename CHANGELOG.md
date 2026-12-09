@@ -17,6 +17,16 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- Compact and comfortable density each set the heights of the parts of a workspace: toolbar
+  buttons 26 and 32 points, tabs 30 and 36, folder rows 24 and 30, one-line table rows 24 and 32,
+  tree rows 22 and 28, and the status bar 22 and 28. The default, comfortable density is a little
+  taller than before; compact toolbar buttons are a little lower.
+- A changed line of a text comparison has a sign beside its line number, so its kind is told
+  without its color: `~` changed, `+` only on the right and `−` only on the left of a two-way
+  comparison, `↕` moved and `!` in an unresolved conflict, moved or not, as the Table view's records have.
+- Themes have a `focus` color for the ring around the control that has the keyboard focus. It
+  follows the accent unless set; the KDE Plasma colors take it from the scheme's focus
+  decoration. Existing theme files are unchanged.
 - The theme editor lists each color by a name in the language in use, with its theme-file key
   under it and what it is for on pointing at the name; the filter finds colors by name too. Keys
   and theme files are unchanged. *Changed* and *Low contrast* filters list only the colors set,

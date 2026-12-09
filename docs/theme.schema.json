@@ -130,6 +130,9 @@
             "accent_text": {
               "$ref": "#/$defs/color"
             },
+            "focus": {
+              "$ref": "#/$defs/color"
+            },
             "success": {
               "$ref": "#/$defs/color"
             },

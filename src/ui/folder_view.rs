@@ -5006,8 +5006,8 @@ impl FolderView {
         let mut new_sort: Option<Col> = None;
 
         // keyboard navigation
-        let row_h = ui.text_style_height(&egui::TextStyle::Body)
-            + if theme::look().compact { 6.0 } else { 12.0 };
+        let row_h =
+            theme::density::folder_row().max(ui.text_style_height(&egui::TextStyle::Body) + 4.0);
         if !widgets::typing(ui.ctx())
             && !widgets::modal_open(ui.ctx())
             && self.confirm.is_none()

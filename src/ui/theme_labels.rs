@@ -4,7 +4,7 @@ use crate::ui::theme_file::Section;
 
 /// Each color of a theme: its section, its key, the translation key of its name and that of
 /// what it is for, when its name doesn't say.
-pub const LABELS: [(Section, &str, &str, Option<&str>); 90] = [
+pub const LABELS: [(Section, &str, &str, Option<&str>); 91] = [
     (
         Section::Ui,
         "bar_background",
@@ -156,6 +156,12 @@ pub const LABELS: [(Section, &str, &str, Option<&str>); 90] = [
         "accent_text",
         "color.ui.accent_text",
         Some("color.ui.accent_text.tip"),
+    ),
+    (
+        Section::Ui,
+        "focus",
+        "color.ui.focus",
+        Some("color.ui.focus.tip"),
     ),
     (
         Section::Ui,
