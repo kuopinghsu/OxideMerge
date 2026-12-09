@@ -207,7 +207,8 @@ OxideMerge 可在 Windows、macOS 與 Linux 上執行。本章說明該下載哪
 
 |Linux x64 或 Arm64
 |AppImage（適用於 Ubuntu 20.04、RHEL 8、Debian 10 及更新版本）或 TAR.GZ 壓縮檔。
-Intel 與 AMD 處理器請選 `linux-x64`，64 位元 Arm 處理器請選 `linux-arm64`。
+Intel 與 AMD 處理器請選 `oxidemerge-<version>-x86_64.AppImage` 或 `oxidemerge-<version>-linux-x64.tar.gz`；
+64 位元 Arm 處理器請選 `oxidemerge-<version>-aarch64.AppImage` 或 `oxidemerge-<version>-linux-arm64.tar.gz`。
 |===
 
 === Windows
@@ -3216,6 +3217,8 @@ TIP: 建議依下列順序進行：先預覽合併，再執行合併，最後依
 語意比較可讓您依內容審閱結構化的資料檔。比較 JSON、XML、TOML 與 YAML 檔案時，請選擇「語意」，
 依資料結構而非逐行比較。比較本身絕不會寫入檔案；只有下文所述的複製按鈕會修改窗格。若 OxideMerge
 無法讀取檔案，檢視中會說明原因，按一下即可返回文字檢視。
+命令面板也提供這些檢視：「以文字顯示」、「顯示語意報告」與「以樹狀顯示」（表格與文件另有「以表格顯示」與
+「以格式化顯示」），且只列出檔案可用的檢視。
 
 .兩個 JSON 檔案的語意比較
 image::semantic.png[語意比較]
@@ -3294,7 +3297,8 @@ TOML 與 YAML::
 
 比較兩個 JSON、YAML、TOML 或 XML 檔案時，選擇「樹狀」會將兩份文件顯示為一棵對齊的樹。
 節點與其對應節點位於同一列：左側檔案在左、右側檔案在右，兩側一起捲動。只存在於一側的節點，
-另一側會顯示空白的占位列。此檢視只讀取檔案。
+另一側會顯示空白的占位列。此檢視只讀取檔案，因此工具列不顯示複製、合併與編輯按鈕，
+顯示樹狀時這些指令也不會有作用。樹狀工具列最後的「?」按鈕說明此檢視如何配對，以及哪些情形算是變更。
 
 image::xml-tree.png[樹狀檢視]
 
@@ -3328,8 +3332,8 @@ image::xml-tree.png[樹狀檢視]
   屬於該元素的一部分。
 
 「在變更之間移動」:: 上一個與下一個差異指令（`Alt+↑` 與 `Alt+↓`、`Alt+Home` 與 `Alt+End`），
-以及樹狀上方的按鈕，會依樹狀順序走訪變更。收合節點內的變更不會被略過：其父節點會自動展開。「變更 3 /
-12」顯示目前的位置。篩選條件只顯示並走訪新增、移除、修改、移動或不明確的變更，
+以及工具列的箭頭按鈕，會依樹狀順序走訪變更。收合節點內的變更不會被略過：其父節點會自動展開。
+工具列的計數（例如「3 / 12」）計算的是樹狀的變更，而不是文字行。篩選條件只顯示並走訪新增、移除、修改、移動或不明確的變更，
 收合列上的變更數量也會依篩選條件計算。
 
 「鍵盤操作」:: 依照樹狀元件的慣例，樹狀在鍵盤焦點順序中只占一個位置：按 kbd:[Tab]，直到樹狀檢視出現外框，
@@ -3338,7 +3342,7 @@ kbd:[←] 收合該列或移到其父節點。再按 kbd:[Tab] 會將焦點移�
 樹狀取得鍵盤焦點時，螢幕閱讀器會讀出選取列的狀態，再讀出兩側的內容。無論樹狀是否取得鍵盤焦點，
 每一列都在無障礙樹中，可逐列朗讀。
 
-「展開與收合」:: 「展開變更」（也是初始狀態）會展開所有內含變更的節點。
+「展開與收合」:: 展開與收合指令位於「展開」選單中。「展開變更」（也是初始狀態）會展開所有內含變更的節點。
 「收合未變更」會收合其餘節點，「展開至層級」會展開到指定深度，「重設展開」則回到初始狀態。
 
 「詳細資料與原始碼」:: 樹狀下方會顯示選取列在兩側的路徑（例如 `$.server.port` 或
@@ -3355,8 +3359,8 @@ kbd:[←] 收合該列或移到其父節點。再按 kbd:[Tab] 會將焦點移�
 「索引鍵規則」:: 重複的節點預設依位置配對，除非可以區分它們。
 在 JSON、YAML 與 TOML 的陣列中，OxideMerge 會先尋找 `id`、`name` 或 `key` 成員。
 若每個物件都有該成員，且其值在各側內都不重複，就會依該值配對，不需另設規則。
-工具列會顯示配對結果，例如「3 個物件依其 id 成員配對」。否則，
-您可以寫成 `name@key` 形式的規則。在 JSON、YAML 與 TOML 中，`servers@name` 依 `name` 成員配對名為
+「比對」選單會顯示配對結果，例如「3 個物件依其 id 成員配對」。否則，
+您可以在「比對」選單的「索引鍵規則」欄位寫入 `name@key` 形式的規則；「比對」按鈕會顯示目前生效的規則。在 JSON、YAML 與 TOML 中，`servers@name` 依 `name` 成員配對名為
 `servers` 的陣列中的物件，`ports@name+protocol` 依兩個成員配對，`spec/ports@name` 則只套用於 `spec`
 之下；`*@id` 涵蓋所有陣列，包括整個檔案就是一個陣列的情況，以及直接位於另一個陣列中、
 沒有名稱的陣列。在 XML 中，`book@id` 依 `id` 屬性配對 `book` 元素，`book@id+lang` 依兩個屬性配對，
@@ -4772,7 +4776,7 @@ SourceGit 主題（請參閱下文）。主題檔是一個 JSON 檔案，內含�
 * `$schema` 指向主題檔的 JSON Schema，也就是 OxideMerge 儲存庫中的 `docs/theme.schema.json`。
   匯出的檔案會包含它，因此 VS Code 等編輯器可以在輸入時補全顏色名稱並標示錯誤；OxideMerge 本身會忽略它。
 
-OxideMerge 原始碼儲存庫的 `assets/themes` 資料夾中有 26 個主題檔，可以直接匯入或作為起點。發行套件中也附有這些主題檔：Windows 的 .zip 與 Linux 的 .tar.gz 在程式旁的 `themes` 資料夾中，macOS 磁碟映像在 `Themes` 資料夾中，AppImage 則在其中的 `usr/share/oxidemerge/themes`。AppImage 中的主題檔要先取出才在磁碟上：執行 `./oxidemerge-<version>-linux-x64.AppImage --appimage-extract 'usr/share/oxidemerge/themes/*'`，會放在目前資料夾的 `squashfs-root/usr/share/oxidemerge/themes`。
+OxideMerge 原始碼儲存庫的 `assets/themes` 資料夾中有 26 個主題檔，可以直接匯入或作為起點。發行套件中也附有這些主題檔：Windows 的 .zip 與 Linux 的 .tar.gz 在程式旁的 `themes` 資料夾中，macOS 磁碟映像在 `Themes` 資料夾中，AppImage 則在其中的 `usr/share/oxidemerge/themes`。AppImage 中的主題檔要先取出才在磁碟上：執行 `./oxidemerge-<version>-x86_64.AppImage --appimage-extract 'usr/share/oxidemerge/themes/*'`，會放在目前資料夾的 `squashfs-root/usr/share/oxidemerge/themes`。
 每個檔案都同時包含淺色與深色外觀，因此匯入一個檔案就會同時設定兩者：
 
 * 為 OxideMerge 製作的主題：「Paper」（暖色、復古棕）、「Slate」（中性灰）、「Ocean」（薄荷綠與深藍）

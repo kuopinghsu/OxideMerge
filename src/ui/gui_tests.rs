@@ -9794,18 +9794,32 @@ fn xml_tree_view_aligns_rows_navigates_and_shows_source_without_writing() {
         compare(&[dir.path().join("a.xml"), dir.path().join("b.xml")]),
     );
     gui.click(tr("view.mode_tree"));
-    let summary = trf(
-        "analysis.tree_summary",
-        &[
-            ("added", "1".into()),
-            ("removed", "0".into()),
-            ("modified", "1".into()),
-            ("moved", "0".into()),
-            ("ambiguous", "0".into()),
-        ],
-    );
-    gui.wait_until("tree summary", |gui| gui.shows(&summary));
+    // The filters count the changes; there is no sentence repeating them.
+    let chip = |key: &'static str, n: usize| format!("{}  ({n})", tr(key));
+    gui.wait_until("tree filters", |gui| {
+        gui.shows(&chip("analysis.added", 1)) && gui.shows(&chip("analysis.modified", 1))
+    });
     assert!(gui.shows(tr("analysis.tree_policy")));
+    assert!(gui.shows(tr("analysis.tree_about")));
+    // The Tree view only compares: copying and editing are neither shown nor on the keys.
+    let menus = gui.app.menus();
+    for cmd in [
+        Cmd::CopyRight,
+        Cmd::CopyAllLeft,
+        Cmd::Undo,
+        Cmd::Replace,
+        Cmd::Indent(false),
+        Cmd::DuplicateLines,
+        Cmd::MoveLines(true),
+        Cmd::SyncPoint,
+    ] {
+        assert!(!menus.enabled(cmd), "{cmd:?} in the Tree view");
+    }
+    gui.key(Modifiers::ALT, Key::ArrowRight);
+    press(&mut gui, Cmd::DuplicateLines);
+    press(&mut gui, Cmd::Indent(false));
+    assert!(!gui.text_view().panes[0].doc.modified);
+    assert!(!gui.text_view().panes[1].doc.modified);
     // the inserted book is one row with a placeholder on the left
     assert!(gui.shows_text(&format!(
         "{}: {} | <book>",
@@ -9814,23 +9828,75 @@ fn xml_tree_view_aligns_rows_navigates_and_shows_source_without_writing() {
     )));
     gui.key(Modifiers::ALT, Key::End);
     assert!(gui.text_view().tree.view.selected.is_some());
-    assert!(gui.shows(&trf(
-        "analysis.tree_position",
-        &[("n", "2".into()), ("total", "2".into())]
-    )));
+    // The toolbar counts the changes of the tree, not the lines of the text.
+    assert_eq!(gui.text_view().diff_position(), (Some(1), 2));
     assert!(gui.shows_text("@year = \"2021\""));
     gui.key(Modifiers::ALT, Key::ArrowUp);
-    assert!(gui.shows(&trf(
-        "analysis.tree_position",
-        &[("n", "1".into()), ("total", "2".into())]
-    )));
+    assert_eq!(gui.text_view().diff_position(), (Some(0), 2));
     gui.key(Modifiers::ALT, Key::End);
     gui.click(&format!("{} 2:6", tr("analysis.source")));
     assert_eq!(gui.text_view().active_pane, 1);
     assert!(!gui.shows(tr("analysis.tree_policy")));
+    assert!(
+        gui.app.menus().enabled(Cmd::CopyRight),
+        "copying is back in the Text view"
+    );
     assert_eq!(read(&dir.path().join("a.xml")), a);
     assert_eq!(read(&dir.path().join("b.xml")), b);
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+#[test]
+fn view_commands_offer_only_the_views_the_files_have() {
+    use crate::ui::text_view::ViewMode;
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        &[
+            ("a.xml", "<a><b>1</b></a>"),
+            ("b.xml", "<a><b>2</b></a>"),
+            ("a.txt", "one\n"),
+            ("b.txt", "two\n"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "view_commands",
+        compare(&[dir.path().join("a.xml"), dir.path().join("b.xml")]),
+    );
+    let labels = |gui: &Gui| -> Vec<String> {
+        gui.app
+            .palette_entries()
+            .into_iter()
+            .map(|e| e.label)
+            .collect()
+    };
+    let tree = tr(Cmd::ShowView(ViewMode::Tree).label()).to_string();
+    let table = tr(Cmd::ShowView(ViewMode::Table).label()).to_string();
+    let text = tr(Cmd::ShowView(ViewMode::Text).label()).to_string();
+    let shown = labels(&gui);
+    assert!(shown.contains(&tree), "{shown:?}");
+    assert!(
+        !shown.contains(&table) && !shown.contains(&text),
+        "{shown:?}"
+    );
+    gui.app.run(Cmd::ShowView(ViewMode::Tree), &gui.ctx);
+    gui.wait_until("tree", |gui| gui.shows(tr("analysis.tree_about")));
+    assert!(gui.text_view().compare_only());
+    // The view shown is not offered again, and the way back is.
+    let shown = labels(&gui);
+    assert!(!shown.contains(&tree) && shown.contains(&text), "{shown:?}");
+    gui.app.run(Cmd::ShowView(ViewMode::Text), &gui.ctx);
+    gui.frames(2);
+    assert!(!gui.text_view().compare_only());
+    // Plain text has no other view, so none is offered or shown.
+    let mut gui = Gui::start(
+        "view_commands_text",
+        compare(&[dir.path().join("a.txt"), dir.path().join("b.txt")]),
+    );
+    gui.app.run(Cmd::ShowView(ViewMode::Tree), &gui.ctx);
+    gui.frames(2);
+    assert!(!gui.text_view().compare_only());
+    assert!(!labels(&gui).iter().any(|l| l == &tree || l == &text));
 }
 
 #[test]
@@ -9844,18 +9910,17 @@ fn value_tree_view_aligns_json_yaml_and_toml_by_key() {
         compare(&[dir.path().join("a.json"), dir.path().join("b.json")]),
     );
     gui.click(tr("view.mode_tree"));
-    let summary = trf(
-        "analysis.tree_summary",
-        &[
-            ("added", "1".into()),
-            ("removed", "0".into()),
-            ("modified", "1".into()),
-            ("moved", "0".into()),
-            ("ambiguous", "0".into()),
-        ],
-    );
-    gui.wait_until("tree summary", |gui| gui.shows(&summary));
+    let chip = |key: &'static str, n: usize| format!("{}  ({n})", tr(key));
+    gui.wait_until("tree filters", |gui| {
+        gui.shows(&chip("analysis.added", 1)) && gui.shows(&chip("analysis.modified", 1))
+    });
+    // What the view pairs and counts is a click away.
+    gui.click(tr("analysis.tree_about"));
+    gui.frames(2);
     assert!(gui.shows(tr("analysis.tree_policy_values")));
+    // What the matching paired is in its menu.
+    gui.click(tr("analysis.tree_matching"));
+    gui.frames(2);
     assert!(gui.shows(&trf(
         "analysis.tree_identified",
         &[("n", "2".into()), ("member", "id".into())]
@@ -9901,9 +9966,16 @@ fn xml_tree_key_rules_pair_reordered_elements_and_warn_about_duplicates() {
         compare(&[dir.path().join("a.xml"), dir.path().join("b.xml")]),
     );
     gui.click(tr("view.mode_tree"));
-    gui.wait_until("tree", |gui| gui.shows(tr("analysis.tree_expand_changes")));
+    gui.wait_until("tree", |gui| gui.shows(tr("analysis.tree_expand")));
+    gui.click(tr("analysis.tree_matching"));
+    gui.frames(2);
     gui.click(tr("analysis.tree_keys"));
     gui.type_text("book@id");
+    // Closing the menu right after typing applies the rules, without waiting for the pause.
+    gui.click(tr("analysis.tree_expand"));
+    assert_eq!(gui.text_view().tree.view.applied_keys, "book@id");
+    // The button shows the rules in force.
+    gui.click(&format!("{}: book@id", tr("analysis.tree_matching")));
     let keyed = trf("analysis.tree_keyed", &[("n", "2".into())]);
     gui.wait_until("keyed pairing", |gui| gui.shows(&keyed));
     assert!(gui.shows_text(tr("analysis.moved")));
@@ -9913,7 +9985,9 @@ fn xml_tree_key_rules_pair_reordered_elements_and_warn_about_duplicates() {
         compare(&[dir.path().join("a.xml"), dir.path().join("c.xml")]),
     );
     gui.click(tr("view.mode_tree"));
-    gui.wait_until("tree", |gui| gui.shows(tr("analysis.tree_expand_changes")));
+    gui.wait_until("tree", |gui| gui.shows(tr("analysis.tree_expand")));
+    gui.click(tr("analysis.tree_matching"));
+    gui.frames(2);
     gui.click(tr("analysis.tree_keys"));
     gui.type_text("book@id");
     let warning = trf(
@@ -9925,6 +9999,49 @@ fn xml_tree_key_rules_pair_reordered_elements_and_warn_about_duplicates() {
         ],
     );
     gui.wait_until("duplicate key warning", |gui| gui.shows(&warning));
+}
+
+#[test]
+fn xml_tree_key_rules_typed_before_the_first_result_stay_in_an_open_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        &[
+            ("a.xml", "<lib><book id='1'>A</book></lib>"),
+            ("b.xml", "<lib><book id='1'>B</book></lib>"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "xml_tree_keys_carried",
+        compare(&[dir.path().join("a.xml"), dir.path().join("b.xml")]),
+    );
+    gui.click(tr("view.mode_tree"));
+    gui.wait_until("tree", |gui| gui.shows(tr("analysis.tree_expand")));
+    // As the first comparison finishes: the field was drawn last frame, has focus, and is
+    // now only in the Matching menu, which is closed.
+    let field = crate::ui::xml_tree_view::keys_field_id();
+    gui.click(tr("analysis.tree_matching"));
+    gui.frames(2);
+    gui.click(tr("analysis.tree_keys"));
+    assert!(gui.ctx.memory(|m| m.has_focus(field)));
+    let owner = text_view_mut(&mut gui).tree.view.owner.unwrap();
+    egui::Popup::close_id(&gui.ctx, owner.with(("xml_tree_menu", "matching")));
+    text_view_mut(&mut gui).tree.view.keys_alone = true;
+    gui.frames(2);
+    assert!(
+        gui.shows(tr("analysis.tree_keys")),
+        "the Matching menu opened"
+    );
+    assert!(
+        gui.ctx.memory(|m| m.has_focus(field)),
+        "the field kept focus"
+    );
+    // Without focus, a field drawn on its own does not open the menu.
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.frames(2);
+    text_view_mut(&mut gui).tree.view.keys_alone = true;
+    gui.frames(2);
+    assert!(!gui.shows(tr("analysis.tree_keys")));
 }
 
 #[test]

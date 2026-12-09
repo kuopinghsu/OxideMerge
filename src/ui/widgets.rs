@@ -865,13 +865,26 @@ pub fn toolbar_end<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -
         .inner
 }
 
-/// Related toolbar buttons in a rounded outline, after an optional caption; only inside
-/// [`toolbar`].
-pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let p = pal(ui);
-    // A group starts a new toolbar row when it did not fit on this one last time. Groups are
-    // told apart by their order in the toolbar, which counts them afresh each frame.
-    let order = ui.data_mut(|d| {
+/// A [`tool_group`] shown only when `shown`: a view leaves out the tools it has no use for,
+/// rather than show them disabled.
+pub fn tool_group_if<R>(
+    ui: &mut Ui,
+    shown: bool,
+    caption: Option<&str>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    if shown {
+        Some(tool_group(ui, caption, add))
+    } else {
+        // Counted all the same, so the groups after it keep the widths remembered for them.
+        next_group_order(ui);
+        None
+    }
+}
+
+/// The order of the next [`tool_group`] in its toolbar, counted afresh each frame.
+fn next_group_order(ui: &Ui) -> usize {
+    ui.data_mut(|d| {
         let id = ui.scope_id().with("tool_groups");
         debug_assert!(
             d.get_temp::<usize>(id).is_some(),
@@ -880,7 +893,16 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
         let n = d.get_temp_mut_or_default::<usize>(id);
         *n += 1;
         *n
-    });
+    })
+}
+
+/// Related toolbar buttons in a rounded outline, after an optional caption; only inside
+/// [`toolbar`].
+pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = pal(ui);
+    // A group starts a new toolbar row when it did not fit on this one last time. Groups are
+    // told apart by their order in the toolbar, which counts them afresh each frame.
+    let order = next_group_order(ui);
     let width_id = ui.scope_id().with(("tool_group", order));
     let width: f32 = ui.data(|d| d.get_temp(width_id)).unwrap_or(0.0);
     if ui.max_rect().right() - ui.cursor().min.x < width

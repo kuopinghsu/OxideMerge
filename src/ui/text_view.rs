@@ -1873,14 +1873,28 @@ struct FileKinds {
     format: Option<crate::core::semantic::Format>,
 }
 
-/// How the files of a text compare are shown, chosen on a toolbar row of its own.
+/// How the files of a text compare are shown, chosen on a toolbar row of its own or with
+/// [`crate::ui::commands::Cmd::ShowView`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ViewMode {
+pub enum ViewMode {
     Text,
     Table,
     Formatted,
     Semantic,
     Tree,
+}
+
+impl ViewMode {
+    /// Language key of the command that shows this view.
+    pub fn command_label(self) -> &'static str {
+        match self {
+            ViewMode::Text => "cmd.view_text",
+            ViewMode::Table => "cmd.view_table",
+            ViewMode::Formatted => "cmd.view_formatted",
+            ViewMode::Semantic => "cmd.view_semantic",
+            ViewMode::Tree => "cmd.view_tree",
+        }
+    }
 }
 
 fn formatted_kind(path: &std::path::Path) -> Option<FormattedKind> {
@@ -3365,8 +3379,60 @@ impl TextView {
             && !matches!(self.formatted.view, Some((_, Ok(_))))
     }
 
+    /// Which change of the Tree view is selected and how many there are, while it is shown:
+    /// the toolbar steps through those, not the lines of the text.
+    /// Until the first result is made, or when it could not be, there is no change to step
+    /// through: the text's differences are not counted in its place.
+    fn tree_position(&self) -> Option<(Option<usize>, usize)> {
+        if !self.tree_active {
+            return None;
+        }
+        match &self.tree.cache {
+            Some((_, _, Ok(result))) => Some(self.tree.view.position(&result.diff)),
+            _ => Some((None, 0)),
+        }
+    }
+
+    /// Whether the Tree or Semantic view shown is being made. As for the Formatted view, only
+    /// work still going on counts.
+    fn analysis_busy(&self) -> bool {
+        match self.view_mode() {
+            ViewMode::Tree => {
+                self.tree_active
+                    && self
+                        .tree
+                        .job
+                        .as_ref()
+                        .is_some_and(|(_, _, task)| task.running())
+            }
+            ViewMode::Semantic => self
+                .semantic_job
+                .as_ref()
+                .is_some_and(|(_, task)| task.running()),
+            _ => false,
+        }
+    }
+
+    /// Why the Tree view shown has no result, once nothing is being made.
+    fn tree_error(&self) -> Option<&str> {
+        match &self.tree.cache {
+            Some((_, _, Err(error))) if self.tree_active && !self.analysis_busy() => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Whether the view shown only compares, so nothing may be copied, merged or edited from
+    /// the toolbar, the menus or the keyboard: the Tree view, whose copies would go to the
+    /// text panes it hides.
+    pub fn compare_only(&self) -> bool {
+        self.tree_active
+    }
+
+    /// Whether the difference commands have differences to step through: not in a Formatted
+    /// or Tree view without its result, whose hidden text they would otherwise move through.
     pub(super) fn difference_navigation_available(&self) -> bool {
-        !self.formatted_active || self.formatted_position().is_some()
+        (!self.formatted_active || self.formatted_position().is_some())
+            && (!self.tree_active || matches!(self.tree.cache, Some((_, _, Ok(_)))))
     }
 
     pub fn diff_position(&self) -> (Option<usize>, usize) {
@@ -3382,6 +3448,9 @@ impl TextView {
             (pos, total)
         };
         if let Some(position) = self.formatted_position() {
+            return position;
+        }
+        if let Some(position) = self.tree_position() {
             return position;
         }
         if let Some(d) = self.keyed() {
@@ -6660,9 +6729,9 @@ impl TextView {
     }
 
     pub fn outcome(&self) -> Outcome {
-        if self.formatted_busy() {
+        if self.formatted_busy() || self.analysis_busy() {
             Outcome::Busy
-        } else if self.formatted_error().is_some() {
+        } else if self.formatted_error().is_some() || self.tree_error().is_some() {
             Outcome::Error
         } else if self.diff_position().1 == 0 {
             Outcome::Identical
@@ -6719,8 +6788,11 @@ impl TextView {
     }
 
     fn status_text(&self, counts: bool) -> String {
-        if self.formatted_busy() {
+        if self.formatted_busy() || self.analysis_busy() {
             return tr("analysis.progress").to_string();
+        }
+        if let Some(error) = self.tree_error() {
+            return format!("{}: {error}", tr("status.error"));
         }
         match self.formatted_failure() {
             Some((note, true)) => return note.to_string(),
@@ -7261,6 +7333,28 @@ impl TextView {
         }
     }
 
+    /// The views these files can be shown in other than the one shown now: the modes of the
+    /// toolbar row above the differences. Works out what the files are once for all of them.
+    pub fn offered_views(&self) -> Vec<ViewMode> {
+        let kinds = FileKinds {
+            documents: self.documents(),
+            format: self.analysis_format(),
+        };
+        let shown = self.view_mode();
+        self.view_modes(&kinds)
+            .into_iter()
+            .map(|(m, _, _)| m)
+            .filter(|&m| m != shown)
+            .collect()
+    }
+
+    /// Shows the files in `mode`, when they can be shown that way.
+    pub fn show_view(&mut self, mode: ViewMode) {
+        if self.offered_views().contains(&mode) {
+            self.set_view_mode(mode);
+        }
+    }
+
     fn set_view_mode(&mut self, mode: ViewMode) {
         if mode == ViewMode::Tree && !self.tree_mode {
             // the Tree view opens where the text cursor is
@@ -7285,8 +7379,17 @@ impl TextView {
             let wide = ui.available_width() > 1250.0;
             let caption = |key: &'static str| wide.then(|| tr(key));
             widgets::tool_group(ui, caption("toolbar.differences"), |ui| {
-                if self.formatted_busy() {
+                // The Tree view's first result, which the counter counts, is being made. A
+                // result already shown stays counted while another is made for new key rules.
+                let tree_made = matches!(self.tree.cache, Some((_, _, Ok(_))));
+                if self.formatted_busy() || (self.tree_active && !tree_made && self.analysis_busy())
+                {
                     widgets::chip(ui, tr("analysis.progress"), pal.accent, pal.control);
+                    return;
+                }
+                if let Some(error) = self.tree_error() {
+                    widgets::chip(ui, tr("status.error"), pal.danger, pal.control)
+                        .on_hover_text(error);
                     return;
                 }
                 match self.formatted_failure() {
@@ -7333,10 +7436,15 @@ impl TextView {
                 shown.on_hover_ui(|ui| {
                     ui.label(self.status_line());
                 });
-                // Lines added and removed say nothing of the blocks the Formatted view shows.
-                let counts = match self.formatted_position() {
-                    Some(_) => None,
-                    None => self.change_counts(),
+                // Lines added and removed say nothing of the blocks the Formatted view shows,
+                // the nodes of the Tree view or the records of a table matched by key.
+                let other_units = self.formatted_position().is_some()
+                    || self.tree_position().is_some()
+                    || self.keyed().is_some();
+                let counts = if other_units {
+                    None
+                } else {
+                    self.change_counts()
                 };
                 if let Some((del, add)) = counts.filter(|&(d, a)| d + a > 0) {
                     let (added, removed) = (format!("+{add}"), format!("−{del}"));
@@ -7435,7 +7543,9 @@ impl TextView {
             } else {
                 "menu.merge"
             };
-            widgets::tool_group(ui, caption(merge), |ui| {
+            // Copying and editing are left out where the view only compares.
+            let edits = !self.compare_only();
+            widgets::tool_group_if(ui, edits, caption(merge), |ui| {
                 if self.n() == 2 {
                     if widgets::icon_button(
                         ui,
@@ -7524,7 +7634,7 @@ impl TextView {
                     }
                 }
             });
-            widgets::tool_group(ui, caption("menu.edit"), |ui| {
+            widgets::tool_group_if(ui, edits, caption("menu.edit"), |ui| {
                 if widgets::icon_button_enabled(
                     ui,
                     self.can_undo(),
@@ -7563,6 +7673,10 @@ impl TextView {
                         self.find.open = false;
                     }
                 }
+                // Folding and wrapping stay on, as their keys and the View menu do in every
+                // view: they take effect when the text is shown again. The inline view and the
+                // layout only change the text panes, which the Tree view hides.
+                let text_shown = !self.compare_only();
                 let mut collapse = self.collapse;
                 if widgets::toggle_icon_button(
                     ui,
@@ -7575,7 +7689,7 @@ impl TextView {
                 {
                     self.set_collapse(collapse);
                 }
-                if self.n() == 2 && !self.table_mode {
+                if self.n() == 2 && !self.table_mode && text_shown {
                     widgets::toggle_icon_button(
                         ui,
                         &mut self.unified,
@@ -7593,13 +7707,16 @@ impl TextView {
                         &Cmd::ToggleWrap.tip_if(self.keys_enabled),
                     );
                 });
-                ui.add_enabled_ui(!self.table_mode && !self.shows_inline(), |ui| {
-                    let mut layout = self.text_layout;
-                    if widgets::layout_choice(ui, &mut layout) {
-                        self.layout_choice = Some(layout);
-                        ui.ctx().request_repaint();
-                    }
-                });
+                ui.add_enabled_ui(
+                    !self.table_mode && !self.shows_inline() && text_shown,
+                    |ui| {
+                        let mut layout = self.text_layout;
+                        if widgets::layout_choice(ui, &mut layout) {
+                            self.layout_choice = Some(layout);
+                            ui.ctx().request_repaint();
+                        }
+                    },
+                );
             });
             ui.add_space(4.0);
             let tip = Cmd::HtmlReport.tip_if(self.keys_enabled);
@@ -10073,25 +10190,38 @@ impl TextView {
         }
         match self.table.keyed.as_deref() {
             Some(Ok(d)) => {
-                ui.horizontal_wrapped(|ui| {
-                    let n = d.counts;
-                    if d.ignore_order && n.moved > 0 {
-                        ui.weak(tr("table.order_ignored"));
-                    }
-                    if n.ambiguous > 0
-                        && widgets::bar_secondary_button(ui, tr("table.show_ambiguous")).clicked()
-                    {
-                        let ambiguous = || {
-                            (0..d.rows.len()).filter(|&i| d.rows[i].state == RowState::Ambiguous)
-                        };
-                        let after = self.table.selected;
-                        show = ambiguous()
-                            .find(|&i| after.is_none_or(|s| i > s))
-                            .or_else(|| ambiguous().next());
-                    }
-                });
-                for warning in &d.warnings {
-                    ui.colored_label(c.ui.warning, warning_text(warning));
+                // One line: what the matching left unpaired or ignored, then the way to the
+                // ambiguous records. Nothing at all when there is nothing to say.
+                let n = d.counts;
+                let order_note = d.ignore_order && n.moved > 0;
+                if order_note || n.ambiguous > 0 || !d.warnings.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        if !d.warnings.is_empty() {
+                            widgets::inline_icon(ui, Icon::Warning, c.ui.warning);
+                        }
+                        for (i, warning) in d.warnings.iter().enumerate() {
+                            if i > 0 {
+                                ui.weak("·");
+                            }
+                            ui.colored_label(c.ui.warning, warning_text(warning));
+                        }
+                        if order_note {
+                            ui.weak(tr("table.order_ignored"));
+                        }
+                        if n.ambiguous > 0
+                            && widgets::bar_secondary_button(ui, tr("table.show_ambiguous"))
+                                .clicked()
+                        {
+                            let ambiguous = || {
+                                (0..d.rows.len())
+                                    .filter(|&i| d.rows[i].state == RowState::Ambiguous)
+                            };
+                            let after = self.table.selected;
+                            show = ambiguous()
+                                .find(|&i| after.is_none_or(|s| i > s))
+                                .or_else(|| ambiguous().next());
+                        }
+                    });
                 }
             }
             Some(Err(problem)) => {
@@ -12361,15 +12491,9 @@ impl TextView {
         self.tree_active = true;
         let values = format != crate::core::semantic::Format::Xml;
         self.tree.view.values = values;
+        // What the view pairs and counts is behind the About button of its toolbar, and in the
+        // details pane while no row is selected.
         ui.add_space(theme::space::SM as f32);
-        // Wrapped, so the whole policy shows in a narrow window.
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(tr(super::xml_tree_view::policy_key(values))).small(),
-            )
-            .wrap(),
-        );
-        ui.add_space(theme::space::XS as f32);
         let keys = self.tree.view.applied_keys.trim().to_owned();
         let options = TreeOptions::parse(&keys);
         // a comparison of one format is not kept for another
@@ -12416,6 +12540,7 @@ impl TextView {
             // the last comparison stays shown, so typing a key rule goes on
             if !matches!(self.tree.cache, Some((_, _, Ok(_)))) {
                 ui.horizontal(|ui| self.tree.view.keys_ui(ui));
+                self.tree.view.keys_alone = true;
                 return;
             }
         }
@@ -12446,6 +12571,7 @@ impl TextView {
             }
         }
         let titles = [self.panes[0].doc.title(), self.panes[1].doc.title()];
+        self.tree.view.owner = Some(self.id);
         let action = self
             .tree
             .view
@@ -19442,6 +19568,41 @@ beta
         session.discard_stale_job(&key);
         assert!(session.job.is_none());
         assert_eq!(session.view.as_ref().unwrap().0.files, key.files);
+    }
+
+    #[test]
+    fn a_tree_being_made_or_failed_does_not_count_the_text_lines() {
+        let doc = |t: &str| TextDoc::from_text(None, t);
+        let mut view = TextView::new(vec![doc("<a>1</a>"), doc("<a>2</a>")], &Config::default());
+        assert_eq!(view.outcome(), Outcome::Different);
+        view.tree_mode = true;
+        view.tree_active = true;
+        // The first result is still being made: nothing to count yet, and the view is busy.
+        view.tree.job = Some((
+            0,
+            String::new(),
+            super::super::analysis::Task::start(|cancel, _| {
+                while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                anyhow::bail!("test job")
+            }),
+        ));
+        assert_eq!(view.diff_position(), (None, 0));
+        assert_eq!(view.outcome(), Outcome::Busy);
+        assert_eq!(view.status_line(), tr("analysis.progress"));
+        assert!(!view.difference_navigation_available());
+        // It could not be made: an error, not identical files.
+        view.tree.job = None;
+        view.tree.cache = Some((0, String::new(), Err("not well-formed".to_string())));
+        assert_eq!(view.outcome(), Outcome::Error);
+        assert!(view.status_line().contains("not well-formed"));
+        assert!(!view.difference_navigation_available());
+        // Back in the Text view, the lines count again.
+        view.tree_mode = false;
+        view.tree_active = false;
+        assert_eq!(view.outcome(), Outcome::Different);
+        assert!(view.difference_navigation_available());
     }
 
     #[test]

@@ -223,8 +223,19 @@ that the next start offers the two files for recovery and keeps the snapshot unt
 For documentation pictures, `OXIDEMERGE_SCREENSHOT=<file.png>` saves the window as the program draws
 it, without a screen grab, once the comparison is done, and then closes. Set
 `OXIDEMERGE_SCREENSHOT_COMMAND` to a command's label key, such as `cmd.sync_folders`, to run it
-first. Use `OXIDEMERGE_CONFIG_DIR` with a `config.json` that sets `language` to take a picture in
-another language.
+first; `cmd.view_tree`, `cmd.view_semantic`, `cmd.view_table`, `cmd.view_formatted` and
+`cmd.view_text` show a text compare in that view. Use `OXIDEMERGE_CONFIG_DIR` with a
+`config.json` that sets `language` to take a picture in another language, and `"theme": "Light"`
+for the light pictures of the guide, whatever the system's appearance. For example:
+
+```bash
+OXIDEMERGE_CONFIG_DIR=/tmp/shots OXIDEMERGE_SCREENSHOT=xml-tree.png \
+  OXIDEMERGE_SCREENSHOT_COMMAND=cmd.view_tree \
+  target/release/oxidemerge samples/xml/catalog-left.xml samples/xml/catalog-right.xml
+```
+
+The window is 1280 × 820, so on a Retina display the picture is 2560 pixels wide; the pictures in
+`docs/images` are scaled to 1600 (`sips --resampleWidth 1600`).
 
 On macOS the window buttons (close, minimize, zoom) are drawn by the system, not by the program, so
 they are drawn into the picture's empty top-left corner as it is saved. For pictures taken before
@@ -494,19 +505,22 @@ from, and GitHub lists the SHA-256 checksum of every file. For version 0.9.12, a
 these files, with `SHA256SUMS` listing the digests of the others:
 
 ```text
-oxidemerge-0.9.12-linux-arm64.AppImage
-oxidemerge-0.9.12-linux-arm64.AppImage.zsync
+oxidemerge-0.9.12-aarch64.AppImage
+oxidemerge-0.9.12-aarch64.AppImage.zsync
 oxidemerge-0.9.12-linux-arm64.tar.gz
-oxidemerge-0.9.12-linux-x64.AppImage
-oxidemerge-0.9.12-linux-x64.AppImage.zsync
 oxidemerge-0.9.12-linux-x64.tar.gz
 oxidemerge-0.9.12-macos-universal.dmg
 oxidemerge-0.9.12-user-guide.pdf
 oxidemerge-0.9.12-user-guide.zh-TW.pdf
 oxidemerge-0.9.12-windows-arm64.zip
 oxidemerge-0.9.12-windows-x64.zip
+oxidemerge-0.9.12-x86_64.AppImage
+oxidemerge-0.9.12-x86_64.AppImage.zsync
 SHA256SUMS
 ```
+
+An AppImage is named for its machine only (`x86_64` or `aarch64`), as AppImages are, since it is
+always for Linux; the `.tar.gz` keeps `linux-x64` and `linux-arm64`.
 
 ### Publish a release
 

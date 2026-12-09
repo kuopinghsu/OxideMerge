@@ -218,7 +218,9 @@ digest of each download, so you can verify the file.
 
 |Linux x64 or Arm64
 |An AppImage (for Ubuntu 20.04, RHEL 8, Debian 10 and later) or a TAR.GZ archive.
-Choose `linux-x64` for Intel and AMD processors, or `linux-arm64` for 64-bit Arm.
+For Intel and AMD processors, choose `oxidemerge-<version>-x86_64.AppImage` or
+`oxidemerge-<version>-linux-x64.tar.gz`; for 64-bit Arm, `oxidemerge-<version>-aarch64.AppImage`
+or `oxidemerge-<version>-linux-arm64.tar.gz`.
 |===
 
 === Windows
@@ -3763,6 +3765,9 @@ Semantic comparison lets you review structured data files by their content. For 
 YAML files, choose *Semantic* to compare the structure instead of the lines. The comparison itself
 never writes to the files; only the copy buttons described below change a pane. If OxideMerge cannot
 read a file, the view tells you why, and one click takes you back to the text view.
+The command palette offers the same views as *Show as text*, *Show semantic report* and *Show as
+tree* (and, for tables and documents, *Show as table* and *Show formatted*), listing only those the
+files have.
 
 .Semantic comparison of two JSON files
 image::semantic.png[Semantic comparison]
@@ -3851,7 +3856,9 @@ the source side does not have it.
 For two JSON, YAML, TOML or XML files, *Tree* shows both documents as one aligned tree. A node and
 its counterpart share a row, with the left file on the left and the right file on the right, so both
 sides scroll together. A node that exists on one side only has an empty placeholder row on the other
-side. The view only reads the files.
+side. The view only reads the files, so the toolbar leaves out the copy, merge and edit buttons,
+and those commands do nothing while the tree is shown. The *?* button at the end of the tree's
+toolbar says what the view pairs and what it counts as a change.
 
 image::xml-tree.png[Tree view]
 
@@ -3891,8 +3898,9 @@ files. What counts as a change is the same as in the Semantic view:
   is part of that element.
 
 *Moving between changes*:: The previous and next difference commands (`Alt+↑` and `Alt+↓`,
-`Alt+Home` and `Alt+End`) and the buttons above the tree go through the changes in tree order. A
-change inside a folded node is not skipped: its parents unfold. *Change 3 / 12* shows where you are.
+`Alt+Home` and `Alt+End`) and the arrows of the toolbar go through the changes in tree order. A
+change inside a folded node is not skipped: its parents unfold. The toolbar counter, such as
+*3 / 12*, counts the changes of the tree, not lines of text.
 The filters show and visit only added, removed, modified, moved or ambiguous changes, and the change
 counts on folded rows follow the filter.
 
@@ -3902,9 +3910,9 @@ row to row, kbd:[→] to unfold a row, and kbd:[←] to fold it or to go to its 
 keyboard focus. A screen reader announces the selected row's status and the content on each side.
 Screen readers can also read each row when the tree does not have keyboard focus.
 
-*Folding*:: *Expand changes* (also the starting state) unfolds every node with changes inside.
-*Collapse unchanged* folds the rest, *Expand to level* unfolds the tree to a given depth, and *Reset
-expansion* returns to the starting state.
+*Folding*:: The *Expand* menu holds the folding commands. *Expand changes* (also the starting
+state) unfolds every node with changes inside. *Collapse unchanged* folds the rest, *Expand to
+level* unfolds the tree to a given depth, and *Reset expansion* returns to the starting state.
 
 *Details and source*:: Below the tree, the selected row shows its path on each side (such as
 `$.server.port` or `/catalog/book[2]/@id`), how it was paired, its line and column, its value, and
@@ -3921,8 +3929,9 @@ and `[n]` conditions, such as `//book[@id='b102']/title`. Other XPath is refused
 *Key rules*:: Repeated nodes are paired by position unless they can be told apart.
 For JSON, YAML and TOML arrays, OxideMerge first looks for an `id`, `name` or `key` member.
 If every object has that member and its values are unique within each side, objects are paired
-by its value. No rule is needed. The toolbar shows the result, such as
-*3 objects paired by their id member*. Otherwise, write a rule in the form `name@key`.
+by its value. No rule is needed. The *Matching* menu shows the result, such as
+*3 objects paired by their id member*. Otherwise, write a rule in the *Key rules* field of the
+*Matching* menu, in the form `name@key`. The *Matching* button shows the rules in force.
 For JSON, YAML and TOML, `servers@name` pairs objects in arrays named `servers` by their
 `name` member. `ports@name+protocol` uses both members as the key. `spec/ports@name` applies
 only below `spec`. `*@id` applies to every array, including an array that is the whole file and
@@ -5504,7 +5513,7 @@ The `assets/themes` folder of the OxideMerge source repository holds 26 theme fi
 start from. The release packages carry them too: in the `themes` folder beside `oxidemerge.exe` in
 the Windows .zip and beside the program in the Linux .tar.gz, in the `Themes` folder of the macOS
 disk image, and in `usr/share/oxidemerge/themes` inside the AppImage. The AppImage's are not on
-the disk until taken out: `./oxidemerge-<version>-linux-x64.AppImage --appimage-extract
+the disk until taken out: `./oxidemerge-<version>-x86_64.AppImage --appimage-extract
 'usr/share/oxidemerge/themes/*'` puts them in `squashfs-root/usr/share/oxidemerge/themes` in the
 current folder. Each holds a light and a dark appearance, so importing one sets both:
 

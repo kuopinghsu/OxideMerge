@@ -57,6 +57,12 @@ pub enum TreeAction {
 /// The state of the Tree view, which outlives the comparisons it shows.
 #[derive(Default)]
 pub struct XmlTreeView {
+    /// The id of the text view this tree belongs to, which its menus are named after: fixed,
+    /// unlike ids counted from the widgets drawn before them, and its own in each tab.
+    pub owner: Option<egui::Id>,
+    /// The key rules field was drawn on its own last frame, as no comparison was there to put
+    /// a toolbar around it.
+    pub keys_alone: bool,
     pub selected: Option<usize>,
     expanded: HashSet<usize>,
     pub filter: Option<Filter>,
@@ -222,7 +228,7 @@ impl XmlTreeView {
     }
 
     /// The selected change's place among the changes, and their number.
-    fn position(&self, diff: &TreeDiff) -> (Option<usize>, usize) {
+    pub fn position(&self, diff: &TreeDiff) -> (Option<usize>, usize) {
         let mut at = None;
         let mut total = 0;
         for t in self.targets(diff) {
@@ -358,71 +364,11 @@ impl XmlTreeView {
         ui.add_space(theme::space::XS as f32);
     }
 
+    /// One row: the filters with their counts, then the search, the matching rules, the
+    /// folding and what the view compares. The toolbar of the text view above steps through
+    /// the changes and counts them, so there is no second counter here.
     fn toolbar_rows(&mut self, ui: &mut Ui, diff: &TreeDiff) {
         let c = diff.counts;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(trf(
-                "analysis.tree_summary",
-                &[
-                    ("added", c.added.to_string()),
-                    ("removed", c.removed.to_string()),
-                    ("modified", c.modified.to_string()),
-                    ("moved", c.moved.to_string()),
-                    ("ambiguous", c.ambiguous.to_string()),
-                ],
-            ));
-            widgets::toolbar_sep(ui);
-            let (at, total) = self.position(diff);
-            widgets::outlined_group(ui, |ui| {
-                if widgets::icon_button(
-                    ui,
-                    super::icons::Icon::First,
-                    &super::commands::Cmd::FirstDiff.tip(),
-                )
-                .clicked()
-                {
-                    self.edge(diff, true);
-                }
-                if widgets::icon_button(
-                    ui,
-                    super::icons::Icon::Prev,
-                    &super::commands::Cmd::PrevDiff.tip(),
-                )
-                .clicked()
-                {
-                    self.step(diff, false);
-                }
-                let place = match at {
-                    Some(n) => trf(
-                        "analysis.tree_position",
-                        &[("n", (n + 1).to_string()), ("total", total.to_string())],
-                    ),
-                    None => trf(
-                        "analysis.tree_position_none",
-                        &[("total", total.to_string())],
-                    ),
-                };
-                ui.label(egui::RichText::new(place).font(theme::semibold(theme::size::small())));
-                if widgets::icon_button(
-                    ui,
-                    super::icons::Icon::Next,
-                    &super::commands::Cmd::NextDiff.tip(),
-                )
-                .clicked()
-                {
-                    self.step(diff, true);
-                }
-                if widgets::icon_button(
-                    ui,
-                    super::icons::Icon::Last,
-                    &super::commands::Cmd::LastDiff.tip(),
-                )
-                .clicked()
-                {
-                    self.edge(diff, false);
-                }
-            });
-        });
         ui.horizontal_wrapped(|ui| {
             let before = self.filter;
             let pal = widgets::pal(ui);
@@ -462,68 +408,154 @@ impl XmlTreeView {
                     }
                 }
             }
-            // Actions on what is open, not filters: compact, at the far end of the row.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::toolbar_sep(ui);
+            self.search_ui(ui);
+            if !self.matching_menu(ui, diff) {
+                // The menu closed, so the key rules field was left: what was typed applies now
+                // rather than wait for the menu to open again.
+                self.apply_typed_keys(ui.ctx(), true);
+            }
+            self.expand_menu(ui, diff);
+            self.about_button(ui);
+        });
+    }
+
+    /// The search field, and how many nodes it finds or why it cannot search.
+    fn search_ui(&mut self, ui: &mut Ui) {
+        let search = ui.add(
+            egui::TextEdit::singleline(&mut self.search)
+                .hint_text(tr(if self.values {
+                    "analysis.tree_search_hint_values"
+                } else {
+                    "analysis.tree_search_hint"
+                }))
+                .char_limit(512)
+                .desired_width(200.0),
+        );
+        labeled(&search, tr("analysis.tree_search"), &self.search);
+        if !self.search.trim().is_empty() {
+            if let Some(e) = &self.search_error {
+                ui.colored_label(widgets::pal(ui).danger, e);
+            } else if self.searched.is_some() {
+                if self.hits.is_empty() {
+                    ui.small(tr("analysis.tree_search_none"));
+                } else {
+                    ui.small(trf(
+                        "analysis.tree_search_hits",
+                        &[("n", self.hits.len().to_string())],
+                    ));
+                }
+            }
+        }
+    }
+
+    /// The id of the menu `name` of this toolbar. The menus have fixed ids: the progress of a
+    /// new comparison, started as a rule is typed, shows above the toolbar, and a menu whose id
+    /// came from the widgets before it would close under the typing.
+    fn menu_id(&self, name: &str) -> egui::Id {
+        self.owner
+            .unwrap_or(egui::Id::NULL)
+            .with(("xml_tree_menu", name))
+    }
+
+    /// The key rules and what they paired, in a menu: the button shows the rules in force.
+    /// Whether the menu is open.
+    fn matching_menu(&mut self, ui: &mut Ui, diff: &TreeDiff) -> bool {
+        let rules = self.applied_keys.trim().to_owned();
+        // The field drawn on its own while the first comparison was made moves into this menu
+        // once there is a toolbar: someone typing in it goes on typing, in the menu, opened.
+        if std::mem::take(&mut self.keys_alone) && ui.memory(|m| m.has_focus(keys_field_id())) {
+            egui::Popup::open_id(ui.ctx(), self.menu_id("matching"));
+        }
+        let chip = ui.push_id("xml_tree_matching", |ui| {
+            widgets::chip_button(
+                ui,
+                super::icons::Icon::Compare,
+                tr("analysis.tree_matching"),
+                &rules,
+                true,
+            )
+        });
+        let shown = egui::Popup::from_toggle_button_response(&chip.inner)
+            .id(self.menu_id("matching"))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(widgets::pick_frame(ui))
+            .show(|ui| {
+                ui.set_max_width(420.0);
+                ui.horizontal(|ui| self.keys_ui(ui));
+                if diff.keyed > 0 {
+                    ui.small(trf("analysis.tree_keyed", &[("n", diff.keyed.to_string())]));
+                }
+                for (member, n) in &diff.identified {
+                    ui.small(trf(
+                        "analysis.tree_identified",
+                        &[("n", n.to_string()), ("member", member.to_string())],
+                    ))
+                    .on_hover_text(tr("analysis.tree_identified_tip"));
+                }
+            });
+        widgets::chip_open(ui, &chip.inner, shown.is_some());
+        shown.is_some()
+    }
+
+    /// Unfolding and folding the tree, in a menu.
+    fn expand_menu(&mut self, ui: &mut Ui, diff: &TreeDiff) {
+        let chip = ui.push_id("xml_tree_expand", |ui| {
+            widgets::chip_button(
+                ui,
+                super::icons::Icon::ExpandAll,
+                tr("analysis.tree_expand"),
+                "",
+                true,
+            )
+        });
+        let shown = egui::Popup::from_toggle_button_response(&chip.inner)
+            .id(self.menu_id("expand"))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(widgets::pick_frame(ui))
+            .show(|ui| {
+                if widgets::compact_button(ui, tr("analysis.tree_expand_changes")).clicked() {
+                    self.reset(diff);
+                }
+                if widgets::compact_button(ui, tr("analysis.tree_collapse_unchanged")).clicked() {
+                    self.collapse_unchanged(diff);
+                }
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(tr("analysis.tree_expand_level")).small());
+                    let level = ui.add_sized(
+                        [36.0 * theme::ui_scale().max(1.0), 24.0 + theme::grow()],
+                        egui::DragValue::new(&mut self.level).range(0..=64),
+                    );
+                    if level.changed() {
+                        self.expand_to_level(diff, self.level);
+                    }
+                });
+                ui.separator();
                 if widgets::compact_button(ui, tr("analysis.tree_reset")).clicked() {
                     self.reset(diff);
                     self.level = 0;
                 }
-                let level = ui.add_sized(
-                    [36.0 * theme::ui_scale().max(1.0), 24.0 + theme::grow()],
-                    egui::DragValue::new(&mut self.level).range(0..=64),
-                );
-                if level.changed() {
-                    self.expand_to_level(diff, self.level);
-                }
-                ui.label(egui::RichText::new(tr("analysis.tree_expand_level")).small());
-                widgets::toolbar_sep(ui);
-                if widgets::compact_button(ui, tr("analysis.tree_collapse_unchanged")).clicked() {
-                    self.collapse_unchanged(diff);
-                }
-                if widgets::compact_button(ui, tr("analysis.tree_expand_changes")).clicked() {
-                    self.reset(diff);
-                }
             });
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr("analysis.tree_search"));
-            let search = ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text(tr(if self.values {
-                        "analysis.tree_search_hint_values"
-                    } else {
-                        "analysis.tree_search_hint"
-                    }))
-                    .char_limit(512)
-                    .desired_width(220.0),
-            );
-            labeled(&search, tr("analysis.tree_search"), &self.search);
-            if !self.search.trim().is_empty() {
-                if let Some(e) = &self.search_error {
-                    ui.colored_label(widgets::pal(ui).danger, e);
-                } else if self.searched.is_some() {
-                    if self.hits.is_empty() {
-                        ui.label(tr("analysis.tree_search_none"));
-                    } else {
-                        ui.label(trf(
-                            "analysis.tree_search_hits",
-                            &[("n", self.hits.len().to_string())],
-                        ));
-                    }
-                }
-            }
-            widgets::toolbar_sep(ui);
-            self.keys_ui(ui);
-            if diff.keyed > 0 {
-                ui.small(trf("analysis.tree_keyed", &[("n", diff.keyed.to_string())]));
-            }
-            for (member, n) in &diff.identified {
-                ui.small(trf(
-                    "analysis.tree_identified",
-                    &[("n", n.to_string()), ("member", member.to_string())],
-                ))
-                .on_hover_text(tr("analysis.tree_identified_tip"));
-            }
+        widgets::chip_open(ui, &chip.inner, shown.is_some());
+    }
+
+    /// What the Tree view pairs and counts, a click away instead of a paragraph above it.
+    fn about_button(&mut self, ui: &mut Ui) {
+        let policy = tr(policy_key(self.values));
+        // One tooltip: the button's name, with the paragraph dimmed below it.
+        let button = widgets::icon_button_hint(
+            ui,
+            super::icons::Icon::Help,
+            tr("analysis.tree_about"),
+            policy,
+        );
+        let popup = egui::Popup::from_toggle_button_response(&button)
+            .id(self.menu_id("about"))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(widgets::pick_frame(ui));
+        popup.show(|ui| {
+            ui.set_max_width(420.0);
+            ui.add(egui::Label::new(policy).wrap());
         });
     }
 
@@ -543,29 +575,33 @@ impl XmlTreeView {
             .add(
                 egui::TextEdit::singleline(&mut self.keys)
                     // A fixed id keeps focus while typing when the field moves
-                    // into the toolbar once the comparison finishes.
-                    .id(egui::Id::unique("xml_tree_keys"))
+                    // into the Matching menu once the comparison finishes.
+                    .id(keys_field_id())
                     .hint_text(tr(hint))
                     .char_limit(512)
                     .desired_width(200.0),
             )
             .on_hover_text(tr(tip));
         labeled(&response, tr("analysis.tree_keys"), &self.keys);
-        let now = ui.input(|i| i.time);
         if response.changed() {
-            self.keys_typed = Some(now);
+            self.keys_typed = Some(ui.input(|i| i.time));
         }
-        if let Some(typed) = self.keys_typed {
-            const PAUSE: f64 = 0.3;
-            let waited = now - typed;
-            if waited >= PAUSE || response.lost_focus() {
-                self.keys_typed = None;
-                self.applied_keys = self.keys.clone();
-                ui.ctx().request_repaint();
-            } else {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs_f64(PAUSE - waited));
-            }
+        self.apply_typed_keys(ui.ctx(), response.lost_focus());
+    }
+
+    /// Applies the key rules typed once typing pauses, or at once when the field was `left`.
+    fn apply_typed_keys(&mut self, ctx: &egui::Context, left: bool) {
+        let Some(typed) = self.keys_typed else {
+            return;
+        };
+        const PAUSE: f64 = 0.3;
+        let waited = ctx.input(|i| i.time) - typed;
+        if waited >= PAUSE || left {
+            self.keys_typed = None;
+            self.applied_keys = self.keys.clone();
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(PAUSE - waited));
         }
     }
 
@@ -1506,6 +1542,11 @@ fn collection_takes(diff: &TreeDiff, f: Filter, row: usize) -> bool {
         }
         f => f.takes(diff, row),
     }
+}
+
+/// The id of the key rules field, the same wherever it is drawn, so it keeps focus as it moves.
+pub(crate) fn keys_field_id() -> egui::Id {
+    egui::Id::unique("xml_tree_keys")
 }
 
 /// A rounded filter toggle: a colored dot, its name and a count. Screen readers and tests read

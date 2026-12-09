@@ -4272,6 +4272,11 @@ struct Menus {
     inline_view: bool,
     /// Whether another view is shown in place of a text compare's lines.
     no_lines: bool,
+    /// The text compare shows a view that only compares, such as the Tree view: nothing is
+    /// copied, merged or edited from it.
+    compare_only: bool,
+    /// The other ways the text compare can be shown, for [`Cmd::ShowView`].
+    views: Vec<crate::ui::text_view::ViewMode>,
     /// The text compare has synchronization points, or a line picked for one.
     has_sync_points: bool,
     /// The tab compares two or more paths.
@@ -4305,6 +4310,13 @@ impl Menus {
         use Cmd::*;
         use ViewKind::{Binary, Diffs, Folder, Image, RemoteFolder, Text, Web};
         match (c, self.view) {
+            (
+                CopyRight | CopyLeft | CopyAllRight | CopyAllLeft | AutoMerge | TakeBoth(_) | Undo
+                | Redo | Replace | Indent(_) | DuplicateLines | MoveLines(_) | SyncPoint
+                | ClearSyncPoints,
+                Text,
+            ) if self.compare_only => false,
+            (ShowView(mode), Text) => self.views.contains(&mode),
             (SaveAs(p), _) => p < self.panes,
             (TakeBoth(_), _) => self.can_take_both,
             (SaveProject, _) => self.has_source,
@@ -10477,6 +10489,7 @@ impl OxideMergeApp {
                         Cmd::DuplicateLines => v.duplicate_lines(),
                         Cmd::MoveLines(up) => v.move_lines(up),
                         Cmd::BookmarkComment => v.edit_note(),
+                        Cmd::ShowView(mode) => v.show_view(mode),
                         _ => {}
                     },
                     Content::Binary(v) => match cmd {
@@ -12753,6 +12766,11 @@ impl OxideMergeApp {
             can_take_both: matches!(view, Some(Content::Text(v)) if v.can_take_both()),
             inline_view: matches!(view, Some(Content::Text(v)) if v.shows_inline()),
             no_lines: matches!(view, Some(Content::Text(v)) if !v.shows_lines()),
+            compare_only: matches!(view, Some(Content::Text(v)) if v.compare_only()),
+            views: match view {
+                Some(Content::Text(v)) => v.offered_views(),
+                _ => Vec::new(),
+            },
             has_sync_points: matches!(view, Some(Content::Text(v)) if v.has_sync_points()),
             has_source: tab.is_some_and(|t| t.source.len() >= 2),
             folder_busy: matches!(view, Some(Content::Folder(v)) if v.is_running()),

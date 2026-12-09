@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Package the release binary as dist/oxidemerge-$VERSION-linux-<arch>.AppImage,
-# where <arch> is x64 or arm64.
+# Package the release binary as dist/oxidemerge-$VERSION-<arch>.AppImage, where <arch> is
+# x86_64 or aarch64: an AppImage is always for Linux, so its name gives only the machine, as
+# AppImages are named elsewhere (the .tar.gz keeps linux-x64 and linux-arm64).
 #
 # OxideMerge links only to glibc and opens its display and keyboard libraries
 # at runtime. This bundles those libraries, and everything they need. glibc,
@@ -25,16 +26,16 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# The architecture's name in package names, for appimagetool, and in `ldconfig -p`.
+# The architecture's name in the AppImage's name and for appimagetool, and in `ldconfig -p`.
 # appimagetool is pinned to a release and checked against its SHA-256.
 tool_version=1.9.1
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64)
-        arch=x64 tool_arch=x86_64 abi=x86-64
+        tool_arch=x86_64 abi=x86-64
         tool_sha256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
         ;;
     Linux-aarch64)
-        arch=arm64 tool_arch=aarch64 abi=AArch64
+        tool_arch=aarch64 abi=AArch64
         tool_sha256=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
         ;;
     *)
@@ -63,7 +64,7 @@ if [ ! -x "$bin" ]; then
     exit 1
 fi
 
-name="oxidemerge-$VERSION-linux-$arch"
+name="oxidemerge-$VERSION-$tool_arch"
 # gh-releases-zsync|owner|repository|release|zsync file. A release version follows "latest":
 # AppImageUpdate asks GitHub's /releases/latest, which answers the release marked as latest, and
 # the release job marks only the highest stable version (scripts/release-latest.sh). A
@@ -77,7 +78,7 @@ case $VERSION in
     *) channel=latest ;;
 esac
 repo=${GITHUB_REPOSITORY:-kuopinghsu/OxideMerge}
-default_info="gh-releases-zsync|${repo%%/*}|${repo#*/}|$channel|oxidemerge-*-linux-$arch.AppImage.zsync"
+default_info="gh-releases-zsync|${repo%%/*}|${repo#*/}|$channel|oxidemerge-*-$tool_arch.AppImage.zsync"
 update_info=${UPDATE_INFORMATION-$default_info}
 work=$target_dir/appimage
 app=$work/OxideMerge.AppDir

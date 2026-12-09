@@ -4,6 +4,7 @@
 use crate::core::text::FileKind;
 use crate::i18n::tr;
 use crate::ui::icons::Icon;
+use crate::ui::text_view::ViewMode;
 use crate::ui::widgets;
 use egui::{Key, KeyboardShortcut, Modifiers};
 
@@ -114,6 +115,9 @@ pub enum Cmd {
     SwitchTabs,
     /// Hide chrome that is not the difference view.
     FocusDiff,
+    /// Show the text compare as text, a table, formatted documents, a semantic report or a
+    /// tree, when it can be shown that way.
+    ShowView(ViewMode),
 }
 
 impl Cmd {
@@ -201,6 +205,7 @@ impl Cmd {
             SyncPoint => "cmd.sync_point",
             ClearSyncPoints => "cmd.clear_sync_points",
             Slideshow => "menu.slideshow",
+            ShowView(mode) => mode.command_label(),
             ExportPdf => "menu.export_pdf",
             Print => "menu.print",
             ToggleFilePane => "view.folder_file_pane",
@@ -225,6 +230,11 @@ impl Cmd {
             DeleteWorkspace(_) => Icon::Trash,
             Patch | ApplyPatch | BookmarkComment => Icon::Text,
             Slideshow | ExportPdf | Print => Icon::Export,
+            ShowView(ViewMode::Text) => Icon::Text,
+            ShowView(ViewMode::Table) => Icon::Table,
+            ShowView(ViewMode::Formatted) => Icon::File,
+            ShowView(ViewMode::Semantic) => Icon::Method,
+            ShowView(ViewMode::Tree) => Icon::ExpandAll,
             HtmlReport => Icon::Export,
             GitCompare | TakeBoth(_) | AllDiffs | SyncPoint => Icon::Compare,
             Statistics | GotoLine => Icon::Method,
@@ -543,6 +553,11 @@ pub const PALETTE: &[Cmd] = {
         PrevTab,
         SwitchTabs,
         FocusDiff,
+        ShowView(ViewMode::Text),
+        ShowView(ViewMode::Table),
+        ShowView(ViewMode::Formatted),
+        ShowView(ViewMode::Semantic),
+        ShowView(ViewMode::Tree),
         Undo,
         Redo,
         Find,

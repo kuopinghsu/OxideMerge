@@ -5,6 +5,29 @@ release on GitHub uses its section of this file as the release notes.
 
 ## [0.9.12] - Unreleased
 
+### Added
+
+- Command palette entries *Show as text*, *Show as table*, *Show formatted*, *Show semantic
+  report* and *Show as tree* switch a text compare to the views its files offer. They also work
+  with `OXIDEMERGE_SCREENSHOT_COMMAND`, so documentation pictures can show those views.
+
+### Changed
+
+- The Tree view has one toolbar row: filters, search, a *Matching* menu with the key rules and
+  what they paired, an *Expand* menu with the folding commands, and a *?* button with what the view
+  pairs and counts. The text toolbar's counter counts tree changes there, without the line counts,
+  and there is no second counter above the tree.
+- The Tree view leaves out the copy, merge and edit buttons, and those commands and keys do
+  nothing there, as they would have changed the hidden text. The inline view and layout buttons
+  are disabled there.
+- The Table view matched by key no longer shows line counts beside its record counter, and its
+  duplicate-key warnings sit on one line with *Next ambiguous row*.
+- The AppImages are named for their machine only, as AppImages usually are:
+  `oxidemerge-<version>-x86_64.AppImage` and `oxidemerge-<version>-aarch64.AppImage` instead of
+  `…-linux-x64.AppImage` and `…-linux-arm64.AppImage`, and so are their `.zsync` files and the
+  update information inside them. The `.tar.gz` names stay. AppImageUpdate does not find this
+  release from an AppImage of an earlier release; download it once.
+
 ## [0.9.11] - 2026-12-09
 
 ### Added

@@ -206,8 +206,19 @@ OXIDEMERGE_TEST_CASES=20000 cargo test --release regress
 
 若要製作文件圖片，設定 `OXIDEMERGE_SCREENSHOT=<file.png>` 後，程式會在比較完成時，
 直接儲存它所繪製的視窗畫面（不需擷取螢幕），然後關閉。將 `OXIDEMERGE_SCREENSHOT_COMMAND`
-設為命令的標籤鍵（例如 `cmd.sync_folders`），會先執行該命令。搭配 `OXIDEMERGE_CONFIG_DIR` 與設定
-`language` 的 `config.json`，即可擷取其他語言的畫面。
+設為命令的標籤鍵（例如 `cmd.sync_folders`），會先執行該命令；`cmd.view_tree`、`cmd.view_semantic`、
+`cmd.view_table`、`cmd.view_formatted` 與 `cmd.view_text` 會將文字比較切換到對應的檢視。搭配
+`OXIDEMERGE_CONFIG_DIR` 與設定 `language` 的 `config.json`，即可擷取其他語言的畫面；設定
+`"theme": "Light"` 則不論系統外觀，都能擷取使用手冊所用的淺色畫面。例如：
+
+```bash
+OXIDEMERGE_CONFIG_DIR=/tmp/shots OXIDEMERGE_SCREENSHOT=xml-tree.png \
+  OXIDEMERGE_SCREENSHOT_COMMAND=cmd.view_tree \
+  target/release/oxidemerge samples/xml/catalog-left.xml samples/xml/catalog-right.xml
+```
+
+視窗大小為 1280 × 820，在 Retina 螢幕上圖片寬 2560 像素；`docs/images` 中的圖片會縮成 1600
+像素寬（`sips --resampleWidth 1600`）。
 
 在 macOS 上，視窗按鈕（關閉、縮到最小、放大）是系統畫的，不是程式畫的，所以儲存圖片時會補畫在左上角
 留給它們的空白處。在這之前擷取的圖片，可以執行
@@ -443,19 +454,22 @@ SHA-1，PDF 必須完整。之後會將 `SHA256SUMS` 與套件一併發布。
 發行版本只包含下列檔案，其中 `SHA256SUMS` 列出其他檔案的檢查碼：
 
 ```text
-oxidemerge-0.9.12-linux-arm64.AppImage
-oxidemerge-0.9.12-linux-arm64.AppImage.zsync
+oxidemerge-0.9.12-aarch64.AppImage
+oxidemerge-0.9.12-aarch64.AppImage.zsync
 oxidemerge-0.9.12-linux-arm64.tar.gz
-oxidemerge-0.9.12-linux-x64.AppImage
-oxidemerge-0.9.12-linux-x64.AppImage.zsync
 oxidemerge-0.9.12-linux-x64.tar.gz
 oxidemerge-0.9.12-macos-universal.dmg
 oxidemerge-0.9.12-user-guide.pdf
 oxidemerge-0.9.12-user-guide.zh-TW.pdf
 oxidemerge-0.9.12-windows-arm64.zip
 oxidemerge-0.9.12-windows-x64.zip
+oxidemerge-0.9.12-x86_64.AppImage
+oxidemerge-0.9.12-x86_64.AppImage.zsync
 SHA256SUMS
 ```
+
+AppImage 一律用於 Linux，所以依 AppImage 的命名慣例，檔名只標示處理器架構（`x86_64` 或 `aarch64`）；
+`.tar.gz` 則保留 `linux-x64` 與 `linux-arm64`。
 
 ### 發布新版本
 
