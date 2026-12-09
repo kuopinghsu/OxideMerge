@@ -46,6 +46,8 @@ struct Gui {
     events: Vec<Event>,
     modifiers: Modifiers,
     dropped: Vec<PathBuf>,
+    /// Files dragged over the window, not yet dropped.
+    hovered: Vec<PathBuf>,
     focused: bool,
     /// In drawing order, so later widgets are on top.
     widgets: Vec<Widget>,
@@ -92,6 +94,7 @@ impl Gui {
             events: Vec::new(),
             modifiers: Modifiers::NONE,
             dropped: Vec::new(),
+            hovered: Vec::new(),
             focused: true,
             widgets: Vec::new(),
             controls: Vec::new(),
@@ -115,6 +118,14 @@ impl Gui {
                 .dropped
                 .drain(..)
                 .map(|p| std::sync::Arc::new(Dropped(p)) as egui::DroppedFileHandle)
+                .collect(),
+            hovered_files: self
+                .hovered
+                .iter()
+                .map(|p| egui::HoveredFile {
+                    path: Some(p.clone()),
+                    ..Default::default()
+                })
                 .collect(),
             focused: self.focused,
             ..Default::default()
@@ -839,6 +850,195 @@ fn the_recent_comparisons_are_cleared_from_the_start_page_and_the_file_menu() {
     assert!(gui.app.cfg.recent_compares.is_empty());
     gui.click_menu(tr("menu.file"));
     assert!(!gui.widget(tr("menu.open_recent")).enabled);
+}
+
+#[test]
+fn the_start_page_takes_a_file_dropped_on_each_side_and_says_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("a.txt", "one\n"), ("b.txt", "two\n")]);
+    let mut gui = Gui::start("start_drop", None);
+    let side = |k: usize| crate::core::report::side_name(k, 2).to_owned();
+    let need = |k: usize| trf("start.need_path", &[("side", side(k))]);
+    assert!(gui.shows(&need(0)));
+    // Compare stays plain until every side names something there.
+    assert!(!gui.widget(tr("btn.compare")).enabled);
+
+    // While one file is dragged over the page, it is drawn again and again: the window hears
+    // nothing of a drag from another program, and the outline follows the pointer.
+    let app_repaints = |g: &Gui| {
+        g.ctx
+            .repaint_causes()
+            .iter()
+            .any(|c| c.file.ends_with("app.rs"))
+    };
+    gui.frames(2);
+    assert!(!app_repaints(&gui));
+    gui.hovered = vec![d.join("b.txt")];
+    gui.frames(2);
+    assert!(app_repaints(&gui));
+    gui.hovered.clear();
+    gui.frames(2);
+    assert!(!app_repaints(&gui));
+
+    // A file dropped on the Right field goes in it, though Left is empty.
+    let row = |g: &Gui, s: usize| g.app.start_drop_rows.iter().find(|r| r.0 == s).unwrap().1;
+    let right = row(&gui, 2).center();
+    gui.events.push(Event::PointerMoved(right));
+    gui.frame();
+    gui.drop_files(&[d.join("b.txt")]);
+    assert_eq!(
+        gui.app.start_paths[2],
+        d.join("b.txt").display().to_string()
+    );
+    assert!(gui.app.start_paths[0].is_empty());
+    assert!(gui.app.tabs.is_empty());
+    assert!(gui.shows(&need(0)));
+
+    // Left, a path that leads nowhere, is pointed out by its side's name.
+    gui.app.start_paths[0] = d.join("gone.txt").display().to_string();
+    gui.settle();
+    assert!(gui.shows(&trf("start.not_found", &[("side", side(0))])));
+    assert!(gui.widget(tr("btn.compare")).enabled);
+
+    // Swapping puts it on the right.
+    gui.click(tr("btn.swap"));
+    assert_eq!(
+        gui.app.start_paths[0],
+        d.join("b.txt").display().to_string()
+    );
+    assert!(gui.app.start_paths[2].ends_with("gone.txt"));
+    assert!(gui.shows(&trf("start.not_found", &[("side", side(1))])));
+    gui.app.start_paths[2].clear();
+    gui.settle();
+    assert!(gui.shows(&need(1)));
+
+    // Dropped away from the fields, one file goes in the empty one; filling the last one
+    // compares them.
+    gui.events.push(Event::PointerMoved(Pos2::new(5.0, 5.0)));
+    gui.frame();
+    gui.drop_files(&[d.join("a.txt")]);
+    assert_eq!(gui.app.tabs.len(), 1);
+    assert_eq!(gui.app.tabs[0].source[1], d.join("a.txt"));
+}
+
+#[test]
+fn the_start_page_says_when_its_paths_are_ready_and_which_3_way_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("a/x.txt", "one\n"), ("b/x.txt", "two\n")]);
+    let mut gui = Gui::start("start_ready", None);
+    assert!(gui.shows(tr("start.two_way_desc")));
+    gui.app.start_paths[0] = d.join("a").display().to_string();
+    gui.app.start_paths[2] = d.join("b").display().to_string();
+    gui.settle();
+    let ready = |kind: &str| trf("start.ready", &[("kind", kind.to_owned())]);
+    assert!(gui.shows(&ready(tr("start.kind_folders"))));
+
+    // The 3-way tile asks for the base too, and says how it differs from Conflict.
+    gui.click(tr("start.task_three_way"));
+    assert!(gui.shows(tr("start.three_way_title")));
+    assert!(gui.shows(tr("start.three_way_desc")));
+    let middle = crate::core::report::side_name(1, 3).to_owned();
+    assert!(gui.shows(&trf("start.need_path", &[("side", middle)])));
+    gui.app.start_paths[1] = d.join("a").display().to_string();
+    gui.settle();
+    assert!(gui.shows(&ready(tr("start.kind_three_way"))));
+}
+
+#[test]
+fn recent_comparisons_are_pinned_named_and_kept_when_the_rest_are_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("a/old.txt", "1\n"), ("b/old.txt", "2\n")]);
+    let old = vec![
+        d.join("a/old.txt").display().to_string(),
+        d.join("b/old.txt").display().to_string(),
+    ];
+    let new = vec![
+        d.join("a").display().to_string(),
+        d.join("b").display().to_string(),
+    ];
+    let cfg = Config {
+        recent_compares: vec![new.clone(), old.clone()],
+        ..config()
+    };
+    let mut gui = Gui::with_config("recent_pins", cfg, None);
+    let right_click = |gui: &mut Gui, label: &str| {
+        let pos = gui.widget(label).rect.center();
+        gui.events.push(Event::PointerMoved(pos));
+        gui.frame();
+        for pressed in [true, false] {
+            gui.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            gui.frame();
+        }
+        gui.settle();
+    };
+    // Each card says what kind of comparison it is.
+    let card = |name: &str, kind: &'static str| format!("{name}, {}", tr(kind));
+    let old_card = card("old.txt ↔ old.txt", "start.kind_files");
+    assert!(gui.shows(&card("a ↔ b", "start.kind_folders")));
+
+    // Pinning the older one lists it first, with its pin showing.
+    right_click(&mut gui, &old_card);
+    gui.click(tr("start.recent_pin"));
+    assert!(gui.app.cfg.is_pinned(&old));
+    assert_eq!(gui.app.cfg.recent_compares_listed()[0], &old);
+    gui.events.push(Event::PointerMoved(Pos2::new(5.0, 5.0)));
+    gui.settle();
+    assert!(gui.shows(tr("start.recent_unpin")));
+
+    // Naming it shows the name in place of its files'; Escape leaves it as it was.
+    right_click(&mut gui, &old_card);
+    gui.click(tr("start.recent_rename"));
+    gui.type_text("Release notes");
+    gui.key(Modifiers::NONE, Key::Escape);
+    assert_eq!(gui.app.cfg.recent_name(&old), None);
+    right_click(&mut gui, &old_card);
+    gui.click(tr("start.recent_rename"));
+    gui.type_text("Release notes");
+    gui.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(gui.app.cfg.recent_name(&old), Some("Release notes"));
+    assert!(gui.shows(&card("Release notes", "start.kind_files")));
+    // A name left half typed when a comparison opens keeps Escape for closing the tab.
+    right_click(&mut gui, &card("Release notes", "start.kind_files"));
+    gui.click(tr("start.recent_rename"));
+    assert!(gui.app.recent_rename.is_some());
+    gui.drop_files(&[d.join("a/old.txt"), d.join("b/old.txt")]);
+    assert_eq!(gui.app.tabs.len(), 1);
+    gui.key(Modifiers::NONE, Key::Escape);
+    assert!(gui.app.tabs.is_empty());
+    assert_eq!(gui.app.cfg.recent_name(&old), Some("Release notes"));
+
+    // The File menu lists it by its name too.
+    gui.menu(&[tr("menu.file"), tr("menu.open_recent"), "Release notes"]);
+    assert_eq!(gui.app.tabs.len(), 1);
+    gui.key(CMD, Key::W);
+    assert!(gui.app.tabs.is_empty());
+
+    // Clearing keeps the pinned one, named; with only that left there is nothing to clear.
+    gui.click(tr("menu.clear_recent"));
+    assert_eq!(gui.app.cfg.recent_compares, std::slice::from_ref(&old));
+    assert!(gui.shows(&card("Release notes", "start.kind_files")));
+    assert!(!gui.shows(tr("menu.clear_recent")));
+    gui.click_menu(tr("menu.file"));
+    gui.click(tr("menu.open_recent"));
+    assert!(!gui.widget(tr("menu.clear_recent")).enabled);
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.settle();
+
+    // Unpinning with its pin, and removing it, forgets its name too.
+    gui.click(tr("start.recent_unpin"));
+    assert!(!gui.app.cfg.is_pinned(&old));
+    right_click(&mut gui, &card("Release notes", "start.kind_files"));
+    gui.click(tr("start.recent_remove"));
+    assert!(gui.app.cfg.recent_compares.is_empty());
+    assert!(gui.app.cfg.recent_names.is_empty());
 }
 
 /// Presses the key of command `cmd`, as the keyboard shortcuts list it.

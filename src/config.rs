@@ -529,6 +529,40 @@ pub fn saved_workspaces() -> Option<Vec<Workspace>> {
     }
 }
 
+/// How many recent comparisons are kept, besides the pinned ones.
+const RECENT_COMPARES: usize = 20;
+
+/// Recent comparisons taken out of the list, and the names they had, to put back.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ClearedRecent {
+    pub compares: Vec<Vec<String>>,
+    pub names: Vec<RecentName>,
+}
+
+impl ClearedRecent {
+    /// Adds those cleared `earlier` that are not among these.
+    pub fn merge(&mut self, earlier: ClearedRecent) {
+        for paths in earlier.compares {
+            if !self.compares.contains(&paths) {
+                self.compares.push(paths);
+            }
+        }
+        for n in earlier.names {
+            if !self.names.iter().any(|m| m.paths == n.paths) {
+                self.names.push(n);
+            }
+        }
+    }
+}
+
+/// A name given to a recent comparison.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct RecentName {
+    pub paths: Vec<String>,
+    pub name: String,
+}
+
 /// How to reach a server connected to before over SFTP or FTP, as the connection dialog's
 /// fields hold it: everything but the secrets. The password, a key's passphrase and a proxy's
 /// password are typed again each time, and are never written to the settings file.
@@ -636,6 +670,13 @@ pub struct Config {
     pub recent_paths: Vec<String>,
     /// Recent comparisons, newest first: the 2 or 3 paths or URLs of each.
     pub recent_compares: Vec<Vec<String>>,
+    /// The recent comparisons pinned to the top of the start page. They stay among
+    /// `recent_compares` however many newer ones there are, and when the rest are cleared.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pinned_compares: Vec<Vec<String>>,
+    /// Names given to recent comparisons, shown in place of their files' names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_names: Vec<RecentName>,
     /// The servers connected to over SFTP or FTP, newest first, to fill in the connection
     /// dialog with. Never a password, a passphrase or a proxy's password.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -728,6 +769,8 @@ impl Default for Config {
             filter: "*.*".into(),
             recent_paths: Vec::new(),
             recent_compares: Vec::new(),
+            pinned_compares: Vec::new(),
+            recent_names: Vec::new(),
             recent_remotes: Vec::new(),
             recent_filters: vec![
                 "*.*".into(),
@@ -1061,21 +1104,107 @@ impl Config {
         }
         self.recent_compares.retain(|x| x != paths);
         self.recent_compares.insert(0, paths.to_vec());
-        self.recent_compares.truncate(20);
+        self.trim_recent_compares();
     }
 
-    /// Puts back recent comparisons that were cleared, after any made since.
-    pub fn restore_recent_compares(&mut self, cleared: Vec<Vec<String>>) {
-        for paths in cleared {
+    /// Puts back recent comparisons that were cleared, after any made since, with their names.
+    pub fn restore_recent_compares(&mut self, cleared: ClearedRecent) {
+        for paths in cleared.compares {
             if !self.recent_compares.contains(&paths) {
                 self.recent_compares.push(paths);
             }
         }
-        self.recent_compares.truncate(20);
+        for n in cleared.names {
+            if self.recent_name(&n.paths).is_none() {
+                self.recent_names.push(n);
+            }
+        }
+        self.trim_recent_compares();
     }
 
+    /// Keeps the 20 newest recent comparisons, and every pinned one besides, with the names
+    /// of those kept.
+    fn trim_recent_compares(&mut self) {
+        let mut unpinned = 0;
+        let pinned = &self.pinned_compares;
+        self.recent_compares.retain(|x| {
+            if pinned.contains(x) {
+                return true;
+            }
+            unpinned += 1;
+            unpinned <= RECENT_COMPARES
+        });
+        let kept = &self.recent_compares;
+        self.recent_names.retain(|n| kept.contains(&n.paths));
+    }
+
+    /// Forgets a recent comparison, with its pin and name.
     pub fn remove_recent_compare(&mut self, paths: &[String]) {
         self.recent_compares.retain(|x| x != paths);
+        self.pinned_compares.retain(|x| x != paths);
+        self.recent_names.retain(|n| n.paths != paths);
+    }
+
+    /// Takes the recent comparisons that are not pinned out of the list, with their names, to
+    /// clear it.
+    pub fn take_unpinned_compares(&mut self) -> ClearedRecent {
+        let pinned = &self.pinned_compares;
+        let (kept, compares): (Vec<_>, Vec<_>) = std::mem::take(&mut self.recent_compares)
+            .into_iter()
+            .partition(|x| pinned.contains(x));
+        self.recent_compares = kept;
+        let (names, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.recent_names)
+            .into_iter()
+            .partition(|n| compares.contains(&n.paths));
+        self.recent_names = kept;
+        ClearedRecent { compares, names }
+    }
+
+    pub fn is_pinned(&self, paths: &[String]) -> bool {
+        self.pinned_compares.iter().any(|x| x == paths)
+    }
+
+    /// Pins a recent comparison to the top of the start page, or unpins it.
+    pub fn set_pinned(&mut self, paths: &[String], pin: bool) {
+        self.pinned_compares.retain(|x| x != paths);
+        if pin && self.recent_compares.iter().any(|x| x == paths) {
+            self.pinned_compares.push(paths.to_vec());
+        }
+        self.trim_recent_compares();
+    }
+
+    /// The name given to a recent comparison, if any.
+    pub fn recent_name(&self, paths: &[String]) -> Option<&str> {
+        self.recent_names
+            .iter()
+            .find(|n| n.paths == paths)
+            .map(|n| n.name.as_str())
+    }
+
+    /// Names a recent comparison, or takes its name away when `name` is blank.
+    pub fn set_recent_name(&mut self, paths: &[String], name: &str) {
+        self.recent_names.retain(|n| n.paths != paths);
+        let name = name.trim();
+        if !name.is_empty() && self.recent_compares.iter().any(|x| x == paths) {
+            self.recent_names.push(RecentName {
+                paths: paths.to_vec(),
+                name: name.to_owned(),
+            });
+        }
+    }
+
+    /// The recent comparisons in the order the start page lists them: pinned ones first,
+    /// in the order they were pinned, then the rest, newest first.
+    pub fn recent_compares_listed(&self) -> Vec<&Vec<String>> {
+        let pinned = self
+            .pinned_compares
+            .iter()
+            .filter(|p| self.recent_compares.contains(p));
+        let rest = self
+            .recent_compares
+            .iter()
+            .filter(|p| !self.pinned_compares.contains(p));
+        pinned.chain(rest).collect()
     }
 
     /// Remembers a server connected to, ahead of the others, in place of what was kept for
@@ -1114,6 +1243,53 @@ pub fn unreadable_message(file: &std::path::Path, kept: Option<&std::path::Path>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_recent_comparisons_outlast_newer_ones_and_clearing() {
+        let mut cfg = Config::default();
+        let pair = |n: usize| vec![format!("/l/{n}"), format!("/r/{n}")];
+        cfg.add_recent_compare(&pair(0));
+        cfg.set_pinned(&pair(0), true);
+        cfg.set_recent_name(&pair(0), " First ");
+        cfg.add_recent_compare(&pair(1));
+        cfg.set_recent_name(&pair(1), "Second");
+        for n in 2..30 {
+            cfg.add_recent_compare(&pair(n));
+        }
+        // 20 newest, and the pinned one besides; names go with what is dropped.
+        assert_eq!(cfg.recent_compares.len(), 21);
+        assert!(cfg.recent_compares.contains(&pair(0)));
+        assert!(!cfg.recent_compares.contains(&pair(1)));
+        assert_eq!(cfg.recent_name(&pair(0)), Some("First"));
+        assert_eq!(cfg.recent_name(&pair(1)), None);
+        assert_eq!(cfg.recent_compares_listed()[0], &pair(0));
+        assert_eq!(cfg.recent_compares_listed()[1], &pair(29));
+
+        cfg.set_recent_name(&pair(29), "Newest");
+        let cleared = cfg.take_unpinned_compares();
+        assert_eq!(cleared.compares.len(), 20);
+        assert_eq!(cfg.recent_name(&pair(29)), None);
+        assert_eq!(cfg.recent_compares, [pair(0)]);
+        // A comparison made before putting them back keeps the names of those cleared.
+        cfg.add_recent_compare(&pair(40));
+        cfg.restore_recent_compares(cleared);
+        assert_eq!(cfg.recent_compares.len(), 21);
+        assert_eq!(cfg.recent_name(&pair(29)), Some("Newest"));
+
+        // A blank name takes it away; only listed comparisons are pinned or named.
+        cfg.set_recent_name(&pair(0), "  ");
+        assert_eq!(cfg.recent_name(&pair(0)), None);
+        cfg.set_pinned(&pair(1), true);
+        cfg.set_recent_name(&pair(1), "Gone");
+        assert!(!cfg.is_pinned(&pair(1)));
+        assert_eq!(cfg.recent_name(&pair(1)), None);
+
+        cfg.set_recent_name(&pair(0), "Kept");
+        cfg.remove_recent_compare(&pair(0));
+        assert!(!cfg.is_pinned(&pair(0)));
+        assert_eq!(cfg.recent_name(&pair(0)), None);
+        assert_eq!(cfg.recent_names.len(), 1);
+    }
 
     fn ws(name: &str, n: usize) -> Workspace {
         Workspace {

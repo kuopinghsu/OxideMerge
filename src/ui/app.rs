@@ -3769,8 +3769,8 @@ enum ToastAction {
 enum ToastUndo {
     /// The last edit of this tab.
     Tab(u64),
-    /// These recent comparisons, after they were cleared.
-    Recent(Vec<Vec<String>>),
+    /// These recent comparisons and their names, after they were cleared.
+    Recent(crate::config::ClearedRecent),
     /// This workspace, deleted from this index of [`Config::workspaces`].
     Workspace(usize, Workspace),
 }
@@ -3803,6 +3803,11 @@ pub struct OxideMergeApp {
     /// that copy is gone (its tab was closed), the field is emptied instead of naming nothing.
     start_fetched: [Option<String>; 3],
     start_three_way: bool,
+    /// The start page's path field rows as last drawn, with the field each is for: a file
+    /// dropped on one goes in it.
+    start_drop_rows: Vec<(usize, egui::Rect)>,
+    /// The recent comparison being named on the start page.
+    recent_rename: Option<RecentRename>,
     options_dlg: Option<OptionsDialog>,
     rule_dlg: Option<RuleDialog>,
     patch_dlg: Option<PatchDialog>,
@@ -4528,6 +4533,12 @@ fn recent_name(s: &str) -> String {
         .unwrap_or_else(|| s.to_string())
 }
 
+/// A recent comparison on a line: the name it was given, or else the names of its sides.
+fn recent_title(cfg: &Config, paths: &[String]) -> String {
+    cfg.recent_name(paths)
+        .map_or_else(|| recent_label(paths), str::to_owned)
+}
+
 /// One recent compare on a line: the names of its sides.
 fn recent_label(paths: &[String]) -> String {
     paths
@@ -4781,13 +4792,145 @@ fn shorten(s: &str, max: usize) -> String {
 }
 
 /// Card of the start page's recent list: the compared names, with where they are below.
-fn recent_card(ui: &mut egui::Ui, w: f32, paths: &[String]) -> egui::Response {
+/// What the start page's fields still need, or what comparing them opens.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum StartCheck {
+    /// The `k`th side shown is empty.
+    Need(usize),
+    /// Nothing is at the `k`th side's path.
+    Missing(usize),
+    /// Every side names something: the kind of comparison, as [`compare_kind`] names it.
+    Ready(&'static str),
+}
+
+/// Checks the start page's fields `slots`, from the first side to the last.
+fn start_check(paths: &[String; 3], slots: &[usize]) -> StartCheck {
+    let text = |s: usize| paths[s].trim().trim_matches('"');
+    if let Some(k) = slots.iter().position(|&s| text(s).is_empty()) {
+        return StartCheck::Need(k);
+    }
+    if let Some(k) = slots
+        .iter()
+        .position(|&s| path_kind(text(s)) == PathKind::Missing)
+    {
+        return StartCheck::Missing(k);
+    }
+    let shown: Vec<String> = slots.iter().map(|&s| text(s).to_owned()).collect();
+    StartCheck::Ready(compare_kind(&shown))
+}
+
+/// The kind of comparison the paths or addresses `paths` open, in a few words: folders, files,
+/// a 3-way merge, web pages or files on a server, or that a path leads nowhere now.
+fn compare_kind(paths: &[String]) -> &'static str {
+    if paths.iter().any(|p| web::is_url(p)) {
+        return tr("start.kind_web");
+    }
+    if paths.iter().any(|p| remote_scheme(p).is_some()) {
+        return tr("start.kind_remote");
+    }
+    let kinds: Vec<PathKind> = paths.iter().map(|p| path_kind(p)).collect();
+    if kinds.contains(&PathKind::Missing) {
+        tr("start.kind_missing")
+    } else if paths.len() == 3 {
+        tr("start.kind_three_way")
+    } else if kinds.iter().all(|&k| k == PathKind::Dir) {
+        tr("start.kind_folders")
+    } else {
+        tr("start.kind_files")
+    }
+}
+
+/// Where files dragged over the window are: from the system, which knows during a drag from
+/// another program when egui does not, or else egui's last pointer position.
+fn drop_pointer(ctx: &egui::Context) -> Option<egui::Pos2> {
+    crate::ui::os_cursor::pointer(ctx).or_else(|| ctx.input(|i| i.pointer.latest_pos()))
+}
+
+/// Whether one file dropped on the window opens by itself, rather than being one side of a
+/// comparison: a project, a saved review or comparison, or a file holding conflict markers.
+fn opens_alone(p: &Path) -> bool {
+    project::is_project(p)
+        || text::extension(p) == crate::core::review::EXT
+        || saved::is_saved_compare(p)
+        || (p.is_file()
+            && conflict::has_markers(p)
+            && text::load_doc(p, None).is_ok_and(|doc| conflict::parse(&doc.lines).is_some()))
+}
+
+/// A recent comparison being named on the start page, and the name typed so far.
+struct RecentRename {
+    paths: Vec<String>,
+    name: String,
+    /// Whether the field was given the keyboard focus yet.
+    focused: bool,
+}
+
+/// The field a recent comparison is named in, in place of its card. Returns, once done, the
+/// name to give it (Enter, or clicking elsewhere), or `None` to leave it as it was (Escape).
+fn rename_field(ui: &mut egui::Ui, w: f32, r: &mut RecentRename) -> Option<Option<String>> {
+    // Read before the field takes the key to give up the focus with.
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let field = ui
+        .allocate_ui_with_layout(vec2(w, 56.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut r.name)
+                    .hint_text(tr("start.recent_name_hint"))
+                    .desired_width(w),
+            )
+        })
+        .inner;
+    if !r.focused {
+        field.request_focus();
+        r.focused = true;
+        return None;
+    }
+    if escape {
+        return Some(None);
+    }
+    (field.lost_focus() || !field.has_focus()).then(|| Some(r.name.clone()))
+}
+
+/// What was done to a recent comparison's card.
+#[derive(Default)]
+struct CardUse {
+    open: bool,
+    pin: bool,
+}
+
+/// A recent comparison on the start page: its name, or its sides' names, over the kind of
+/// comparison and the folders it is in. A pinned one shows its pin; pointing at one shows a pin
+/// to pin it with.
+fn recent_card(
+    ui: &mut egui::Ui,
+    w: f32,
+    paths: &[String],
+    name: Option<&str>,
+    pinned: bool,
+) -> (egui::Response, CardUse) {
     let p = pal(ui);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
+    let mut used = CardUse {
+        open: resp.clicked(),
+        pin: false,
+    };
+    let names: Vec<String> = paths.iter().map(|p| recent_name(p)).collect();
+    let title = name.map_or_else(|| names.join("  ↔  "), str::to_owned);
+    let kind = compare_kind(paths);
+    // Read out as its name, or its sides' names, and its kind.
+    let spoken = name.map_or_else(|| names.join(" ↔ "), str::to_owned);
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{spoken}, {kind}"))
+    });
     if !ui.is_rect_visible(rect) {
-        return resp;
+        return (resp, used);
     }
-    let hovered = resp.hovered();
+    // The pin, while pinned, pointed at or reached with the keyboard (on the card or itself).
+    let pin_id = resp.id.with("pin");
+    let pin_had_focus = ui
+        .data(|d| d.get_temp::<egui::Id>(pin_id))
+        .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
+    let show_pin = pinned || ui.rect_contains_pointer(rect) || resp.has_focus() || pin_had_focus;
+    let hovered = resp.hovered() || ui.rect_contains_pointer(rect);
     ui.painter().rect(
         rect,
         theme::radius::LG,
@@ -4826,33 +4969,70 @@ fn recent_card(ui: &mut egui::Ui, w: f32, paths: &[String]) -> egui::Response {
             .map(|d| d.display().to_string())
             .unwrap_or_default()
     };
-    let names: Vec<String> = paths.iter().map(|p| recent_name(p)).collect();
     let mut dirs: Vec<String> = paths.iter().map(dir).collect();
     dirs.dedup();
+    // A named comparison tells its files apart below its name; others, the folders they are in.
+    let source = if name.is_some() {
+        names.join("  ↔  ")
+    } else {
+        dirs.retain(|d| !d.is_empty());
+        dirs.join("  ↔  ")
+    };
+    let context = if source.is_empty() {
+        kind.to_owned()
+    } else {
+        format!("{kind}  ·  {source}")
+    };
+    let pin_w = if show_pin {
+        theme::icon_px(16.0) + 12.0
+    } else {
+        0.0
+    };
     let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
         egui::pos2(rect.left() + 14.0 + theme::icon_px(16.0), rect.top()),
-        egui::pos2(rect.right() - 10.0, rect.bottom()),
+        egui::pos2(rect.right() - 10.0 - pin_w, rect.bottom()),
     ));
     let x = rect.left() + 20.0 + theme::icon_px(16.0);
-    let has_dirs = dirs.iter().any(|d| !d.is_empty());
     clip.text(
-        egui::pos2(x, rect.center().y - if has_dirs { 8.0 } else { 0.0 }),
+        egui::pos2(x, rect.center().y - 8.0),
         Align2::LEFT_CENTER,
-        names.join("  ↔  "),
+        &title,
         theme::semibold(theme::size::control()),
         p.text,
     );
     clip.text(
         egui::pos2(x, rect.center().y + 9.0),
         Align2::LEFT_CENTER,
-        dirs.join("  ↔  "),
+        context,
         FontId::proportional(theme::size::small()),
         p.text_dim,
     );
     widgets::focus_ring(ui, &resp, rect, theme::radius::LG);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, names.join(" ↔ ")));
-    resp.on_hover_text(paths.join("\n"))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    if show_pin {
+        let size = theme::icon_px(16.0);
+        let at = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 10.0 - size / 2.0, rect.center().y),
+            egui::Vec2::splat(size),
+        );
+        let label = if pinned {
+            tr("start.recent_unpin")
+        } else {
+            tr("start.recent_pin")
+        };
+        // Its own place over the card, taking none of the row's room.
+        let mut over = ui.new_child(egui::UiBuilder::new().id_salt(pin_id).max_rect(at));
+        let pin = widgets::mini_icon_button(&mut over, Icon::Pin, label);
+        if pinned && !pin.hovered() {
+            // Pinned shows in the accent color, over the button's own dimmer drawing.
+            crate::ui::icons::paint(ui.painter(), pin.rect.shrink(2.5), Icon::Pin, p.accent);
+        }
+        ui.data_mut(|d| d.insert_temp(pin_id, pin.id));
+        used.pin = pin.clicked();
+    }
+    let resp = resp
+        .on_hover_text(paths.join("\n"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    (resp, used)
 }
 
 /// Marks a path field with what the typed path points to, and outlines it when nothing is there.
@@ -5888,6 +6068,8 @@ impl OxideMergeApp {
             start_paths: Default::default(),
             start_fetched: Default::default(),
             start_three_way: false,
+            start_drop_rows: Vec::new(),
+            recent_rename: None,
             options_dlg: None,
             patch_dlg: None,
             stats_dlg: None,
@@ -10097,7 +10279,7 @@ impl OxideMergeApp {
         }
         let recent = plain(tr("label.recent"));
         for paths in &self.cfg.recent_compares {
-            let label = recent_label(paths);
+            let label = recent_title(&self.cfg, paths);
             let icon = if paths.first().is_some_and(|p| web::is_url(p)) {
                 Icon::Globe
             } else {
@@ -12669,8 +12851,14 @@ impl OxideMergeApp {
         // A More menu opened in one tab is not shown open in another.
         widgets::set_overflow_owner(ctx, self.tabs.get(self.active).map_or(0, |t| t.id));
         // Open menus, context menus, popups and toolbars' More menus take Escape to close.
+        // A name being typed on the start page is dropped once a comparison covers the page.
+        if !self.tabs.is_empty() {
+            self.recent_rename = None;
+        }
         let escape_reserved = egui::Popup::is_any_open(ctx)
             || widgets::overflow_menu_open(ctx)
+            // Escape leaves the name of a recent comparison as it was.
+            || self.recent_rename.is_some()
             || match self.tabs.get(self.active).map(|t| t.content.view()) {
                 Some(Content::Text(v)) => v.handles_escape(),
                 Some(Content::Binary(v)) => v.find.open || v.goto.is_some(),
@@ -13021,13 +13209,18 @@ impl OxideMergeApp {
         ui.add_enabled_ui(!recent.is_empty(), |ui| {
             submenu_list(ui, tr("menu.open_recent"), |ui| {
                 for paths in recent.iter().take(10) {
-                    if ui.button(recent_label(paths)).clicked() {
+                    if ui.button(recent_title(&self.cfg, paths)).clicked() {
                         m.recent = Some(paths.clone());
                         ui.close();
                     }
                 }
                 ui.separator();
-                if ui.button(tr("menu.clear_recent")).clicked() {
+                // Clearing keeps the pinned ones, so with only those it has nothing to do.
+                let unpinned = recent.iter().any(|x| !self.cfg.is_pinned(x));
+                if ui
+                    .add_enabled(unpinned, egui::Button::new(tr("menu.clear_recent")))
+                    .clicked()
+                {
                     m.clear_recent = true;
                     ui.close();
                 }
@@ -15408,6 +15601,9 @@ impl OxideMergeApp {
         let mut compare: Option<Vec<String>> = None;
         let mut edit: Option<Vec<String>> = None;
         let mut remove: Option<Vec<String>> = None;
+        let mut rename: Option<Vec<String>> = None;
+        let mut rename_done: Option<Option<String>> = None;
+        let mut pin: Option<(Vec<String>, bool)> = None;
         let mut clear_recent = false;
         // Fill the panel width so the scrollbar sits on the window edge, not beside the
         // centered column (ScrollArea would otherwise shrink to the column + side spacer).
@@ -15552,30 +15748,65 @@ impl OxideMergeApp {
 
                         if !self.cfg.recent_compares.is_empty() {
                             ui.add_space(16.0);
+                            let unpinned = self
+                                .cfg
+                                .recent_compares
+                                .iter()
+                                .any(|x| !self.cfg.is_pinned(x));
                             ui.horizontal(|ui| {
                                 ui.set_width(w);
                                 widgets::caption(ui, tr("label.recent"));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let full = tr("menu.clear_recent");
-                                    if widgets::ghost_button_named(
-                                        ui,
-                                        tr("start.recent_clear"),
-                                        full,
-                                    )
-                                    .on_hover_text(full)
-                                    .clicked()
-                                    {
-                                        clear_recent = true;
-                                    }
-                                });
+                                // Clearing keeps the pinned ones, so it shows only with others.
+                                if unpinned {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let full = tr("menu.clear_recent");
+                                        if widgets::ghost_button_named(
+                                            ui,
+                                            tr("start.recent_clear"),
+                                            full,
+                                        )
+                                        .on_hover_text(full)
+                                        .clicked()
+                                        {
+                                            clear_recent = true;
+                                        }
+                                    });
+                                }
                             });
                             let card_w = (w - 12.0) / 2.0;
+                            // Every pinned one, then the newest others, eight in all at least.
+                            let pins = self.cfg.pinned_compares.len();
+                            let listed: Vec<Vec<String>> = self
+                                .cfg
+                                .recent_compares_listed()
+                                .into_iter()
+                                .take(pins.max(8))
+                                .cloned()
+                                .collect();
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
-                                for paths in self.cfg.recent_compares.iter().take(8) {
-                                    let resp = recent_card(ui, card_w, paths);
-                                    if resp.clicked() {
+                                for paths in &listed {
+                                    if let Some(r) =
+                                        self.recent_rename.as_mut().filter(|r| &r.paths == paths)
+                                    {
+                                        if let Some(done) = rename_field(ui, card_w, r) {
+                                            rename_done = Some(done);
+                                        }
+                                        continue;
+                                    }
+                                    let pinned = self.cfg.is_pinned(paths);
+                                    let (resp, used) = recent_card(
+                                        ui,
+                                        card_w,
+                                        paths,
+                                        self.cfg.recent_name(paths),
+                                        pinned,
+                                    );
+                                    if used.open {
                                         compare = Some(paths.clone());
+                                    }
+                                    if used.pin {
+                                        pin = Some((paths.clone(), !pinned));
                                     }
                                     resp.context_menu(|ui| {
                                         widgets::menu_setup(ui);
@@ -15585,6 +15816,19 @@ impl OxideMergeApp {
                                         }
                                         if ui.button(tr("start.recent_edit")).clicked() {
                                             edit = Some(paths.clone());
+                                            ui.close();
+                                        }
+                                        if ui.button(tr("start.recent_rename")).clicked() {
+                                            rename = Some(paths.clone());
+                                            ui.close();
+                                        }
+                                        let label = if pinned {
+                                            tr("start.recent_unpin")
+                                        } else {
+                                            tr("start.recent_pin")
+                                        };
+                                        if ui.button(label).clicked() {
+                                            pin = Some((paths.clone(), !pinned));
                                             ui.close();
                                         }
                                         ui.separator();
@@ -15623,6 +15867,29 @@ impl OxideMergeApp {
         }
         if let Some(paths) = remove {
             self.cfg.remove_recent_compare(&paths);
+        }
+        if let Some((paths, on)) = pin {
+            self.cfg.set_pinned(&paths, on);
+        }
+        // A name finished is given before another is started.
+        if let Some(done) = rename_done {
+            if let (Some(r), Some(name)) = (self.recent_rename.take(), done) {
+                self.cfg.set_recent_name(&r.paths, &name);
+            }
+        }
+        if let Some(paths) = rename {
+            let name = self.cfg.recent_name(&paths).unwrap_or_default().to_owned();
+            self.recent_rename = Some(RecentRename {
+                paths,
+                name,
+                focused: false,
+            });
+        }
+        // A comparison removed while being named is named no more.
+        if let Some(r) = &self.recent_rename {
+            if !self.cfg.recent_compares.contains(&r.paths) {
+                self.recent_rename = None;
+            }
         }
         if clear_recent {
             self.clear_recent();
@@ -15677,17 +15944,16 @@ impl OxideMergeApp {
     /// Empties the recent comparisons, with a toast that can put them back, together with any
     /// cleared just before whose toast this one replaces.
     fn clear_recent(&mut self) {
-        let mut cleared = std::mem::take(&mut self.cfg.recent_compares);
+        // Pinned ones stay.
+        let mut cleared = self.cfg.take_unpinned_compares();
         let earlier = self.toasts.iter().find_map(|t| match &t.undo {
             Some(ToastUndo::Recent(earlier)) => Some(earlier.clone()),
             _ => None,
         });
-        for paths in earlier.into_iter().flatten() {
-            if !cleared.contains(&paths) {
-                cleared.push(paths);
-            }
+        if let Some(earlier) = earlier {
+            cleared.merge(earlier);
         }
-        if !cleared.is_empty() {
+        if !cleared.compares.is_empty() {
             self.push_toast(
                 tr("msg.recent_cleared").to_owned(),
                 false,
@@ -15752,33 +16018,50 @@ impl OxideMergeApp {
         let p = pal(ui);
         let mut go = false;
         let mut more = false;
+        let mut swap = false;
+        let three = self.start_three_way;
         widgets::card(ui)
             .inner_margin(Margin::same(theme::space::XL))
             .show(ui, |ui| {
                 ui.set_width(w - 34.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
-                ui.horizontal(|ui| {
-                    widgets::inline_icon(ui, Icon::Compare, p.accent);
-                    ui.label(
-                        egui::RichText::new(tr("start.compare"))
-                            .font(theme::semibold(theme::size::subtitle())),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        widgets::toggle_button(
-                            ui,
-                            &mut self.start_three_way,
-                            tr("start.three_way"),
-                            tr("start.three_way_tip"),
+                // The Start tiles above pick two or three sides: the form says which it is.
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.horizontal(|ui| {
+                        widgets::inline_icon(ui, Icon::Compare, p.accent);
+                        let title = if three {
+                            tr("start.three_way_title")
+                        } else {
+                            tr("start.compare")
+                        };
+                        ui.label(
+                            egui::RichText::new(title)
+                                .font(theme::semibold(theme::size::subtitle())),
                         );
                     });
+                    ui.label(
+                        egui::RichText::new(if three {
+                            tr("start.three_way_desc")
+                        } else {
+                            tr("start.two_way_desc")
+                        })
+                        .size(theme::size::small())
+                        .color(p.text_dim),
+                    );
                 });
-                let three = self.start_three_way;
-                let slots: &[usize] = if three { &[0, 1, 2] } else { &[0, 2] };
+                let slots = self.start_slots();
                 let sides = slots.len();
-                // Side chip, gaps and the three browse buttons around the path field.
-                let field_w = ui.available_width() - 60.0 - 4.0 - 8.0 - 3.0 * 30.0 - 16.0 - 40.0;
+                // Side chip, gaps, and the browse and swap buttons around the path field.
+                let field_w = ui.available_width() - 60.0 - 4.0 - 8.0 - 4.0 * 30.0 - 20.0 - 40.0;
+                let hovered_files = ui.input(|i| i.raw.hovered_files.len());
+                let target = (hovered_files == 1)
+                    .then(|| self.start_drop_slot(drop_pointer(ui.ctx())))
+                    .flatten();
+                let mut rows = Vec::new();
+                let mut swap_w = None;
                 for (k, &s) in slots.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    let row = ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let chip = ui.allocate_ui_with_layout(
                             vec2(60.0, 28.0),
@@ -15811,20 +16094,98 @@ impl OxideMergeApp {
                         {
                             self.start_remote_connect(RemoteTarget::Start(s));
                         }
+                        // Swapping Left and Right sits on the first row, a gap of its width
+                        // on the others, so the fields line up.
+                        if k == 0 {
+                            let filled = !self.start_paths[0].trim().is_empty()
+                                || !self.start_paths[2].trim().is_empty();
+                            let b = widgets::icon_button_enabled(
+                                ui,
+                                filled,
+                                Icon::Swap,
+                                tr("btn.swap"),
+                            );
+                            swap |= b.clicked();
+                            swap_w = Some(b.rect.width());
+                        } else {
+                            ui.add_space(swap_w.unwrap_or(26.0) + 4.0);
+                        }
                     });
+                    rows.push((s, row.response.rect));
+                    // While one file is dragged over the window, the field it would go in.
+                    if target == Some(s) {
+                        let r = row.response.rect.expand(4.0);
+                        ui.painter().rect_filled(
+                            r,
+                            theme::radius::MD,
+                            p.accent.gamma_multiply(0.08),
+                        );
+                        ui.painter().extend(egui::Shape::dashed_line(
+                            &[
+                                r.left_top(),
+                                r.right_top(),
+                                r.right_bottom(),
+                                r.left_bottom(),
+                                r.left_top(),
+                            ],
+                            Stroke::new(1.5_f32, p.accent),
+                            6.0,
+                            4.0,
+                        ));
+                    }
                 }
-                let ready = slots
+                self.start_drop_rows = rows;
+                let filled = slots
                     .iter()
                     .all(|&s| !self.start_paths[s].trim().is_empty());
-                go &= ready;
+                go &= filled;
+                // What the fields still need, or what comparing them opens.
+                let check = start_check(&self.start_paths, slots);
                 ui.horizontal(|ui| {
                     ui.add_space(64.0);
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let (icon, color, text) = match check {
+                        StartCheck::Need(k) => (
+                            None,
+                            p.text_dim,
+                            trf(
+                                "start.need_path",
+                                &[("side", crate::core::report::side_name(k, sides).into())],
+                            ),
+                        ),
+                        StartCheck::Missing(k) => (
+                            Some(Icon::Warning),
+                            p.warning,
+                            trf(
+                                "start.not_found",
+                                &[("side", crate::core::report::side_name(k, sides).into())],
+                            ),
+                        ),
+                        StartCheck::Ready(kind) => (
+                            Some(Icon::Check),
+                            p.success,
+                            trf("start.ready", &[("kind", kind.into())]),
+                        ),
+                    };
+                    if let Some(icon) = icon {
+                        widgets::inline_icon(ui, icon, color);
+                    }
+                    ui.label(
+                        egui::RichText::new(text)
+                            .size(theme::size::small())
+                            .color(color),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(64.0);
+                    // Stressed only once every side names something there.
+                    let ready = matches!(check, StartCheck::Ready(_));
                     go |= widgets::bar_button(
                         ui,
-                        ready,
+                        filled,
                         Some(Icon::Compare),
                         tr("btn.compare"),
-                        true,
+                        ready,
                     )
                     .clicked();
                     more = widgets::ghost_button(ui, tr("start.more_options")).clicked();
@@ -15838,7 +16199,53 @@ impl OxideMergeApp {
                     });
                 });
             });
+        if swap {
+            self.start_paths.swap(0, 2);
+            self.start_fetched.swap(0, 2);
+        }
         (go, more)
+    }
+
+    /// The start page's path fields shown: Left and Right, and the base between them.
+    fn start_slots(&self) -> &'static [usize] {
+        if self.start_three_way {
+            &[0, 1, 2]
+        } else {
+            &[0, 2]
+        }
+    }
+
+    /// The start page field one file dropped with the pointer at `pos` goes in: the one under
+    /// it, or else the first empty one. `None` when every field is filled and the pointer is
+    /// over none of them.
+    fn start_drop_slot(&self, pos: Option<egui::Pos2>) -> Option<usize> {
+        let slots = self.start_slots();
+        let under = pos.and_then(|pos| {
+            self.start_drop_rows
+                .iter()
+                .find(|(s, r)| slots.contains(s) && r.contains(pos))
+                .map(|&(s, _)| s)
+        });
+        under.or_else(|| {
+            slots
+                .iter()
+                .copied()
+                .find(|&s| self.start_paths[s].trim().is_empty())
+        })
+    }
+
+    /// Puts `path` in a start page field. Filling the last empty one leaves nothing to do but
+    /// compare, so it does; a field that held a path already is only replaced.
+    fn start_fill(&mut self, s: usize, path: String) {
+        let compare = self.start_paths[s].trim().is_empty()
+            && self
+                .start_slots()
+                .iter()
+                .all(|&o| o == s || !self.start_paths[o].trim().is_empty());
+        self.start_paths[s] = path;
+        if compare {
+            self.submit_start();
+        }
     }
 
     // ---------- dialogs ----------
@@ -17562,15 +17969,9 @@ impl OxideMergeApp {
         }
     }
 
-    fn handle_drops(&mut self, ctx: &egui::Context) {
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .collect()
-        });
-        let busy = self.prompt.is_some()
+    /// Whether something in front takes no dropped files: they are then ignored.
+    fn drops_busy(&self) -> bool {
+        self.prompt.is_some()
             || self.sync_recovery.is_some()
             || self.patch_dlg.is_some()
             || self.stats_dlg.is_some()
@@ -17582,8 +17983,18 @@ impl OxideMergeApp {
             || matches!(
                 self.tabs.get(self.active).map(|t| t.content.view()),
                 Some(Content::Folder(v)) if v.has_dialog()
-            );
-        if dropped.is_empty() || busy {
+            )
+    }
+
+    fn handle_drops(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if dropped.is_empty() || self.drops_busy() {
             return;
         }
         // One rules file is imported, as are any dropped on the options; more are compared.
@@ -17623,6 +18034,15 @@ impl OxideMergeApp {
                 }
             }
             return;
+        }
+        // One file dropped on the start page goes in the field it was dropped on, or the
+        // first empty one.
+        if self.tabs.is_empty() && dropped.len() == 1 && !opens_alone(&dropped[0]) {
+            if let Some(s) = self.start_drop_slot(drop_pointer(ctx)) {
+                let path = dropped[0].display().to_string();
+                self.start_fill(s, path);
+                return;
+            }
         }
         if dropped.len() >= 2 {
             // More than three are refused with a message rather than some silently left out.
@@ -18446,7 +18866,20 @@ impl eframe::App for OxideMergeApp {
             self.push_toast(m, false, Some(ToastUndo::Tab(id)));
         }
         self.toasts_ui(ctx);
-        drop_overlay(ctx, self.open_dlg.is_some());
+        // One file dragged over the start page is shown going in a field, not over all of it.
+        let into_field = self.tabs.is_empty()
+            && self.open_dlg.is_none()
+            && self.options_dlg.is_none()
+            && !self.drops_busy()
+            && ctx.input(|i| i.raw.hovered_files.len()) == 1
+            && self.start_drop_slot(drop_pointer(ctx)).is_some();
+        if into_field {
+            // The window hears nothing of a drag from another program, so it is drawn again
+            // for the outline to follow the field under the pointer.
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        } else {
+            drop_overlay(ctx, self.open_dlg.is_some());
+        }
         theme::recolor_tooltips(ctx);
         self.save_session();
         if self.pass_on.is_some() {

@@ -290,19 +290,42 @@ comparison in the form below. *Conflict* opens a file that contains conflict mar
 *Clipboard* compares the text on the clipboard, and *Sample* opens the sample folders described
 below.
 Compare files or folders:: Enter a *Left* path and a *Right* path.
-You can type or paste a path, or click the file and folder buttons next to the field. Click *3-way*
-to add a *Middle* path. Click *More options…* to open the *Select files or folders* dialog with
-these paths.
++
+--
+* Type or paste a path, or click the file and folder buttons next to the field.
+* Drop a file on a field to put it in that field. A file dropped elsewhere on the page goes in the
+  first empty field, as does one dropped on Linux, where the system does not say where it was
+  dropped. When that fills the last empty field, the comparison opens. Dropping two or
+  three files at once compares them straight away.
+* The swap button after the *Left* field swaps the *Left* and *Right* paths.
+* A line under the fields says what is still needed: a side with no path, or a path where nothing
+  is found. When every side names something, it says *Ready to compare* and the kind of
+  comparison, and *Compare* is shown as the main button.
+* With *3-way* chosen in the *Start* row, the form is titled *3-way merge* and adds a *Middle* path
+  for the base both sides started from. *Conflict* is the other way into a 3-way merge: it opens
+  one file that already holds conflict markers.
+* Click *More options…* to open the *Select files or folders* dialog with these paths.
+--
 Open conflict file:: Resolve a file that contains conflict markers. See <<conflict-files>>.
 Release summary / Compare baselines:: Compare two folders or saved reviews as two releases.
 See <<baselines>>.
-Recent:: Your last comparisons, shown as cards.
+Recent:: Your last comparisons, shown as cards. Each card shows the names of the compared files
+or folders. Below them it shows the kind of comparison (for example *Files*, *Folders* or *Web
+pages*) and the folders they are in.
 +
 --
 * Click a card to run that comparison again.
-* Right-click a card to change its paths (*Change paths...*) or remove it (*Remove from Recent*).
-* Click *Clear*, at the right of the *Recent* heading, to empty the list. *File → Open recent →
-  Clear recent comparisons* does the same. A message then offers *Undo* for a few seconds.
+* Right-click a card to change its paths (*Change paths...*), give it a name (*Rename...*), pin it
+  (*Pin to top*) or remove it (*Remove from Recent*).
+* A named card shows its name, with the files' names below it. *File → Open recent* and the
+  command palette list it by its name too. To name it, type the name and press kbd:[Enter];
+  kbd:[Esc] leaves the name as it was, and an empty name takes the name away.
+* Pinned cards come first and show a pin. Point at a card and click its pin to pin it, or click
+  the pin of a pinned card to unpin it. Pinned comparisons stay in the list however many newer
+  ones you open.
+* Click *Clear*, at the right of the *Recent* heading, to empty the list of all but the pinned
+  comparisons. *File → Open recent → Clear recent comparisons* does the same. A message then
+  offers *Undo* for a few seconds.
 --
 
 When the recent list is empty, for example on the first start, the start page shows *Open a sample*.

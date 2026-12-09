@@ -14,6 +14,7 @@ pub mod job_dialog;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod markdown_view;
+mod os_cursor;
 pub mod page_images;
 pub mod palette;
 pub(crate) mod remote_folder;

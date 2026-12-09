@@ -14,8 +14,23 @@ release on GitHub uses its section of this file as the release notes.
   its record (by key when matching by key), whether it is modified, unchanged or on one side only,
   each side's whole value with what differs marked, and how much two numbers differ. It replaces
   the cell bar above the table.
+- Recent comparisons can be pinned to the top of the start page, with their card's pin or a
+  right-click, and given a name, which the start page, *File → Open recent* and the command palette
+  show in place of the files' names. Pinned comparisons stay however many newer ones are opened,
+  and when the others are cleared.
+- The start page swaps its *Left* and *Right* paths with a button after the *Left* field.
 
 ### Changed
+
+- A file dropped on a start page path field goes in that field, and one dropped elsewhere on the
+  page (or anywhere on Linux, which does not say where) in the first empty field, rather than opening the *Select files or folders* dialog; filling
+  the last empty field compares them. A line under the fields says which side still needs a path,
+  or where nothing is found, or that they are ready and what kind of comparison they make. *Compare*
+  is the main button only then.
+- The start page's form no longer has a *3-way* switch of its own beside the *Start* row's: it is
+  titled *3-way merge* when that is chosen, and says how it differs from *Conflict*.
+- Recent comparison cards show the kind of comparison (files, folders, a 3-way merge, web pages,
+  files on a server, or not found) before the folders the files are in.
 
 - Optional panels are remembered per kind of view, across tabs and runs, rather than per tab:
   the side panel of folder and text comparisons (open or closed, and its width), the file
