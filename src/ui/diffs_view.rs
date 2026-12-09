@@ -1483,7 +1483,7 @@ impl DiffsView {
             ui.ctx().request_repaint_after(DISK_CHECK);
         }
         self.toolbar(ui, cfg);
-        egui::Panel::left(self.id.with("files"))
+        egui::Panel::left(widgets::remembered("all_differences_files"))
             .resizable(true)
             .default_size(260.0)
             .size_range(160.0..=520.0)

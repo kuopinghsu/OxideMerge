@@ -1094,7 +1094,9 @@ or by their names when the first row is the header.
   `B4`, the column and the record it belongs to (by its key when matching by key, such as
   *order_id 1002*), and whether it is modified, unchanged or on one side only. It also shows what
   each side has there in full, with the part that differs marked, and for two numbers how much they
-  differ, such as *Difference +0.005*. Drag the panel's top edge to make it taller.
+  differ, such as *Difference +0.005*. Drag the panel's top edge to make it taller, or click the
+  arrow at its start to fold it away to its heading, *Details*, and back. Every table opens with
+  the panel folded or shown, and as tall, as it was last left.
 * The chips above the table list *All* rows or only the *Changed* ones; when matching by key, also
   the *Added*, *Removed*, *Modified*, *Reordered* or *Ambiguous* ones, each with its count. Going to
   a row that is not listed shows all rows again.
@@ -1472,7 +1474,9 @@ The toolbar contains the following commands, from left to right:
 * *Find by name* (kbd:[Ctrl+F]) shows only the items whose names contain the text you type. It selects
   the text already in the field, so you can type a new one at once.
 * *Side panel*, at the right end, opens a drawer with the review, verification and baseline panels
-  (see <<analysis>>).
+  (see <<analysis>>). Drag its left edge to make it wider. The next folder comparison opens with
+  the drawer open or closed, and as wide, as it was last left, as does the file compare pane below
+  the list with its height; text comparisons remember their own drawer the same way.
 
 In a narrow window, *All differences* and *Export HTML* are shown as icons, and the chips show only
 their numbers.

@@ -2628,6 +2628,13 @@ impl FormattedKey {
 pub struct TextView {
     /// Whether the side drawer is open, and the panel it shows.
     pub drawer_open: bool,
+    /// Whether the drawer was open when last drawn, `None` before that: see
+    /// [`widgets::remember_open`].
+    drawer_seen: Option<bool>,
+    /// What the drawer's width and whether it is open are remembered under, shared by the
+    /// views of a kind: text tabs, or the file compares docked below a folder list, which
+    /// have less room.
+    pub drawer_memory: &'static str,
     pub drawer_tab: TextPanel,
     pub review_decision: Option<Box<crate::core::review_state::Decision>>,
     pub review_dirty: bool,
@@ -2816,6 +2823,8 @@ impl TextView {
         let bookmarks = vec![BTreeMap::new(); docs.len()];
         let mut v = TextView {
             drawer_open: false,
+            drawer_seen: None,
+            drawer_memory: "text_drawer",
             drawer_tab: TextPanel::Review,
             review_decision: None,
             review_dirty: false,
@@ -11701,18 +11710,54 @@ impl TextView {
         };
         let font = egui::TextStyle::Body.resolve(ui.style());
         let ink = ui.visuals().text_color();
-        egui::Panel::bottom(self.id.with("cell_details"))
+        // Folded away or shown, for every table and the next run, as the Tree view's details.
+        let memory = widgets::remembered("table_cell_details");
+        let was_shown = ui
+            .data_mut(|d| d.get_persisted::<bool>(memory.with("open")))
+            .unwrap_or(true);
+        let mut shown = was_shown;
+        let fold = |ui: &mut Ui, shown: &mut bool| {
+            let (icon, tip) = if *shown {
+                (Icon::Next, "analysis.tree_details_hide")
+            } else {
+                (Icon::ChevronRight, "analysis.tree_details_show")
+            };
+            if widgets::mini_icon_button(ui, icon, tr(tip))
+                .on_hover_text(tr(tip))
+                .clicked()
+            {
+                *shown = !*shown;
+            }
+        };
+        let frame = egui::Frame::new()
+            .fill(pal.frame_background)
+            .inner_margin(egui::Margin::symmetric(8, 6));
+        if !was_shown {
+            egui::Panel::bottom(memory.with("folded"))
+                .resizable(false)
+                .frame(frame)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        fold(ui, &mut shown);
+                        ui.label(RichText::new(tr("analysis.tree_details")).strong());
+                    });
+                });
+            if shown {
+                ui.data_mut(|d| d.insert_persisted(memory.with("open"), true));
+            }
+            return;
+        }
+        egui::Panel::bottom(memory)
             .resizable(true)
             .default_size(96.0)
             .min_size(64.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(pal.frame_background)
-                    .inner_margin(egui::Margin::symmetric(8, 6)),
-            )
+            .frame(frame)
             .show(ui, |ui| {
                 let Some((index, _)) = row else {
-                    ui.weak(tr("table.no_cell"));
+                    ui.horizontal(|ui| {
+                        fold(ui, &mut shown);
+                        ui.weak(tr("table.no_cell"));
+                    });
                     return;
                 };
                 let (state, differs) = self.cell_state(index, p, column);
@@ -11726,6 +11771,7 @@ impl TextView {
                     }
                 }
                 ui.horizontal_wrapped(|ui| {
+                    fold(ui, &mut shown);
                     ui.label(
                         RichText::new(address(p).unwrap_or_else(|| column_letters(column)))
                             .monospace()
@@ -11797,6 +11843,9 @@ impl TextView {
                         });
                     });
             });
+        if !shown {
+            ui.data_mut(|d| d.insert_persisted(memory.with("open"), false));
+        }
     }
 
     /// The sheets of a workbook as tabs below the table, each with how many rows differ.
@@ -14139,17 +14188,30 @@ impl TextView {
             documents: self.documents(),
             format: self.analysis_format(),
         };
+        widgets::remember_open(
+            ui,
+            self.drawer_memory,
+            &mut self.drawer_open,
+            &mut self.drawer_seen,
+        );
         self.toolbar(ui, &kinds);
         let tabs = self.panel_tabs();
         if self.drawer_open && !tabs.is_empty() {
             let mut tab = self.drawer_tab;
-            widgets::drawer(ui, self.id.with("drawer"), &mut tab, &tabs, |ui, tab| {
-                let verify = tab == TextPanel::Verification;
-                if tab == TextPanel::Review {
-                    self.hunk_review_ui(ui);
-                }
-                self.verification_ui(verify.then_some(ui), cfg);
-            });
+            widgets::drawer(
+                ui,
+                self.id.with("drawer"),
+                self.drawer_memory,
+                &mut tab,
+                &tabs,
+                |ui, tab| {
+                    let verify = tab == TextPanel::Verification;
+                    if tab == TextPanel::Review {
+                        self.hunk_review_ui(ui);
+                    }
+                    self.verification_ui(verify.then_some(ui), cfg);
+                },
+            );
             self.drawer_tab = tab;
         } else {
             self.verification_ui(None, cfg);

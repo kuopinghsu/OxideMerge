@@ -2270,10 +2270,13 @@ pub fn card(ui: &Ui) -> egui::Frame {
 
 /// Side drawer on the right of `ui`, for panels that work beside the main view (review,
 /// verification, baselines). With more than one tab a segmented control picks one; `add`
-/// draws the picked tab. The rest of `ui` stays for the main view.
+/// draws the picked tab. The rest of `ui` stays for the main view. Its width is the one
+/// dragged to last in any view's drawer named `memory`, in this run or one before; `id` is
+/// the view's own, for what it scrolls to.
 pub fn drawer<T: PartialEq + Copy>(
     ui: &mut Ui,
     id: egui::Id,
+    memory: &str,
     tab: &mut T,
     tabs: &[(T, &str)],
     add: impl FnOnce(&mut Ui, T),
@@ -2284,7 +2287,7 @@ pub fn drawer<T: PartialEq + Copy>(
             *tab = *t;
         }
     }
-    egui::Panel::right(id)
+    egui::Panel::right(remembered(memory))
         .resizable(true)
         .default_size(360.0)
         .size_range(280.0..=720.0)
@@ -2317,6 +2320,33 @@ pub fn drawer<T: PartialEq + Copy>(
                     add(ui, *tab)
                 });
         });
+}
+
+/// The id of an optional panel that every view of a kind shares, so that its size, which egui
+/// keeps under it, is remembered for the next view of that kind and the next run rather
+/// than for one view: views' own ids are new each time.
+pub fn remembered(memory: &str) -> egui::Id {
+    egui::Id::unique(("panel", memory))
+}
+
+/// Keeps a view's optional panel open or closed as a view of its kind was last set, in this
+/// run or one before: the first time the view is drawn it takes what is remembered under
+/// `memory`; after that, what it is changed to is remembered. `seen` is the view's own,
+/// `None` until it is first drawn.
+pub fn remember_open(ui: &Ui, memory: &str, open: &mut bool, seen: &mut Option<bool>) {
+    let id = remembered(memory).with("open");
+    match *seen {
+        None => {
+            if let Some(kept) = ui.data_mut(|d| d.get_persisted::<bool>(id)) {
+                *open = kept;
+            }
+        }
+        Some(before) if before != *open => {
+            ui.data_mut(|d| d.insert_persisted(id, *open));
+        }
+        Some(_) => {}
+    }
+    *seen = Some(*open);
 }
 
 /// Toolbar toggle that opens and closes the side drawer.

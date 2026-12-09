@@ -354,6 +354,9 @@ impl ReviewFilter {
 pub struct FolderView {
     /// Whether the side drawer is open, and the panel it shows.
     pub drawer_open: bool,
+    /// Whether the drawer was open when last drawn, `None` before that: see
+    /// [`widgets::remember_open`].
+    drawer_seen: Option<bool>,
     pub drawer_tab: FolderPanel,
     merge_verification: Box<super::merge_verification::FolderVerification>,
     pub workspace: crate::core::review_state::Workspace,
@@ -661,6 +664,8 @@ fn load_dock_view(it: &DirItem, roots: &[PathBuf], cfg: &Config, dopts: &DiffOpt
     };
     let mut v = TextView::new(docs, &cfg);
     v.keys_enabled = false;
+    // Its drawer, in a shorter pane, is remembered apart from the text tabs'.
+    v.drawer_memory = "docked_text_drawer";
     Ok(Some(Box::new(v)))
 }
 
@@ -891,6 +896,7 @@ impl FolderView {
         let archive_dirty = vec![false; archive_sources.len()];
         let mut v = FolderView {
             drawer_open: false,
+            drawer_seen: None,
             drawer_tab: FolderPanel::Review,
             merge_verification: Default::default(),
             workspace: Default::default(),
@@ -3304,7 +3310,7 @@ impl FolderView {
         let mut conflict_step = None;
         let mut skip = false;
         let mut retry = false;
-        egui::Panel::bottom(self.id.with("dock"))
+        egui::Panel::bottom(widgets::remembered("folder_file_pane"))
             .resizable(true)
             .default_size(avail * 0.45)
             .size_range(100.0..=(avail - 120.0).max(100.0))
@@ -4909,6 +4915,12 @@ impl FolderView {
         // Before the header, whose chips show the counts worked out with the list.
         self.update_visible(ui.ctx(), cfg);
         self.nav_text = self.nav_label(cfg);
+        widgets::remember_open(
+            ui,
+            "folder_drawer",
+            &mut self.drawer_open,
+            &mut self.drawer_seen,
+        );
         let (refresh, header_action) = self.header_bar(ui, cfg, named);
         // Another filter chosen than the one the server's side was fetched with: what that one
         // left out is still not shown, and this says why.
@@ -4933,9 +4945,16 @@ impl FolderView {
             let tabs = self.panel_tabs();
             let mut tab = self.drawer_tab;
             let mut out = (None, None);
-            widgets::drawer(ui, self.id.with("drawer"), &mut tab, &tabs, |ui, tab| {
-                out = self.panels(Some(ui), Some(tab), cfg);
-            });
+            widgets::drawer(
+                ui,
+                self.id.with("drawer"),
+                "folder_drawer",
+                &mut tab,
+                &tabs,
+                |ui, tab| {
+                    out = self.panels(Some(ui), Some(tab), cfg);
+                },
+            );
             self.drawer_tab = tab;
             out
         } else {
@@ -6371,6 +6390,11 @@ mod tests {
         v.edge_diff(true, &cfg);
         assert_eq!(at(&v).as_deref(), Some("a.txt"));
         assert_eq!(docked(&v).as_deref(), Some("a.txt"));
+        // A docked compare remembers its drawer apart from the text tabs', in its shorter pane.
+        let text = v.dock_view(find(&v, "a.txt"), &cfg).unwrap();
+        let empty = || crate::core::text::TextDoc::from_text(None, "");
+        let tab = TextView::new(vec![empty(), empty()], &cfg);
+        assert_ne!(text.drawer_memory, tab.drawer_memory);
     }
 
     #[test]

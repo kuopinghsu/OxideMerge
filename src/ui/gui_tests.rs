@@ -13842,3 +13842,182 @@ fn a_narrow_toolbar_puts_the_groups_that_dont_fit_in_a_more_menu() {
         "the More button doesn't take the keyboard"
     );
 }
+
+/// The side panel of a folder compare is open, and as wide, in the next folder compare as it
+/// was left in the one before: what is remembered belongs to the kind of view, not one tab.
+#[test]
+fn a_folder_compares_side_panel_opens_as_wide_as_it_was_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("l/a.txt", "one\n"), ("r/a.txt", "two\n")]);
+    let mut cfg = config();
+    cfg.language = "en".into();
+    let mut gui = Gui::with_config(
+        "remembered_panels",
+        cfg,
+        compare(&[d.join("l"), d.join("r")]),
+    );
+    gui.settle();
+    let toggle = tr("drawer.toggle");
+    let open = |gui: &Gui| gui.widget(toggle).toggled == Some(accesskit::Toggled::True);
+    assert!(!open(&gui));
+    gui.click(toggle);
+    gui.settle();
+    assert!(open(&gui));
+    // The panel's tab picker, which moves with its left edge.
+    let picker = |gui: &Gui| gui.widget(tr("workspace.title")).rect;
+    let before = picker(&gui);
+    // The panel's left edge, the picker's less the panel's margin.
+    let edge = Pos2::new(
+        before.left() - theme::space::LG as f32 + 1.0,
+        before.bottom() + 60.0,
+    );
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    gui.events.push(Event::PointerMoved(edge));
+    gui.frame();
+    gui.events.push(button(edge, true));
+    gui.frame();
+    for step in 1..=8 {
+        gui.events.push(Event::PointerMoved(
+            edge - egui::vec2(10.0 * step as f32, 0.0),
+        ));
+        gui.frame();
+    }
+    gui.events.push(button(edge - egui::vec2(80.0, 0.0), false));
+    gui.settle();
+    let wider = picker(&gui);
+    assert!(
+        (60.0..=100.0).contains(&(before.left() - wider.left())),
+        "{before:?} → {wider:?}"
+    );
+
+    gui.app.open(compare(&[d.join("l"), d.join("r")]).unwrap());
+    gui.settle();
+    assert_eq!(gui.app.tabs.len(), 2);
+    assert!(open(&gui), "open in the next folder compare");
+    assert!(
+        (picker(&gui).left() - wider.left()).abs() < 1.0,
+        "and as wide"
+    );
+}
+
+/// The files being compared take most of the window: the bars above and below them, at the
+/// default density, leave them at least these shares of its height, in a default window, a
+/// smaller one and the smallest tested.
+#[test]
+fn the_comparison_takes_most_of_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a.txt", "one\ntwo\n"),
+            ("b.txt", "one\nTWO\n"),
+            ("base.txt", "one\n2\n"),
+        ],
+    );
+    std::fs::write(d.join("a.bin"), [0_u8; 64]).unwrap();
+    std::fs::write(d.join("b.bin"), [1_u8; 64]).unwrap();
+    let text = tr("help.text_compare");
+    let views = [
+        (
+            "canvas_text",
+            compare(&[d.join("a.txt"), d.join("b.txt")]),
+            text,
+        ),
+        (
+            "canvas_merge",
+            compare(&[d.join("a.txt"), d.join("base.txt"), d.join("b.txt")]),
+            text,
+        ),
+        (
+            "canvas_binary",
+            compare(&[d.join("a.bin"), d.join("b.bin")]),
+            tr("help.binary_compare"),
+        ),
+    ];
+    let sizes = [
+        (egui::vec2(1280.0, 820.0), 0.65),
+        (egui::vec2(960.0, 640.0), 0.55),
+        (egui::vec2(800.0, 480.0), 0.42),
+    ];
+    let mut found = Vec::new();
+    for (name, open, body) in views {
+        let mut gui = Gui::start(name, open);
+        gui.settle();
+        for (size, least) in sizes {
+            gui.screen = size;
+            gui.frames(4);
+            let share = gui.widget(body).rect.height() / size.y;
+            if share < least {
+                found.push(format!(
+                    "{name} {size:?}: {share:.2} of the height, under {least}"
+                ));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// The cell details below a table fold away and back, and the next table opens as they were
+/// left.
+#[test]
+fn a_tables_cell_details_fold_away_and_stay_folded() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a.csv", "id,name\n1,one\n2,two\n"),
+            ("b.csv", "id,name\n1,one\n2,TWO\n"),
+        ],
+    );
+    let mut cfg = config();
+    cfg.language = "en".into();
+    let mut gui = Gui::with_config(
+        "cell_details_fold",
+        cfg,
+        compare(&[d.join("a.csv"), d.join("b.csv")]),
+    );
+    gui.settle();
+    gui.click(tr("view.mode_table"));
+    gui.settle();
+    let (hide, show) = (
+        tr("analysis.tree_details_hide"),
+        tr("analysis.tree_details_show"),
+    );
+    let table = |gui: &Gui| {
+        gui.widgets
+            .iter()
+            .filter(|w| w.label == "2")
+            .map(|w| w.rect.bottom())
+            .fold(0.0_f32, f32::max)
+    };
+    let pane_top = gui.widget(hide).rect.top();
+    gui.click(hide);
+    gui.settle();
+    assert!(gui.shows(show) && !gui.shows(hide), "{}", gui.describe());
+    assert!(
+        gui.widget(show).rect.top() > pane_top + 20.0,
+        "folded to its heading"
+    );
+    assert!(table(&gui) > 0.0);
+
+    gui.app
+        .open(compare(&[d.join("a.csv"), d.join("b.csv")]).unwrap());
+    gui.settle();
+    gui.click(tr("view.mode_table"));
+    gui.settle();
+    assert!(
+        gui.shows(show) && !gui.shows(hide),
+        "the next table opens folded"
+    );
+    gui.click(show);
+    gui.settle();
+    assert!(gui.shows(hide), "and shows them again");
+}

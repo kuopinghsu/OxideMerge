@@ -17,6 +17,11 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- Optional panels are remembered per kind of view, across tabs and runs, rather than per tab:
+  the side panel of folder and text comparisons (open or closed, and its width), the file
+  compare pane below a folder list (its height), the file list of *All differences* (its width)
+  and the cell details below a table (their height). The cell details also fold away to their
+  heading and back, as the Tree view's details do.
 - A toolbar too narrow for its tools keeps to one row: the groups that don't fit, from the end,
   go in a menu behind a *More tools* button at the end of the row instead of onto more rows. In a
   three-way merge, the buttons that take a side for the current difference go there before the
