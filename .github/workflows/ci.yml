@@ -413,7 +413,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             # The release notes come from CHANGELOG.md; fail before packaging, not after.
             # make release-check runs the same check before the tag is pushed.
-            scripts/check-release.sh "$version" "$GITHUB_REF_NAME"
+            scripts/check-version.sh "$version" "$GITHUB_REF_NAME"
             label=$version
           else
             label="$version-${GITHUB_SHA::7}"

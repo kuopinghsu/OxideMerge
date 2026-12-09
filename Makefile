@@ -169,7 +169,7 @@ fmt-check:
 RELEASE_TAG := $(shell git tag --points-at HEAD --list 'v*' 2>/dev/null | head -n 1)
 
 release-check:
-	scripts/check-release.sh $(VERSION) $(RELEASE_TAG)
+	scripts/check-version.sh $(VERSION) $(RELEASE_TAG)
 
 ci: check lint test deny $(if $(RELEASE_TAG),release-check)
 
