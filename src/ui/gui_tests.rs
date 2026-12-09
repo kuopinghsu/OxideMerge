@@ -7878,6 +7878,91 @@ fn theme_color_lists_preserve_scroll_only_within_the_editor_session() {
 }
 
 #[test]
+fn theme_colors_are_named_and_filtered_by_changed_and_hard_to_read() {
+    use crate::ui::theme_file::Section;
+    let mut gui = Gui::start("theme_named_filters", None);
+    // Light text on the light background: hard to read, and set in the theme.
+    let dark = gui.app.cfg.dark_mode;
+    let theme = if dark {
+        &mut gui.app.cfg.dark_colors
+    } else {
+        &mut gui.app.cfg.light_colors
+    };
+    let bg = if dark { "#202020" } else { "#FFFFFF" };
+    theme
+        .colors_mut(Section::Ui)
+        .insert("text".into(), bg.into());
+    gui.app.open_theme_editor();
+    gui.frames(20);
+    // Each color by name, the key a theme file names it by under it.
+    assert!(gui.shows(tr("color.ui.bar_background")));
+    assert!(gui.shows("bar_background"));
+    // A color hard to read says so, and against what.
+    let warning = gui
+        .widgets
+        .iter()
+        .find(|w| w.label.contains("4.5:1"))
+        .unwrap_or_else(|| panic!("no contrast warning: {}", gui.describe()));
+    assert!(
+        warning.label.contains(tr("color.ui.bar_background"))
+            || warning.label.contains(tr("color.ui.background")),
+        "{}",
+        warning.label
+    );
+    // Only the colors set are listed.
+    gui.click(tr("theme.changed_only"));
+    gui.frames(5);
+    assert!(gui.shows("text") && !gui.shows("bar_background"));
+    gui.click(tr("theme.changed_only"));
+    // Only the colors hard to read.
+    gui.click(tr("theme.low_contrast"));
+    gui.frames(5);
+    assert!(
+        gui.shows("text") && !gui.shows("tooltip_background"),
+        "{}",
+        gui.describe()
+    );
+    // A color made readable stays listed while the filter is on, not to vanish as it is fixed.
+    // The code field on the row of the `text` key, not another field with the same code.
+    let key = gui.widget("text").rect;
+    let field = gui
+        .widgets
+        .iter()
+        .find(|w| {
+            w.role == accesskit::Role::TextInput
+                && w.rect.y_range().intersects(key.y_range())
+                && w.rect.left() > key.right()
+        })
+        .map(|w| w.rect.center())
+        .expect("the text color's code");
+    gui.click_at(field);
+    gui.key(Modifiers::COMMAND, Key::A);
+    gui.type_text(if dark { "#F0F0F0" } else { "#101010" });
+    gui.frames(5);
+    assert!(gui.shows("text"), "{}", gui.describe());
+    let fixed = if dark { "#F0F0F0" } else { "#101010" };
+    assert!(gui.shows(fixed), "{}", gui.describe());
+    // The preview shows a folder and a table compare too.
+    gui.click(tr("theme.preview_folder"));
+    gui.click(tr("theme.preview_table"));
+    gui.frames(5);
+    // Found by name in the language in use.
+    gui.click(tr("theme.low_contrast"));
+    let tabs = gui.widget(tr("theme.section_syntax")).rect;
+    let search = gui
+        .widgets
+        .iter()
+        .find(|w| w.role == accesskit::Role::TextInput && w.rect.left() >= tabs.right())
+        .map(|w| w.rect.center())
+        .expect("the color filter");
+    gui.click_at(search);
+    gui.type_text(&tr("color.diff.gutter_background").to_lowercase());
+    gui.frames(5);
+    assert!(gui.shows("gutter_background"), "{}", gui.describe());
+    assert!(!gui.shows("bar_background"));
+}
+
+#[test]
 fn theme_editor_reopens_at_the_top_after_scrolling() {
     let mut gui = Gui::start("theme_editor_reopen_scroll", None);
     gui.screen = egui::vec2(640.0, 400.0);

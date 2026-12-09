@@ -17,6 +17,12 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- The theme editor lists each color by a name in the language in use, with its theme-file key
+  under it and what it is for on pointing at the name; the filter finds colors by name too. Keys
+  and theme files are unchanged. *Changed* and *Low contrast* filters list only the colors set,
+  or only those hard to read on what they are drawn on, each with how many there are; such a
+  color has a warning giving its contrast, against what, and the least that reads well (WCAG
+  AA). The preview shows a folder comparison or a table comparison as well as text.
 - The Formatted view of PowerPoint presentations shows each slide as a page of its own: a card
   with the slide's heading on a band across its top, on a shaded backdrop, with room between
   slides. Each deck's slides stay whole on their own pages even where the other deck adds or

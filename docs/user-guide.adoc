@@ -5437,8 +5437,25 @@ application switches to that appearance, so every change you make shows at once 
 comparisons, the menus and the dialogs. While *Use the KDE Plasma color scheme* is on, the KDE
 scheme decides the appearance, so the choice only picks which appearance you edit. A sample comparison in the editor shows unchanged, removed,
 added, changed, moved and conflicting lines, a missing line and a search hit in the current colors,
-with its code highlighted in the current syntax colors. Click *Comparison preview* to hide or show
-it; it starts hidden when the window is short, to leave room for the colors.
+with its code highlighted in the current syntax colors. *Folder* above the sample shows a folder
+comparison instead: a header, identical, different, one-sided and failed files in their status
+colors, a selected row and the striped rows. *Table* shows a table comparison with a changed cell
+and changed, added and removed rows on the table's grid. Click *Comparison preview* to hide or
+show it; it starts hidden when the window is short, to leave room for the colors.
+
+Each color is listed by a name in the language in use, with the key a theme file names it by
+under it; pointing at the name says what the color is for, where its name doesn't. The filter
+finds colors by their name, what they are for, or their key. *Changed* lists only the colors set
+in the theme, those marked with a dot, and *Low contrast* only those hard to read on a color they
+are drawn on; each gives how many there are in all three groups. A color hard to read has a
+warning sign beside its name: pointing at it gives its contrast with the color it reads worst
+on, and the least contrast that reads well. Text needs a contrast of 4.5:1 (WCAG AA): the
+interface's text on its backgrounds, text on the accent color and on the selected item, the
+tooltip text, and the compare text on its background and on every line color. Marks need 3:1:
+the success, warning, danger, accent and side colors on the window and field backgrounds, and
+the line numbers on theirs. Code needs 4.5:1 on the text background and 3:1 on the line colors.
+A translucent color is checked as it shows, over what it is drawn on. The warnings don't stop a
+theme from being used or exported.
 
 The colors are in three groups:
 

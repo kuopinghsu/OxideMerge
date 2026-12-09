@@ -8,11 +8,13 @@ use crate::config::{Config, ThemeMode};
 use crate::i18n::{tr, trf};
 use crate::ui::file_dialog::Ask;
 use crate::ui::theme::{self, Colors};
+use crate::ui::theme_contrast::{self, Issue, Slot};
 use crate::ui::theme_file::{
     self, CustomTheme, Format, Imported, Overrides, Section, DIFF_KEYS, SYNTAX_KEYS, UI_KEYS,
 };
 use crate::ui::theme_folder;
 use crate::ui::theme_import;
+use crate::ui::theme_labels;
 use crate::ui::widgets::{self, pal, Icon};
 use egui::{Color32, FontId, Rect, RichText, Sense, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -46,6 +48,24 @@ pub struct ThemeEditor {
     loaded: Option<Loaded>,
     /// The swatches of the entries of the list of themes, by entry and appearance, made once.
     swatches: HashMap<(Loaded, bool), Vec<Color32>>,
+    /// Only the colors set in the theme are listed.
+    changed_only: bool,
+    /// Only the colors hard to read on what they are drawn on are listed.
+    low_contrast_only: bool,
+    /// The colors listed as hard to read since that filter was chosen, by appearance (dark or
+    /// not): they stay listed once they read well, so a color being fixed doesn't leave the
+    /// list, and its picker, as it is changed.
+    low_contrast_kept: HashSet<(bool, Slot)>,
+    /// What the preview shows.
+    sample: Sample,
+}
+
+/// What the editor's preview shows: a text compare, a folder compare or a table compare.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sample {
+    Text,
+    Folder,
+    Table,
 }
 
 /// An entry of the list of themes: a ready-made theme, or a theme file of the folder by name.
@@ -72,6 +92,10 @@ impl ThemeEditor {
             dragged_syntax: None,
             loaded: None,
             swatches: HashMap::new(),
+            changed_only: false,
+            low_contrast_only: false,
+            low_contrast_kept: HashSet::new(),
+            sample: Sample::Text,
         }
     }
 
@@ -178,13 +202,31 @@ impl ThemeEditor {
             .id_salt("theme_preview")
             .open(Some(preview_open))
             // Not indented, so the sample lines up with the controls above and below it.
-            .show_unindented(ui, |ui| preview(ui, &theme::colors(dark), dark));
+            .show_unindented(ui, |ui| {
+                widgets::segmented(
+                    ui,
+                    &mut self.sample,
+                    &[
+                        (Sample::Text, tr("theme.preview_text")),
+                        (Sample::Folder, tr("theme.preview_folder")),
+                        (Sample::Table, tr("theme.preview_table")),
+                    ],
+                );
+                ui.add_space(f32::from(theme::space::XS));
+                let c = theme::colors(dark);
+                match self.sample {
+                    Sample::Text => preview(ui, &c, dark),
+                    Sample::Folder => folder_preview(ui, &c),
+                    Sample::Table => table_preview(ui, &c),
+                }
+            });
         if preview.header_response.clicked() {
             self.preview_open = Some(!preview_open);
             ui.ctx().request_repaint();
         }
         ui.add_space(f32::from(theme::space::SM));
-        ui.horizontal(|ui| {
+        let issues = contrast_issues(dark, edited(cfg, dark));
+        ui.horizontal_wrapped(|ui| {
             // Each section says how many of its colors are set, so changes are found again.
             let theme = edited(cfg, dark);
             let labels = [
@@ -204,15 +246,64 @@ impl ThemeEditor {
                 180.0,
                 Some(widgets::segmented_height()),
             );
-            // The filter looks in every section: typed, it goes to one with colors it finds
+            // The colors set, and those hard to read, each with how many there are in all
+            // sections.
+            let set: usize = SECTIONS
+                .iter()
+                .map(|s| {
+                    s.keys()
+                        .iter()
+                        .filter(|k| theme.colors(*s).contains_key(**k))
+                        .count()
+                })
+                .sum();
+            let low = issues.len();
+            let mut narrowed = false;
+            let (on, label) = (self.changed_only, tr("theme.changed_only"));
+            if widgets::filter_chip(ui, on, label, Some(set), None).clicked() {
+                self.changed_only = !on;
+                narrowed = true;
+            }
+            let (on, label) = (self.low_contrast_only, tr("theme.low_contrast"));
+            let dot = (low > 0).then_some(pal(ui).warning);
+            if widgets::filter_chip(ui, on, label, Some(low), dot).clicked() {
+                self.low_contrast_only = !on;
+                self.low_contrast_kept.clear();
+                narrowed = true;
+            }
+            // The filters look in every section: changed, they go to one with colors they find
             // when the section shown has none.
-            if search.changed() {
-                if let Some(other) = section_for(&self.search, self.section) {
+            if search.changed() || narrowed {
+                let theme = edited(cfg, dark);
+                let finds = self.lists(theme, &issues);
+                if let Some(other) = section_for(finds, self.section) {
                     self.section = other;
                 }
             }
         });
-        self.color_list(ui, cfg);
+        self.color_list(ui, cfg, &issues);
+    }
+
+    /// Whether the color `key` of `section` is listed: found by the search, and set or hard to
+    /// read when only those are listed.
+    fn lists<'a>(
+        &self,
+        theme: &'a CustomTheme,
+        issues: &'a HashMap<Slot, Issue>,
+    ) -> impl Fn(Section, &'static str) -> bool + 'a {
+        let (search, changed_only, low_only) = (
+            self.search.clone(),
+            self.changed_only,
+            self.low_contrast_only,
+        );
+        let kept = self.low_contrast_kept.clone();
+        let dark = self.dark;
+        move |section, key| {
+            let slot = (section, key);
+            filter_finds(&search, section, key)
+                && (!changed_only || theme.colors(section).contains_key(key))
+                && (!low_only || issues.contains_key(&slot) || kept.contains(&(dark, slot)))
+        }
     }
 
     /// Puts the theme picker and file actions above the scrolling color list.
@@ -272,6 +363,7 @@ impl ThemeEditor {
                     restore_previous(cfg);
                     self.loaded = None;
                     self.typing.clear();
+                    self.low_contrast_kept.clear();
                 }
                 Some(Loaded::Preset(i)) => self.message = Some(self.load_preset(cfg, i)),
                 Some(Loaded::File(file)) => {
@@ -319,17 +411,32 @@ impl ThemeEditor {
                 {
                     reset_all(cfg);
                     self.typing.clear();
+                    self.low_contrast_kept.clear();
                 }
             });
         });
     }
 
     /// The colors of the section, each with its picker, its hex code and a reset button.
-    fn color_list(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
+    fn color_list(&mut self, ui: &mut egui::Ui, cfg: &mut Config, issues: &HashMap<Slot, Issue>) {
         let (dark, section) = (self.dark, self.section);
         let shown = current(dark, edited(cfg, dark), section);
-        let search = self.search.clone();
-        let listed = |k: &str| filter_finds(&search, k);
+        // Which colors are listed, decided before the rows change any.
+        let theme = edited(cfg, dark).clone();
+        let finds = self.lists(&theme, issues);
+        let listed: Vec<&'static str> = section
+            .keys()
+            .iter()
+            .copied()
+            .filter(|k| finds(section, k))
+            .collect();
+        let found_in = |s: Section| s.keys().iter().filter(|k| finds(s, k)).count();
+        let found: Vec<(Section, usize)> = SECTIONS.map(|s| (s, found_in(s))).to_vec();
+        drop(finds);
+        if self.low_contrast_only {
+            let kept = listed.iter().map(|k| (dark, (section, *k)));
+            self.low_contrast_kept.extend(kept);
+        }
         // A code typed in a row no longer listed, as the section or the search changed while it
         // had the focus, is let go of now: said, if it can't be read.
         // So is one typed in the other appearance.
@@ -338,10 +445,9 @@ impl ThemeEditor {
             .keys()
             .filter(|(d, id)| {
                 *d != dark
-                    || !section
-                        .keys()
+                    || !listed
                         .iter()
-                        .any(|k| listed(k) && *id == format!("{}.{k}", section.name()))
+                        .any(|k| *id == format!("{}.{k}", section.name()))
             })
             .cloned()
             .collect();
@@ -350,19 +456,14 @@ impl ThemeEditor {
                 self.left_typing(slot.1, &left);
             }
         }
-        if !section.keys().iter().any(|k| listed(k)) {
+        if listed.is_empty() {
             // Said, so an empty list doesn't look like a broken one, with the sections that
             // have colors the filter finds.
             ui.add_space(f32::from(theme::space::SM));
             ui.weak(tr("palette.no_results"));
             ui.add_space(f32::from(theme::space::SM));
             ui.horizontal_wrapped(|ui| {
-                for other in SECTIONS {
-                    let found = other
-                        .keys()
-                        .iter()
-                        .filter(|k| filter_finds(&search, k))
-                        .count();
+                for (other, found) in found {
                     if other == section || found == 0 {
                         continue;
                     }
@@ -381,14 +482,14 @@ impl ThemeEditor {
             });
             return;
         }
-        let mono = FontId::monospace(theme::size::dense());
         let room = ui.available_height();
         let rows = |me: &mut Self, ui: &mut egui::Ui| {
             ui.spacing_mut().item_spacing.y = f32::from(theme::space::XXS);
             let keys = section.keys().iter().zip(shown);
-            let keys = keys.filter(|(k, _)| listed(k));
+            let keys = keys.filter(|(k, _)| listed.contains(k));
             for (n, (&key, color)) in keys.enumerate() {
-                me.color_row(ui, cfg, key, color, n % 2 == 1, &mono);
+                let issue = issues.get(&(section, key));
+                me.color_row(ui, cfg, key, color, issue, n % 2 == 1);
             }
         };
         if room < LIST_MIN {
@@ -415,12 +516,13 @@ impl ThemeEditor {
         &mut self,
         ui: &mut egui::Ui,
         cfg: &mut Config,
-        key: &str,
+        key: &'static str,
         color: Color32,
+        issue: Option<&Issue>,
         stripe: bool,
-        mono: &FontId,
     ) {
         let (dark, section) = (self.dark, self.section);
+        let mono = &FontId::monospace(theme::size::dense());
         let p = pal(ui);
         let fill = if stripe {
             ui.visuals().faint_bg_color
@@ -454,15 +556,32 @@ impl ThemeEditor {
                                 .insert(key.to_string(), theme_file::hex(c));
                         }
                     }
-                    let label = RichText::new(key).font(mono.clone());
-                    if changed {
-                        ui.label(label.strong().color(p.text));
-                        // A dot says the color is set, not built in.
-                        ui.label(RichText::new("●").small().color(p.accent))
-                            .on_hover_text(tr("theme.changed"));
-                    } else {
-                        ui.label(label.color(p.text_dim));
-                    }
+                    // Its name, and under it the key a theme file names it by.
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.horizontal(|ui| {
+                            let (name, tip) = names(section, key);
+                            let name = ui.label(RichText::new(name).strong().color(p.text));
+                            if let Some(tip) = tip {
+                                name.on_hover_text(tip);
+                            }
+                            if changed {
+                                // A dot says the color is set, not built in.
+                                ui.label(RichText::new("●").small().color(p.accent))
+                                    .on_hover_text(tr("theme.changed"));
+                            }
+                            if let Some(issue) = issue {
+                                let tip = contrast_tip(issue);
+                                let r = widgets::small_icon(ui, Icon::Warning, p.warning);
+                                r.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::Role::Label, true, &tip)
+                                });
+                                r.on_hover_text(tip);
+                            }
+                        });
+                        let key = RichText::new(key).font(mono.clone()).small();
+                        ui.label(key.color(p.text_dim));
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(changed, |ui| {
                             if widgets::icon_button(ui, Icon::Undo, tr("theme.reset")).clicked() {
@@ -624,6 +743,8 @@ impl ThemeEditor {
         imported: Imported,
         file: String,
     ) -> (bool, String) {
+        // The colors kept listed as hard to read were those of the theme replaced.
+        self.low_contrast_kept.clear();
         // A loaded theme takes precedence over KDE so its colors are visible immediately.
         cfg.kde_colors = false;
         cfg.migrated_accessible_kde = false;
@@ -1001,19 +1122,70 @@ fn section_name(section: Section) -> &'static str {
     }
 }
 
-/// Whether the editor's filter `search` lists the color `key`.
-fn filter_finds(search: &str, key: &str) -> bool {
+/// Whether the editor's filter `search` lists the color `key` of `section`: by its key, its
+/// name or what it is for, in the language in use, or by other words for it.
+fn filter_finds(search: &str, section: Section, key: &str) -> bool {
     let needle = search.trim().to_lowercase();
-    needle.is_empty() || key.contains(&needle) || also_found_by(key).contains(&needle)
+    if needle.is_empty() || key.contains(&needle) || also_found_by(key).contains(&needle) {
+        return true;
+    }
+    let (name, tip) = names(section, key);
+    name.to_lowercase().contains(&needle) || tip.is_some_and(|t| t.to_lowercase().contains(&needle))
 }
 
-/// The section to show for the filter `search` instead of `shown`, which lists none of its
-/// colors: the first that does.
-fn section_for(search: &str, shown: Section) -> Option<Section> {
-    let finds = |s: Section| s.keys().iter().any(|k| filter_finds(search, k));
-    (!finds(shown))
-        .then(|| SECTIONS.into_iter().find(|&s| finds(s)))
+/// The section to show instead of `shown` when the filter `finds` lists none of its colors:
+/// the first it lists some of.
+fn section_for(finds: impl Fn(Section, &'static str) -> bool, shown: Section) -> Option<Section> {
+    let any = |s: Section| s.keys().iter().any(|k| finds(s, k));
+    (!any(shown))
+        .then(|| SECTIONS.into_iter().find(|&s| any(s)))
         .flatten()
+}
+
+/// The name of the color `key` of `section` in the language in use, and what it is for when
+/// its name doesn't say.
+fn names(section: Section, key: &str) -> (&'static str, Option<&'static str>) {
+    match theme_labels::label(section, key) {
+        Some((name, tip)) => (tr(name), tip.map(tr)),
+        None => ("", None),
+    }
+}
+
+/// The colors of the dark or light appearance of `custom` hard to read on what they are drawn
+/// on, as the editor shows them.
+fn contrast_issues(dark: bool, custom: &CustomTheme) -> HashMap<Slot, Issue> {
+    theme_contrast::issues(&theme_contrast::Shown {
+        ui: current(dark, custom, Section::Ui),
+        diff: current(dark, custom, Section::Diff),
+        syntax: current(dark, custom, Section::Syntax),
+    })
+}
+
+/// `number` written with the decimal mark of the language in use: a comma in those that write
+/// one.
+fn decimal(number: String) -> String {
+    match crate::i18n::current_language() {
+        "de" | "es" | "fr" | "it" | "pt-BR" | "ru" => number.replace('.', ","),
+        _ => number,
+    }
+}
+
+/// Says how hard to read a color is: its contrast with the color it is drawn on, by name, and
+/// the least that reads well.
+fn contrast_tip(issue: &Issue) -> String {
+    let (against, _) = names(issue.against.0, issue.against.1);
+    trf(
+        "theme.contrast_tip",
+        &[
+            // Rounded down, so a contrast just short of the least isn't said to reach it.
+            (
+                "ratio",
+                decimal(format!("{:.1}", (issue.ratio * 10.0).floor() / 10.0)),
+            ),
+            ("against", against.to_string()),
+            ("min", decimal(issue.min.to_string())),
+        ],
+    )
 }
 
 /// Words that also find the color `key` in the editor's filter, for colors whose key doesn't
@@ -1075,6 +1247,213 @@ fn current(dark: bool, custom: &CustomTheme, section: Section) -> Vec<Color32> {
                 .collect()
         }
     }
+}
+
+/// A few rows of a folder compare drawn in the colors of `c`: a header, identical, different,
+/// one-sided and failed files in their status colors, a selected row and the alternate rows.
+fn folder_preview(ui: &mut egui::Ui, c: &Colors) {
+    let p = &c.ui;
+    let font = FontId::proportional(theme::size::dense());
+    let row = ui.fonts_mut(|f| f.row_height(&font)) + 8.0;
+    let side = |s: &'static str| trf("status.only", &[("side", tr(s).to_string())]);
+    // Name, whether it is a folder, the status said and its color, and the row's fill.
+    let selected_row = 3;
+    let rows: [(&str, bool, String, Color32, Option<Color32>); 6] = [
+        (
+            "src",
+            true,
+            tr("status.folders_identical").into(),
+            p.success,
+            None,
+        ),
+        (
+            "compare.rs",
+            false,
+            tr("status.different").into(),
+            p.warning,
+            None,
+        ),
+        ("notes.md", false, side("side.left"), p.sides[0], None),
+        (
+            "README.md",
+            false,
+            tr("status.identical").into(),
+            p.success,
+            Some(p.item_selected),
+        ),
+        ("logo.png", false, side("side.right"), p.sides[2], None),
+        (
+            "data.bin",
+            false,
+            tr("status.error").into(),
+            p.danger,
+            Some(c.folder_error_row),
+        ),
+    ];
+    let width = ui.available_width();
+    let height = row * (rows.len() + 1) as f32;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, theme::radius::SM, p.view_background);
+    let status_x = rect.left() + (width * 0.55).max(160.0);
+    let header = Rect::from_min_size(rect.min, Vec2::new(width, row));
+    painter.rect_filled(
+        header,
+        egui::CornerRadius {
+            nw: theme::radius::SM,
+            ne: theme::radius::SM,
+            ..Default::default()
+        },
+        p.frame_background,
+    );
+    for (x, name) in [
+        (rect.left() + 10.0, tr("col.name")),
+        (status_x, tr("theme.preview_status")),
+    ] {
+        let at = egui::pos2(x, header.center().y);
+        painter.text(
+            at,
+            egui::Align2::LEFT_CENTER,
+            name,
+            font.clone(),
+            p.text_dim,
+        );
+    }
+    painter.hline(
+        rect.x_range(),
+        header.bottom(),
+        egui::Stroke::new(1.0, p.border),
+    );
+    let icon = Vec2::splat(theme::icon_px(14.0));
+    let last = rows.len() - 1;
+    for (i, (name, folder, status, color, fill)) in rows.into_iter().enumerate() {
+        let top = header.bottom() + row * i as f32;
+        let line = Rect::from_min_size(egui::pos2(rect.left(), top), Vec2::new(width, row));
+        let fill = fill.or((i % 2 == 1).then_some(p.view_background_alt));
+        if let Some(fill) = fill {
+            let round = if i == last { theme::radius::SM } else { 0 };
+            let corners = egui::CornerRadius {
+                sw: round,
+                se: round,
+                ..Default::default()
+            };
+            painter.rect_filled(line, corners, fill);
+        }
+        let selected = i == selected_row;
+        let text = if selected { p.text_selected } else { p.text };
+        let at = egui::pos2(rect.left() + 10.0, line.center().y - icon.y / 2.0);
+        let (kind, tint) = if folder {
+            (Icon::Folder, p.folder_icon)
+        } else {
+            (Icon::File, p.text_dim)
+        };
+        crate::ui::icons::paint(&painter, Rect::from_min_size(at, icon), kind, tint);
+        let name_at = egui::pos2(at.x + icon.x + 6.0, line.center().y);
+        painter.text(name_at, egui::Align2::LEFT_CENTER, name, font.clone(), text);
+        let dot = egui::pos2(status_x + 4.0, line.center().y);
+        painter.circle_filled(dot, 4.0, color);
+        let status_at = egui::pos2(status_x + 14.0, line.center().y);
+        painter.text(
+            status_at,
+            egui::Align2::LEFT_CENTER,
+            status,
+            font.clone(),
+            text,
+        );
+    }
+    painter.rect_stroke(
+        rect,
+        theme::radius::SM,
+        egui::Stroke::new(1.0, p.border),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// A few rows of a table compare drawn in the colors of `c`: a header, an unchanged row, a
+/// changed row with its changed cell, an added and a removed row, on the table's grid.
+fn table_preview(ui: &mut egui::Ui, c: &Colors) {
+    let p = &c.ui;
+    let font = FontId::monospace(theme::size::dense());
+    let row = ui.fonts_mut(|f| f.row_height(&font)) + 8.0;
+    let header = ["id", "name", "city", "score"];
+    // The cells of each row, the row's fill, and the column of a changed cell in it.
+    let rows: [([&str; 4], Color32, Option<usize>); 4] = [
+        (["1", "Ada", "London", "92"], c.text_background, None),
+        (["2", "Grace", "New York", "88"], c.changed_line, Some(2)),
+        (["3", "Linus", "Helsinki", "75"], c.added_line, None),
+        (["4", "Alan", "Wilmslow", "81"], c.removed_line, None),
+    ];
+    let width = ui.available_width();
+    let height = row * (rows.len() + 1) as f32;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, theme::radius::SM, c.text_background);
+    let gutter = 34.0;
+    let column = (width - gutter) / header.len() as f32;
+    let cell_x = |n: usize| rect.left() + gutter + column * n as f32;
+    let head = Rect::from_min_size(rect.min, Vec2::new(width, row));
+    painter.rect_filled(
+        head,
+        egui::CornerRadius {
+            nw: theme::radius::SM,
+            ne: theme::radius::SM,
+            ..Default::default()
+        },
+        p.frame_background,
+    );
+    for (n, name) in header.iter().enumerate() {
+        let at = egui::pos2(cell_x(n) + 8.0, head.center().y);
+        painter.text(at, egui::Align2::LEFT_CENTER, *name, font.clone(), p.text);
+    }
+    let last = rows.len() - 1;
+    for (i, (cells, fill, changed)) in rows.into_iter().enumerate() {
+        let top = head.bottom() + row * i as f32;
+        let line = Rect::from_min_max(
+            egui::pos2(rect.left() + gutter, top),
+            egui::pos2(rect.right(), top + row),
+        );
+        // The last row is rounded at the sample's corners, as its border is, so its fills
+        // don't show past it.
+        let round = if i == last { theme::radius::SM } else { 0 };
+        let corners = |sw, se| egui::CornerRadius {
+            sw,
+            se,
+            ..Default::default()
+        };
+        painter.rect_filled(line, corners(0, round), fill);
+        let gutter_rect = Rect::from_min_size(egui::pos2(rect.left(), top), Vec2::new(gutter, row));
+        painter.rect_filled(gutter_rect, corners(round, 0), c.gutter_background);
+        let num = egui::pos2(gutter_rect.right() - 6.0, gutter_rect.center().y);
+        let n = (i + 1).to_string();
+        painter.text(
+            num,
+            egui::Align2::RIGHT_CENTER,
+            n,
+            font.clone(),
+            c.gutter_text,
+        );
+        for (n, text) in cells.iter().enumerate() {
+            if changed == Some(n) {
+                let cell = Rect::from_min_size(egui::pos2(cell_x(n), top), Vec2::new(column, row));
+                painter.rect_filled(cell.shrink(2.0), 2.0, c.changed_text);
+            }
+            let at = egui::pos2(cell_x(n) + 8.0, line.center().y);
+            painter.text(at, egui::Align2::LEFT_CENTER, *text, font.clone(), c.text);
+        }
+    }
+    let grid = egui::Stroke::new(1.0, c.table_grid_line);
+    for i in 1..=rows.len() {
+        painter.hline(rect.x_range(), head.bottom() + row * (i - 1) as f32, grid);
+    }
+    for n in 0..header.len() {
+        painter.vline(cell_x(n), rect.y_range(), grid);
+    }
+    painter.rect_stroke(
+        rect,
+        theme::radius::SM,
+        egui::Stroke::new(1.0, p.border),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// A line of the preview: its number, its text, its color and the columns of the highlights
@@ -1243,23 +1622,94 @@ mod tests {
 
     #[test]
     fn the_filter_goes_to_the_section_that_has_what_it_finds() {
+        let by = |search: &'static str| {
+            move |section: Section, key: &'static str| filter_finds(search, section, key)
+        };
         assert_eq!(
-            section_for("text_selection", Section::Ui),
+            section_for(by("text_selection"), Section::Ui),
             Some(Section::Diff)
         );
-        assert_eq!(section_for("search", Section::Syntax), Some(Section::Diff));
+        assert_eq!(
+            section_for(by("search"), Section::Syntax),
+            Some(Section::Diff)
+        );
         // The section shown stays while it lists some, and when no section does.
-        assert_eq!(section_for("text", Section::Ui), None);
-        assert_eq!(section_for("no such color", Section::Ui), None);
-        assert_eq!(section_for("", Section::Syntax), None);
+        assert_eq!(section_for(by("text"), Section::Ui), None);
+        assert_eq!(section_for(by("no such color"), Section::Ui), None);
+        assert_eq!(section_for(by(""), Section::Syntax), None);
     }
 
     #[test]
     fn the_search_colors_are_found_by_what_they_are_for() {
         for key in ["search_match", "text_occurrence", "text_selection"] {
             assert!(DIFF_KEYS.contains(&key));
-            assert!(filter_finds("search", key), "{key}");
+            assert!(filter_finds("search", Section::Diff, key), "{key}");
         }
+    }
+
+    #[test]
+    fn contrast_is_written_with_the_decimal_mark_of_the_language() {
+        let was = crate::i18n::current_language();
+        crate::i18n::set_language("de");
+        assert_eq!(decimal("4.5".into()), "4,5");
+        crate::i18n::set_language("ja");
+        assert_eq!(decimal("4.5".into()), "4.5");
+        crate::i18n::set_language(was);
+    }
+
+    #[test]
+    fn colors_are_found_by_their_name_and_what_they_are_for() {
+        // By name, whatever the case, and by what it is for, in the language in use.
+        assert!(filter_finds(
+            "LINE NUMBER BACKGROUND",
+            Section::Diff,
+            "gutter_background"
+        ));
+        assert!(filter_finds("in quotes", Section::Syntax, "string"));
+        assert!(!filter_finds("in quotes", Section::Syntax, "keyword"));
+    }
+
+    #[test]
+    fn colors_hard_to_read_are_found_and_said_against_what() {
+        let mut theme = CustomTheme::default();
+        // The built-in dark text is clear on its background.
+        assert!(!contrast_issues(true, &theme).contains_key(&(Section::Ui, "text")));
+        // Text almost the color of the background behind it is not.
+        theme
+            .colors_mut(Section::Ui)
+            .insert("text".into(), "#202020".into());
+        theme
+            .colors_mut(Section::Ui)
+            .insert("background".into(), "#232323".into());
+        let issues = contrast_issues(true, &theme);
+        let issue = issues[&(Section::Ui, "text")];
+        assert!(
+            issue.ratio < 1.2 && issue.min == theme_contrast::TEXT,
+            "{issue:?}"
+        );
+        let tip = contrast_tip(&issue);
+        assert!(
+            tip.contains(names(issue.against.0, issue.against.1).0),
+            "{tip}"
+        );
+        // Listed by the filter, which lists the colors set as well.
+        let mut editor = ThemeEditor::new(&Config::default());
+        editor.low_contrast_only = true;
+        assert!(editor.lists(&theme, &issues)(Section::Ui, "text"));
+        assert!(!editor.lists(&theme, &issues)(Section::Ui, "accent"));
+        // Rows kept listed once they read well are those of the theme edited, not of one
+        // loaded over it.
+        editor
+            .low_contrast_kept
+            .insert((editor.dark, (Section::Ui, "accent")));
+        assert!(editor.lists(&theme, &issues)(Section::Ui, "accent"));
+        let mut cfg = Config::default();
+        editor.load_preset(&mut cfg, 0);
+        assert!(editor.low_contrast_kept.is_empty());
+        editor.low_contrast_only = false;
+        editor.changed_only = true;
+        assert!(editor.lists(&theme, &issues)(Section::Ui, "background"));
+        assert!(!editor.lists(&theme, &issues)(Section::Ui, "accent"));
     }
 
     #[test]
