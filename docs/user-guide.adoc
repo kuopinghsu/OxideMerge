@@ -2,7 +2,7 @@ ifdef::backend-pdf[= OxideMerge User Guide: Compare, review and merge files and 
 ifndef::backend-pdf[= OxideMerge User Guide]
 :description: How to compare, review and merge files and folders with OxideMerge.
 :revnumber: 0.9.11
-:revdate: 2026-12-07
+:revdate: 2026-12-09
 :doctype: book
 :toc: left
 :toclevels: 2

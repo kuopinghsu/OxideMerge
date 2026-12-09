@@ -3,7 +3,7 @@
 All notable changes to OxideMerge are listed here, newest first. Each
 release on GitHub uses its section of this file as the release notes.
 
-## [0.9.11] - Unreleased
+## [0.9.11] - 2026-12-09
 
 ### Added
 

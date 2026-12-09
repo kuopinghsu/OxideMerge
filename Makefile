@@ -41,7 +41,7 @@ DIST_DIR    := dist/$(DIST_NAME)
 
 .PHONY: all help build release opt-size run run-release demo demo-text demo-3way demo-3way-merge demo-3way-folder demo-conflict \
         demo-web demo-web-text demo-web-headings demo-web-tables \
-        test gui-smoke docker-test check check-platforms lint deny fmt fmt-check ci install uninstall shell-register shell-unregister \
+        test gui-smoke docker-test check check-platforms lint deny release-check fmt fmt-check ci install uninstall shell-register shell-unregister \
         languages dist appimage user-guide user-guide-pdf clean
 
 help:
@@ -71,7 +71,8 @@ help:
 	@echo '  lint              Clippy with warnings treated as errors'
 	@echo '  deny              cargo-deny: licenses, bans, sources and advisories'
 	@echo '  fmt / fmt-check   Format the code / verify formatting'
-	@echo '  ci                check + lint + test + deny'
+	@echo '  release-check     Before pushing a tag: version, changelog notes and release date'
+	@echo '  ci                check + lint + test + deny (+ release-check on a version tag)'
 	@echo '  install           cargo install into ~/.cargo/bin'
 	@echo '  uninstall         Remove the installed binary'
 	@echo '  shell-register    Install, then add the file manager entries (Explorer, Finder, Linux)'
@@ -149,8 +150,11 @@ lint:
 	$(CARGO) clippy --all-targets -- -D warnings
 
 # The CI Dependencies job. Advisories are published without a commit here, so check, lint
-# and test do not see them.
+# and test do not see them. cargo-deny reads yanked versions from Cargo's copy of the
+# crates.io index and never refreshes it, so a version yanked since that copy was made passes
+# here and fails in CI: the dry-run update refreshes it, and changes nothing.
 deny:
+	$(CARGO) update --workspace --dry-run --quiet
 	$(CARGO) deny check
 
 fmt:
@@ -159,7 +163,15 @@ fmt:
 fmt-check:
 	$(CARGO) fmt --check
 
-ci: check lint test deny
+# What CI checks before it packages a tag: the tag names the version in Cargo.toml, and
+# CHANGELOG.md has notes and a release date for it. Run it before you push the tag; make ci
+# runs it too once HEAD carries a version tag.
+RELEASE_TAG := $(shell git tag --points-at HEAD --list 'v*' 2>/dev/null | head -n 1)
+
+release-check:
+	scripts/check-release.sh $(VERSION) $(RELEASE_TAG)
+
+ci: check lint test deny $(if $(RELEASE_TAG),release-check)
 
 install:
 	$(CARGO) install --path . --locked
