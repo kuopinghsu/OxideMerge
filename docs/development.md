@@ -81,8 +81,9 @@ web page samples, see [samples/web/README.md](../samples/web/README.md).
 | `make check` | Type-checks all targets in the current build configuration. |
 | `make lint` | Runs Clippy and treats warnings as errors. |
 | `make test` | Runs the unit, interface and command-line tests. |
-| `make deny` | Runs the CI dependency check: licenses, bans, sources and advisories (`cargo deny check`). |
-| `make ci` | Runs `check`, `lint`, `test` and `deny`. |
+| `make deny` | Runs the CI dependency check: licenses, bans, sources and advisories (`cargo deny check`). It first refreshes Cargo's copy of the crates.io index, as cargo-deny finds yanked versions there and never refreshes it. |
+| `make release-check` | Runs the check CI makes before it packages a tag: the tag names the version in `Cargo.toml`, and `CHANGELOG.md` has notes and a release date for it. |
+| `make ci` | Runs `check`, `lint`, `test` and `deny`, and `release-check` when `HEAD` carries the tag of the version in `Cargo.toml`. |
 | `make gui-smoke` | Builds a release, opens real windows and checks their comparison results. |
 | `make docker-test` | Runs the Linux checks in a Docker container, with real test servers. See [Docker test environment](#docker-test-environment). |
 | `make check-platforms` | Type-checks the Windows, macOS and Linux targets that the Makefile lists. First install their standard libraries with `rustup target add`. |
@@ -361,7 +362,7 @@ Release tags and manual runs with `packages` build and check these packages:
   mark by hand, with the repository and the highest stable tag:
 
   ```sh
-  repo=kuopinghsu/OxideMerge tag=v0.9.11
+  repo=kuopinghsu/OxideMerge tag=v0.9.12
   id=$(gh api "repos/$repo/releases/tags/$tag" --jq .id)
   gh api -X PATCH "repos/$repo/releases/$id" -f make_latest=true
   ```
@@ -477,7 +478,7 @@ If glutin fixes the problem itself, remove the patch, the script and the step th
 
 ### Release rules
 
-- Pushing a tag such as `v0.9.11` publishes the packages on GitHub Releases.
+- Pushing a tag such as `v0.9.12` publishes the packages on GitHub Releases.
 - The tag must match the version in `Cargo.toml`, and be `v` with dotted numbers, such as
   `v1.2.3`, with an optional prerelease part such as `-rc1`. The first CI job checks this, so
   a tag such as `v1.2.3+build1` fails before any package is built.
@@ -489,33 +490,33 @@ workflow reads the changelog but does not change it.
 
 Before publishing, the workflow checks that the release does not exist yet. It also checks that all
 expected packages exist, and no other files. Each release names the source commit that it was built
-from, and GitHub lists the SHA-256 checksum of every file. For version 0.9.11, a release has exactly
+from, and GitHub lists the SHA-256 checksum of every file. For version 0.9.12, a release has exactly
 these files, with `SHA256SUMS` listing the digests of the others:
 
 ```text
-oxidemerge-0.9.11-linux-arm64.AppImage
-oxidemerge-0.9.11-linux-arm64.AppImage.zsync
-oxidemerge-0.9.11-linux-arm64.tar.gz
-oxidemerge-0.9.11-linux-x64.AppImage
-oxidemerge-0.9.11-linux-x64.AppImage.zsync
-oxidemerge-0.9.11-linux-x64.tar.gz
-oxidemerge-0.9.11-macos-universal.dmg
-oxidemerge-0.9.11-user-guide.pdf
-oxidemerge-0.9.11-user-guide.zh-TW.pdf
-oxidemerge-0.9.11-windows-arm64.zip
-oxidemerge-0.9.11-windows-x64.zip
+oxidemerge-0.9.12-linux-arm64.AppImage
+oxidemerge-0.9.12-linux-arm64.AppImage.zsync
+oxidemerge-0.9.12-linux-arm64.tar.gz
+oxidemerge-0.9.12-linux-x64.AppImage
+oxidemerge-0.9.12-linux-x64.AppImage.zsync
+oxidemerge-0.9.12-linux-x64.tar.gz
+oxidemerge-0.9.12-macos-universal.dmg
+oxidemerge-0.9.12-user-guide.pdf
+oxidemerge-0.9.12-user-guide.zh-TW.pdf
+oxidemerge-0.9.12-windows-arm64.zip
+oxidemerge-0.9.12-windows-x64.zip
 SHA256SUMS
 ```
 
 ### Publish a release
 
-These steps use version `0.9.11` as an example. Use the version that you want to release.
+These steps use version `0.9.12` as an example. Use the version that you want to release.
 
 1. Change `version` in `Cargo.toml`. Run `cargo build` to update `Cargo.lock`.
-2. Check the `0.9.11` section in `CHANGELOG.md`. In its heading, replace `Unreleased` with the
+2. Check the `0.9.12` section in `CHANGELOG.md`. In its heading, replace `Unreleased` with the
    release date in the form `YYYY-MM-DD`. Set `:revnumber:` and `:revdate:` at the top of both user
    guides to the version and that date, as GitHub shows them there.
-3. Run `make fmt-check ci`. Check the release notes with `scripts/release-notes.sh 0.9.11`. Run
+3. Run `make fmt-check ci`. Check the release notes with `scripts/release-notes.sh 0.9.12`. Run
    `make user-guide-pdf`, so that the guides in `docs/dist/` show the new version.
 4. Commit, and push to `main`. Start a manual run of the CI workflow on `main`, which checks all
    platforms and packages, and wait until it passes:
@@ -528,9 +529,14 @@ These steps use version `0.9.11` as an example. Use the version that you want to
    is the commit that passed the checks.
 
    ```sh
-   git tag -a v0.9.11 -m "OxideMerge 0.9.11"
-   git push origin v0.9.11
+   git tag -a v0.9.12 -m "OxideMerge 0.9.12"
+   make release-check
+   git push origin v0.9.12
    ```
+
+   `make release-check` runs the check that CI runs before it packages a tag: the tag names the
+   version in `Cargo.toml`, and `CHANGELOG.md` has notes and a release date for it. Once `HEAD`
+   carries the tag, `make ci` runs it too.
 
 6. When the workflow finishes, check the new GitHub release. Make sure that all packages and PDF
    guides are there.
@@ -540,12 +546,12 @@ These steps use version `0.9.11` as an example. Use the version that you want to
 
 The workflow publishes a release only after all build and test jobs pass. So if one of these jobs
 fails for a release tag, nothing is published, and you can publish the same version again from a
-fixed commit. These steps use `v0.9.11` as an example. Use the version whose build failed.
+fixed commit. These steps use `v0.9.12` as an example. Use the version whose build failed.
 
-1. Make sure that GitHub has no `v0.9.11` release:
+1. Make sure that GitHub has no `v0.9.12` release:
 
    ```sh
-   gh release view v0.9.11
+   gh release view v0.9.12
    ```
 
    This command needs the GitHub CLI, signed in. It must answer `release not found`. You can also
@@ -553,9 +559,9 @@ fixed commit. These steps use `v0.9.11` as an example. Use the version whose bui
    If the release exists, even with only some files, do not move the tag. See
    [Fix a published release](#fix-a-published-release) instead.
 
-2. Fix the problem on `main`. Keep the version `0.9.11` in `Cargo.toml` and in the changelog. If the
+2. Fix the problem on `main`. Keep the version `0.9.12` in `Cargo.toml` and in the changelog. If the
    release date changes, update it in the changelog heading. Run `make fmt-check ci`, and check the
-   release notes with `scripts/release-notes.sh 0.9.11`. Commit, and push to `main`. Start a
+   release notes with `scripts/release-notes.sh 0.9.12`. Commit, and push to `main`. Start a
    manual run of the CI workflow on `main` (`gh workflow run ci.yml --ref main`), and wait until it
    passes.
 
@@ -565,8 +571,8 @@ fixed commit. These steps use `v0.9.11` as an example. Use the version whose bui
    git switch main
    git pull --ff-only origin main
    git log -1 --oneline
-   git tag -a -f v0.9.11 -m "OxideMerge 0.9.11"
-   git push --force origin v0.9.11
+   git tag -a -f v0.9.12 -m "OxideMerge 0.9.12"
+   git push --force origin v0.9.12
    ```
 
    `git log` must show the commit that passed the checks. The tag push starts a new workflow run for
@@ -589,6 +595,6 @@ Instead, publish a new patch version:
 
 1. Fix the problem on `main`.
 2. Follow the steps in [Publish a release](#publish-a-release) with the next patch version, for
-   example `0.9.12` after `0.9.11`. Describe the fix in the changelog section of the new version.
+   example `0.9.12` after `0.9.12`. Describe the fix in the changelog section of the new version.
 
 Keep the old tag and the files of the old release.

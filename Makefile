@@ -72,7 +72,7 @@ help:
 	@echo '  deny              cargo-deny: licenses, bans, sources and advisories'
 	@echo '  fmt / fmt-check   Format the code / verify formatting'
 	@echo '  release-check     Before pushing a tag: version, changelog notes and release date'
-	@echo '  ci                check + lint + test + deny (+ release-check on a version tag)'
+	@echo '  ci                check + lint + test + deny (+ release-check on the release tag)'
 	@echo '  install           cargo install into ~/.cargo/bin'
 	@echo '  uninstall         Remove the installed binary'
 	@echo '  shell-register    Install, then add the file manager entries (Explorer, Finder, Linux)'
@@ -165,13 +165,15 @@ fmt-check:
 
 # What CI checks before it packages a tag: the tag names the version in Cargo.toml, and
 # CHANGELOG.md has notes and a release date for it. Run it before you push the tag; make ci
-# runs it too once HEAD carries a version tag.
+# runs it too once HEAD carries the tag of this version. (An older tag on HEAD is the last
+# release, before the version bump is committed.)
 RELEASE_TAG := $(shell git tag --points-at HEAD --list 'v*' 2>/dev/null | head -n 1)
+VERSION_TAG := $(shell git tag --points-at HEAD --list 'v$(VERSION)' 2>/dev/null)
 
 release-check:
 	scripts/check-version.sh $(VERSION) $(RELEASE_TAG)
 
-ci: check lint test deny $(if $(RELEASE_TAG),release-check)
+ci: check lint test deny $(if $(VERSION_TAG),release-check)
 
 install:
 	$(CARGO) install --path . --locked

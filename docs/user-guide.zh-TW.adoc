@@ -1,7 +1,7 @@
 ifdef::backend-pdf[= OxideMerge 使用者指南: 比較、檢查與合併檔案及資料夾]
 ifndef::backend-pdf[= OxideMerge 使用者指南]
 :description: 使用 OxideMerge 比較、檢查與合併檔案及資料夾的操作指南。
-:revnumber: 0.9.11
+:revnumber: 0.9.12
 :revdate: 2026-12-09
 :lang: zh-TW
 :scripts: cjk
@@ -86,6 +86,12 @@ OxideMerge 是一套快速、安全的檔案與資料夾比較及合併工具，
 [cols="12,16,72",options="header"]
 |===
 |版本 |日期 |變更內容
+
+|0.9.11
+|2026-12-09
+|新增 PowerPoint 比較、雙向資料夾同步、垂直分頁清單與切換分頁、「比較」選項選單、起始頁的「開始」列、
+佈景主題編輯與 KDE 色彩配置，以及從選取範圍尋找。更新影像比較：變更處的虛線框、區域清單、比較選項與
+檢視設定。
 
 |0.9.10
 |2026-11-27
