@@ -91,6 +91,8 @@ pub fn docx_blocks(path: &Path, cancel: Option<&AtomicBool>) -> Result<Vec<Block
 pub struct PresentationBlocks {
     pub blocks: Vec<Block>,
     pub pictures: Vec<(usize, PresentationPicture)>,
+    /// The index in `blocks` of each slide's heading, in slide order.
+    pub slides: Vec<usize>,
 }
 
 #[derive(Debug)]
@@ -121,6 +123,7 @@ fn pptx_blocks_limited(
     let slides = slide_parts(&mut archive, cancel)?;
     let mut blocks = Vec::new();
     let mut pictures = Vec::new();
+    let mut starts = Vec::with_capacity(slides.len());
     let mut size = 0usize;
     let mut prints: PrintCache = HashMap::new();
     for (i, name) in slides.iter().enumerate() {
@@ -146,6 +149,7 @@ fn pptx_blocks_limited(
         let heading = format!("## Slide {}", i + 1);
         size += heading.len();
         check_presentation_output(size)?;
+        starts.push(blocks.len());
         blocks.push(Block {
             depth: 0,
             text: heading,
@@ -167,7 +171,11 @@ fn pptx_blocks_limited(
         };
         walk.content(&tree, 0)?;
     }
-    Ok(PresentationBlocks { blocks, pictures })
+    Ok(PresentationBlocks {
+        blocks,
+        pictures,
+        slides: starts,
+    })
 }
 
 /// State carried while walking one slide's shapes into Markdown blocks.
@@ -3332,8 +3340,12 @@ mod tests {
             zip.write_all(body.as_bytes()).unwrap();
         }
         zip.finish().unwrap();
-        let blocks = pptx_blocks(file.path(), None).unwrap().blocks;
-        let joined = blocks
+        let deck = pptx_blocks(file.path(), None).unwrap();
+        // The slide's heading is where its page starts in the Formatted view.
+        assert_eq!(deck.slides, vec![0]);
+        assert_eq!(deck.blocks[0].text, "## Slide 1");
+        let joined = deck
+            .blocks
             .iter()
             .map(|b| b.text.as_str())
             .collect::<Vec<_>>()

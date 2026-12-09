@@ -836,6 +836,152 @@ fn warning_text(warning: &table_match::Warning) -> String {
     }
 }
 
+/// Whether the first row of both tables reads as a header: when the two first rows share
+/// nearly all their cells, as two versions of a table share their header, and read as names
+/// rather than as an unchanged record (see `names_like` below); or when names stand over
+/// columns of numbers more than numbers do. Otherwise it is taken as a record, which the table
+/// says, as telling a header from a record goes wrong in both ways.
+fn first_row_is_header(a: &table::Table, b: &table::Table) -> bool {
+    let first = |t: &table::Table| -> Option<Vec<String>> {
+        let r = t.records.first()?;
+        Some(r.cells.iter().map(|c| c.trim().to_string()).collect())
+    };
+    let (Some(left), Some(right)) = (first(a), first(b)) else {
+        return false;
+    };
+    let named = |row: &[String]| row.iter().any(|c| !c.is_empty() && !is_number(c));
+    if !named(&left) || !named(&right) {
+        return false;
+    }
+    let filled =
+        |row: &[String]| -> Vec<String> { row.iter().filter(|c| !c.is_empty()).cloned().collect() };
+    let (l, r) = (filled(&left), filled(&right));
+    // Whether `cells` repeat the first row `row`, but for empty cells at their end, which an
+    // export may add or leave out.
+    let copies = |cells: &[String], row: &[String]| {
+        let filled = |cells: &[String]| {
+            cells
+                .iter()
+                .map(|c| c.trim())
+                .rposition(|c| !c.is_empty())
+                .map_or(0, |i| i + 1)
+        };
+        let n = filled(row);
+        filled(cells) == n && cells[..n].iter().zip(&row[..n]).all(|(c, r)| c.trim() == r)
+    };
+    // Whether a number of the first row may head a column: a year, or one of three or more
+    // numbers counting up across the row, such as months or weeks. Three at least, as two
+    // numbers of a record, such as a least and a most, may count up by chance.
+    fn year(c: &str) -> bool {
+        c.len() == 4 && c.parse::<u16>().is_ok_and(|y| (1000..3000).contains(&y))
+    }
+    fn counting(row: &[String]) -> bool {
+        let whole: Vec<Option<u64>> = row
+            .iter()
+            .filter(|c| is_number(c))
+            .map(|c| c.parse::<u64>().ok())
+            .collect();
+        whole.len() >= 3
+            && whole
+                .windows(2)
+                .all(|w| matches!(w, [Some(a), Some(b)] if *b == a + 1))
+    }
+    // The cells of column `column` of the records `sample`, trimmed and not empty.
+    fn column_of<'a>(sample: &[&'a table::Record], column: usize) -> Vec<&'a str> {
+        sample
+            .iter()
+            .filter_map(|r| r.cells.get(column).map(|c| c.trim()))
+            .filter(|c| !c.is_empty())
+            .collect()
+    }
+    // The records below the first row `row` that are looked at, worked out once a table. A
+    // table made of several exports repeats its header, and those copies are left out; but
+    // only when a name in the row, or a year or a count heading a column, stands over a
+    // column of numbers without them, as a record may also be repeated, such as a line of a
+    // log, and its copies then count. Past the first thousand records no more are looked at,
+    // so a table of the same row over and over is not read to its end.
+    fn sample<'a>(
+        t: &'a table::Table,
+        row: &[String],
+        copies: impl Fn(&[String], &[String]) -> bool,
+    ) -> Vec<&'a table::Record> {
+        let all: Vec<&table::Record> = t.records.iter().skip(1).take(50).collect();
+        if !all.iter().any(|r| copies(&r.cells, row)) {
+            return all;
+        }
+        let others: Vec<&table::Record> = t
+            .records
+            .iter()
+            .skip(1)
+            .take(1000)
+            .filter(|r| !copies(&r.cells, row))
+            .take(50)
+            .collect();
+        let counts = counting(row);
+        let named_over_numbers = row.iter().enumerate().any(|(column, name)| {
+            let cells = column_of(&others, column);
+            !name.is_empty()
+                && (!is_number(name) || year(name) || counts)
+                && !cells.is_empty()
+                && cells.iter().all(|c| is_number(c))
+        });
+        if named_over_numbers {
+            others
+        } else {
+            all
+        }
+    }
+    let (left_below, right_below) = (sample(a, &left, copies), sample(b, &right, copies));
+    // A row reads as names unless a number in it stands over a column of numbers as one of
+    // them, as an age or an amount of a record does, though a year may head a column, and so
+    // may numbers counting up across the row, such as months or weeks; or most of its cells
+    // recur in their columns below, as a record's status or country does.
+    let names_like = |below: &[&table::Record], row: &[String]| {
+        let counting = counting(row);
+        let (mut filled, mut recurring) = (0, 0);
+        for (column, name) in row.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
+            let cells = column_of(below, column);
+            if is_number(name)
+                && !year(name)
+                && !counting
+                && !cells.is_empty()
+                && cells.iter().all(|c| is_number(c))
+            {
+                return false;
+            }
+            filled += 1;
+            recurring += usize::from(cells.contains(&name.as_str()));
+        }
+        recurring * 2 < filled.max(1)
+    };
+    // Nearly all, as two records can share a few values such as a status or a country. An
+    // unchanged first record shares all of its cells too, so the row has to read as names.
+    // Looked up in a set, as a sheet may be thousands of columns wide.
+    let right_cells: HashSet<&String> = r.iter().collect();
+    let shared = l.iter().filter(|c| right_cells.contains(c)).count();
+    if shared * 5 >= l.len().min(r.len()).max(1) * 4
+        && names_like(&left_below, &left)
+        && names_like(&right_below, &right)
+    {
+        return true;
+    }
+    // Over a column of numbers, a name is one vote for a header and a number one against.
+    let votes = |below: &[&table::Record], row: &[String]| -> i32 {
+        (0..row.len())
+            .map(|column| {
+                let cells = column_of(below, column);
+                let numbers = !cells.is_empty() && cells.iter().all(|c| is_number(c));
+                match (numbers, row[column].as_str()) {
+                    (false, _) | (_, "") => 0,
+                    (true, cell) if is_number(cell) => -1,
+                    (true, _) => 1,
+                }
+            })
+            .sum()
+    };
+    votes(&left_below, &left) + votes(&right_below, &right) > 0
+}
+
 /// How to match by key the records of two tables that hold mostly the same records in another
 /// order: by the first column whose values are unique on both sides and largely shared.
 fn reorder_hint(a: &table::Table, b: &table::Table, current: &TableMatch) -> Option<TableMatch> {
@@ -846,11 +992,7 @@ fn reorder_hint(a: &table::Table, b: &table::Table, current: &TableMatch) -> Opt
         })
     };
     let (left, right) = (names(a), names(b));
-    let is_header = |names: &[String]| {
-        let distinct: HashSet<&String> = names.iter().collect();
-        distinct.len() == names.len() && names.iter().all(|n| !n.is_empty() && !is_number(n))
-    };
-    let header = is_header(&left) && is_header(&right);
+    let header = first_row_is_header(a, b);
     let start = usize::from(header);
     if a.records.len() < start + 3 || b.records.len() < start + 3 {
         return None;
@@ -903,6 +1045,37 @@ fn is_number(cell: &str) -> bool {
     cell.len() <= 40
         && bare.starts_with(|c: char| c.is_ascii_digit())
         && bare.parse::<f64>().is_ok()
+}
+
+/// The value of a cell that reads as a number, as [`is_number`] tells them.
+fn number_value(cell: &str) -> Option<f64> {
+    if !is_number(cell) {
+        return None;
+    }
+    let cell = cell.trim();
+    let rest = cell.trim_start_matches(['(', '-', '+', '$', '€', '£', '¥']);
+    // The sign may stand before or after a currency sign, as in `-$5` and `$-5`.
+    let prefix = &cell[..cell.len() - rest.len()];
+    let negative = prefix.contains('-') || (cell.starts_with('(') && cell.ends_with(')'));
+    let bare = rest.trim_end_matches([')', '%']).replace(',', "");
+    let value: f64 = bare.parse().ok()?;
+    Some(if negative { -value } else { value })
+}
+
+/// How much the number on the right differs from the one on the left, with as many decimals
+/// as the more precise of them, such as `+0.005`; none when either is not a number or they
+/// are equal.
+fn numeric_change(left: &str, right: &str) -> Option<String> {
+    let (a, b) = (number_value(left)?, number_value(right)?);
+    let decimals = |s: &str| {
+        let bare = s.trim().trim_end_matches([')', '%']);
+        bare.split_once('.').map_or(0, |(_, d)| d.len())
+    };
+    let places = decimals(left).max(decimals(right)).min(10);
+    let change = b - a;
+    let shown = format!("{change:+.places$}");
+    let zero = format!("{:+.places$}", 0.0);
+    (shown != zero && shown != zero.replace('+', "-")).then_some(shown)
 }
 
 /// What the heading of a sheet starts with in the records of a workbook of several sheets, in
@@ -1056,8 +1229,8 @@ fn hatch_cell(ui: &Ui, c: &Colors) {
     }
 }
 
-/// The text of a cell on one line, with what differs from `against` on the background `mark`:
-/// all but what the two start and end with alike.
+/// The text of a cell, its line breaks kept, with what differs from `against` on the
+/// background `mark`: all but what the two start and end with alike.
 fn cell_job(
     text: &str,
     against: Option<&str>,
@@ -1065,7 +1238,8 @@ fn cell_job(
     font: FontId,
     ink: Color32,
 ) -> LayoutJob {
-    let flat = |s: &str| s.replace("\r\n", "⏎").replace(['\n', '\r'], "⏎");
+    // Shown on its lines, which a line break of either kind ends.
+    let flat = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
     let text: Vec<char> = flat(text).chars().collect();
     let plain = TextFormat {
         font_id: font.clone(),
@@ -1766,6 +1940,25 @@ struct TableState {
     fit: bool,
     /// The columns take the width of their contents on the next frame.
     fit_now: bool,
+    /// The width of each column, as fitted or as set by hand (`.0`), on sheet `.1`: of
+    /// column `.3` of pane `.2`, or of the record column with [`RECORD_COLUMN`] as the pane.
+    /// Columns compared with each other share a width, so resizing one resizes the others.
+    widths: HashMap<(bool, usize, usize, usize), f32>,
+    /// The table is laid out again from `widths` on the next frame, after they changed.
+    relayout: bool,
+    /// How to match the records, as chosen in the menu this frame, taken on the next.
+    pending_match: Option<TableMatch>,
+    /// The key columns being chosen in the matching menu, in place of its settings.
+    key_picker: Option<KeyPicker>,
+    /// How well each column would serve as a key, for the first row as header or not; `None`
+    /// until the picker needs it for these records.
+    key_hints: Option<((bool, bool), Vec<KeyHint>)>,
+    /// Whether the first row reads as the header, as [`first_row_is_header`] tells; `None`
+    /// until asked for these records.
+    header_guess: std::cell::Cell<Option<bool>>,
+    /// Matching by key started with the first row as a record, as it did not read as a
+    /// header: the table says so, until the header is chosen or the note dismissed.
+    header_note: bool,
     /// How far down the rows are scrolled, and whether to scroll there again: the fitted table
     /// keeps a place of its own, so turning the fit on or off would lose this one.
     scroll: f32,
@@ -1784,6 +1977,480 @@ struct TableState {
     /// The sheet shown.
     sheet: usize,
 }
+
+/// Choosing the key columns among many: the filter typed, and the row the arrow keys are on.
+#[derive(Default)]
+struct KeyPicker {
+    filter: String,
+    cursor: usize,
+    focus: bool,
+    /// The column ticked or unticked last frame, which the cursor follows to its new place, and
+    /// whether the list scrolls to it there: with the keyboard, not with the mouse, which
+    /// stays where it was in the list.
+    follow: Option<(usize, bool)>,
+    /// Whether the first row reads as a header, which it is taken as when matching by key
+    /// starts.
+    header_guess: bool,
+    /// The first row of the right table, by which a key is named only when it has the name.
+    right: Vec<String>,
+}
+
+/// A column of the left table as a key: the column of the right table it is paired with, and
+/// how many records of each side repeat a value of it or leave it empty.
+#[derive(Clone, Debug, PartialEq)]
+struct KeyHint {
+    column: usize,
+    right: Option<usize>,
+    repeated: usize,
+    empty: usize,
+}
+
+impl KeyHint {
+    /// A key that tells every record apart on both sides.
+    fn unique(&self) -> bool {
+        self.right.is_some() && self.repeated == 0 && self.empty == 0
+    }
+
+    fn text(&self) -> String {
+        if self.right.is_none() {
+            return tr("table.key_left_only").to_string();
+        }
+        let mut parts = Vec::new();
+        if self.repeated > 0 {
+            parts.push(trf(
+                "table.key_repeated",
+                &[("count", self.repeated.to_string())],
+            ));
+        }
+        if self.empty > 0 {
+            parts.push(trf("table.key_empty", &[("count", self.empty.to_string())]));
+        }
+        if parts.is_empty() {
+            parts.push(tr("table.key_unique").to_string());
+        }
+        parts.join(" · ")
+    }
+}
+
+/// The key for column `column` of the left table, whose first row is `left` and the right
+/// table's `right`: named when the first row is the header and both sides have the name once,
+/// otherwise by its place, which finds a column on both sides.
+fn shared_key(left: &[String], right: &[String], column: usize, header: bool) -> KeyColumn {
+    let once = |row: &[String], name: &str| row.iter().filter(|n| *n == name).count() == 1;
+    match left.get(column) {
+        Some(name) if header && !name.is_empty() && once(left, name) && once(right, name) => {
+            KeyColumn::Name(name.clone())
+        }
+        _ => KeyColumn::Index(column),
+    }
+}
+
+/// The column of the left table, whose first row is `left`, that key `key` is.
+fn key_place(left: &[String], key: &KeyColumn) -> Option<usize> {
+    match key {
+        KeyColumn::Index(i) => Some(*i),
+        KeyColumn::Name(name) => left.iter().position(|n| n == name),
+    }
+}
+
+/// Ticks or unticks column `column` of the left table as a key of `m`, `rows` the two first
+/// rows; a first key turns matching by key on, with the first row as header when `header`
+/// guesses it is one. The last key stays: matching by position unticks them all.
+fn toggle_key(m: &mut TableMatch, rows: (&[String], &[String]), column: usize, header: bool) {
+    let (left, right) = rows;
+    if !m.by_key() {
+        m.header = header;
+        m.keys = vec![shared_key(left, right, column, header)];
+        return;
+    }
+    if m.keys.iter().any(|k| key_place(left, k) == Some(column)) {
+        if m.keys.len() > 1 {
+            m.keys.retain(|k| key_place(left, k) != Some(column));
+        }
+    } else {
+        m.keys.push(shared_key(left, right, column, m.header));
+    }
+}
+
+/// The picker of the *Match rows by* chip: by position, or by the key columns ticked in a list
+/// that a filter narrows, the chosen ones first, then those that tell every record apart, then
+/// the others, each with how well it would serve. The arrow keys move through the list and
+/// Enter ticks the column they are on. It is never taller than `room`.
+fn key_picker_ui(
+    ui: &mut Ui,
+    picker: &mut KeyPicker,
+    m: &mut TableMatch,
+    names: &[String],
+    width: usize,
+    hints: &[KeyHint],
+    room: f32,
+) {
+    let header_guess = picker.header_guess;
+    // A fixed width, which the hints at the right of each row would otherwise widen.
+    ui.set_width(320.0);
+    let mut by_key = m.by_key();
+    ui.horizontal(|ui| {
+        widgets::radio_value(ui, &mut by_key, false, tr("table.match_position"));
+        widgets::radio_value(ui, &mut by_key, true, tr("table.match_keys"));
+    });
+    if by_key != m.by_key() {
+        if by_key {
+            // The first column that tells every record apart, or else the first.
+            let column = hints.iter().find(|h| h.unique()).map_or(0, |h| h.column);
+            toggle_key(m, (names, &picker.right), column, header_guess);
+        } else {
+            m.keys.clear();
+        }
+    }
+    ui.separator();
+    // The list's keys, taken before the filter field would move its cursor or lose the focus.
+    let (up, down, enter) = ui.input_mut(|i| {
+        (
+            i.consume_key(Modifiers::NONE, Key::ArrowUp),
+            i.consume_key(Modifiers::NONE, Key::ArrowDown),
+            i.consume_key(Modifiers::NONE, Key::Enter),
+        )
+    });
+    let field = ui.add(
+        egui::TextEdit::singleline(&mut picker.filter)
+            .hint_text(tr("table.key_filter"))
+            .desired_width(f32::INFINITY),
+    );
+    if std::mem::take(&mut picker.focus) {
+        field.request_focus();
+    }
+    if field.changed() {
+        picker.cursor = 0;
+    }
+    let header = if m.by_key() { m.header } else { header_guess };
+    let name = |column: usize| match names.get(column).filter(|n| header && !n.is_empty()) {
+        Some(n) => n.clone(),
+        None => format!("{} {}", tr("table.column"), column + 1),
+    };
+    let wanted = picker.filter.trim().to_lowercase();
+    let shown = |column: usize| {
+        wanted.is_empty()
+            || name(column).to_lowercase().contains(&wanted)
+            || column_letters(column).to_lowercase() == wanted
+    };
+    let is_key = |m: &TableMatch, c: usize| {
+        m.by_key() && m.keys.iter().any(|k| key_place(names, k) == Some(c))
+    };
+    let chosen: Vec<usize> = (0..width).filter(|&c| is_key(m, c)).collect();
+    let hint = |column: usize| hints.iter().find(|h| h.column == column);
+    let suggested: Vec<usize> = (0..width)
+        .filter(|c| !chosen.contains(c) && hint(*c).is_some_and(KeyHint::unique))
+        .collect();
+    let others: Vec<usize> = (0..width)
+        .filter(|c| !chosen.contains(c) && !suggested.contains(c))
+        .collect();
+    let sections: Vec<(&str, Vec<usize>)> = [
+        ("table.keys_chosen", chosen),
+        ("table.keys_suggested", suggested),
+        ("table.keys_other", others),
+    ]
+    .into_iter()
+    .map(|(title, columns)| (title, columns.into_iter().filter(|&c| shown(c)).collect()))
+    .filter(|(_, columns): &(&str, Vec<usize>)| !columns.is_empty())
+    .collect();
+    let listed: Vec<usize> = sections
+        .iter()
+        .flat_map(|(_, c)| c.iter().copied())
+        .collect();
+    // Saved keys no column has, such as from a project, which can be unticked.
+    let missing: Vec<KeyColumn> = m
+        .keys
+        .iter()
+        .filter(|k| key_place(names, k).is_none_or(|c| c >= width))
+        .cloned()
+        .collect();
+    let mut moved = up || down;
+    // A column ticked moves among the keys, and one unticked out of them: the cursor goes
+    // with it, so that Enter again unticks it.
+    if let Some((column, scroll)) = picker.follow.take() {
+        if let Some(i) = listed.iter().position(|&c| c == column) {
+            picker.cursor = i;
+            moved |= scroll;
+        }
+    }
+    if down {
+        picker.cursor = (picker.cursor + 1).min(listed.len().saturating_sub(1));
+    }
+    if up {
+        picker.cursor = picker.cursor.saturating_sub(1);
+    }
+    picker.cursor = picker.cursor.min(listed.len().saturating_sub(1));
+    if enter {
+        if let Some(&column) = listed.get(picker.cursor) {
+            toggle_key(m, (names, &picker.right), column, header_guess);
+            picker.follow = Some((column, true));
+        }
+    }
+    let mut toggled = None;
+    let mut untick = None;
+    egui::ScrollArea::vertical()
+        .id_salt("key_picker_list")
+        .max_height((room - 110.0).max(80.0))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for key in &missing {
+                let mut on = true;
+                if widgets::checkbox(ui, &mut on, key_label(key, names)).changed() {
+                    untick = Some(key.clone());
+                }
+            }
+            let mut index = 0;
+            for (title, columns) in &sections {
+                ui.add_space(4.0);
+                ui.label(RichText::new(tr(title)).small().weak());
+                for &column in columns {
+                    let on_cursor = index == picker.cursor;
+                    index += 1;
+                    let row = ui.horizontal(|ui| {
+                        let mut on = is_key(m, column);
+                        // Short enough to leave room for the hint beside it.
+                        let full = name(column);
+                        let hint_w = hint(column)
+                            .map_or(0.0, |h| text_width(ui, &h.text(), egui::TextStyle::Small));
+                        let room = 320.0 - KEY_ROW_SPARE - hint_w;
+                        let short = fit_text(ui, &full, room);
+                        let shortened = short != full;
+                        let response = widgets::checkbox(ui, &mut on, short);
+                        let response = if shortened {
+                            response.on_hover_text(full)
+                        } else {
+                            response
+                        };
+                        if response.changed() {
+                            toggled = Some(column);
+                        }
+                        ui.weak(RichText::new(column_letters(column)).monospace());
+                        if let Some(h) = hint(column) {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.weak(RichText::new(h.text()).small());
+                                },
+                            );
+                        }
+                    });
+                    if on_cursor {
+                        ui.painter().rect_stroke(
+                            row.response.rect.expand(1.0),
+                            theme::radius::SM,
+                            Stroke::new(1.0, widgets::pal(ui).accent),
+                            StrokeKind::Outside,
+                        );
+                        if moved {
+                            row.response.scroll_to_me(None);
+                        }
+                    }
+                }
+            }
+            if listed.is_empty() && missing.is_empty() {
+                ui.weak(tr("table.keys_none"));
+            }
+        });
+    if let Some(column) = toggled {
+        toggle_key(m, (names, &picker.right), column, header_guess);
+        picker.follow = Some((column, false));
+    }
+    if let Some(key) = untick.filter(|_| m.keys.len() > 1) {
+        m.keys.retain(|k| *k != key);
+    }
+}
+
+/// Takes the first row as the header of `m` or not. Without it, keys are named by their
+/// places; with it, by the header's name when both sides' headers, `names` the left's and
+/// `right` the right's, have it once, and otherwise still by their places, which find them on
+/// both sides.
+fn set_header(m: &mut TableMatch, names: &[String], right: &[String], header: bool) {
+    m.header = header;
+    m.keys = m
+        .keys
+        .iter()
+        .map(|k| match k {
+            KeyColumn::Index(i) if header => shared_key(names, right, *i, true),
+            KeyColumn::Index(_) => k.clone(),
+            // A name no column has stays, to be shown as missing and removed.
+            KeyColumn::Name(n) if header => KeyColumn::Name(n.clone()),
+            KeyColumn::Name(n) => names
+                .iter()
+                .position(|x| x == n)
+                .map_or_else(|| k.clone(), KeyColumn::Index),
+        })
+        .collect();
+    if !header {
+        m.columns = table_match::ColumnPolicy::Position;
+    }
+}
+
+/// The settings of matching by key under the *Options* chip, each a fixed size, whatever the
+/// number of columns.
+fn match_options_ui(
+    ui: &mut Ui,
+    m: &mut TableMatch,
+    (names, right): (&[String], &[String]),
+    tolerance: &mut String,
+) {
+    let mut header = m.header;
+    if widgets::checkbox(ui, &mut header, tr("table.header_row")).changed() {
+        set_header(m, names, right, header);
+    }
+    ui.separator();
+    ui.label(tr("table.columns_by"));
+    widgets::radio_value(
+        ui,
+        &mut m.columns,
+        table_match::ColumnPolicy::Position,
+        tr("table.columns_position"),
+    );
+    ui.add_enabled_ui(header, |ui| {
+        widgets::radio_value(
+            ui,
+            &mut m.columns,
+            table_match::ColumnPolicy::Name,
+            tr("table.columns_name"),
+        );
+    });
+    ui.separator();
+    widgets::checkbox(ui, &mut m.ignore_order, tr("table.ignore_order"));
+    ui.label(tr("table.order"))
+        .on_hover_text(tr("tip.table_order"));
+    for (o, key) in [
+        (table_match::RowOrder::Left, "table.order_left"),
+        (table_match::RowOrder::Right, "table.order_right"),
+        (table_match::RowOrder::Key, "table.order_key"),
+    ] {
+        widgets::radio_value(ui, &mut m.order, o, tr(key));
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label(tr("table.tolerance"));
+        let response = ui
+            .add(
+                egui::TextEdit::singleline(tolerance)
+                    .desired_width(64.0)
+                    .hint_text("0"),
+            )
+            .on_hover_text(tr("tip.table_tolerance"));
+        if response.changed() {
+            if let Some((abs, rel)) = parse_tolerance(tolerance) {
+                m.abs_tolerance = abs;
+                m.rel_tolerance = rel;
+            }
+        }
+    });
+}
+
+/// The room in a row of the key picker not left to the column name and its hint: the check
+/// box, the column's letters and the spaces between them.
+const KEY_ROW_SPARE: f32 = 80.0;
+
+/// How wide `text` is in `style` on one line.
+fn text_width(ui: &Ui, text: &str, style: egui::TextStyle) -> f32 {
+    let font = style.resolve(ui.style());
+    ui.painter()
+        .layout_no_wrap(text.to_string(), font, Color32::WHITE)
+        .size()
+        .x
+}
+
+/// `text` as it fits in `room` points of body text, its end cut and marked `…` if it does not:
+/// by width, so that wide letters are counted as such.
+fn fit_text(ui: &Ui, text: &str, room: f32) -> String {
+    if text_width(ui, text, egui::TextStyle::Body) <= room {
+        return text.to_string();
+    }
+    // The most characters that fit with the mark, found by halving.
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |n: usize| format!("{}…", chars[..n].iter().collect::<String>());
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if text_width(ui, &cut(mid), egui::TextStyle::Body) <= room {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    cut(lo)
+}
+
+/// The most cells [`key_hints`] reads, so that the picker opens at once: beyond, it gives no
+/// hints.
+const KEY_HINT_CELLS: usize = 1_000_000;
+
+/// How well each column of `a` would serve as a key for matching it with `b`, past the header
+/// row when `header`: with the right column of the same name when `by_name`, as columns are
+/// then paired, otherwise of the same place.
+fn key_hints(a: &table::Table, b: &table::Table, header: bool, by_name: bool) -> Vec<KeyHint> {
+    let width = |t: &table::Table| t.records.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+    let cells = (a.records.len() + b.records.len()) * width(a).max(width(b));
+    if cells > KEY_HINT_CELLS {
+        return Vec::new();
+    }
+    let names = |t: &table::Table| -> Vec<String> {
+        t.records.first().map_or_else(Vec::new, |r| {
+            r.cells.iter().map(|c| c.trim().to_string()).collect()
+        })
+    };
+    let (left, right) = (names(a), names(b));
+    let start = usize::from(header);
+    // How many records repeat a value of the column, and how many leave it empty.
+    let tally = |t: &table::Table, column: usize| {
+        let mut seen = HashSet::new();
+        let (mut repeated, mut empty) = (0, 0);
+        for record in t.records.iter().skip(start) {
+            match record.cells.get(column).map(|c| c.trim()) {
+                Some(value) if !value.is_empty() => {
+                    if !seen.insert(value) {
+                        repeated += 1;
+                    }
+                }
+                _ => empty += 1,
+            }
+        }
+        (repeated, empty)
+    };
+    (0..width(a))
+        .map(|column| {
+            let paired = if header && by_name {
+                left.get(column)
+                    .filter(|n| !n.is_empty())
+                    .and_then(|n| right.iter().position(|r| r == n))
+            } else {
+                (column < width(b)).then_some(column)
+            };
+            let (mut repeated, mut empty) = tally(a, column);
+            if let Some(j) = paired {
+                let (r, e) = tally(b, j);
+                repeated += r;
+                empty += e;
+            }
+            KeyHint {
+                column,
+                right: paired,
+                repeated,
+                empty,
+            }
+        })
+        .collect()
+}
+
+/// What a column header's menu does with its column as a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyAction {
+    /// Matches the rows by this column alone.
+    Use,
+    /// Adds it to the key columns.
+    Add,
+    /// Takes it out of the key columns.
+    Remove,
+}
+
+/// The pane named in [`TableState::widths`] for the record column.
+const RECORD_COLUMN: usize = usize::MAX;
 
 /// The rows of the table view that are listed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2627,6 +3294,8 @@ impl TextView {
             self.table.keyed = None;
             self.table.job = None;
             self.table.hint = None;
+            self.table.key_hints = None;
+            self.table.header_guess.set(None);
             self.table.sheets = None;
             self.table.scroll_to_row = None;
             self.table.changed_columns = None;
@@ -7437,10 +8106,10 @@ impl TextView {
                     ui.label(self.status_line());
                 });
                 // Lines added and removed say nothing of the blocks the Formatted view shows,
-                // the nodes of the Tree view or the records of a table matched by key.
+                // the nodes of the Tree view or the records and cells of a table.
                 let other_units = self.formatted_position().is_some()
                     || self.tree_position().is_some()
-                    || self.keyed().is_some();
+                    || self.table_mode;
                 let counts = if other_units {
                     None
                 } else {
@@ -9963,6 +10632,8 @@ impl TextView {
         });
         if apply {
             let m = m.clone();
+            // Without the header, as the first row did not read as one: the table says so.
+            self.table.header_note = !m.header;
             self.set_table_match(m);
         } else if dismiss {
             self.table.hint = Some(None);
@@ -9982,9 +10653,63 @@ impl TextView {
             });
     }
 
-    /// Choosing how the table view matches records, and what matching found.
-    fn table_match_bar(&mut self, ui: &mut Ui, c: &Colors) {
-        let before = self.table_match.clone();
+    /// Makes column `column` of the left table the key, adds it to the keys or takes it out
+    /// of them, from the menu of its heading or of a heading compared with it: keys are named
+    /// by the left table, as the matching menu names them. On the next frame, as the menus'
+    /// changes are.
+    fn key_from_column(&mut self, column: usize, action: KeyAction) {
+        let mut m = self.table_match.clone();
+        let header = if m.by_key() {
+            m.header
+        } else {
+            self.header_guess()
+        };
+        let (names, right) = (self.first_row(0), self.first_row(1));
+        let key = shared_key(&names, &right, column, header);
+        let is_key = |k: &KeyColumn| key_place(&names, k) == Some(column);
+        match action {
+            KeyAction::Use => {
+                self.table.header_note |= !m.by_key() && !header;
+                m.header = header;
+                m.keys = vec![key];
+            }
+            KeyAction::Add if !m.keys.iter().any(is_key) => m.keys.push(key),
+            KeyAction::Remove if m.keys.len() > 1 => m.keys.retain(|k| !is_key(k)),
+            _ => {}
+        }
+        if m != self.table_match {
+            self.table.pending_match = Some(m);
+        }
+    }
+
+    /// Whether the first row of the two tables reads as their header, for matching by key
+    /// before it is told.
+    fn header_guess(&self) -> bool {
+        if let Some(guess) = self.table.header_guess.get() {
+            return guess;
+        }
+        let guess = match (self.table.docs.first(), self.table.docs.get(1)) {
+            (Some(Ok(a)), Some(Ok(b))) => first_row_is_header(a, b),
+            _ => true,
+        };
+        self.table.header_guess.set(Some(guess));
+        guess
+    }
+
+    /// The cells of the first row of pane `p`'s table, trimmed.
+    fn first_row(&self, p: usize) -> Vec<String> {
+        self.table
+            .docs
+            .get(p)
+            .and_then(|t| t.as_ref().ok())
+            .and_then(|t| t.records.first())
+            .map(|r| r.cells.iter().map(|c| c.trim().to_string()).collect())
+            .unwrap_or_default()
+    }
+
+    /// The names of the first row, and how many columns the widest side has: the columns a
+    /// key can be chosen from.
+    fn key_choices(&self) -> (Vec<String>, usize) {
         let names: Vec<String> = self
             .table
             .docs
@@ -10003,163 +10728,113 @@ impl TextView {
             .max()
             .unwrap_or(1)
             .max(names.len());
-        ui.horizontal_wrapped(|ui| {
-            // Chips with their captions, as the folder toolbar's choices are.
-            let mut by_key = self.table_match.by_key();
-            let ways = [tr("table.match_position"), tr("table.match_keys")];
-            let chip = ui.push_id(self.id.with("match_by"), |ui| {
-                widgets::chip_button(
-                    ui,
-                    Icon::Table,
-                    tr("table.match_by"),
-                    ways[usize::from(by_key)],
-                    true,
-                )
-            });
-            if let Some(i) =
-                widgets::chip_popup(ui, &chip.inner, &ways, |i| (i == 1) == by_key, false)
-            {
-                by_key = i == 1;
-            }
-            if by_key != self.table_match.by_key() {
-                if by_key {
-                    self.table_match.header = true;
-                    self.table_match.keys = vec![key_column(&names, 0, true)];
-                } else {
-                    self.table_match.keys.clear();
-                }
-            }
-            if !self.table_match.by_key() {
-                return;
-            }
-            let chosen: Vec<String> = self
-                .table_match
-                .keys
+        (names, width)
+    }
+
+    /// How the table view matches records, as two chips at the start of the row of chips:
+    /// *Match rows by*, which shows the keys and opens the picker that chooses them, and, when
+    /// matching by key, *Options*. A change takes effect on the next frame, before the rows are
+    /// laid out.
+    fn table_match_menu(&mut self, ui: &mut Ui) {
+        let (names, width) = self.key_choices();
+        let right_names = self.first_row(1);
+        let header_guess = self.header_guess();
+        let mut m = self.table_match.clone();
+        let value = if m.by_key() {
+            m.keys
                 .iter()
                 .map(|k| key_label(k, &names))
-                .collect();
-            let chip = ui.push_id(self.id.with("match_keys"), |ui| {
-                widgets::chip_button(
-                    ui,
-                    Icon::Check,
-                    tr("table.choose_keys"),
-                    &chosen.join(" + "),
-                    true,
-                )
-            });
-            let shown = egui::Popup::from_toggle_button_response(&chip.inner)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .frame(widgets::pick_frame(ui))
-                .show(|ui| {
-                    widgets::menu_scroll(ui, |ui| {
-                        let listed: Vec<KeyColumn> = (0..width)
-                            .map(|column| key_column(&names, column, self.table_match.header))
-                            .collect();
-                        // Saved keys no column has, such as from a project, can be unticked too.
-                        let missing: Vec<KeyColumn> = self
-                            .table_match
-                            .keys
-                            .iter()
-                            .filter(|k| !listed.contains(k))
-                            .cloned()
-                            .collect();
-                        for key in listed.into_iter().chain(missing) {
-                            let mut on = self.table_match.keys.contains(&key);
-                            if widgets::checkbox(ui, &mut on, key_label(&key, &names)).changed() {
-                                if on {
-                                    self.table_match.keys.push(key);
-                                } else if self.table_match.keys.len() > 1 {
-                                    self.table_match.keys.retain(|k| *k != key);
-                                }
-                            }
-                        }
-                    })
+                .collect::<Vec<_>>()
+                .join(" + ")
+        } else {
+            tr("table.match_position").to_string()
+        };
+        // Each popup has its own id, so it stays open as the line above the chips comes and
+        // goes with the matching.
+        let keys_id = self.id.with("match_keys_popup");
+        let options_id = self.id.with("match_options_popup");
+        let chip = ui.push_id(self.id.with("match_menu"), |ui| {
+            widgets::chip_button(ui, Icon::Table, tr("table.match_by"), &value, true)
+        });
+        if !egui::Popup::is_id_open(ui.ctx(), keys_id) {
+            self.table.key_picker = None;
+        }
+        // The popups open above or below their chip, where there is more room, and are never
+        // taller than that room: what does not fit scrolls.
+        let window = ui.ctx().content_rect();
+        let room = |chip: &egui::Response| {
+            let below = window.bottom() - chip.rect.bottom();
+            let above = chip.rect.top() - window.top();
+            (below.max(above) - 24.0).max(120.0)
+        };
+        let picking = egui::Popup::from_toggle_button_response(&chip.inner)
+            .id(keys_id)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(widgets::pick_frame(ui))
+            .show(|ui| {
+                // Before matching by key, whether the first row is a header is a guess.
+                let header = if m.by_key() { m.header } else { header_guess };
+                let by_name = header && m.columns == table_match::ColumnPolicy::Name;
+                if self
+                    .table
+                    .key_hints
+                    .as_ref()
+                    .is_none_or(|(h, _)| *h != (header, by_name))
+                {
+                    let hints = match (self.table.docs.first(), self.table.docs.get(1)) {
+                        (Some(Ok(a)), Some(Ok(b))) => key_hints(a, b, header, by_name),
+                        _ => Vec::new(),
+                    };
+                    self.table.key_hints = Some(((header, by_name), hints));
+                }
+                let hints = self.table.key_hints.as_ref().map(|(_, h)| h.as_slice());
+                let picker = self.table.key_picker.get_or_insert_with(|| KeyPicker {
+                    focus: true,
+                    ..Default::default()
                 });
-            widgets::chip_open(ui, &chip.inner, shown.is_some());
-            // The settings seldom changed are a click away, so the bar stays on one line.
+                picker.header_guess = header_guess;
+                picker.right.clone_from(&right_names);
+                key_picker_ui(
+                    ui,
+                    picker,
+                    &mut m,
+                    &names,
+                    width,
+                    hints.unwrap_or(&[]),
+                    room(&chip.inner),
+                );
+            });
+        widgets::chip_open(ui, &chip.inner, picking.is_some());
+        if m.by_key() {
             let chip = ui.push_id(self.id.with("match_options"), |ui| {
                 widgets::chip_button(ui, Icon::Settings, tr("table.options"), "", true)
             });
+            let tolerance = &mut self.table.tolerance;
             let shown = egui::Popup::from_toggle_button_response(&chip.inner)
+                .id(options_id)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .frame(widgets::pick_frame(ui))
                 .show(|ui| {
-                    let mut header = self.table_match.header;
-                    if widgets::checkbox(ui, &mut header, tr("table.header_row")).changed() {
-                        self.table_match.header = header;
-                        self.table_match.keys = self
-                            .table_match
-                            .keys
-                            .iter()
-                            .map(|k| {
-                                let column = match k {
-                                    KeyColumn::Index(i) => Some(*i),
-                                    KeyColumn::Name(n) => names.iter().position(|x| x == n),
-                                };
-                                // A name no column has stays, to be shown as missing and removed.
-                                column.map_or_else(|| k.clone(), |c| key_column(&names, c, header))
-                            })
-                            .collect();
-                        if !header {
-                            self.table_match.columns = table_match::ColumnPolicy::Position;
-                        }
-                    }
-                    ui.separator();
-                    ui.label(tr("table.columns_by"));
-                    let columns = &mut self.table_match.columns;
-                    widgets::radio_value(
-                        ui,
-                        columns,
-                        table_match::ColumnPolicy::Position,
-                        tr("table.columns_position"),
-                    );
-                    ui.add_enabled_ui(header, |ui| {
-                        widgets::radio_value(
-                            ui,
-                            columns,
-                            table_match::ColumnPolicy::Name,
-                            tr("table.columns_name"),
-                        );
-                    });
-                    ui.separator();
-                    widgets::checkbox(
-                        ui,
-                        &mut self.table_match.ignore_order,
-                        tr("table.ignore_order"),
-                    );
-                    ui.label(tr("table.order"))
-                        .on_hover_text(tr("tip.table_order"));
-                    let order = &mut self.table_match.order;
-                    for (o, key) in [
-                        (table_match::RowOrder::Left, "table.order_left"),
-                        (table_match::RowOrder::Right, "table.order_right"),
-                        (table_match::RowOrder::Key, "table.order_key"),
-                    ] {
-                        widgets::radio_value(ui, order, o, tr(key));
-                    }
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(tr("table.tolerance"));
-                        let response = ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.table.tolerance)
-                                    .desired_width(64.0)
-                                    .hint_text("0"),
-                            )
-                            .on_hover_text(tr("tip.table_tolerance"));
-                        if response.changed() {
-                            if let Some((abs, rel)) = parse_tolerance(&self.table.tolerance) {
-                                self.table_match.abs_tolerance = abs;
-                                self.table_match.rel_tolerance = rel;
-                            }
-                        }
-                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(room(&chip.inner))
+                        .auto_shrink([true, true])
+                        .show(ui, |ui| {
+                            match_options_ui(ui, &mut m, (&names, &right_names), tolerance);
+                        });
                 });
             widgets::chip_open(ui, &chip.inner, shown.is_some());
-        });
-        if self.table_match != before {
-            self.rediff();
         }
+        if m != self.table_match {
+            self.table.header_note |= !self.table_match.by_key() && m.by_key() && !m.header;
+            self.table.pending_match = Some(m);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// What matching by key is doing or found, on one line below the table's tools, and
+    /// nothing at all when there is nothing to say.
+    fn table_match_notes(&mut self, ui: &mut Ui, c: &Colors) {
+        let (names, _) = self.key_choices();
         let mut show = None;
         let mut again = false;
         if let Some(job) = &self.table.job {
@@ -10248,8 +10923,34 @@ impl TextView {
         if again {
             self.rediff();
         }
+        self.header_note_bar(ui, &names);
         self.reorder_hint_bar(ui, &names);
-        ui.separator();
+    }
+
+    /// That the first row is compared as a record, when matching by key started so as it did
+    /// not read as a header, with a button that makes it the header.
+    fn header_note_bar(&mut self, ui: &mut Ui, names: &[String]) {
+        let m = &self.table_match;
+        if !m.by_key() || m.header {
+            self.table.header_note = false;
+        }
+        if !self.table.header_note || self.table.job.is_some() {
+            return;
+        }
+        let (mut apply, mut dismiss) = (false, false);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("table.header_note"));
+            apply = widgets::bar_secondary_button(ui, tr("table.header_use")).clicked();
+            dismiss = widgets::bar_secondary_button(ui, tr("table.hint_dismiss")).clicked();
+        });
+        if apply {
+            let mut m = self.table_match.clone();
+            set_header(&mut m, names, &self.first_row(1), true);
+            self.set_table_match(m);
+        }
+        if apply || dismiss {
+            self.table.header_note = false;
+        }
     }
 
     /// Works out the sheets of the rows, when they are not known.
@@ -10684,7 +11385,9 @@ impl TextView {
     }
 
     /// The columns shown, from left to right: those of [`Self::table_columns`] the sheet has
-    /// that are not hidden, and with only the changed columns shown, those and the keys.
+    /// that are not hidden, and with only the changed columns shown, those and the keys. The
+    /// key columns come first, as they stay at the left edge when the table is scrolled
+    /// sideways.
     fn shown_columns(&self) -> Vec<(usize, usize)> {
         let keys = self.key_columns();
         let several = self.table.sheets.as_ref().is_some_and(|s| s.len() > 1);
@@ -10694,14 +11397,54 @@ impl TextView {
             .changed_columns
             .as_ref()
             .filter(|changed| self.table.changed_only && !changed.is_empty());
-        self.table_columns()
+        let (mut shown, rest): (Vec<_>, Vec<_>) = self
+            .table_columns()
             .into_iter()
             .filter(|cell @ &(p, column)| {
                 !self.table.hidden.contains(&(self.table.sheet, p, column))
                     && sheet.is_none_or(|s| column < s.widths[p])
                     && changed.is_none_or(|c| c.contains(cell) || keys[p].contains(&column))
             })
-            .collect()
+            .partition(|&(p, column)| keys[p].contains(&column));
+        shown.extend(rest);
+        shown
+    }
+
+    /// The width kept for column `column` of pane `p` on the sheet shown, as set by hand.
+    #[cfg(test)]
+    pub(crate) fn column_width(&self, p: usize, column: usize) -> Option<f32> {
+        let key = (self.table.fit, self.table.sheet, p, column);
+        self.table.widths.get(&key).copied()
+    }
+
+    /// How many of the columns shown, from the left, are key columns: those stay in view as
+    /// the table is scrolled sideways.
+    fn frozen_columns(&self, shown: &[(usize, usize)]) -> usize {
+        let keys = self.key_columns();
+        shown
+            .iter()
+            .take_while(|&&(p, column)| keys[p].contains(&column))
+            .count()
+    }
+
+    /// The columns shown in groups of those compared with each other, which share a heading:
+    /// a run of columns of different sides, each compared with the first of the run.
+    fn column_groups(&self, shown: &[(usize, usize)]) -> Vec<std::ops::Range<usize>> {
+        let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+        for (i, &(p, column)) in shown.iter().enumerate() {
+            let joins = groups.last().is_some_and(|g| {
+                let (first_p, first_column) = shown[g.start];
+                shown[g.clone()].iter().all(|&(q, _)| q != p)
+                    && self
+                        .paired_columns(first_p, first_column)
+                        .contains(&(p, column))
+            });
+            match groups.last_mut() {
+                Some(g) if joins => g.end = i + 1,
+                _ => groups.push(i..i + 1),
+            }
+        }
+        groups
     }
 
     /// The columns compared with column `column` of pane `p`, itself among them.
@@ -10755,6 +11498,10 @@ impl TextView {
         let (filter_before, changed_before, hidden_before) =
             (self.table.filter, self.table.changed_only, hidden);
         ui.horizontal_wrapped(|ui| {
+            if self.n() == 2 && !self.several_sheets() {
+                self.table_match_menu(ui);
+                ui.add_space(theme::space::SM as f32);
+            }
             for (filter, key, count) in chips {
                 let always = matches!(filter, RowFilter::All | RowFilter::Changed);
                 let on = self.table.filter == filter;
@@ -10807,9 +11554,87 @@ impl TextView {
         });
     }
 
-    /// The selected cell as a spreadsheet shows it: where it is, and what each side has there,
-    /// with what differs marked.
-    fn formula_bar(&self, ui: &mut Ui, c: &Colors, merge_gaps: &[Vec<MergeGap>; 3]) {
+    /// The name of column `column` of pane `p`: its header name when the first row is the
+    /// header, otherwise its letters, as a spreadsheet names it.
+    fn column_title(&self, p: usize, column: usize) -> String {
+        self.table.docs[p]
+            .as_ref()
+            .ok()
+            .filter(|_| self.keyed().is_some() && self.table_match.header)
+            .and_then(|t| t.records.first())
+            .and_then(|r| r.cells.get(column))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| column_letters(column), str::to_string)
+    }
+
+    /// The record of row `index` as a reader names it: by its key values when the rows are
+    /// matched by key, otherwise by its number.
+    fn record_name(&self, index: usize) -> String {
+        if self
+            .keyed()
+            .and_then(|d| d.rows.get(index))
+            .is_some_and(|m| m.header)
+        {
+            return tr("table.state_header").to_string();
+        }
+        let aligned = self.table.diff.rows[index];
+        let keys = self.key_columns();
+        let by_key = (0..self.n()).find_map(|p| {
+            let r = aligned.line(p)?;
+            let record = &self.table.docs[p].as_ref().ok()?.records[r];
+            let parts: Vec<String> = keys[p]
+                .iter()
+                .map(|&k| {
+                    let value = record.cells.get(k).map_or("", |s| s.trim());
+                    format!("{} {value}", self.column_title(p, k))
+                })
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        });
+        by_key.unwrap_or_else(|| {
+            let heading = self.sheet().filter(|s| s.heading).map(|s| s.rows.start);
+            let number = heading.map_or(index + 1, |heading| index.saturating_sub(heading));
+            format!("{} {number}", tr("table.record"))
+        })
+    }
+
+    /// What became of the selected cell: on one side only, changed or the same, and what is
+    /// told of its record, such as an ambiguous key or another place.
+    fn cell_state(&self, index: usize, p: usize, column: usize) -> (String, bool) {
+        let n = self.n();
+        let aligned = self.table.diff.rows[index];
+        let normalizer = diff::Normalizer::new(&self.opts);
+        let present: Vec<usize> = (0..n).filter(|&q| aligned.line(q).is_some()).collect();
+        let (mut parts, differs) = if present.len() < n {
+            let only = if n == 2 && present == [0] {
+                tr("table.state_removed").to_string()
+            } else if n == 2 && present == [1] {
+                tr("table.state_added").to_string()
+            } else {
+                let sides: Vec<&str> = present.iter().map(|&q| side_name(q, n)).collect();
+                trf("table.state_only", &[("sides", sides.join(", "))])
+            };
+            (vec![only], true)
+        } else if self.cell_changed(index, p, column, &normalizer) {
+            (vec![tr("table.state_modified").to_string()], true)
+        } else {
+            (vec![tr("table.state_same").to_string()], false)
+        };
+        if let Some(m) = self.keyed().and_then(|d| d.rows.get(index)) {
+            if m.state == RowState::Ambiguous {
+                parts.push(tr("table.state_ambiguous").to_string());
+            }
+            if m.moved {
+                parts.push(tr("table.state_moved").to_string());
+            }
+        }
+        (parts.join(" · "), differs)
+    }
+
+    /// The selected cell, below the table: where it is, the column and the record it belongs
+    /// to, what became of it, and what each side has there in full, with what differs marked.
+    fn cell_details(&self, ui: &mut Ui, c: &Colors, merge_gaps: &[Vec<MergeGap>; 3]) {
         let n = self.n();
         let pal = widgets::pal(ui);
         let (p, column) = (self.active_pane.min(n - 1), self.table.column);
@@ -10823,49 +11648,93 @@ impl TextView {
         let cell = |q| self.display_cell(q, row?.1.line(q)?, side_column(q)?);
         // A sheet's rows are numbered from its first, as the grid numbers them.
         let heading = self.sheet().filter(|s| s.heading).map(|s| s.rows.start);
-        let name = match row.and_then(|(i, aligned)| Some((i, aligned.line(p)?))) {
-            Some((i, record)) => format!(
+        let address = |q: usize| {
+            let (i, aligned) = row?;
+            let record = aligned.line(q)?;
+            Some(format!(
                 "{}{}",
-                column_letters(column),
+                column_letters(side_column(q)?),
                 heading.map_or(record + 1, |heading| i.saturating_sub(heading))
-            ),
-            None => column_letters(column),
+            ))
         };
-        let normalizer = diff::Normalizer::new(&self.opts);
-        let changed = row.is_some_and(|(i, _)| self.cell_changed(i, p, column, &normalizer));
         let font = egui::TextStyle::Body.resolve(ui.style());
         let ink = ui.visuals().text_color();
-        let bar = egui::Frame::new()
-            .fill(pal.frame_background)
-            .inner_margin(egui::Margin::symmetric(6, 3))
+        egui::Panel::bottom(self.id.with("cell_details"))
+            .resizable(true)
+            .default_size(96.0)
+            .min_size(64.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.frame_background)
+                    .inner_margin(egui::Margin::symmetric(8, 6)),
+            )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [72.0, 20.0],
-                        egui::Label::new(RichText::new(name).monospace().strong()),
+                let Some((index, _)) = row else {
+                    ui.weak(tr("table.no_cell"));
+                    return;
+                };
+                let (state, differs) = self.cell_state(index, p, column);
+                // The column's name on each side, once when they are the same.
+                let mut names: Vec<String> = Vec::new();
+                for q in 0..n {
+                    if let Some(name) = side_column(q).map(|k| self.column_title(q, k)) {
+                        if !names.contains(&name) {
+                            names.push(name);
+                        }
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(address(p).unwrap_or_else(|| column_letters(column)))
+                            .monospace()
+                            .strong(),
                     )
                     .on_hover_text(self.panes[p].doc.title());
-                    ui.separator();
-                    ui.columns(n, |columns| {
-                        for (q, ui) in columns.iter_mut().enumerate() {
-                            ui.horizontal(|ui| {
-                                widgets::side_chip(ui, q, n);
-                                if let Some(merge) = row.and_then(|(i, _)| {
-                                    self.merged_cell(i, q, side_column(q)?, &merge_gaps[q])
-                                }) {
-                                    let range = merged_range(merge);
-                                    ui.weak(&range).on_hover_text(trf(
-                                        "table.merged_range",
-                                        &[("range", range.clone())],
-                                    ));
-                                }
+                    ui.label(RichText::new(names.join(" / ")).strong());
+                    ui.label("·");
+                    ui.label(self.record_name(index));
+                    ui.label("·");
+                    let color = if differs {
+                        pal.accent
+                    } else {
+                        ui.visuals().weak_text_color()
+                    };
+                    ui.label(RichText::new(state).color(color));
+                    let change = (n == 2).then(|| numeric_change(cell(0)?, cell(1)?));
+                    if let Some(change) = change.flatten() {
+                        ui.label("·");
+                        ui.label(trf("table.difference", &[("value", change)]));
+                    }
+                });
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .id_salt(self.id.with("cell_details_scroll"))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.columns(n, |columns| {
+                            for (q, ui) in columns.iter_mut().enumerate() {
+                                ui.horizontal_wrapped(|ui| {
+                                    widgets::side_chip(ui, q, n);
+                                    if let Some(place) = address(q) {
+                                        ui.weak(RichText::new(place).monospace());
+                                    }
+                                    if let Some(merge) = row.and_then(|(i, _)| {
+                                        self.merged_cell(i, q, side_column(q)?, &merge_gaps[q])
+                                    }) {
+                                        let range = merged_range(merge);
+                                        ui.weak(&range).on_hover_text(trf(
+                                            "table.merged_range",
+                                            &[("range", range.clone())],
+                                        ));
+                                    }
+                                });
                                 let Some(value) = cell(q) else {
                                     ui.weak("—");
-                                    return;
+                                    continue;
                                 };
                                 // Each side against the selected one; that against another.
                                 let against = (0..n)
-                                    .filter(|&o| changed && o != q && (q == p || o == p))
+                                    .filter(|&o| differs && o != q && (q == p || o == p))
                                     .find_map(cell);
                                 let mark = if q == 0 && n == 2 {
                                     c.removed_text
@@ -10880,21 +11749,12 @@ impl TextView {
                                         font.clone(),
                                         ink,
                                     ))
-                                    .truncate(),
-                                )
-                                .on_hover_text(value);
-                            });
-                        }
+                                    .wrap(),
+                                );
+                            }
+                        });
                     });
-                });
             });
-        // A line parts the cell bar from the table's header row below it.
-        let r = bar.response.rect;
-        ui.painter().hline(
-            r.x_range(),
-            r.bottom() - 0.5,
-            Stroke::new(1.0_f32, pal.border),
-        );
     }
 
     /// The sheets of a workbook as tabs below the table, each with how many rows differ.
@@ -11010,7 +11870,67 @@ impl TextView {
         Some([document(0)?, document(1)?])
     }
 
+    /// A cell of a key column drawn where it stays as the table is scrolled sideways: its
+    /// colour, value and outline as in the table, and a response to clicks.
+    fn frozen_cell(
+        &self,
+        ui: &mut Ui,
+        c: &Colors,
+        (index, p, column): (usize, usize, usize),
+        focused: bool,
+        row_fill: Option<Color32>,
+        normalizer: &diff::Normalizer,
+    ) -> egui::Response {
+        let rect = ui.max_rect();
+        let response = ui.interact(rect, ui.scope_id().with("cell"), Sense::click());
+        let record = self.table.diff.rows[index].line(p);
+        match record {
+            None => hatch_cell(ui, c),
+            Some(_) => {
+                fill_cell(ui, c.text_background);
+                if self.cell_changed(index, p, column, normalizer) {
+                    fill_cell(ui, c.changed_text);
+                } else if let Some(fill) = row_fill {
+                    fill_cell(ui, fill);
+                }
+            }
+        }
+        grid_cell(ui, c);
+        if focused {
+            ui.painter().rect_stroke(
+                rect.shrink(0.5),
+                0.0,
+                Stroke::new(2.0, widgets::pal(ui).accent),
+                StrokeKind::Inside,
+            );
+        }
+        let Some(text) = record.and_then(|r| self.display_cell(p, r, column)) else {
+            return response;
+        };
+        let number = is_number(text);
+        let label = egui::Label::new(if number {
+            RichText::new(text).monospace()
+        } else {
+            RichText::new(text)
+        })
+        .selectable(false);
+        if number {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(6.0);
+                ui.add(label);
+            });
+        } else {
+            ui.add_space(6.0);
+            ui.add(label);
+        }
+        response.on_hover_text(text)
+    }
+
     fn table_ui(&mut self, ui: &mut Ui, cfg: &Config, c: &Colors) {
+        if let Some(m) = self.table.pending_match.take() {
+            self.table_match = m;
+            self.rediff();
+        }
         self.poll_table_job();
         // matched when table mode is turned on, not while it is off
         if self.table_match.by_key()
@@ -11040,7 +11960,12 @@ impl TextView {
         }
         self.note_sheets();
         if self.n() == 2 && !self.several_sheets() {
-            Self::table_bar_frame(ui, |ui| self.table_match_bar(ui, c));
+            // Only as tall as what it has to say.
+            let top = ui.cursor().top();
+            Self::table_bar_frame(ui, |ui| self.table_match_notes(ui, c));
+            if ui.cursor().top() - top > 12.0 {
+                ui.separator();
+            }
         }
         if self.table.job.is_some() {
             return;
@@ -11081,8 +12006,9 @@ impl TextView {
         self.load_other_cells();
         Self::table_bar_frame(ui, |ui| self.table_tools(ui));
         let merge_gaps = self.table_merge_gaps();
-        self.formula_bar(ui, c, &merge_gaps);
         self.sheet_tabs(ui, c);
+        // Below the table and above the sheet tabs.
+        self.cell_details(ui, c, &merge_gaps);
         let visible = self.table_rows();
         let shown = self.shown_columns();
         let mut next_column = [None; 3];
@@ -11118,6 +12044,8 @@ impl TextView {
         let focus = (self.active_pane, self.table.column);
         let fit = self.table.fit;
         let fit_now = std::mem::take(&mut self.table.fit_now);
+        let relayout = std::mem::take(&mut self.table.relayout);
+        let mut new_widths: Option<Vec<((usize, usize), f32)>> = None;
         let restore = std::mem::take(&mut self.table.restore_scroll).then_some(self.table.scroll);
         let mut scroll = None;
         let pal = widgets::pal(ui);
@@ -11139,8 +12067,6 @@ impl TextView {
         let title = |p: usize, column: usize| {
             header_cell(p, column).map_or_else(|| column_letters(column), str::to_string)
         };
-        // The key columns of each side, which stay in view with the record number.
-        let key_columns = self.key_columns();
         // The rows of a sheet are numbered from its first, as in the workbook.
         let heading = self.sheet().filter(|s| s.heading).map(|s| s.rows.start);
         let number = |index: usize| heading.map_or(index + 1, |heading| index - heading);
@@ -11170,10 +12096,81 @@ impl TextView {
                 }
             }
         };
+        // Columns compared with each other share one heading, over a row of their sides.
+        let groups = self.column_groups(&shown);
+        let frozen = self.frozen_columns(&shown);
+        let group_titles: Vec<String> = groups
+            .iter()
+            .map(|g| {
+                let mut names: Vec<String> = Vec::new();
+                for &(p, column) in &shown[g.clone()] {
+                    let name = title(p, column);
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                names.join(" / ")
+            })
+            .collect();
+        let group_of: Vec<usize> = groups
+            .iter()
+            .enumerate()
+            .flat_map(|(i, g)| g.clone().map(move |_| i))
+            .collect();
+        // Under the heading, the side, and where the column is unless the heading says so.
+        let place = |i: usize| {
+            let (p, column) = shown[i];
+            let letters = column_letters(column);
+            if group_titles[group_of[i]] == letters {
+                side_name(p, n).to_string()
+            } else {
+                format!("{} · {letters}", side_name(p, n))
+            }
+        };
+        let header_changed =
+            |p: usize, column: usize| header_row.is_some_and(|m| m.changed[p].contains(&column));
         let mut clicked = None;
         let mut edit_cell = None;
         let mut copy = None;
         let mut hide = None;
+        let mut key_action = None;
+        let choose_keys = n == 2 && !self.several_sheets();
+        let key_columns = self.key_columns();
+        let key_count = self.table_match.keys.len();
+        // The left column each column shown is compared with, which names a key; none for a
+        // right column the left table does not have.
+        let left_width = self.table.docs[0].as_ref().map_or(0, |t| {
+            t.records.iter().map(|r| r.cells.len()).max().unwrap_or(0)
+        });
+        // Before matching by key, columns are compared by place; a right column whose name the
+        // left table has is that one, whatever its place.
+        let first_row = |q: usize| -> Vec<String> {
+            self.table.docs[q]
+                .as_ref()
+                .ok()
+                .and_then(|t| t.records.first())
+                .map(|r| r.cells.iter().map(|c| c.trim().to_string()).collect())
+                .unwrap_or_default()
+        };
+        let named_on_left = (!keyed && self.header_guess()).then(|| (first_row(0), first_row(1)));
+        let left_of: Vec<Option<usize>> = shown
+            .iter()
+            .map(
+                |&(p, column)| match named_on_left.as_ref().filter(|_| p == 1) {
+                    // A key is named, and the left table must have the name.
+                    Some((l, r)) => {
+                        let name = r.get(column).filter(|n| !n.is_empty())?;
+                        l.iter().position(|n| n == name)
+                    }
+                    None => self
+                        .paired_columns(p, column)
+                        .into_iter()
+                        .find(|&(q, _)| q == 0)
+                        .map(|(_, c)| c)
+                        .filter(|&c| c < left_width),
+                },
+            )
+            .collect();
         // The cells sit on the text color, as in the text compare.
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, c.text_background);
@@ -11190,23 +12187,34 @@ impl TextView {
                     );
                     (8.0 + label.size().x + 8.0).max(55.0).ceil()
                 };
-                ui.set_min_width(shown.len() as f32 * 140.0 + record_w + 5.0);
+                let sheet = self.table.sheet;
+                let width_of = |p: usize, column: usize, otherwise: f32| {
+                    self.table
+                        .widths
+                        .get(&(fit, sheet, p, column))
+                        .copied()
+                        .unwrap_or(otherwise)
+                };
+                let record_w = width_of(RECORD_COLUMN, 0, record_w);
+                let widths: Vec<f32> = shown
+                    .iter()
+                    .map(|&(p, column)| width_of(p, column, 140.0))
+                    .collect();
+                ui.set_min_width(widths.iter().sum::<f32>() + record_w + 5.0);
                 // Cells touch, with grid lines between them, as in a spreadsheet.
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let view = ui.clip_rect();
                 let scrolled = ui.max_rect().left() < view.left() - 0.5;
-                // Cells out of view are not drawn, so a row is as high as one that was, and the
-                // record column as wide as when it was last in view.
-                let width_id = self.id.with("record_width");
+                // Cells out of view are not drawn, so a row is as high as one that was.
                 let band = std::cell::Cell::new(None);
+                // Where each header cell is: the record column's, then each column's.
+                let mut heads: Vec<Rect> = Vec::with_capacity(shown.len() + 1);
                 let mut header_band = None;
                 // The rows drawn, as in the diff, with their height on screen.
                 let mut drawn: Vec<(usize, egui::Rangef)> = Vec::new();
-                // A column's header holds its name over where it is, at any font.
-                let header_h = (4.0
-                    + ui.text_style_height(&egui::TextStyle::Body)
-                    + ui.text_style_height(&egui::TextStyle::Small)
-                    + 6.0)
+                // A column's header holds its group's name over its side, at any font.
+                let group_h = (4.0 + ui.text_style_height(&egui::TextStyle::Body) + 3.0).ceil();
+                let header_h = (group_h + ui.text_style_height(&egui::TextStyle::Small) + 6.0)
                     .max(40.0)
                     .ceil();
                 theme::list_states(ui.visuals_mut(), &pal);
@@ -11222,14 +12230,20 @@ impl TextView {
                     .striped(false)
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                     .sense(Sense::click())
-                    .column(egui_extras::Column::initial(record_w).at_least(40.0))
-                    .columns(
-                        egui_extras::Column::initial(140.0)
+                    .column(egui_extras::Column::initial(record_w).at_least(40.0));
+                for &width in &widths {
+                    builder = builder.column(
+                        egui_extras::Column::initial(width)
                             .at_least(40.0)
                             .clip(true)
                             .auto_size_this_frame(fit_now),
-                        shown.len(),
                     );
+                }
+                // The widths kept changed: the table takes them, as the ones it keeps are
+                // those it was last given.
+                if relayout {
+                    builder.reset();
+                }
                 if let Some(row) = target.and_then(|t| visible.iter().position(|&i| i == t)) {
                     builder = builder.scroll_to_row(row, Some(egui::Align::Center));
                 } else if let Some(offset) = restore {
@@ -11239,6 +12253,7 @@ impl TextView {
                     .header(header_h, |mut header| {
                         header.col(|ui| {
                             band.set(Some(ui.max_rect().y_range()));
+                            heads.push(ui.max_rect());
                             fill_cell(ui, c.gutter_background);
                             grid_cell(ui, c);
                             ui.add_space(8.0);
@@ -11248,12 +12263,13 @@ impl TextView {
                                     .color(c.gutter_text),
                             );
                         });
-                        for &(p, column) in &shown {
+                        for (i, &(p, column)) in shown.iter().enumerate() {
                             header.col(|ui| {
                                 band.set(Some(ui.max_rect().y_range()));
+                                heads.push(ui.max_rect());
                                 fill_cell(
                                     ui,
-                                    if header_row.is_some_and(|m| m.changed[p].contains(&column)) {
+                                    if header_changed(p, column) {
                                         c.changed_text
                                     } else if cursor.is_some() && focus == (p, column) {
                                         pal.item_selected
@@ -11262,6 +12278,7 @@ impl TextView {
                                     },
                                 );
                                 grid_cell(ui, c);
+                                let place = place(i);
                                 let cell = ui
                                     .interact(
                                         ui.max_rect(),
@@ -11274,28 +12291,36 @@ impl TextView {
                                 }
                                 cell.context_menu(|ui| {
                                     widgets::menu_setup(ui);
+                                    // A column can be made the key, or one of the keys, here.
+                                    if let Some(left) = left_of[i].filter(|_| choose_keys) {
+                                        let is_key = key_columns[p].contains(&column);
+                                        let mut item = |key: &'static str, action: KeyAction| {
+                                            if ui.button(tr(key)).clicked() {
+                                                key_action = Some((left, action));
+                                                ui.close();
+                                            }
+                                        };
+                                        if !is_key {
+                                            item("table.use_as_key", KeyAction::Use);
+                                        }
+                                        if keyed && !is_key {
+                                            item("table.add_to_keys", KeyAction::Add);
+                                        }
+                                        if is_key && key_count > 1 {
+                                            item("table.remove_from_keys", KeyAction::Remove);
+                                        }
+                                        ui.separator();
+                                    }
                                     if ui.button(tr("table.hide_column")).clicked() {
                                         hide = Some((p, column));
                                         ui.close();
                                     }
                                 });
+                                // The group's name is drawn over the band above, across its
+                                // columns, once they are all laid out.
                                 ui.add_space(6.0);
                                 ui.vertical(|ui| {
-                                    ui.add_space(4.0);
-                                    ui.add(
-                                        egui::Label::new(RichText::new(title(p, column)).strong())
-                                            .truncate()
-                                            .selectable(false),
-                                    );
-                                    // Under a header name, the letters tell where the column is.
-                                    let place = match header_cell(p, column) {
-                                        Some(_) => format!(
-                                            "{} · {}",
-                                            side_name(p, n),
-                                            column_letters(column)
-                                        ),
-                                        None => side_name(p, n).to_string(),
-                                    };
+                                    ui.add_space(group_h);
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(place)
@@ -11318,8 +12343,6 @@ impl TextView {
                             let matched = self.keyed().and_then(|d| d.rows.get(index));
                             row.col(|ui| {
                                 band.set(Some(ui.max_rect().y_range()));
-                                let width = ui.max_rect().width();
-                                ui.data_mut(|d| d.insert_temp(width_id, width));
                                 let on = cursor == Some(index);
                                 fill_cell(
                                     ui,
@@ -11519,54 +12542,104 @@ impl TextView {
                         });
                     });
                 scroll = Some(body.state.clamped_offset().y);
-                // Scrolled sideways, the record number and the key stay at the left edge.
-                let Some(header_band) = header_band.filter(|_| scrolled) else {
+                let (Some(header_band), Some((&record_head, heads))) =
+                    (header_band, heads.split_first())
+                else {
                     return;
                 };
-                let record_width = ui.data(|d| d.get_temp(width_id)).unwrap_or(record_w);
-                let key_width = if key_columns.iter().all(Vec::is_empty) {
-                    0.0
-                } else {
-                    150.0
-                };
-                let strip = |band: egui::Rangef| {
-                    Rect::from_x_y_ranges(
-                        view.left()..=view.left() + record_width + key_width,
-                        band,
-                    )
-                };
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let (base, ink, edge) = (
-                    ui.visuals().panel_fill,
-                    ui.visuals().text_color(),
-                    Stroke::new(1.0, c.table_grid_line),
-                );
-                let key_text = |index: usize| {
-                    let aligned = self.table.diff.rows[index];
-                    (0..n)
-                        .find_map(|p| {
-                            let r = aligned.line(p)?;
-                            let record = &self.table.docs[p].as_ref().ok()?.records[r];
-                            Some(
-                                key_columns[p]
-                                    .iter()
-                                    .map(|&k| record.cells.get(k).map_or("", |s| s.trim()))
-                                    .collect::<Vec<_>>()
-                                    .join(" · "),
-                            )
-                        })
-                        .unwrap_or_default()
-                };
+                if heads.len() != shown.len() {
+                    return;
+                }
+                // A column resized, by hand or to fit, gives its width to those it is compared
+                // with: the widest of those changed in a group, which all take it.
+                let mut keep = vec![((RECORD_COLUMN, 0), record_head.width())];
+                for g in &groups {
+                    let changed = g
+                        .clone()
+                        .filter(|&i| (heads[i].width() - widths[i]).abs() > 0.5)
+                        .map(|i| heads[i].width())
+                        .fold(None, |most: Option<f32>, w| {
+                            Some(most.map_or(w, |m| m.max(w)))
+                        });
+                    let width = changed.unwrap_or(widths[g.start]);
+                    keep.extend(g.clone().map(|i| (shown[i], width)));
+                }
+                new_widths = Some(keep);
+                let edge = Stroke::new(1.0, c.table_grid_line);
+                let header_clip = Rect::from_x_y_ranges(view.x_range(), header_band);
                 let body_clip = Rect::from_min_max(pos2(view.left(), header_band.max), view.max);
+                // Scrolled sideways, the record number and the key columns stay at the left
+                // edge, and the other columns pass under them.
+                let shift = view.left() - record_head.left();
+                let frozen_right = match frozen {
+                    0 => record_head.right(),
+                    k => heads[k - 1].right(),
+                } + shift;
+                let open_left = if scrolled { frozen_right } else { view.left() };
+                // The heading of group `g` across its columns, moved by `shift`, and shown
+                // right of `left`: its name stays in view while part of the group is.
+                let group_heading = |ui: &mut Ui, g: usize, shift: f32, left: f32| {
+                    let range = groups[g].clone();
+                    let rect = Rect::from_x_y_ranges(
+                        heads[range.start].left() + shift..=heads[range.end - 1].right() + shift,
+                        header_band.min..=header_band.min + group_h,
+                    );
+                    let clip = header_clip
+                        .intersect(Rect::from_x_y_ranges(left..=view.right(), header_band));
+                    if rect.right() <= clip.left() {
+                        return;
+                    }
+                    let painter = ui.painter().with_clip_rect(clip);
+                    let changed = shown[range].iter().any(|&(p, col)| header_changed(p, col));
+                    painter.rect_filled(
+                        rect,
+                        0.0,
+                        if changed {
+                            c.changed_text
+                        } else {
+                            c.gutter_background
+                        },
+                    );
+                    painter.hline(rect.x_range(), rect.bottom() - 0.5, edge);
+                    painter.vline(rect.right() - 0.5, header_band, edge);
+                    let name = Rect::from_min_max(
+                        pos2(rect.left().max(left) + 6.0, rect.top() + 4.0),
+                        pos2(rect.right() - 4.0, rect.bottom()),
+                    );
+                    if name.width() < 8.0 {
+                        return;
+                    }
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(name)
+                            .layout(egui::Layout::left_to_right(egui::Align::Min)),
+                    );
+                    child.set_clip_rect(name.intersect(clip));
+                    child.add(
+                        egui::Label::new(RichText::new(&group_titles[g]).strong())
+                            .truncate()
+                            .selectable(false),
+                    );
+                };
+                for g in 0..groups.len() {
+                    group_heading(ui, g, 0.0, open_left);
+                }
+                if !scrolled {
+                    return;
+                }
+                let strip =
+                    |band: egui::Rangef| Rect::from_x_y_ranges(view.left()..=frozen_right, band);
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let base = ui.visuals().panel_fill;
+                let column_rect = |i: usize, band: egui::Rangef| {
+                    Rect::from_x_y_ranges(heads[i].left() + shift..=heads[i].right() + shift, band)
+                };
                 for &(index, band) in &drawn {
                     let strip = strip(band);
                     let painter = ui.painter().with_clip_rect(strip.intersect(body_clip));
                     painter.rect_filled(strip, 0.0, base);
-                    if let Some(fill) = row_fill(index, None) {
-                        painter.rect_filled(strip, 0.0, fill);
-                    }
                     let mut gutter = strip;
-                    gutter.set_width(record_width);
+                    gutter.set_width(record_head.width());
                     let on = cursor == Some(index);
                     painter.rect_filled(
                         gutter,
@@ -11577,6 +12650,16 @@ impl TextView {
                             c.gutter_background
                         },
                     );
+                    if let Some(edge) = self
+                        .keyed()
+                        .and_then(|d| d.rows.get(index))
+                        .and_then(|m| row_marker(m, c).2)
+                        .or(row_fill(index, None))
+                    {
+                        let mut mark = gutter;
+                        mark.set_width(4.0);
+                        painter.rect_filled(mark, 0.0, edge);
+                    }
                     let mark = self
                         .keyed()
                         .and_then(|d| d.rows.get(index))
@@ -11589,43 +12672,121 @@ impl TextView {
                         font.clone(),
                         c.gutter_text,
                     );
-                    painter.text(
-                        pos2(gutter.right() + 6.0, strip.center().y),
-                        Align2::LEFT_CENTER,
-                        key_text(index),
-                        font.clone(),
-                        ink,
-                    );
-                    painter.hline(strip.x_range(), strip.bottom() - 0.5, edge);
-                    painter.vline(gutter.right() - 0.5, strip.y_range(), edge);
-                    painter.vline(strip.right() - 0.5, strip.y_range(), edge);
+                    painter.hline(gutter.x_range(), gutter.bottom() - 0.5, edge);
+                    painter.vline(gutter.right() - 0.5, gutter.y_range(), edge);
                     let id = self.id.with(("pinned", index));
                     if ui
-                        .interact(strip.intersect(body_clip), id, Sense::click())
+                        .interact(gutter.intersect(body_clip), id, Sense::click())
                         .clicked()
                     {
                         clicked = Some((index, self.active_pane, self.table.column));
                     }
+                    for (i, &(p, column)) in shown.iter().enumerate().take(frozen) {
+                        let rect = column_rect(i, band);
+                        let clip = rect.intersect(body_clip);
+                        if !clip.is_positive() {
+                            continue;
+                        }
+                        let mut cell_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt(("frozen", index, i))
+                                .max_rect(rect)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        );
+                        cell_ui.set_clip_rect(clip);
+                        let focused = on && focus == (p, column);
+                        let cell = self.frozen_cell(
+                            &mut cell_ui,
+                            c,
+                            (index, p, column),
+                            focused,
+                            row_fill(index, Some(p)),
+                            &normalizer,
+                        );
+                        if cell.clicked() {
+                            clicked = Some((index, p, column));
+                        }
+                        if cell.double_clicked() {
+                            if let Some(r) = self.table.diff.rows[index].line(p) {
+                                edit_cell = Some((p, r, column));
+                            }
+                        }
+                    }
                 }
-                let strip = strip(header_band);
-                let painter = ui.painter().with_clip_rect(strip.intersect(view));
-                painter.rect_filled(strip, 0.0, c.gutter_background);
-                let keys: Vec<String> = (0..n)
-                    .find(|&p| !key_columns[p].is_empty())
-                    .map(|p| key_columns[p].iter().map(|&k| title(p, k)).collect())
-                    .unwrap_or_default();
+                // The frozen part of the header: the record column's and the key columns'.
+                let head = strip(header_band);
+                let painter = ui.painter().with_clip_rect(head.intersect(view));
+                painter.rect_filled(head, 0.0, c.gutter_background);
                 painter.text(
-                    pos2(strip.left() + record_width + 6.0, strip.center().y),
+                    pos2(head.left() + 8.0, head.center().y),
                     Align2::LEFT_CENTER,
-                    keys.join(" · "),
-                    font,
-                    ink,
+                    tr("table.record"),
+                    egui::TextStyle::Small.resolve(ui.style()),
+                    c.gutter_text,
                 );
-                painter.hline(strip.x_range(), strip.bottom() - 0.5, edge);
-                painter.vline(strip.right() - 0.5, strip.y_range(), edge);
+                painter.vline(head.left() + record_head.width() - 0.5, header_band, edge);
+                for (i, &(p, column)) in shown.iter().enumerate().take(frozen) {
+                    let rect = column_rect(i, header_band);
+                    painter.rect_filled(
+                        rect,
+                        0.0,
+                        if header_changed(p, column) {
+                            c.changed_text
+                        } else if cursor.is_some() && focus == (p, column) {
+                            pal.item_selected
+                        } else {
+                            c.gutter_background
+                        },
+                    );
+                    painter.vline(rect.right() - 0.5, header_band, edge);
+                    let name = Rect::from_min_max(
+                        pos2(rect.left() + 6.0, rect.top() + group_h),
+                        pos2(rect.right() - 4.0, rect.bottom()),
+                    );
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(name)
+                            .layout(egui::Layout::left_to_right(egui::Align::Min)),
+                    );
+                    child.set_clip_rect(name.intersect(head.intersect(view)));
+                    child.add(
+                        egui::Label::new(
+                            RichText::new(place(i))
+                                .small()
+                                .color(widgets::side_color(ui, p, n)),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    );
+                }
+                let mut frozen_groups: Vec<usize> = group_of[..frozen].to_vec();
+                frozen_groups.dedup();
+                for g in frozen_groups {
+                    group_heading(ui, g, shift, view.left());
+                }
+                painter.hline(head.x_range(), head.bottom() - 0.5, edge);
+                // A heavier line where the columns that stay meet those that pass under them.
+                ui.painter().with_clip_rect(view).vline(
+                    frozen_right - 0.5,
+                    header_band.min..=view.bottom(),
+                    Stroke::new(2.0, c.table_grid_line),
+                );
             });
         if let Some(scroll) = scroll {
             self.table.scroll = scroll;
+        }
+        if let Some(keep) = new_widths {
+            let (fit, sheet) = (self.table.fit, self.table.sheet);
+            for ((p, column), width) in keep {
+                let before = self.table.widths.insert((fit, sheet, p, column), width);
+                // A partner takes a width it does not have yet on the next frame.
+                if before.is_some_and(|b| (b - width).abs() > 0.5) || before.is_none() {
+                    self.table.relayout = true;
+                }
+            }
+            if self.table.relayout {
+                ui.ctx().request_repaint();
+            }
         }
         if let Some((row, pane, column)) = clicked {
             self.select_table_row(row, pane, column);
@@ -11638,6 +12799,16 @@ impl TextView {
         }
         if let Some((p, column)) = hide {
             self.hide_column(p, column);
+        }
+        if let Some((column, action)) = key_action {
+            self.key_from_column(column, action);
+        }
+        // Matching chosen this frame is taken now, the table being laid out, so that nothing
+        // shown or saved before the next frame has the old one.
+        if let Some(m) = self.table.pending_match.take() {
+            self.table_match = m;
+            self.rediff();
+            ui.ctx().request_repaint();
         }
         self.cell_window(ui);
     }
@@ -15143,7 +16314,215 @@ mod tests {
     }
 
     #[test]
-    fn the_formula_bar_marks_what_differs_between_two_cells() {
+    fn key_hints_tell_which_columns_set_every_record_apart() {
+        let parse = |text: &str| table::Table::parse(text.to_string(), ',').unwrap();
+        let a = parse("id,kind,note\n1,x,\n2,x,b\n3,y,c\n");
+        let b = parse("note,id,kind,extra\nc,3,y,q\na,1,x,q\n");
+        let hints = key_hints(&a, &b, true, true);
+        // `id` is unique on both sides, paired by name with the right's second column.
+        assert_eq!(
+            hints[0],
+            KeyHint {
+                column: 0,
+                right: Some(1),
+                repeated: 0,
+                empty: 0
+            }
+        );
+        assert!(hints[0].unique());
+        assert_eq!((hints[1].repeated, hints[1].right), (1, Some(2)));
+        assert_eq!((hints[2].empty, hints[2].unique()), (1, false));
+        // Without the header, columns pair by place, the names counted as values.
+        let hints = key_hints(&a, &b, false, false);
+        assert_eq!(hints[0].right, Some(0));
+        // With the header but columns paired by place, `id` is compared with `note`.
+        let hints = key_hints(&a, &b, true, false);
+        assert_eq!((hints[0].right, hints[0].unique()), (Some(0), true));
+        assert_eq!(hints[2].right, Some(2));
+        // A first row of numbers is no header; names some empty or repeated are, and so are
+        // names with years among them, when both sides share them.
+        assert!(first_row_is_header(&a, &b));
+        assert!(!first_row_is_header(&parse("1,x\n2,y\n"), &b));
+        assert!(first_row_is_header(&parse("id,,id\n1,2,3\n"), &b));
+        let years = parse("region,2023,2024\nNorth,1,2\n");
+        assert!(first_row_is_header(
+            &years,
+            &parse("region,2023,2024\nSouth,3,4\n")
+        ));
+        assert!(!first_row_is_header(&years, &parse("North,1,2\n")));
+        assert!(first_row_is_header(
+            &parse("region,2023\nNorth,1\n"),
+            &years
+        ));
+        // Headers renamed entirely are told by the numbers below them; records of text that
+        // differ on the two sides are no header.
+        assert!(first_row_is_header(
+            &parse("id,price\n1,2\n"),
+            &parse("key,cost\n1,3\n")
+        ));
+        assert!(!first_row_is_header(
+            &parse("Ada,London\nGrace,Paris\n"),
+            &parse("Bob,Rome\nAda,London\n")
+        ));
+        // A short header of years, one renamed, is not told from a record: the table says so.
+        assert!(!first_row_is_header(
+            &parse("region,2023\nNorth,1.50\n"),
+            &parse("region,2024\nSouth,3.25\n")
+        ));
+        assert!(!first_row_is_header(
+            &parse("1001,shipped\n1003,pending\n"),
+            &parse("1002,shipped\n1004,pending\n")
+        ));
+        // Nor is a record whose amount changed, though amounts vary in their digits.
+        assert!(!first_row_is_header(
+            &parse("Ada,120.5\nGrace,75.25\nLinus,300.00\n"),
+            &parse("Ada,120.75\nGrace,75.30\nLinus,300.00\n")
+        ));
+        // Two records sharing a status and a country are no header either.
+        assert!(!first_row_is_header(
+            &parse("1001,Ada,shipped,US\n1003,Cy,pending,FR\n"),
+            &parse("1002,Bob,shipped,US\n1004,Di,pending,DE\n")
+        ));
+        // Nor is a first record unchanged on both sides: its age stands over the ages below,
+        // and its city and status recur in their columns.
+        assert!(!first_row_is_header(
+            &parse("Alice,NYC,30\nBob,LA,41\n"),
+            &parse("Alice,NYC,30\nCy,SF,25\n")
+        ));
+        assert!(!first_row_is_header(
+            &parse("Alice,NYC,active\nBob,NYC,active\nCy,LA,idle\n"),
+            &parse("Alice,NYC,active\nDi,NYC,active\nEd,LA,idle\n")
+        ));
+        // Numbers counting up across the row head their columns, as months or weeks do.
+        let months = "Region,1,2,3\nNorth,10.5,7.25,3\nSouth,4,8.5,2\n";
+        assert!(first_row_is_header(&parse(months), &parse(months)));
+        // A header repeated further down, as exports joined together repeat it, is still one,
+        // with or without an empty cell at its end; and so when the header was renamed on one
+        // side and the numbers below decide.
+        let joined = "id,name,status\n1,Ada,open\nid,name,status,\n2,Bob,open\n";
+        assert!(first_row_is_header(&parse(joined), &parse(joined)));
+        // So with a header of years, which head their columns of numbers as names do.
+        let years = "region,2023,2024\nNorth,1.5,2.5\nregion,2023,2024\nSouth,3.5,4.5\n";
+        assert!(first_row_is_header(&parse(years), &parse(years)));
+        // So in a table longer than the rows looked at.
+        let mut long = String::from("id,name\n");
+        for i in 1..80 {
+            long.push_str(&if i % 20 == 0 {
+                "id,name\n".to_string()
+            } else {
+                format!("{i},n{i}\n")
+            });
+        }
+        assert!(first_row_is_header(&parse(&long), &parse(&long)));
+        assert!(first_row_is_header(
+            &parse("id,name,amount\n1,Ada,5\nid,name,amount\n2,Bob,7\n"),
+            &parse("key,label,total\n1,Ada,5\nkey,label,total\n2,Bob,8\n")
+        ));
+        // A record repeated below, as a line of a log is, is no repeated header: with nothing
+        // named over numbers, its copies count as its values recurring.
+        let log = "login,web,ok\nlogout,app,ok\nlogin,web,ok\nsync,cli,fail\nlogin,web,ok\n";
+        assert!(!first_row_is_header(&parse(log), &parse(log)));
+        // Two numbers counting up are no sign of a header: a record's least and most are.
+        assert!(!first_row_is_header(
+            &parse("Widget,5,6\nGadget,2,9\n"),
+            &parse("Widget,5,6\nGizmo,1,4\n")
+        ));
+        let mut m = TableMatch::default();
+        let names: Vec<String> = ["id", "kind", "note"].map(String::from).to_vec();
+        toggle_key(&mut m, (&names, &names), 1, true);
+        assert_eq!(
+            (m.header, m.keys.clone()),
+            (true, vec![KeyColumn::Name("kind".into())])
+        );
+        toggle_key(&mut m, (&names, &names), 0, true);
+        toggle_key(&mut m, (&names, &names), 1, true);
+        assert_eq!(m.keys, vec![KeyColumn::Name("id".into())]);
+        // The last key stays.
+        toggle_key(&mut m, (&names, &names), 0, true);
+        assert_eq!(m.keys, vec![KeyColumn::Name("id".into())]);
+        // A key is named only by a name both headers have once, and found by its column.
+        let (l, r): (Vec<String>, Vec<String>) = (
+            ["id", "name"].map(String::from).to_vec(),
+            ["ID", "name"].map(String::from).to_vec(),
+        );
+        assert_eq!(shared_key(&l, &r, 0, true), KeyColumn::Index(0));
+        assert_eq!(shared_key(&l, &r, 1, true), KeyColumn::Name("name".into()));
+        assert_eq!(shared_key(&l, &r, 1, false), KeyColumn::Index(1));
+        let mut m = TableMatch {
+            header: true,
+            keys: vec![KeyColumn::Index(0)],
+            ..TableMatch::default()
+        };
+        toggle_key(&mut m, (&l, &r), 1, true);
+        assert_eq!(
+            m.keys,
+            vec![KeyColumn::Index(0), KeyColumn::Name("name".into())]
+        );
+        toggle_key(&mut m, (&l, &r), 0, true);
+        assert_eq!(m.keys, vec![KeyColumn::Name("name".into())]);
+        // Turning the header on names a key only by a name both headers have once.
+        let left: Vec<String> = ["id", "x", "x"].map(String::from).to_vec();
+        let right: Vec<String> = ["id", "x", "y"].map(String::from).to_vec();
+        let mut m = TableMatch {
+            keys: vec![
+                KeyColumn::Index(0),
+                KeyColumn::Index(1),
+                KeyColumn::Index(2),
+            ],
+            ..TableMatch::default()
+        };
+        set_header(&mut m, &left, &right, true);
+        assert_eq!(
+            m.keys,
+            vec![
+                KeyColumn::Name("id".into()),
+                KeyColumn::Index(1),
+                KeyColumn::Index(2)
+            ]
+        );
+        set_header(&mut m, &left, &right, false);
+        assert_eq!(
+            m.keys,
+            vec![
+                KeyColumn::Index(0),
+                KeyColumn::Index(1),
+                KeyColumn::Index(2)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_cell_details_tell_how_much_two_numbers_differ() {
+        assert_eq!(numeric_change("75.50", "75.505").as_deref(), Some("+0.005"));
+        assert_eq!(numeric_change("120", "99.5").as_deref(), Some("-20.5"));
+        assert_eq!(numeric_change("$1,200", "$1,150").as_deref(), Some("-50"));
+        assert_eq!(numeric_change("(10)", "5").as_deref(), Some("+15"));
+        // The minus may stand after the currency sign.
+        assert_eq!(numeric_change("$-5.00", "$3.00").as_deref(), Some("+8.00"));
+        assert_eq!(numeric_change("-€2", "€-2"), None);
+        assert_eq!(numeric_change("7", "7.00"), None);
+        assert_eq!(numeric_change("7", "seven"), None);
+    }
+
+    #[test]
+    fn compared_columns_share_a_heading_and_keys_come_first() {
+        let (left, right) = ("id,a,b\n1,x,y\n", "id,b,a,c\n1,y,x,z\n");
+        let mut v = keyed_view(left, right, TableMatch::default());
+        v.table_mode = true;
+        v.set_table_match(TableMatch {
+            columns: table_match::ColumnPolicy::Name,
+            ..by_id()
+        });
+        let shown = v.shown_columns();
+        assert_eq!(shown[..2], [(0, 0), (1, 0)]);
+        assert_eq!(v.frozen_columns(&shown), 2);
+        // id, a, b, and c that only the right has.
+        assert_eq!(v.column_groups(&shown), [0..2, 2..4, 4..6, 6..7]);
+        assert_eq!(v.column_title(1, 2), "a");
+    }
+
+    #[test]
+    fn the_cell_details_mark_what_differs_between_two_cells() {
         let marked = |text: &str, against: Option<&str>| -> Vec<String> {
             let mark = Color32::RED;
             let job = cell_job(text, against, mark, FontId::default(), Color32::BLACK);

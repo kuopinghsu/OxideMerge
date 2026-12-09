@@ -9536,6 +9536,152 @@ fn fit_columns_is_turned_on_and_off_again() {
 }
 
 #[test]
+fn a_first_row_not_read_as_a_header_is_compared_and_can_be_made_one() {
+    let dir = tempfile::tempdir().unwrap();
+    // A first row of names and cities, which could be a header or a record.
+    let left = "Ada,London\nGrace,Paris\nLinus,Oslo\n";
+    let right = "Bob,Rome\nAda,London\nGrace,Lyon\n";
+    write(dir.path(), &[("left.csv", left), ("right.csv", right)]);
+    let mut gui = Gui::start(
+        "table_header_note",
+        compare(&[dir.path().join("left.csv"), dir.path().join("right.csv")]),
+    );
+    gui.click("Match rows by: Position");
+    gui.click("Key columns");
+    let m = gui.text_view().table_match.clone();
+    assert!(m.by_key() && !m.header);
+    gui.click("Match rows by: 1 (Ada)");
+    assert!(gui.shows_text("compared as a record"));
+    gui.click("Use it as the header");
+    let m = gui.text_view().table_match.clone();
+    // The right table's header has no `Ada`, so the key keeps its place, and matches.
+    assert!(m.header);
+    assert_eq!(m.keys, vec![crate::core::table_match::KeyColumn::Index(0)]);
+    assert!(!gui.shows_text("has no key column"));
+    assert!(!gui.shows_text("compared as a record"));
+    // The picker finds the key kept by its place in its column, with no entry of its own.
+    gui.click("Match rows by: 1 (Ada)");
+    assert!(gui.shows("Ada") && !gui.shows("1 (Ada)"));
+}
+
+#[test]
+fn many_key_columns_are_picked_from_a_filtered_list_or_a_column_header() {
+    let dir = tempfile::tempdir().unwrap();
+    // Sixty columns, of which only `id` tells the records apart.
+    let header: Vec<String> = std::iter::once("id".to_string())
+        .chain((1..60).map(|i| format!("c{i}")))
+        .collect();
+    let record = |id: usize| -> String {
+        std::iter::once(id.to_string())
+            .chain((1..60).map(|i| format!("v{}", (id + i) % 2)))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let table = |ids: &[usize]| {
+        let mut t = header.join(",") + "\n";
+        for id in ids {
+            t += &(record(*id) + "\n");
+        }
+        t
+    };
+    write(
+        dir.path(),
+        &[
+            ("left.csv", &table(&[1, 2, 3])),
+            ("right.csv", &table(&[3, 1, 2])),
+        ],
+    );
+    let mut gui = Gui::start(
+        "table_key_picker",
+        compare(&[dir.path().join("left.csv"), dir.path().join("right.csv")]),
+    );
+    let window = Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 820.0));
+    gui.click("Match rows by: Position");
+    // The list of sixty columns scrolls in a picker that stays in the window, `id` suggested.
+    assert!(gui.shows("Suggested: unique on both sides") && gui.shows("Other columns"));
+    assert!(
+        popups(&gui).iter().all(|r| window.contains_rect(*r)),
+        "{:?}",
+        popups(&gui)
+    );
+    let column_boxes = |gui: &Gui| -> Vec<String> {
+        gui.widgets
+            .iter()
+            .filter(|w| w.role == accesskit::Role::CheckBox && w.label.starts_with('c'))
+            .map(|w| w.label.clone())
+            .collect()
+    };
+    // Typing filters the list at once, the field having the focus.
+    gui.type_text("c4");
+    let shown = column_boxes(&gui);
+    assert!(shown.contains(&"c4".to_string()) && shown.contains(&"c49".to_string()));
+    assert!(
+        !shown.contains(&"c1".to_string()) && shown.len() == 11,
+        "{shown:?}"
+    );
+    // Enter ticks the column the arrows are on.
+    gui.key(Modifiers::NONE, Key::Enter);
+    gui.key(Modifiers::NONE, Key::ArrowDown);
+    gui.key(Modifiers::NONE, Key::Enter);
+    let keys = |gui: &Gui| gui.text_view().table_match.keys.clone();
+    assert_eq!(
+        keys(&gui),
+        vec![
+            crate::core::table_match::KeyColumn::Name("c4".into()),
+            crate::core::table_match::KeyColumn::Name("c40".into())
+        ]
+    );
+    // The cursor follows the column ticked to its place among the keys: Enter again unticks it.
+    gui.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(
+        keys(&gui),
+        vec![crate::core::table_match::KeyColumn::Name("c4".into())]
+    );
+    gui.key(Modifiers::NONE, Key::Enter);
+    gui.click("Match rows by: c4 + c40");
+    assert!(!gui.shows("Other columns"));
+
+    // A column header's menu makes its column the key, or adds it to the keys.
+    let right_click = |gui: &mut Gui, label: &str| {
+        let pos = gui.widget(label).rect.center();
+        gui.events.push(Event::PointerMoved(pos));
+        gui.frame();
+        for pressed in [true, false] {
+            gui.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            gui.frame();
+        }
+        gui.settle();
+    };
+    right_click(&mut gui, "id");
+    gui.click("Use as key");
+    assert_eq!(
+        keys(&gui),
+        vec![crate::core::table_match::KeyColumn::Name("id".into())]
+    );
+    assert!(gui.shows("Match rows by: id"));
+    right_click(&mut gui, "c1");
+    gui.click("Add to keys");
+    assert_eq!(
+        keys(&gui),
+        vec![
+            crate::core::table_match::KeyColumn::Name("id".into()),
+            crate::core::table_match::KeyColumn::Name("c1".into())
+        ]
+    );
+    right_click(&mut gui, "c1");
+    gui.click("Remove from keys");
+    assert_eq!(
+        keys(&gui),
+        vec![crate::core::table_match::KeyColumn::Name("id".into())]
+    );
+}
+
+#[test]
 fn table_rows_matched_by_key_from_the_toolbar_copy_and_reopen_from_a_project() {
     let dir = tempfile::tempdir().unwrap();
     let left = "id,name,price\n1,Ann,10\n2,Bob,20\n3,Cy,30\n";
@@ -9551,6 +9697,11 @@ fn table_rows_matched_by_key_from_the_toolbar_copy_and_reopen_from_a_project() {
     assert!(gui.text_view().table_match.by_key());
     assert!(gui.shows_text("Modified  (1)") && gui.shows_text("Reordered  (2)"));
     assert_eq!(gui.text_view().diff_position(), (None, 2));
+    // The picker stays open for more keys; its chip, now naming the key, closes it.
+    assert!(gui.shows("name") && gui.shows("Suggested: unique on both sides"));
+    gui.click("Match rows by: id");
+    assert!(!gui.shows("Suggested: unique on both sides"));
+    // The other settings of matching by key are under Options.
     gui.click("Options");
     gui.click("Ignore row order");
     assert!(gui.shows("(row order ignored)"));
@@ -9581,6 +9732,115 @@ fn table_rows_matched_by_key_from_the_toolbar_copy_and_reopen_from_a_project() {
     );
     assert!(gui.text_view().table_match.by_key());
     assert!(gui.shows("(row order ignored)"));
+}
+
+/// A table matched by key heads each pair of compared columns once, keeps its key columns at
+/// the left edge as it is scrolled sideways, and tells of the selected cell below it.
+#[test]
+fn table_columns_are_grouped_keys_stay_and_the_selected_cell_is_described() {
+    let dir = tempfile::tempdir().unwrap();
+    let names: Vec<String> = (1..=14).map(|i| format!("col{i}")).collect();
+    let header = format!("id,{}\n", names.join(","));
+    let record = |id: &str, last: &str| {
+        let mut cells: Vec<String> = (1..14).map(|i| format!("{id}-{i}")).collect();
+        cells.push(last.to_string());
+        format!("{id},{}\n", cells.join(","))
+    };
+    let left = format!("{header}{}{}", record("k1", "10.50"), record("k2", "7"));
+    let right = format!("{header}{}{}", record("k2", "7"), record("k1", "10.505"));
+    write(dir.path(), &[("left.csv", &left), ("right.csv", &right)]);
+    let mut gui = Gui::start(
+        "table_groups_frozen_details",
+        compare(&[dir.path().join("left.csv"), dir.path().join("right.csv")]),
+    );
+    gui.click("Match rows by: Position");
+    gui.click("Key columns");
+    assert!(gui.text_view().table_match.by_key());
+    gui.click("Match rows by: id");
+    // One heading over the two sides of a column, each side named under it.
+    assert!(gui.shows("col1") && gui.shows("Left · B") && gui.shows("Right · B"));
+    let (heading, left) = (gui.widget("col1").rect, gui.widget("Left · B").rect);
+    assert!(heading.bottom() <= left.top() && (heading.left() - left.left()).abs() < 1.0);
+
+    // Widening one side of a column widens the other side with it.
+    let width = |gui: &Gui, p: usize| gui.text_view().column_width(p, 1).unwrap_or(0.0);
+    assert_eq!(width(&gui, 0), width(&gui, 1));
+    let before = width(&gui, 0);
+    let head = gui.widget("Left · B").rect;
+    let border = Pos2::new(head.left() - 6.0 + before, head.center().y);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    gui.events.push(Event::PointerMoved(border));
+    gui.frame();
+    gui.events.push(button(border, true));
+    gui.frame();
+    for step in 1..=6 {
+        gui.events.push(Event::PointerMoved(
+            border + egui::vec2(10.0 * step as f32, 0.0),
+        ));
+        gui.frame();
+    }
+    gui.events
+        .push(button(border + egui::vec2(60.0, 0.0), false));
+    gui.settle();
+    let after = width(&gui, 0);
+    // as far as the pointer went once the drag began
+    assert!(
+        (40.0..=62.0).contains(&(after - before)),
+        "{before} → {after}"
+    );
+    assert!(
+        (width(&gui, 1) - after).abs() < 0.5,
+        "the other side kept its width"
+    );
+    let (left, right) = (gui.widget("Left · B").rect, gui.widget("Right · B").rect);
+    assert!((right.left() - left.left() - after).abs() < 1.0);
+
+    // Scrolled sideways, the key column stays at the left edge with its values.
+    let at_left = |gui: &Gui| {
+        gui.widgets
+            .iter()
+            // in the table, not the details below it
+            .filter(|w| named(w, "k1") && w.rect.left() >= 0.0 && w.rect.top() < 600.0)
+            .map(|w| w.rect.left())
+            .fold(f32::MAX, f32::min)
+    };
+    let before = at_left(&gui);
+    let cell = gui.widget("k1-3").rect.center();
+    // To the end, where the last column is.
+    for _ in 0..12 {
+        gui.events.push(Event::PointerMoved(cell));
+        gui.events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-400.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        gui.frames(3);
+    }
+    assert!(
+        gui.widget("k1-1").rect.right() < 0.0,
+        "the table was not scrolled past its first columns"
+    );
+    assert!((at_left(&gui) - before).abs() < 1.0, "the key column moved");
+    // Its heading stays above it.
+    assert!(gui.widgets.iter().any(|w| named(w, "id")
+        && w.rect.top() < 600.0
+        && (before..before + 20.0).contains(&w.rect.left())));
+
+    // The selected cell: where it is, its column and record, what became of it, and by how much
+    // the numbers differ.
+    gui.click("10.505");
+    assert!(gui.shows("col14"));
+    assert!(gui.shows("id k1"), "the record is named by its key");
+    assert!(gui.shows(tr("table.state_modified")));
+    assert!(gui.shows("Difference +0.005"));
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
 }
 
 #[test]

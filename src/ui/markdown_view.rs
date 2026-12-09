@@ -41,6 +41,12 @@ const CELL_PAD: [f32; 2] = [10.0, 6.0];
 const MIN_COLUMN: f32 = 36.0;
 /// Width of the scroll bar right of the pages, shown while the location pane is not.
 const BAR: f32 = 12.0;
+/// In the page view of a presentation, room above each slide's page.
+const SLIDE_GAP: f32 = 18.0;
+/// Room inside a slide's page, around its blocks, across and down.
+const SLIDE_PAD: [f32; 2] = [14.0, 10.0];
+/// Rounding of a slide's page.
+const SLIDE_RADIUS: f32 = 8.0;
 
 /// A scroll under way to a row, eased rather than jumped so the eye can follow it.
 #[derive(Clone, Copy)]
@@ -56,6 +62,12 @@ pub struct MarkdownView {
     /// Keeps cached slide previews available for the lifetime of the view.
     _slide_media_pins: Vec<std::sync::Arc<std::fs::File>>,
     pages: Vec<Vec<Block>>,
+    /// For a presentation, which rows start a slide: each slide is then shown as a page of its
+    /// own. Empty for other documents.
+    slide_rows: Vec<bool>,
+    /// For each page, which rows hold one of its own slide headings: its slide's page starts
+    /// there, so a slide stays on one page however the other deck's slides line up with it.
+    slide_heads: Vec<Vec<bool>>,
     /// The pictures of each block of each page, as written in its Markdown.
     images: Vec<Vec<Vec<String>>>,
     /// The pictures shown under each block: [`Self::images`] made absolute against the page,
@@ -117,6 +129,10 @@ pub struct Prepared {
     /// The pictures of each block of each page, shown under its text.
     images: Vec<Vec<Vec<String>>>,
     slide_media_pins: Vec<std::sync::Arc<std::fs::File>>,
+    /// Which rows start a slide, for a presentation.
+    slide_rows: Vec<bool>,
+    /// Which rows hold a slide heading of each page.
+    slide_heads: Vec<Vec<bool>>,
     rows: Vec<Row>,
     marks: Vec<Vec<Option<Marks>>>,
     diffs: Vec<Range<usize>>,
@@ -133,9 +149,17 @@ impl Prepared {
         documents: Vec<crate::core::extract::PresentationBlocks>,
         opts: &DiffOptions,
     ) -> Self {
+        let mut starts = Vec::with_capacity(documents.len());
         let (mut pages, pictures): (Vec<_>, Vec<_>) = documents
             .into_iter()
-            .map(|doc| (doc.blocks, doc.pictures))
+            .map(|doc| {
+                starts.push(
+                    doc.slides
+                        .into_iter()
+                        .collect::<std::collections::HashSet<_>>(),
+                );
+                (doc.blocks, doc.pictures)
+            })
             .unzip();
         // Align using the full digest, then restore the shorter caption before marking or drawing.
         for (page, pictures) in pages.iter_mut().zip(&pictures) {
@@ -151,6 +175,26 @@ impl Prepared {
             }
         }
         let mut prepared = Self::with_aligned_rows(pages, rows, opts);
+        prepared.slide_heads = starts
+            .iter()
+            .enumerate()
+            .map(|(side, starts)| {
+                prepared
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        row.cells
+                            .get(side)
+                            .copied()
+                            .flatten()
+                            .is_some_and(|b| starts.contains(&b))
+                    })
+                    .collect()
+            })
+            .collect();
+        prepared.slide_rows = (0..prepared.rows.len())
+            .map(|r| prepared.slide_heads.iter().any(|heads| heads[r]))
+            .collect();
         for (side, pictures) in pictures.into_iter().enumerate() {
             for (block, picture) in pictures {
                 if let Some((path, pin)) = picture.preview {
@@ -229,6 +273,8 @@ impl Prepared {
             pages,
             images,
             slide_media_pins: Vec::new(),
+            slide_rows: Vec::new(),
+            slide_heads: Vec::new(),
             rows,
             marks,
             diffs,
@@ -247,6 +293,8 @@ impl MarkdownView {
             pages,
             images,
             slide_media_pins,
+            slide_rows,
+            slide_heads,
             rows,
             marks,
             diffs,
@@ -274,6 +322,8 @@ impl MarkdownView {
             tables: Default::default(),
             shift: 0.0,
             pages,
+            slide_rows,
+            slide_heads,
             pictures: shown_pictures,
             images,
             names: labels.iter().map(|l| (l.clone(), String::new())).collect(),
@@ -403,6 +453,45 @@ impl MarkdownView {
         ((0..n).map(|p| left + p as f32 * (col + GAP)).collect(), col)
     }
 
+    /// Whether each slide of a presentation is shown as a page of its own.
+    fn paged(&self) -> bool {
+        !self.slide_rows.is_empty()
+    }
+
+    /// Where the blocks of each page go across, and how wide: inside the slide's page in the
+    /// page view, the whole column otherwise.
+    fn block_columns(&self, left: f32, width: f32) -> (Vec<f32>, f32) {
+        let (lefts, col) = self.columns(left, width);
+        if !self.paged() {
+            return (lefts, col);
+        }
+        let inset = SLIDE_PAD[0].min(col / 4.0);
+        (
+            lefts.into_iter().map(|l| l + inset).collect(),
+            col - 2.0 * inset,
+        )
+    }
+
+    /// Room added above and below row `r`'s blocks: in the page view, the gap and the top of
+    /// the page above a slide's first row, and the bottom of the page under its last.
+    fn spacing(&self, r: usize) -> (f32, f32) {
+        if !self.paged() {
+            return (0.0, 0.0);
+        }
+        let starts = |r: usize| self.slide_rows.get(r).copied().unwrap_or(false);
+        let above = if starts(r) {
+            SLIDE_GAP + SLIDE_PAD[1]
+        } else {
+            0.0
+        };
+        let below = if r + 1 >= self.slide_rows.len() || starts(r + 1) {
+            SLIDE_PAD[1]
+        } else {
+            0.0
+        };
+        (above, below)
+    }
+
     /// Where row `r` starts below the first.
     fn top(&self, r: usize) -> f32 {
         self.heights[..r].iter().map(|h| h + ROW_GAP).sum()
@@ -457,7 +546,8 @@ impl MarkdownView {
                     };
                     tall = tall.max(inner + 2.0 * PAD[1]);
                 }
-                tall
+                let (above, below) = self.spacing(i);
+                tall + above + below
             })
             .collect();
         self.stable_for = key;
@@ -688,8 +778,11 @@ impl MarkdownView {
         let mut body = ui.available_rect_before_wrap();
         body.min.y = body.min.y.max(header.bottom());
         ui.allocate_rect(body, egui::Sense::hover());
-        // Documents are shown on the text color, as in the text compare.
-        ui.painter().rect_filled(body, 0.0, c.text_background);
+        // Documents are shown on the text color, as in the text compare; the slides of a
+        // presentation as pages of that color on a darker backdrop.
+        let page_colors = self.paged().then(|| PageColors::of(c, &pal));
+        let backdrop = page_colors.map_or(c.text_background, |p| p.backdrop);
+        ui.painter().rect_filled(body, 0.0, backdrop);
         // The line under the headers comes after the fill, so the fill never covers it.
         ui.painter().hline(
             header.x_range(),
@@ -743,7 +836,7 @@ impl MarkdownView {
         }
         // The overview and the scroll bar are drawn in the steady heights, so they do not
         // shift as rows are measured for the first time on their way into view.
-        self.update_stable(ui, self.columns(view.left(), view.width()).1);
+        self.update_stable(ui, self.block_columns(view.left(), view.width()).1);
         let steady = self.stable_total();
         let at = |v: &Self, y: f32| v.convert(y, &v.heights, &v.stable);
         let strip = Rect::from_min_max(pos2(body.right() - side, body.top()), body.max);
@@ -813,8 +906,15 @@ impl MarkdownView {
         let out = area.show_viewport(&mut pages_ui, |ui, viewport| {
             let origin = ui.min_rect().min;
             let width = ui.available_width();
-            let (lefts, col) = self.columns(origin.x, width);
+            let (pages_left, page_col) = self.columns(origin.x, width);
+            let (lefts, col) = self.block_columns(origin.x, width);
+            let spacing: Vec<(f32, f32)> = (0..self.rows.len()).map(|i| self.spacing(i)).collect();
+            // The slides' pages go under everything else drawn in the view; they are made once
+            // the rows have been measured, so that they fit the rows drawn on them.
+            let under_pages = ui.painter().add(Shape::Noop);
             let Self {
+                slide_rows,
+                slide_heads,
                 pages,
                 pictures,
                 rows,
@@ -831,7 +931,8 @@ impl MarkdownView {
                 let shown =
                     y + heights[i] >= viewport.min.y - OVERSCAN && y <= viewport.max.y + OVERSCAN;
                 if shown {
-                    let top = origin.y + y;
+                    let (above, below) = spacing[i];
+                    let top = origin.y + y + above;
                     let current = sel.as_ref().is_some_and(|s| s.contains(&i));
                     let words = if current {
                         c.changed_text_current
@@ -914,7 +1015,7 @@ impl MarkdownView {
                         }
                         height = height.max(cell.min_rect().height() + 2.0 * PAD[1]);
                     }
-                    let height = height.max(2.0 * PAD[1] + 4.0);
+                    let height = height.max(2.0 * PAD[1] + 4.0) + above + below;
                     if y + heights[i] <= viewport.min.y {
                         shift += height - heights[i];
                     } else if y < viewport.min.y {
@@ -926,7 +1027,10 @@ impl MarkdownView {
                     }
                     let all = row.cells.iter().all(Option::is_some);
                     for (p, left) in lefts.iter().enumerate() {
-                        let rect = Rect::from_min_size(pos2(*left, top), vec2(col, heights[i]));
+                        let rect = Rect::from_min_size(
+                            pos2(*left, top),
+                            vec2(col, (heights[i] - above - below).max(0.0)),
+                        );
                         let present = row.cells.get(p).copied().flatten().is_some();
                         let mut under = Vec::new();
                         if row.changed && !present {
@@ -970,7 +1074,7 @@ impl MarkdownView {
                             under.push(Shape::rect_filled(rect, RADIUS, fill));
                             let stripe = Rect::from_min_size(
                                 pos2(*left, top + 2.0),
-                                vec2(STRIPE, (heights[i] - 4.0).max(0.0)),
+                                vec2(STRIPE, (rect.height() - 4.0).max(0.0)),
                             );
                             under.push(Shape::rect_filled(stripe, STRIPE / 2.0, bar));
                         }
@@ -1004,8 +1108,28 @@ impl MarkdownView {
                 }
                 y += heights[i] + ROW_GAP;
             }
+            if let Some(colors) = page_colors {
+                let shapes = slide_pages(
+                    slide_rows,
+                    slide_heads,
+                    rows,
+                    heights,
+                    &pages_left,
+                    page_col,
+                    origin.y,
+                    viewport.y_range(),
+                    colors,
+                );
+                ui.painter().set(under_pages, Shape::Vec(shapes));
+            }
             let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-            for left in lefts.iter().skip(1) {
+            // Pages side by side need no line between them.
+            let dividers = if page_colors.is_some() {
+                &[][..]
+            } else {
+                &lefts[..]
+            };
+            for left in dividers.iter().skip(1) {
                 let x = left - GAP / 2.0;
                 ui.painter().vline(
                     x,
@@ -1030,6 +1154,157 @@ impl MarkdownView {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// The colors of the page view of a presentation.
+#[derive(Clone, Copy)]
+struct PageColors {
+    /// Around and between the pages.
+    backdrop: Color32,
+    page: Color32,
+    /// Behind the slide's heading, across the top of its page.
+    band: Color32,
+    border: Color32,
+    shadow: Color32,
+}
+
+impl PageColors {
+    fn of(c: &Colors, pal: &crate::ui::theme::Palette) -> Self {
+        let mix = |a: Color32, b: Color32, t: f32| {
+            let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+            Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+        };
+        let page = c.text_background;
+        let (backdrop, shadow) = if c.dark {
+            (
+                mix(page, Color32::BLACK, 0.4),
+                Color32::from_black_alpha(90),
+            )
+        } else {
+            (mix(page, c.text, 0.07), Color32::from_black_alpha(28))
+        };
+        PageColors {
+            backdrop,
+            page,
+            band: mix(page, c.text, 0.04),
+            border: pal.border,
+            shadow,
+        }
+    }
+}
+
+/// The pages of the slides that reach into `visible` (in the view's own coordinates, from
+/// `origin_y`). Each page's slides start at its own headings, on a band across the top, and
+/// run down to its next one; a page has none where it has none of the rows.
+#[allow(clippy::too_many_arguments)]
+fn slide_pages(
+    starts: &[bool],
+    heads: &[Vec<bool>],
+    rows: &[Row],
+    heights: &[f32],
+    lefts: &[f32],
+    col: f32,
+    origin_y: f32,
+    visible: egui::Rangef,
+    colors: PageColors,
+) -> Vec<Shape> {
+    let mut tops = Vec::with_capacity(rows.len());
+    let mut y = 0.0;
+    for h in heights {
+        tops.push(y);
+        y += h + ROW_GAP;
+    }
+    let mut out: Vec<Shape> = Vec::new();
+    for (p, left) in lefts.iter().enumerate() {
+        let Some(heads) = heads.get(p) else {
+            continue;
+        };
+        let has = |r: usize| rows[r].cells.get(p).copied().flatten().is_some();
+        // Until the page's first heading, its rows go on the pages of the other's slides.
+        let mut own = false;
+        let mut i = 0;
+        while i < rows.len() {
+            let first = i;
+            own |= heads[i];
+            i += 1;
+            while i < rows.len() && !heads[i] && (own || !starts[i]) {
+                i += 1;
+            }
+            if !(first..i).any(has) {
+                continue;
+            }
+            let page_top = tops[first] + if starts[first] { SLIDE_GAP } else { 0.0 };
+            let bottom = tops[i - 1] + heights[i - 1];
+            if bottom < visible.min - OVERSCAN || page_top > visible.max + OVERSCAN {
+                continue;
+            }
+            let rect = Rect::from_min_max(
+                pos2(*left, origin_y + page_top),
+                pos2(left + col, origin_y + bottom),
+            );
+            out.push(
+                egui::epaint::Shadow {
+                    offset: [0, 2],
+                    blur: 10,
+                    spread: 0,
+                    color: colors.shadow,
+                }
+                .as_shape(rect, SLIDE_RADIUS)
+                .into(),
+            );
+            out.push(Shape::rect_filled(rect, SLIDE_RADIUS, colors.page));
+            // Where the other deck starts a slide inside this one, a dashed line across the
+            // room left for it, rather than an empty band.
+            for r in (first + 1..i).filter(|&r| starts[r]) {
+                let y = origin_y + tops[r] + (SLIDE_GAP + SLIDE_PAD[1]) / 2.0;
+                out.extend(Shape::dashed_line(
+                    &[
+                        pos2(rect.left() + SLIDE_PAD[0], y),
+                        pos2(rect.right() - SLIDE_PAD[0], y),
+                    ],
+                    Stroke::new(1.0_f32, colors.border),
+                    4.0,
+                    4.0,
+                ));
+            }
+            if heads[first] {
+                // The heading's row, without the bottom of the page when the slide has
+                // nothing else.
+                let last = first + 1 >= rows.len() || starts[first + 1];
+                let below = if last { SLIDE_PAD[1] } else { 0.0 };
+                let band = Rect::from_min_max(
+                    rect.min,
+                    pos2(
+                        rect.right(),
+                        (origin_y + tops[first] + heights[first] - below).min(rect.bottom()),
+                    ),
+                );
+                let r = SLIDE_RADIUS as u8;
+                out.push(Shape::rect_filled(
+                    band,
+                    egui::CornerRadius {
+                        nw: r,
+                        ne: r,
+                        sw: 0,
+                        se: 0,
+                    },
+                    colors.band,
+                ));
+                out.push(Shape::hline(
+                    band.x_range(),
+                    band.bottom() - 0.5,
+                    Stroke::new(1.0_f32, colors.border),
+                ));
+            }
+            out.push(Shape::rect_stroke(
+                rect,
+                SLIDE_RADIUS,
+                Stroke::new(1.0_f32, colors.border),
+                StrokeKind::Inside,
+            ));
+        }
+    }
+    out
 }
 
 /// Whether any cell of a table's row differs from the other pages.
@@ -2536,6 +2811,7 @@ fn slide_pictures_compare_by_full_digest_even_without_a_preview() {
                 preview: path.map(|path| (path.to_path_buf(), Arc::clone(&pin))),
             },
         )],
+        slides: Vec::new(),
     };
     let equal = Prepared::presentations(
         vec![
@@ -2582,4 +2858,111 @@ fn slide_pictures_compare_by_full_digest_even_without_a_preview() {
     assert!(ranges
         .iter()
         .any(|range| { &changed_caption.pages[0][0].text[range.clone()] == "Chart" }));
+}
+
+#[test]
+fn each_slide_of_a_presentation_is_a_page_of_its_own() {
+    use crate::core::extract::PresentationBlocks;
+
+    let deck = |texts: &[&str], slides: Vec<usize>| PresentationBlocks {
+        blocks: texts
+            .iter()
+            .map(|t| Block {
+                depth: 0,
+                text: t.to_string(),
+            })
+            .collect(),
+        pictures: Vec::new(),
+        slides,
+    };
+    let prepared = Prepared::presentations(
+        vec![
+            deck(&["## Slide 1", "Shared", "## Slide 2", "Left"], vec![0, 2]),
+            deck(&["## Slide 1", "Shared", "## Slide 2", "Right"], vec![0, 2]),
+        ],
+        &DiffOptions::default(),
+    );
+    assert_eq!(prepared.slide_rows, vec![true, false, true, false]);
+    assert_eq!(prepared.slide_heads[1], vec![true, false, true, false]);
+    let v = MarkdownView::from_prepared(prepared, vec!["a".into(), "b".into()]);
+    assert!(v.paged());
+    // Each slide's first row has room for the gap and the top of its page, its last the bottom.
+    assert_eq!(v.spacing(0), (SLIDE_GAP + SLIDE_PAD[1], 0.0));
+    assert_eq!(v.spacing(1), (0.0, SLIDE_PAD[1]));
+    assert_eq!(v.spacing(3), (0.0, SLIDE_PAD[1]));
+    // Blocks sit inside the page, which takes the whole column.
+    let (pages, page) = v.columns(0.0, 600.0);
+    let (blocks, block) = v.block_columns(0.0, 600.0);
+    assert_eq!(blocks[1] - pages[1], SLIDE_PAD[0]);
+    assert_eq!(block, page - 2.0 * SLIDE_PAD[0]);
+
+    // Other documents keep their blocks flowing down the column.
+    let web = MarkdownView::new(
+        vec![vec![block_of("a")], vec![block_of("b")]],
+        vec!["a".into(), "b".into()],
+        &DiffOptions::default(),
+    );
+    assert!(!web.paged());
+    assert_eq!(web.spacing(0), (0.0, 0.0));
+}
+
+#[cfg(test)]
+fn block_of(text: &str) -> Block {
+    Block {
+        depth: 0,
+        text: text.to_string(),
+    }
+}
+
+#[test]
+fn slide_pages_mark_the_other_decks_slides_and_keep_bands_to_the_heading() {
+    let colors = PageColors {
+        backdrop: Color32::GRAY,
+        page: Color32::WHITE,
+        band: Color32::LIGHT_GRAY,
+        border: Color32::DARK_GRAY,
+        shadow: Color32::BLACK,
+    };
+    let row = |cells: Vec<Option<usize>>| Row {
+        cells,
+        changed: false,
+    };
+    // Left: one slide of a heading and a line. Right: a heading-only slide, then another
+    // whose heading lines up with the left's line.
+    let rows = vec![row(vec![Some(0), Some(0)]), row(vec![Some(1), Some(1)])];
+    let starts = [true, true];
+    let heads = vec![vec![true, false], vec![true, true]];
+    let heights = [60.0, 40.0];
+    let shapes = slide_pages(
+        &starts,
+        &heads,
+        &rows,
+        &heights,
+        &[0.0, 300.0],
+        200.0,
+        0.0,
+        egui::Rangef::new(0.0, 1000.0),
+        colors,
+    );
+    let rects: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r) if r.fill == colors.page => Some(r.rect),
+            _ => None,
+        })
+        .collect();
+    // One page on the left, two on the right.
+    assert_eq!(rects.len(), 3, "{rects:?}");
+    // The left's page is crossed by a dashed line where the right's second slide starts.
+    assert!(shapes.iter().any(|s| matches!(s, Shape::LineSegment { points, .. }
+        if points[0].x < 200.0 && (points[0].y - (60.0 + ROW_GAP + (SLIDE_GAP + SLIDE_PAD[1]) / 2.0)).abs() < 0.5)));
+    // The right's first slide has only its heading: its band leaves the page's bottom.
+    let band = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Rect(r) if r.fill == colors.band && r.rect.left() >= 300.0 => Some(r.rect),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(band.bottom(), 60.0 - SLIDE_PAD[1]);
 }

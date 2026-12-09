@@ -1074,9 +1074,14 @@ image::csv.png[Table view of two CSV files]
 The table looks like a spreadsheet: a grid with numbered rows and columns headed by their letters,
 or by their names when the first row is the header.
 
-* Columns that are compared with each other stand side by side, the left one first.
-* Click a cell to select it. The bar above the table shows where it is, such as `B4`, and what each
-  side has there, with the part that differs marked.
+* Columns that are compared with each other stand side by side, the left one first, under one
+  heading: the column's name or letters. Below it, each column names its side and, where the
+  heading does not say so, its letters, such as *Left · C* and *Right · D*.
+* Click a cell to select it. The panel below the table shows where it is on each side, such as
+  `B4`, the column and the record it belongs to (by its key when matching by key, such as
+  *order_id 1002*), and whether it is modified, unchanged or on one side only. It also shows what
+  each side has there in full, with the part that differs marked, and for two numbers how much they
+  differ, such as *Difference +0.005*. Drag the panel's top edge to make it taller.
 * The chips above the table list *All* rows or only the *Changed* ones; when matching by key, also
   the *Added*, *Removed*, *Modified*, *Reordered* or *Ambiguous* ones, each with its count. Going to
   a row that is not listed shows all rows again.
@@ -1084,12 +1089,16 @@ or by their names when the first row is the header.
   column and the one it is compared with, right-click it and choose *Hide column*; *Show hidden
   columns* brings them back.
 * *Fit columns* gives every column the width of its contents, and clicking it again brings back the
-  widths you had; double-clicking a column border does so for one column.
+  widths you had; double-clicking a column border does so for one column. Columns compared with
+  each other always share a width: the wider of the two when fitted.
 * Numbers are right-aligned. A changed cell is highlighted; a record that only one side has is
   coloured across its row, and the cells of the side without it are hatched.
-* Drag a column border to change the column width.
-* When you scroll sideways, the record number and, when matching by key, the key stay at the left
-  edge.
+* Drag a column border to change the column width. The column it is compared with takes the same
+  width, so the two sides stay lined up. Widths are kept when columns are hidden or shown again.
+* The difference counter counts differences, without the lines added and removed that the text
+  view shows beside it.
+* When matching by key, the key columns come first. When you scroll sideways, the record number
+  and the key columns stay at the left edge, and the other columns pass under them.
 * To edit a cell, double-click it, or right-click it and choose *Edit cell*. You can also select the
   cell and press kbd:[F2] or kbd:[Enter]. A cell can contain several lines.
 * To copy one field to the matching record on another side, right-click the cell and choose *Copy
@@ -1103,7 +1112,8 @@ or by their names when the first row is the header.
 In an Excel workbook (`.xlsx` or `.xlsm`), a vertical merge continues across the rows it covers,
 including gaps created by alignment. Horizontal continuations are shaded and marked in their own
 pane so that compared columns stay side by side. The anchor displays the value. Hover over a merged
-cell to see its range, such as `B2:D4`, or select it to see the ranges in the bar above the table.
+cell to see its range, such as `B2:D4`, or select it to see the ranges in the panel below the
+table.
 The table treats covered cells as empty and compares cell values. A change to the merge range alone
 adds no difference. A very large merge can extend beyond the grid, while its range label still gives
 the worksheet coordinates. Open the two sample `docs/budget.xlsx` files and select the *Merged
@@ -1125,13 +1135,29 @@ sorted differently, or some have been added or removed, pair them by a key inste
 differ by position but a column tells the records apart, the bar offers *Match rows by* that column;
 one click turns matching by key on.
 
-In a two-way comparison, the bar above the table provides these settings; all but the first two are
-under *Options*:
+In a two-way comparison, two chips at the start of the row of chips above the table hold these
+settings. *Match rows by* shows the key in use, such as *Match rows by order_id*, or *Position*, and
+chooses it. *Options*, there only when matching by key, holds the settings after *Keys*:
 
 *Match rows by*:: *Position* (the default) or *Key columns*.
-*Keys*:: The columns that identify a record, such as `id`. Choose one or more.
+*Keys*:: The columns that identify a record, such as `id`. Choose one or more in the list under
+*Match rows by*, however many columns there are:
++
+* Type to filter the list by column name, or by letter, such as `C`.
+* The keys chosen come first, then *Suggested* columns, whose values tell every record apart on
+both sides, then the others. Beside each column, the list says whether it is *unique on both
+sides*, how many of its values are repeated or empty, or that it is *not on the right*.
+* The up and down arrow keys move through the list, and Enter ticks or unticks a column.
+* Right-click a column heading to choose *Use as key*, *Add to keys* or *Remove from keys*.
 *First row is header*:: Use the first row for column names. The first row is then not compared;
-its names head the columns, and double-clicking a name edits it.
+its names head the columns, and double-clicking a name edits it. Choosing a first key turns this on
+when the first row reads as names: when the two sides' first rows share nearly all their cells and
+read as names rather than as a record that did not change, or when names stand over columns of
+numbers. A number over a column of numbers reads as a value, such as the `30` of `Alice,NYC,30`,
+unless it is a year or one of three or more numbers counting up across the row, such as months.
+Most of the row's cells turning up again in their columns also make it a record, though a header
+repeated further down, as in exports joined together, is still a header. Otherwise a line above
+the table says the first row is compared as a record, with *Use it as the header* to change that.
 *Columns by*:: Pair columns by *Position* or by *Header name*, so that reordered columns still
 match.
 *Ignore row order*:: A record that has only moved is not a difference: next and previous
@@ -1143,7 +1169,9 @@ records that exist only on the right after the record that precedes them. *Right
 right table. *Key order* sorts by key: numbers by value and before text, and rows without a key
 last.
 
-The chips show how many records were added, removed, modified, reordered and ambiguous. The row
+What the matching left unpaired or ignored, and *Next ambiguous row*, are on one line above the
+chips, which is there only when there is something to say. The chips show how many records were
+added, removed, modified, reordered and ambiguous. The row
 markers are `+` for added, `−` for removed, `~` for modified, `↕` for moved and `?` for ambiguous.
 
 * Next and previous difference go through the records that differ.
@@ -1153,8 +1181,8 @@ markers are `+` for added, `−` for removed, `~` for modified, `↕` for moved 
   never copied; *Next ambiguous row* finds them.
 * If a key column is missing on one side, OxideMerge matches by position and tells you why.
 
-Tables with more than 100,000 records on both sides together are matched in the background. The bar
-shows how many records are done and offers *Cancel*. After you cancel, the rows are matched by
+Tables with more than 100,000 records on both sides together are matched in the background. The line
+above the table shows how many records are done and offers *Cancel*. After you cancel, the rows are matched by
 position, and *Match by key* starts the matching again.
 
 HTML and XML reports of a table matched by key describe how the rows were matched: the keys, the
@@ -2132,8 +2160,10 @@ and other content that is not extracted are not compared.
 You can also compare two or three `.docx` or PowerPoint (`.pptx`, `.pptm`, `.potx`) files
 *Formatted* by choosing that view above the panes.
 The documents are then shown as Markdown, block by block and side by side: headings, paragraphs with
-their bold, italic and strikethrough text, list items, links and tables. A presentation shows a
-heading for each slide, then its paragraphs and pictures. Each block that differs
+their bold, italic and strikethrough text, list items, links and tables. A presentation shows each
+slide as a page of its own, with its heading on a band across the top, then its paragraphs and
+pictures. Each deck's slides stay whole on their pages: where the other deck adds a slide, its place
+is hatched and a dashed line crosses the page. Each block that differs
 is highlighted together with its changed words. Tables are drawn as tables, with merged cells drawn
 across the rows and columns they cover. A row added inside a merged cell is highlighted where it is,
 and the rows that a header cell reaches down into are part of the header. An image is shown as its

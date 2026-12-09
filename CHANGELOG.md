@@ -10,9 +10,17 @@ release on GitHub uses its section of this file as the release notes.
 - Command palette entries *Show as text*, *Show as table*, *Show formatted*, *Show semantic
   report* and *Show as tree* switch a text compare to the views its files offer. They also work
   with `OXIDEMERGE_SCREENSHOT_COMMAND`, so documentation pictures can show those views.
+- A panel below the Table view describes the selected cell: where it is on each side, its column,
+  its record (by key when matching by key), whether it is modified, unchanged or on one side only,
+  each side's whole value with what differs marked, and how much two numbers differ. It replaces
+  the cell bar above the table.
 
 ### Changed
 
+- The Formatted view of PowerPoint presentations shows each slide as a page of its own: a card
+  with the slide's heading on a band across its top, on a shaded backdrop, with room between
+  slides. Each deck's slides stay whole on their own pages even where the other deck adds or
+  removes a slide.
 - The Tree view has one toolbar row: filters, search, a *Matching* menu with the key rules and
   what they paired, an *Expand* menu with the folding commands, and a *?* button with what the view
   pairs and counts. The text toolbar's counter counts tree changes there, without the line counts,
@@ -22,6 +30,22 @@ release on GitHub uses its section of this file as the release notes.
   are disabled there.
 - The Table view matched by key no longer shows line counts beside its record counter, and its
   duplicate-key warnings sit on one line with *Next ambiguous row*.
+- The Table view heads each pair of compared columns once, with *Left* and *Right* below the
+  heading. Matched by key, the key columns come first and stay at the left edge, as they are, when
+  the table is scrolled sideways; they used to be summed up in one narrow strip.
+- Columns compared with each other share a width: resizing one resizes the other, and fitting
+  gives both the wider width. Widths are kept when columns are hidden or shown again.
+- The Table view's matching settings are two chips at the start of the row of chips, in place of
+  three on a row of their own: *Match rows by*, which shows the keys and chooses them, and
+  *Options*, there only when matching by key. Warnings and *Next ambiguous row* take a line only
+  when there is something to say. The counter no longer shows the lines added and removed, which
+  say nothing of records.
+- Key columns are chosen from a list that fits in the window however many columns there are:
+  typing filters it, the columns that tell every record apart are suggested, each column shows
+  how many of its values are repeated or empty, and the arrow keys and Enter pick them. A column
+  heading's right-click menu offers *Use as key*, *Add to keys* and *Remove from keys*. Choosing a
+  first key takes the first row as the header only when it reads as names, so a file without a
+  header keeps its first record; otherwise a line says so and offers *Use it as the header*.
 - The AppImages are named for their machine only, as AppImages usually are:
   `oxidemerge-<version>-x86_64.AppImage` and `oxidemerge-<version>-aarch64.AppImage` instead of
   `…-linux-x64.AppImage` and `…-linux-arm64.AppImage`, and so are their `.zsync` files and the
