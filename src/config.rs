@@ -360,6 +360,9 @@ pub struct SessionTab {
     /// Compare rules file of the tab when it has its own ("" = none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<String>,
+    /// The tab was pinned.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
 }
 
 impl SessionTab {
@@ -377,6 +380,7 @@ impl SessionTab {
             },
             kind,
             rules,
+            pinned: false,
         }
     }
 

@@ -149,6 +149,9 @@ pub struct Tab {
     temps: Vec<std::sync::Arc<tempfile::TempDir>>,
     /// Left out of the recovery snapshot, at the user's request (see [`recovery`]).
     no_recovery: bool,
+    /// Kept first among the tabs, with a pin in place of its close button, and left open by
+    /// *Close others*, *Close tabs to the right* and *Close all*.
+    pinned: bool,
     /// For a tab of recovered text whose files could not be opened: those files, so its text
     /// is kept in this run's snapshot, as theirs, while it has unsaved edits.
     recovered: Option<SessionTab>,
@@ -4295,6 +4298,8 @@ struct Menus {
     /// The web page tab shows the pages formatted, with its own differences to step through.
     formatted: bool,
     tabs: usize,
+    /// How many of `tabs` are not pinned, for *Close all*.
+    unpinned_tabs: usize,
     /// Focus mode is on, so it can be left from a view that cannot enter it.
     focus_diff: bool,
     picked: Option<Cmd>,
@@ -4332,7 +4337,9 @@ impl Menus {
             (FocusDiff, Text | Binary | Image | Folder | Diffs) => true,
             // Already in focus mode: allow leaving it from a view that cannot enter it.
             (FocusDiff, _) => self.focus_diff,
-            (CloseTab | CloseAllTabs | SaveAll, _) => self.tabs > 0,
+            (CloseTab | SaveAll, _) => self.tabs > 0,
+            // Close all leaves the pinned tabs open.
+            (CloseAllTabs, _) => self.unpinned_tabs > 0,
             (CompareAs(_), Text | Binary | Image | Web) => self.has_source,
             (
                 Save | Undo | NextDiff | PrevDiff | FirstDiff | LastDiff | CopyRight | CopyLeft,
@@ -5276,6 +5283,7 @@ struct TabOutcome {
     new_tab: bool,
     tab_cmd: Option<Cmd>,
     recovery_toggle: Option<usize>,
+    pin_toggle: Option<usize>,
     drag_move: Option<(usize, usize)>,
 }
 
@@ -5286,6 +5294,7 @@ struct TabFace {
     /// Brief basename shown on the strip / list (one line).
     name: String,
     modified: bool,
+    pinned: bool,
     icon: Icon,
     /// Open-tabs / a11y label, including folder context when tabs collide.
     row_label: String,
@@ -5377,14 +5386,14 @@ fn tab_search_keys(ui: &mut egui::Ui, focused: bool, cursor: usize, len: usize) 
 
 fn show_tab_menu(
     ui: &mut egui::Ui,
-    index: usize,
-    n_tabs: usize,
-    paths: &[String],
+    face: &TabFace,
+    pins: &[bool],
     recovery_on: bool,
     keep_for_recovery: bool,
     outcome: &mut TabOutcome,
 ) {
-    let last = index + 1 == n_tabs;
+    let (index, paths, pinned) = (face.index, &face.paths, face.pinned);
+    let closes = BulkCloses::of(pins, index);
     widgets::menu_setup(ui);
     let mut item = |ui: &mut egui::Ui, label: &str, enabled: bool, c: Cmd| {
         let keys = match c {
@@ -5400,16 +5409,26 @@ fn show_tab_menu(
     item(
         ui,
         tr("tab.close_others"),
-        n_tabs > 1,
+        closes.others,
         Cmd::CloseOtherTabs(index),
     );
     item(
         ui,
         tr("tab.close_right"),
-        !last,
+        closes.right,
         Cmd::CloseTabsToRight(index),
     );
-    item(ui, tr("tab.close_all"), true, Cmd::CloseAllTabs);
+    item(ui, tr("tab.close_all"), closes.all, Cmd::CloseAllTabs);
+    ui.separator();
+    let pin = if pinned {
+        tr("tab.unpin")
+    } else {
+        tr("tab.pin")
+    };
+    if ui.button(pin).clicked() {
+        outcome.pin_toggle = Some(index);
+        ui.close();
+    }
     if recovery_on {
         ui.separator();
         let mut keep = keep_for_recovery;
@@ -5450,6 +5469,53 @@ struct TabSurface {
 /// beside the close control, and is not itself a button.
 fn tab_end_slot(active: bool, modified: bool, pointed: bool, keyed: bool) -> (bool, bool) {
     (pointed || keyed || active, modified)
+}
+
+/// Which of a tab menu's closes of several tabs would close any: pinned tabs stay open.
+struct BulkCloses {
+    others: bool,
+    right: bool,
+    all: bool,
+}
+
+impl BulkCloses {
+    /// For the menu of tab `index`, with `pins` telling which tabs are pinned.
+    fn of(pins: &[bool], index: usize) -> BulkCloses {
+        let open = |j: &usize| !pins[*j];
+        BulkCloses {
+            others: (0..pins.len()).filter(|&j| j != index).any(|j| open(&j)),
+            right: (index + 1..pins.len()).any(|j| open(&j)),
+            all: (0..pins.len()).any(|j| open(&j)),
+        }
+    }
+}
+
+/// What the end of a tab is to a screen reader: its close button, or, on a pinned tab, the pin
+/// that takes its place and why it does not close.
+fn tab_end_info(face: &TabFace) -> egui::WidgetInfo {
+    if face.pinned {
+        egui::WidgetInfo::labeled(
+            egui::Role::Label,
+            true,
+            format!("{} — {}", tr("tab.pinned_tip"), face.accessible),
+        )
+    } else {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            true,
+            format!("{} — {}", tr(Cmd::CloseTab.label()), face.accessible),
+        )
+    }
+}
+
+/// The pin of a pinned tab, where its close control would be.
+fn paint_tab_pin(painter: &egui::Painter, slot: egui::Rect, p: &theme::Palette) {
+    crate::ui::icons::paint(
+        painter,
+        egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(theme::icon_px(12.0))),
+        Icon::Pin,
+        p.text_dim,
+    );
 }
 
 /// Selected, hovered, or keyboard-current surface for a tab, sidebar row, or switcher row.
@@ -6243,6 +6309,9 @@ impl OxideMergeApp {
                 ..Default::default()
             };
             if self.try_open(req).is_ok() && self.tabs.len() > before {
+                if let Some(t) = self.tabs.last_mut() {
+                    t.pinned = s.pinned;
+                }
                 if i <= focus {
                     active = Some(self.tabs.len() - 1);
                 }
@@ -6250,6 +6319,10 @@ impl OxideMergeApp {
                 failed += 1;
             }
         }
+        // Pinned tabs go first, and the one to focus is found again by its id after that.
+        let focus_id = active.and_then(|a| self.tabs.get(a)).map(|t| t.id);
+        self.keep_pinned_first();
+        let active = focus_id.and_then(|id| self.tabs.iter().position(|t| t.id == id));
         // a single file without conflicts opens the Open dialog instead of a tab
         self.open_dlg = None;
         self.cfg.recent_paths = recent_paths;
@@ -6291,7 +6364,9 @@ impl OxideMergeApp {
                 Content::Folder(v) => Some(v.rules.clone()).filter(|r| *r != self.cfg.rules),
                 _ => None,
             };
-            Some(SessionTab::new(&t.source, kind.map(str::to_string), rules))
+            let mut saved = SessionTab::new(&t.source, kind.map(str::to_string), rules);
+            saved.pinned = t.pinned;
+            Some(saved)
         };
         tab(t)
     }
@@ -6478,6 +6553,12 @@ impl OxideMergeApp {
                     && self.session_tab(t).is_some_and(|s| s.kind == r.tab.kind)
             });
             let at = match open {
+                // An open tab takes the pin it had when the snapshot was written.
+                Some(at) if r.tab.pinned && !self.tabs[at].pinned => {
+                    let id = self.tabs[at].id;
+                    self.toggle_pin(at);
+                    self.tabs.iter().position(|t| t.id == id)
+                }
                 Some(at) => Some(at),
                 None => {
                     let before = self.tabs.len();
@@ -6493,8 +6574,9 @@ impl OxideMergeApp {
                 }
                 continue;
             };
+            // By id: a pinned tab opened later moves before the others.
             if i == snapshot.active || first.is_none() {
-                first = Some(at);
+                first = Some(self.tabs[at].id);
             }
             if let Content::Text(v) = &mut self.tabs[at].content {
                 let mut edited = false;
@@ -6526,7 +6608,7 @@ impl OxideMergeApp {
                 }
             }
         }
-        if let Some(a) = first {
+        if let Some(a) = first.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
             self.active = a;
         }
         let mut msg = trf(
@@ -9419,6 +9501,7 @@ impl OxideMergeApp {
             temps,
             remote,
             no_recovery: false,
+            pinned: false,
             recovered: None,
             revision: None,
         });
@@ -9638,6 +9721,9 @@ impl OxideMergeApp {
             archives: origin_archives,
         });
         tab.temps = temps;
+        // The tab keeps its place, its pin and whether it is kept for recovery.
+        tab.pinned = self.tabs[ti].pinned;
+        tab.no_recovery = self.tabs[ti].no_recovery;
         self.tabs[ti] = tab;
         self.activate_tab(ti);
     }
@@ -9744,6 +9830,38 @@ impl OxideMergeApp {
 
     /// Closes the tabs selected by `close`. Tabs with unsaved changes stay open and ask, one after
     /// the other, whether to save.
+    /// [`Self::close_tabs`], leaving the pinned tabs open.
+    fn close_unpinned(&mut self, close: impl Fn(usize) -> bool) {
+        let pinned: Vec<bool> = self.tabs.iter().map(|t| t.pinned).collect();
+        self.close_tabs(|i| close(i) && !pinned.get(i).copied().unwrap_or(false));
+    }
+
+    /// Pins tab `i`, or unpins it. Either way it goes to the end of the pinned tabs, which
+    /// is where the others start.
+    fn toggle_pin(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        let active = self.tabs.get(self.active).map(|t| t.id);
+        let mut tab = self.tabs.remove(i);
+        tab.pinned = !tab.pinned;
+        let pins = self.tabs.iter().filter(|t| t.pinned).count();
+        self.tabs.insert(pins, tab);
+        if let Some(a) = self.tabs.iter().position(|t| Some(t.id) == active) {
+            self.active = a;
+        }
+        self.shown_active = None;
+    }
+
+    /// Puts the pinned tabs first, in their order, after tabs were opened with their pins.
+    fn keep_pinned_first(&mut self) {
+        let active = self.tabs.get(self.active).map(|t| t.id);
+        self.tabs.sort_by_key(|t| !t.pinned);
+        if let Some(a) = self.tabs.iter().position(|t| Some(t.id) == active) {
+            self.active = a;
+        }
+    }
+
     fn close_tabs(&mut self, close: impl Fn(usize) -> bool) {
         let mut kept = Vec::new();
         let mut active = 0;
@@ -10511,9 +10629,10 @@ impl OxideMergeApp {
             Cmd::FocusDiff => self.toggle_focus_diff(),
             Cmd::CloseTab => self.close_tab(self.active, false),
             Cmd::CloseTabAt(i) => self.close_tab(i, false),
-            Cmd::CloseOtherTabs(keep) => self.close_tabs(|i| i != keep),
-            Cmd::CloseTabsToRight(keep) => self.close_tabs(|i| i > keep),
-            Cmd::CloseAllTabs => self.close_tabs(|_| true),
+            // Pinned tabs stay open, closed only one at a time.
+            Cmd::CloseOtherTabs(keep) => self.close_unpinned(|i| i != keep),
+            Cmd::CloseTabsToRight(keep) => self.close_unpinned(|i| i > keep),
+            Cmd::CloseAllTabs => self.close_unpinned(|_| true),
             Cmd::SaveAll => {
                 let mut errors = Vec::new();
                 let mut saved = Vec::new();
@@ -12969,6 +13088,7 @@ impl OxideMergeApp {
             web: matches!(tab.map(|t| &t.content), Some(Content::Web(_))),
             formatted: matches!(view, Some(Content::Web(w)) if w.formatted.is_some()),
             tabs: self.tabs.len(),
+            unpinned_tabs: self.tabs.iter().filter(|t| !t.pinned).count(),
             focus_diff: self.focus_diff,
             picked: None,
             rules: None,
@@ -13620,7 +13740,21 @@ impl OxideMergeApp {
         if let Some(i) = outcome.activate {
             self.activate_tab(i);
         }
-        if let Some((from, to)) = outcome.drag_move {
+        if let Some(i) = outcome.pin_toggle {
+            self.toggle_pin(i);
+        }
+        // A pinned tab moves among the pinned ones, any other after them; held back there,
+        // it does not move at all.
+        let drag_move = outcome.drag_move.and_then(|(from, to)| {
+            let pins = self.tabs.iter().filter(|t| t.pinned).count();
+            let to = if self.tabs.get(from).is_some_and(|t| t.pinned) {
+                to.min(pins.saturating_sub(1))
+            } else {
+                to.max(pins)
+            };
+            (to != from).then_some((from, to))
+        });
+        if let Some((from, to)) = drag_move {
             // Keep shown_active aligned with the active tab's new index. Invalidating
             // here fights edge auto-scroll while a drag-reorder is still in progress.
             // A one-shot post-drag reveal runs once the pointer is released.
@@ -13689,11 +13823,13 @@ impl OxideMergeApp {
                     None => name.clone(),
                 };
                 let modified = tab.is_modified();
-                let accessible = if modified {
-                    format!("{row_label} · {}", tr("dlg.unsaved"))
-                } else {
-                    row_label.clone()
-                };
+                let mut accessible = row_label.clone();
+                if tab.pinned {
+                    accessible = format!("{accessible} · {}", tr("tab.pinned"));
+                }
+                if modified {
+                    accessible = format!("{accessible} · {}", tr("dlg.unsaved"));
+                }
                 let kind = tab_kind_label(&tab.content);
                 let tooltip = {
                     let mut lines = Vec::new();
@@ -13717,6 +13853,7 @@ impl OxideMergeApp {
                     id: tab.id,
                     name,
                     modified,
+                    pinned: tab.pinned,
                     icon: tab.icon(),
                     row_label,
                     kind,
@@ -13980,6 +14117,7 @@ impl OxideMergeApp {
         }
         ui.set_width(ui.available_width());
         let n_tabs = self.tabs.len();
+        let pins: Vec<bool> = self.tabs.iter().map(|t| t.pinned).collect();
         let open = tr("menu.open").trim_end_matches(['.', '…']);
         if rail {
             ui.vertical_centered(|ui| {
@@ -14256,7 +14394,11 @@ impl OxideMergeApp {
                 let close_resp = ui.interact(
                     close_rect,
                     egui::Id::unique(("tab_close", face.id)),
-                    Sense::click(),
+                    if face.pinned {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    },
                 );
                 let is_active = face.index == active;
                 resp.widget_info(|| {
@@ -14267,18 +14409,14 @@ impl OxideMergeApp {
                         &face.accessible,
                     )
                 });
-                close_resp.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Button,
-                        true,
-                        format!("{} — {}", tr(Cmd::CloseTab.label()), face.accessible),
-                    )
-                });
+                close_resp.widget_info(|| tab_end_info(face));
                 let keyed = search_focused && row == cursor;
                 let hovered = resp.hovered() || close_resp.hovered();
                 let pointed = hovered || resp.has_focus() || close_resp.has_focus();
-                let (show_close, show_dirty) =
-                    tab_end_slot(is_active, face.modified, pointed, keyed);
+                let (closable, show_dirty) = tab_end_slot(is_active, face.modified, pointed, keyed);
+                // A pinned tab's pin takes the close control's place.
+                let closable = closable && !face.pinned;
+                let show_close = closable || face.pinned;
                 let painter = ui.painter();
                 let pill = rect.shrink2(vec2(0.0, 1.0));
                 paint_tab_surface(
@@ -14355,7 +14493,9 @@ impl OxideMergeApp {
                     };
                     painter.circle_filled(egui::pos2(dot_x, rect.center().y), 3.5, p.accent);
                 }
-                if show_close {
+                if face.pinned {
+                    paint_tab_pin(painter, close_rect, &p);
+                } else if show_close {
                     if close_resp.hovered() || close_resp.has_focus() {
                         painter.circle_filled(
                             close_rect.center(),
@@ -14380,8 +14520,12 @@ impl OxideMergeApp {
                 widgets::focus_ring(ui, &resp, pill, theme::radius::LG);
                 widgets::focus_ring(ui, &close_resp, close_rect, theme::radius::LG);
                 let _ = resp.clone().on_hover_text(&face.tooltip);
-                let _ = close_resp.clone().on_hover_text(Cmd::CloseTab.tip());
-                if (show_close && close_resp.clicked()) || resp.middle_clicked() {
+                let _ = close_resp.clone().on_hover_text(if face.pinned {
+                    tr("tab.pinned_tip").to_owned()
+                } else {
+                    Cmd::CloseTab.tip()
+                });
+                if (closable && close_resp.clicked()) || (resp.middle_clicked() && !face.pinned) {
                     outcome.close = Some(face.index);
                 } else if resp.clicked() {
                     outcome.activate = Some(face.index);
@@ -14393,9 +14537,8 @@ impl OxideMergeApp {
                 resp.context_menu(|ui| {
                     show_tab_menu(
                         ui,
-                        face.index,
-                        n_tabs,
-                        &face.paths,
+                        face,
+                        &pins,
                         recovery_on,
                         !no_recovery.get(face.index).copied().unwrap_or(false),
                         &mut outcome,
@@ -14586,6 +14729,7 @@ impl OxideMergeApp {
         let mut new_tab = false;
         let mut tab_cmd: Option<Cmd> = None;
         let mut recovery_toggle: Option<usize> = None;
+        let mut pin_toggle: Option<usize> = None;
         let recovery_on = self.cfg.recovery;
         let mut drag_move: Option<(usize, usize)> = None;
         let page_id = egui::Id::unique("tab_strip_page_dir");
@@ -14593,6 +14737,7 @@ impl OxideMergeApp {
             .data_mut(|d| d.remove_temp::<f32>(page_id))
             .unwrap_or(0.0);
         let n_tabs = self.tabs.len();
+        let pins: Vec<bool> = self.tabs.iter().map(|t| t.pinned).collect();
         let faces = self.tab_faces();
         // One brief basename line; folder / path detail is on hover.
         let tab_height = theme::density::tab();
@@ -14966,30 +15111,22 @@ impl OxideMergeApp {
                                     let close_resp = ui.interact(
                                         close_rect,
                                         close_id,
-                                        if close_ok {
+                                        if close_ok && !face.pinned {
                                             Sense::click()
                                         } else {
                                             Sense::hover()
                                         },
                                     );
-                                    close_resp.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::Role::Button,
-                                            true,
-                                            format!(
-                                                "{} — {}",
-                                                tr(Cmd::CloseTab.label()),
-                                                face.accessible
-                                            ),
-                                        )
-                                    });
+                                    close_resp.widget_info(|| tab_end_info(face));
                                     let painter = ui.painter();
                                     let hovered = resp.hovered() || close_resp.hovered();
                                     let pointed =
                                         hovered || resp.has_focus() || close_resp.has_focus();
                                     let (want_close, show_dirty) =
                                         tab_end_slot(active, face.modified, pointed, false);
-                                    let show_close = want_close && close_ok;
+                                    // A pinned tab's pin takes the close control's place.
+                                    let closable = want_close && close_ok && !face.pinned;
+                                    let show_close = closable || face.pinned;
                                     // Layout widths always include close chrome so slots do not
                                     // reflow. When × is hidden and there is no dirty dot, that
                                     // empty end is given back to the label (left-aligned: only
@@ -15074,8 +15211,7 @@ impl OxideMergeApp {
                                             p.accent,
                                         );
                                     }
-                                    if show_close
-                                        && (close_resp.hovered() || close_resp.has_focus())
+                                    if closable && (close_resp.hovered() || close_resp.has_focus())
                                     {
                                         painter.circle_filled(
                                             close_rect.center(),
@@ -15083,7 +15219,9 @@ impl OxideMergeApp {
                                             p.control_pressed,
                                         );
                                     }
-                                    if show_close {
+                                    if face.pinned {
+                                        paint_tab_pin(painter, close_rect, &p);
+                                    } else if show_close {
                                         crate::ui::icons::paint(
                                             painter,
                                             egui::Rect::from_center_size(
@@ -15099,7 +15237,7 @@ impl OxideMergeApp {
                                         );
                                     }
                                     widgets::focus_ring(ui, &resp, card, theme::radius::LG);
-                                    if show_close {
+                                    if closable {
                                         widgets::focus_ring(
                                             ui,
                                             &close_resp,
@@ -15107,8 +15245,13 @@ impl OxideMergeApp {
                                             theme::radius::LG,
                                         );
                                     }
-                                    let close_resp = close_resp.on_hover_text(Cmd::CloseTab.tip());
-                                    if (show_close && close_resp.clicked()) || resp.middle_clicked()
+                                    let close_resp = close_resp.on_hover_text(if face.pinned {
+                                        tr("tab.pinned_tip").to_owned()
+                                    } else {
+                                        Cmd::CloseTab.tip()
+                                    });
+                                    if (closable && close_resp.clicked())
+                                        || (resp.middle_clicked() && !face.pinned)
                                     {
                                         close = Some(i);
                                     } else if resp.clicked() {
@@ -15141,7 +15284,7 @@ impl OxideMergeApp {
                                     // `shown_active` is set when `reveal_scroll_offset`
                                     // reports the strip is already on the right stop.
                                     let resp = resp.on_hover_text(&face.tooltip);
-                                    let last = i + 1 == n_tabs;
+                                    let closes = BulkCloses::of(&pins, i);
                                     resp.context_menu(|ui| {
                                         widgets::menu_setup(ui);
                                         let mut item =
@@ -15165,16 +15308,31 @@ impl OxideMergeApp {
                                         item(
                                             ui,
                                             tr("tab.close_others"),
-                                            n_tabs > 1,
+                                            closes.others,
                                             Cmd::CloseOtherTabs(i),
                                         );
                                         item(
                                             ui,
                                             tr("tab.close_right"),
-                                            !last,
+                                            closes.right,
                                             Cmd::CloseTabsToRight(i),
                                         );
-                                        item(ui, tr("tab.close_all"), true, Cmd::CloseAllTabs);
+                                        item(
+                                            ui,
+                                            tr("tab.close_all"),
+                                            closes.all,
+                                            Cmd::CloseAllTabs,
+                                        );
+                                        ui.separator();
+                                        let pin = if face.pinned {
+                                            tr("tab.unpin")
+                                        } else {
+                                            tr("tab.pin")
+                                        };
+                                        if ui.button(pin).clicked() {
+                                            pin_toggle = Some(i);
+                                            ui.close();
+                                        }
                                         if recovery_on {
                                             ui.separator();
                                             let mut keep = !t.no_recovery;
@@ -15481,6 +15639,7 @@ impl OxideMergeApp {
                 new_tab,
                 tab_cmd,
                 recovery_toggle,
+                pin_toggle,
                 drag_move,
             },
         );

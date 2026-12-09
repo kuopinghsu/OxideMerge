@@ -6333,6 +6333,247 @@ fn tabs_switch_and_ask_before_closing_with_unsaved_changes() {
 }
 
 #[test]
+fn copying_into_a_locked_side_is_disabled_and_says_why() {
+    use crate::ui::commands::Cmd;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a.txt", "one\nleft\n"),
+            ("o.txt", "one\n"),
+            ("b.txt", "one\nright\n"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "copy_locked",
+        Some(OpenRequest {
+            paths: vec![d.join("a.txt"), d.join("b.txt")],
+            read_only: vec![false, true],
+            ..Default::default()
+        }),
+    );
+    let tip = |c: Cmd| c.tip();
+    assert!(!gui.widget(&tip(Cmd::CopyRight)).enabled);
+    assert!(!gui.widget(&tip(Cmd::CopyAllRight)).enabled);
+    assert!(gui.widget(&tip(Cmd::CopyLeft)).enabled);
+    assert!(gui.widget(&tip(Cmd::CopyAllLeft)).enabled);
+    // Unlocked, it can be copied into again.
+    if let Content::Text(v) = &mut gui.app.tabs[0].content {
+        v.panes[1].doc.read_only = false;
+    }
+    gui.settle();
+    assert!(gui.widget(&tip(Cmd::CopyRight)).enabled);
+
+    // A 3-way merge copies into the middle; its copy-all and auto-merge tips give their keys.
+    gui.key(CMD, Key::W);
+    gui.app.open(OpenRequest {
+        paths: vec![d.join("a.txt"), d.join("o.txt"), d.join("b.txt")],
+        read_only: vec![false, true, false],
+        ..Default::default()
+    });
+    gui.settle();
+    let all_left =
+        crate::ui::widgets::with_key(tr("cmd.copy_all_from_left"), Cmd::CopyAllRight.key());
+    assert!(!gui.widget(tr("cmd.copy_from_left")).enabled);
+    assert!(!gui.widget(&all_left).enabled);
+    assert!(!gui.widget(tr("cmd.auto_merge")).enabled);
+}
+
+/// Stepping a file tab of a folder comparison on to the next file keeps the tab's pin and its
+/// recovery choice.
+#[test]
+fn stepping_a_pinned_file_tab_keeps_it_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/one.txt", "one\nleft\n"),
+            ("right/one.txt", "one\nright\n"),
+            ("left/two.txt", "two\nleft\n"),
+            ("right/two.txt", "two\nright\n"),
+        ],
+    );
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::start("pinned_step", compare_folders(&roots));
+    gui.click("one.txt");
+    gui.key(Modifiers::NONE, Key::Enter);
+    gui.frames(3);
+    assert_eq!(gui.app.tabs.len(), 2);
+    gui.app.toggle_pin(1);
+    gui.app.tabs[0].no_recovery = true;
+    assert_eq!(gui.app.active, 0);
+    gui.key(ALT, Key::ArrowDown);
+    gui.key(ALT, Key::ArrowDown);
+    gui.frames(3);
+    assert!(gui.text_view().titles()[0].ends_with("two.txt"));
+    assert!(gui.app.tabs[0].pinned);
+    assert!(gui.app.tabs[0].no_recovery);
+    assert!(!gui.app.tabs[1].pinned);
+}
+
+#[test]
+fn pinned_tabs_stay_first_open_and_pinned_across_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let mut files = Vec::new();
+    for name in ["a", "b", "c"] {
+        let pair = [
+            d.join(format!("{name}1.txt")),
+            d.join(format!("{name}2.txt")),
+        ];
+        std::fs::write(&pair[0], "one\n").unwrap();
+        std::fs::write(&pair[1], "two\n").unwrap();
+        files.push(pair);
+    }
+    let mut gui = Gui::start("pinned_tabs", compare(&files[0]));
+    gui.drop_files(&files[1]);
+    gui.drop_files(&files[2]);
+    let titles = |g: &Gui| -> Vec<String> { g.app.tabs.iter().map(|t| t.title()).collect() };
+    assert_eq!(
+        titles(&gui),
+        ["a1.txt ↔ a2.txt", "b1.txt ↔ b2.txt", "c1.txt ↔ c2.txt"]
+    );
+    let right_click = |gui: &mut Gui, label: &str| {
+        let pos = gui.widget(label).rect.center();
+        gui.events.push(Event::PointerMoved(pos));
+        gui.frame();
+        for pressed in [true, false] {
+            gui.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            gui.frame();
+        }
+        gui.settle();
+    };
+    let pinned = |name: &str| format!("{name} · {}", tr("tab.pinned"));
+
+    // Pinning the last tab moves it first, still the current one, with a pin for its close.
+    right_click(&mut gui, "c1.txt ↔ c2.txt");
+    gui.click(tr("tab.pin"));
+    assert_eq!(
+        titles(&gui),
+        ["c1.txt ↔ c2.txt", "a1.txt ↔ a2.txt", "b1.txt ↔ b2.txt"]
+    );
+    assert_eq!(gui.app.active, 0);
+    assert!(gui.shows(&pinned("c1.txt ↔ c2.txt")));
+    let close = format!(
+        "{} — {}",
+        tr(crate::ui::commands::Cmd::CloseTab.label()),
+        pinned("c1.txt ↔ c2.txt")
+    );
+    assert!(!gui.shows(&close));
+    assert!(gui.shows(&format!(
+        "{} — {}",
+        tr("tab.pinned_tip"),
+        pinned("c1.txt ↔ c2.txt")
+    )));
+
+    // A tab can't be dragged in among the pinned ones, nor a pinned one out of them.
+    gui.app.apply_tab_outcome(
+        &gui.ctx.clone(),
+        TabOutcome {
+            drag_move: Some((2, 0)),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        titles(&gui),
+        ["c1.txt ↔ c2.txt", "b1.txt ↔ b2.txt", "a1.txt ↔ a2.txt"]
+    );
+    gui.app.apply_tab_outcome(
+        &gui.ctx.clone(),
+        TabOutcome {
+            drag_move: Some((0, 2)),
+            ..Default::default()
+        },
+    );
+    assert_eq!(titles(&gui)[0], "c1.txt ↔ c2.txt");
+    gui.settle();
+
+    // The session keeps the pin.
+    let session = gui.app.session_tabs();
+    assert_eq!(
+        session.iter().map(|t| t.pinned).collect::<Vec<_>>(),
+        [true, false, false]
+    );
+
+    // Close others and Close all leave it open.
+    right_click(&mut gui, "a1.txt ↔ a2.txt");
+    gui.click(tr("tab.close_others"));
+    assert_eq!(titles(&gui), ["c1.txt ↔ c2.txt", "a1.txt ↔ a2.txt"]);
+    gui.menu(&[
+        tr("menu.file"),
+        tr(crate::ui::commands::Cmd::CloseAllTabs.label()),
+    ]);
+    assert_eq!(titles(&gui), ["c1.txt ↔ c2.txt"]);
+
+    // Unpinned, it closes with the rest.
+    right_click(&mut gui, &pinned("c1.txt ↔ c2.txt"));
+    gui.click(tr("tab.unpin"));
+    assert!(gui.shows("c1.txt ↔ c2.txt"));
+    gui.menu(&[
+        tr("menu.file"),
+        tr(crate::ui::commands::Cmd::CloseAllTabs.label()),
+    ]);
+    assert!(gui.app.tabs.is_empty());
+
+    // Opened again, as at the next start, the pinned tab comes first and pinned.
+    let (focus, failed) = gui.app.open_saved_tabs(&session, 2);
+    assert_eq!(failed, 0);
+    assert_eq!(
+        titles(&gui),
+        ["c1.txt ↔ c2.txt", "b1.txt ↔ b2.txt", "a1.txt ↔ a2.txt"]
+    );
+    assert!(gui.app.tabs[0].pinned);
+    assert_eq!(focus, Some(2));
+
+    // A recovery restore pins a comparison already open, and still shows the one that was
+    // current even when a pinned tab is put before it.
+    use crate::core::recovery;
+    gui.menu(&[
+        tr("menu.file"),
+        tr(crate::ui::commands::Cmd::CloseAllTabs.label()),
+    ]);
+    right_click(&mut gui, &pinned("c1.txt ↔ c2.txt"));
+    gui.click(tr("tab.unpin"));
+    gui.settle();
+    assert_eq!(titles(&gui), ["c1.txt ↔ c2.txt"]);
+    let recovered = |tab: &crate::config::SessionTab| recovery::RecoveredTab {
+        tab: tab.clone(),
+        sources: Vec::new(),
+        unsaved: Vec::new(),
+        block: None,
+        caret: None,
+        bookmarks: Vec::new(),
+    };
+    let mut a = session[2].clone();
+    a.pinned = false;
+    let snapshot = recovery::Snapshot::new(vec![recovered(&a), recovered(&session[0])], 0, 0);
+    gui.app.restore_snapshot(&snapshot, &[]);
+    gui.settle();
+    assert_eq!(titles(&gui), ["c1.txt ↔ c2.txt", "a1.txt ↔ a2.txt"]);
+    assert!(gui.app.tabs[0].pinned);
+    assert_eq!(gui.app.active, 1);
+
+    // The current comparison was already open; a pinned one opened after it goes first.
+    let mut b = session[1].clone();
+    b.pinned = true;
+    let snapshot = recovery::Snapshot::new(vec![recovered(&a), recovered(&b)], 0, 0);
+    gui.app.restore_snapshot(&snapshot, &[]);
+    gui.settle();
+    assert_eq!(
+        titles(&gui),
+        ["c1.txt ↔ c2.txt", "b1.txt ↔ b2.txt", "a1.txt ↔ a2.txt"]
+    );
+    assert_eq!(gui.app.active, 2);
+}
+
+#[test]
 fn overflow_tab_menu_reaches_hidden_tabs() {
     let dir = tempfile::tempdir().unwrap();
     let mut pairs = Vec::new();

@@ -395,6 +395,11 @@ To work with tabs:
   the tab.
 * Right-click a tab to close it, the other tabs, the tabs to its right, or all tabs. The middle
   mouse button closes a tab. Drag a tab to reorder it.
+* Right-click a tab and choose *Pin tab* to keep it first. A pinned tab shows a pin in place of
+  its close button, and the middle mouse button does not close it. *Close others*, *Close tabs to
+  the right* and *Close all* leave it open; kbd:[Ctrl+W] and the menu's *Close* still close it. Pinned
+  tabs stay before the others when you drag tabs, and stay pinned in the next session and in saved
+  workspaces. Choose *Unpin tab* to make it an ordinary tab again.
 
 To change the interface language, use *Options → General*, or start OxideMerge with `--lang`.
 
@@ -2056,6 +2061,9 @@ click *Insert* on the toolbar. Typing after the last byte always adds bytes.
   such steps can be undone.
 
 A side that is read-only cannot be changed. To change this, click the lock icon above the side.
+The toolbar's copy buttons that would copy into a read-only side are disabled; pointing at one
+says which side is read-only. In a three-way merge, the tooltips of *Copy all from left to
+middle* and *Copy all from right to middle* also show their keyboard shortcuts.
 
 [[image-comparison]]
 == Comparing images

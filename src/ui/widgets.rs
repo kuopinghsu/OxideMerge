@@ -482,6 +482,11 @@ pub fn ghost_button_named(ui: &mut Ui, label: &str, name: &str) -> Response {
 
 /// Frameless button with an icon before its label.
 pub fn ghost_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    ghost_icon_button_enabled(ui, true, icon, label)
+}
+
+/// [`ghost_icon_button`], shown disabled when it cannot be used now.
+pub fn ghost_icon_button_enabled(ui: &mut Ui, enabled: bool, icon: Icon, label: &str) -> Response {
     paint_button(
         ui,
         Some(icon),
@@ -490,7 +495,7 @@ pub fn ghost_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
         FontId::proportional(theme::size::control()),
         Vec2::new(0.0, theme::density::toolbar_button()),
         Look::Ghost,
-        true,
+        enabled,
     )
 }
 

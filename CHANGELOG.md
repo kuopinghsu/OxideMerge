@@ -19,6 +19,9 @@ release on GitHub uses its section of this file as the release notes.
   show in place of the files' names. Pinned comparisons stay however many newer ones are opened,
   and when the others are cleared.
 - The start page swaps its *Left* and *Right* paths with a button after the *Left* field.
+- Tabs can be pinned from their right-click menu. A pinned tab stays first, shows a pin in place
+  of its close button, is not closed by the middle mouse button, *Close others*, *Close tabs to the
+  right* or *Close all*, and stays pinned in the next session and in saved workspaces.
 
 ### Changed
 
@@ -29,6 +32,9 @@ release on GitHub uses its section of this file as the release notes.
   is the main button only then.
 - The start page's form no longer has a *3-way* switch of its own beside the *Start* row's: it is
   titled *3-way merge* when that is chosen, and says how it differs from *Conflict*.
+- A text comparison's copy buttons that would copy into a read-only side are disabled, and say
+  which side is read-only and how to unlock it. In a three-way merge, *Copy all from left to
+  middle* and *Copy all from right to middle* show their keys in their tooltips.
 - Recent comparison cards show the kind of comparison (files, folders, a 3-way merge, web pages,
   files on a server, or not found) before the folders the files are in.
 

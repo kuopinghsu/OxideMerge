@@ -8260,41 +8260,53 @@ impl TextView {
             // Copying and editing are left out where the view only compares.
             let edits = !self.compare_only();
             widgets::tool_group_if(ui, edits, caption(merge), |ui| {
+                // A copy into a locked side is disabled, saying why and how to unlock it.
+                let keys = self.keys_enabled;
+                let locked = |v: &Self, to: usize| {
+                    v.panes[to].doc.read_only.then(|| v.read_only_message(to))
+                };
+                let copy = |ui: &mut Ui, icon: Icon, tip: &str, to: Option<String>| {
+                    widgets::icon_button_enabled_tips(
+                        ui,
+                        to.is_none(),
+                        icon,
+                        tip,
+                        to.as_deref().unwrap_or(tip),
+                    )
+                    .clicked()
+                };
                 if self.n() == 2 {
-                    if widgets::icon_button(
+                    let (to_right, to_left) = (locked(self, 1), locked(self, 0));
+                    if copy(
                         ui,
                         Icon::CopyRight,
-                        &Cmd::CopyRight.tip_if(self.keys_enabled),
-                    )
-                    .clicked()
-                    {
+                        &Cmd::CopyRight.tip_if(keys),
+                        to_right.clone(),
+                    ) {
                         self.copy_current(true);
                     }
-                    if widgets::icon_button(
+                    if copy(
                         ui,
                         Icon::CopyLeft,
-                        &Cmd::CopyLeft.tip_if(self.keys_enabled),
-                    )
-                    .clicked()
-                    {
+                        &Cmd::CopyLeft.tip_if(keys),
+                        to_left.clone(),
+                    ) {
                         self.copy_current(false);
                     }
-                    if widgets::icon_button(
+                    if copy(
                         ui,
                         Icon::CopyAllRight,
-                        &Cmd::CopyAllRight.tip_if(self.keys_enabled),
-                    )
-                    .clicked()
-                    {
+                        &Cmd::CopyAllRight.tip_if(keys),
+                        to_right,
+                    ) {
                         self.copy_all(0, 1);
                     }
-                    if widgets::icon_button(
+                    if copy(
                         ui,
                         Icon::CopyAllLeft,
-                        &Cmd::CopyAllLeft.tip_if(self.keys_enabled),
-                    )
-                    .clicked()
-                    {
+                        &Cmd::CopyAllLeft.tip_if(keys),
+                        to_left,
+                    ) {
                         self.copy_all(1, 0);
                     }
                 } else {
@@ -8321,29 +8333,64 @@ impl TextView {
                         self.step_conflict = Some(true);
                     }
                     widgets::toolbar_sep(ui);
-                    if widgets::icon_button(ui, Icon::CopyRight, tr("cmd.copy_from_left")).clicked()
-                    {
+                    // Everything here goes into the middle. The keys of the commands that do
+                    // the same are shown; Alt+arrow copies from the side the caret is in, so
+                    // it is not given for the current difference. Auto merge has no key.
+                    let to_middle = locked(self, 1);
+                    let keyed = |label: &str, cmd: Cmd| {
+                        if keys && !cmd.key().is_empty() {
+                            widgets::with_key(label, cmd.key())
+                        } else {
+                            label.to_owned()
+                        }
+                    };
+                    if copy(
+                        ui,
+                        Icon::CopyRight,
+                        tr("cmd.copy_from_left"),
+                        to_middle.clone(),
+                    ) {
                         if let Some(b) = self.cur_block {
                             self.copy_block(b, 0, 1);
                         }
                     }
-                    if widgets::icon_button(ui, Icon::CopyLeft, tr("cmd.copy_from_right")).clicked()
-                    {
+                    if copy(
+                        ui,
+                        Icon::CopyLeft,
+                        tr("cmd.copy_from_right"),
+                        to_middle.clone(),
+                    ) {
                         if let Some(b) = self.cur_block {
                             self.copy_block(b, 2, 1);
                         }
                     }
-                    if widgets::icon_button(ui, Icon::CopyAllRight, tr("cmd.copy_all_from_left"))
-                        .clicked()
-                    {
+                    if copy(
+                        ui,
+                        Icon::CopyAllRight,
+                        &keyed(tr("cmd.copy_all_from_left"), Cmd::CopyAllRight),
+                        to_middle.clone(),
+                    ) {
                         self.copy_all(0, 1);
                     }
-                    if widgets::icon_button(ui, Icon::CopyAllLeft, tr("cmd.copy_all_from_right"))
-                        .clicked()
-                    {
+                    if copy(
+                        ui,
+                        Icon::CopyAllLeft,
+                        &keyed(tr("cmd.copy_all_from_right"), Cmd::CopyAllLeft),
+                        to_middle.clone(),
+                    ) {
                         self.copy_all(2, 1);
                     }
-                    if widgets::ghost_icon_button(ui, Icon::Bolt, tr("cmd.auto_merge")).clicked() {
+                    let auto = tr("cmd.auto_merge").to_owned();
+                    if widgets::ghost_icon_button_enabled(
+                        ui,
+                        to_middle.is_none(),
+                        Icon::Bolt,
+                        tr("cmd.auto_merge"),
+                    )
+                    .on_hover_text(&auto)
+                    .on_disabled_hover_text(to_middle.as_deref().unwrap_or(&auto))
+                    .clicked()
+                    {
                         self.auto_merge();
                     }
                 }
