@@ -25,6 +25,10 @@ release on GitHub uses its section of this file as the release notes.
   what they paired, an *Expand* menu with the folding commands, and a *?* button with what the view
   pairs and counts. The text toolbar's counter counts tree changes there, without the line counts,
   and there is no second counter above the tree.
+- The details of the selected row below the Tree view are in a pane whose top edge is dragged to
+  make it taller or shorter, and whose *Details* heading folds it away and back, keeping its
+  height. The height and the fold carry over to the next Tree view and the next run. It used to
+  take a fixed share of the room.
 - The Tree view leaves out the copy, merge and edit buttons, and those commands and keys do
   nothing there, as they would have changed the hidden text. The inline view and layout buttons
   are disabled there.

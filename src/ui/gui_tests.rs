@@ -10107,6 +10107,135 @@ fn xml_tree_view_aligns_rows_navigates_and_shows_source_without_writing() {
 }
 
 #[test]
+fn the_tree_details_are_resized_by_their_top_edge_and_fold_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = "<catalog>\n  <book id=\"1\" year=\"2020\"/>\n</catalog>\n";
+    let b = "<catalog>\n  <book id=\"1\" year=\"2021\"/>\n</catalog>\n";
+    write(dir.path(), &[("a.xml", a), ("b.xml", b)]);
+    let mut gui = Gui::start(
+        "xml_tree_details",
+        compare(&[dir.path().join("a.xml"), dir.path().join("b.xml")]),
+    );
+    gui.click(tr("view.mode_tree"));
+    gui.wait_until("tree", |gui| gui.shows(tr("analysis.tree_about")));
+    gui.key(Modifiers::ALT, Key::Home);
+    gui.frames(2);
+    let source = format!("{} 2:2", tr("analysis.source"));
+    assert!(gui.shows(&source), "the details show where the change is");
+    let heading = |gui: &Gui| gui.widget(tr("analysis.tree_details")).rect;
+    let top = heading(&gui).top();
+    // Tab and screen readers come to the rows before the details of the one selected.
+    let at =
+        |gui: &Gui, found: &dyn Fn(&Widget) -> bool| gui.widgets.iter().position(found).unwrap();
+    let row = at(&gui, &|w| w.label.contains("@year = \"2021\""));
+    assert!(row < at(&gui, &|w| named(w, tr("analysis.tree_details"))));
+    assert!(row < at(&gui, &|w| named(w, &source)));
+    // The button is the heading's one Tab stop, and the edge dragged to resize is none.
+    gui.tab_to("the fold button", |w| {
+        named(w, tr("analysis.tree_details_hide"))
+    });
+    gui.tab(false);
+    let next = gui.focus.clone().map(|f| f.label);
+    assert!(
+        next.as_deref()
+            .is_some_and(|l| l.starts_with(tr("analysis.source"))),
+        "{next:?}"
+    );
+    gui.tab_to("the last source button", |w| named(w, &source));
+    gui.tab(false);
+    let after = gui.focus.clone().map(|f| f.label).unwrap_or_default();
+    assert!(
+        !after.is_empty(),
+        "Tab after the details lands on something named"
+    );
+
+    // Dragged up by its top edge, the pane is taller.
+    // just under the line between the tree and the pane
+    let edge = Pos2::new(heading(&gui).center().x + 200.0, top - 2.0);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    gui.events.push(Event::PointerMoved(edge));
+    gui.frame();
+    gui.events.push(button(edge, true));
+    gui.frame();
+    for step in 1..=6 {
+        gui.events.push(Event::PointerMoved(
+            edge - egui::vec2(0.0, 10.0 * step as f32),
+        ));
+        gui.frame();
+    }
+    gui.events.push(button(edge - egui::vec2(0.0, 60.0), false));
+    gui.settle();
+    let taller = heading(&gui).top();
+    assert!((40.0..=62.0).contains(&(top - taller)), "{top} → {taller}");
+    // What is remembered is kept in one place for every Tree view and every run, not under
+    // this tab's id, which the next run will not have; the tab's own panel state is not saved.
+    let memory = crate::ui::xml_tree_view::details_memory();
+    let kept = |gui: &Gui| {
+        gui.ctx
+            .data_mut(|d| d.get_persisted::<(bool, Option<f32>)>(memory))
+    };
+    assert!(
+        matches!(kept(&gui), Some((false, Some(h))) if h > 100.0),
+        "{:?}",
+        kept(&gui)
+    );
+    // The tab keeps no height of its own that would win over the one remembered.
+    let remembered = kept(&gui).unwrap();
+    let shorter = remembered.1.unwrap() - 30.0;
+    gui.ctx
+        .data_mut(|d| d.insert_persisted(memory, (false, Some(shorter))));
+    gui.frames(2);
+    assert!((heading(&gui).top() - (taller + 30.0)).abs() < 1.0);
+    gui.ctx.data_mut(|d| d.insert_persisted(memory, remembered));
+    gui.frames(2);
+    assert!((heading(&gui).top() - taller).abs() < 1.0);
+
+    // Folded, only the heading is left, at the bottom; shown again, it has its height back.
+    gui.click(tr("analysis.tree_details"));
+    gui.frames(2);
+    assert!(gui.text_view().tree.view.details_hidden);
+    assert!(!gui.shows(&source));
+    // The fold is kept with the height, in the memory the window saves when it closes.
+    assert!(matches!(kept(&gui), Some((true, Some(_)))));
+    assert!(heading(&gui).top() > top, "the folded heading sits lower");
+    assert!(gui.shows(tr("analysis.tree_details_show")));
+    gui.click(tr("analysis.tree_details_show"));
+    gui.frames(2);
+    assert!(gui.shows(&source));
+    assert!(matches!(kept(&gui), Some((false, Some(_)))));
+    assert!((heading(&gui).top() - taller).abs() < 1.0);
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+
+    // A new run, with new ids for its tabs, starts where the last one was left.
+    let saved = kept(&gui).unwrap();
+    let mut gui = Gui::start(
+        "xml_tree_details_again",
+        compare(&[dir.path().join("a.xml"), dir.path().join("b.xml")]),
+    );
+    gui.ctx.data_mut(|d| d.insert_persisted(memory, saved));
+    gui.click(tr("view.mode_tree"));
+    gui.wait_until("tree", |gui| gui.shows(tr("analysis.tree_about")));
+    gui.frames(2);
+    assert!((heading(&gui).top() - taller).abs() < 1.0);
+    // A height the window has no room for is drawn shorter, but is still the one remembered.
+    let tall = (false, Some(5000.0_f32));
+    gui.ctx.data_mut(|d| d.insert_persisted(memory, tall));
+    gui.frames(2);
+    assert!(heading(&gui).top() > 0.0, "the pane fits the window");
+    assert_eq!(kept(&gui), Some(tall));
+    gui.ctx
+        .data_mut(|d| d.insert_persisted(memory, (true, saved.1)));
+    gui.frames(2);
+    assert!(gui.text_view().tree.view.details_hidden);
+    assert!(gui.shows(tr("analysis.tree_details_show")));
+}
+
+#[test]
 fn view_commands_offer_only_the_views_the_files_have() {
     use crate::ui::text_view::ViewMode;
     let dir = tempfile::tempdir().unwrap();

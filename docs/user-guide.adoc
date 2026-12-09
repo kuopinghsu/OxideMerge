@@ -3948,7 +3948,10 @@ level* unfolds the tree to a given depth, and *Reset expansion* returns to the s
 `$.server.port` or `/catalog/book[2]/@id`), how it was paired, its line and column, its value, and
 the lines of the file where it is written, exactly as they appear in the file. *Show source* opens
 the Text view at that line. If you choose *Tree* while the text cursor is in a node, including on
-the line of its key, that node is selected.
+the line of its key, that node is selected. Drag the top edge of the *Details* pane to make it
+taller or shorter, or click its heading to fold it away and give the tree the room; clicking it
+again brings the details back at the height they had. The height and the fold are remembered for
+the next Tree view and the next time OxideMerge starts.
 
 *Search*:: Type a key, name or value to show the matching rows together with their parents.
 In JSON, YAML and TOML, text that starts with `$` is a path, such as `$.server.port`, and shows that

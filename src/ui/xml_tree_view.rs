@@ -48,6 +48,27 @@ pub struct TreeSession {
     pub cursor: Option<(usize, usize)>,
 }
 
+/// Where every Tree view keeps, across runs, whether its details are folded and how tall they
+/// were last: one place, as the views' own ids are new in every run.
+pub(crate) fn details_memory() -> egui::Id {
+    egui::Id::unique("xml_tree_details")
+}
+
+/// The space between the edge of the details pane and what is in it.
+const DETAILS_MARGIN: egui::Vec2 = egui::vec2(8.0, 4.0);
+/// The shortest the details pane is dragged to.
+const DETAILS_LEAST: f32 = 72.0;
+
+/// The height of the details pane in a frame, and what was and will be remembered of it.
+#[derive(Clone, Copy)]
+struct DetailsSize {
+    height: f32,
+    /// The height to remember: the one dragged to, else the one remembered before.
+    remember: Option<f32>,
+    /// The fold and the height as they were remembered when the frame began.
+    before: (bool, Option<f32>),
+}
+
 /// What a click in the Tree view asks the text view for.
 pub enum TreeAction {
     /// Show 1-based line `.1` of side `.0` in the Text view.
@@ -87,6 +108,11 @@ pub struct XmlTreeView {
     keys_typed: Option<f64>,
     level: usize,
     scroll_to: Option<usize>,
+    /// The details of the selected row are folded away to their heading, leaving the tree the
+    /// room. Kept with the pane's height under [`details_memory`], so both outlast a restart and
+    /// a new Tree view starts as the last one was left; this is what was read there this frame.
+    /// `pub(crate)` so that a window test can see it.
+    pub(crate) details_hidden: bool,
     /// The rows the tree showed last frame, by their place among the visible rows.
     shown: std::ops::Range<usize>,
     /// What the selection was, by path, so it can be found again in a new comparison.
@@ -336,10 +362,12 @@ impl XmlTreeView {
         if diff.identical() {
             ui.label(tr("analysis.semantic_identical"));
         }
-        let details = 190.0_f32.min(ui.available_height() * 0.45);
-        let tree_height = (ui.available_height() - details - 8.0).max(80.0);
+        // The tree is laid out before the details below it, so that Tab and screen readers
+        // reach the rows before the details of the one selected.
+        let pane = self.details_size(ui);
+        let tree_height = (ui.available_height() - pane.height).max(80.0);
         ui.allocate_ui(egui::vec2(ui.available_width(), tree_height), |ui| {
-            // keep the details pane in place when the content is shorter
+            // The tree fills the room the details pane leaves, however few its rows.
             ui.set_min_height(tree_height);
             match self.collection.clone() {
                 Some((parent, name, display)) => {
@@ -348,12 +376,137 @@ impl XmlTreeView {
                 None => self.rows_ui(ui, diff, titles),
             }
         });
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt("xml_tree_details")
-            .auto_shrink([false, true])
-            .show(ui, |ui| self.details_ui(ui, result, &mut action));
+        self.details_pane(ui, pane, result, &mut action);
         action
+    }
+
+    /// The id of the top edge of the details pane, dragged to resize it.
+    fn details_edge(&self) -> egui::Id {
+        self.owner
+            .unwrap_or_else(|| egui::Id::unique("xml_tree"))
+            .with("tree_details_edge")
+    }
+
+    /// How tall the details pane is this frame, worked out before the tree is laid out above
+    /// it: the folded heading alone; or the height the pane's top edge is being dragged to;
+    /// or the one remembered, or else a share of the room, as far as the room allows.
+    fn details_size(&mut self, ui: &Ui) -> DetailsSize {
+        let before: (bool, Option<f32>) = ui
+            .data_mut(|d| d.get_persisted(details_memory()))
+            .unwrap_or_default();
+        let (hidden, remembered) = before;
+        self.details_hidden = hidden;
+        let room = ui.available_height();
+        let folded = ui.spacing().interact_size.y + 2.0 * DETAILS_MARGIN.y;
+        let size = |height, remember| DetailsSize {
+            height,
+            remember,
+            before,
+        };
+        if hidden {
+            return size(folded.min(room), remembered);
+        }
+        let most = (room * 0.7).max(120.0).min(room);
+        let least = DETAILS_LEAST.min(most);
+        let dragged = ui
+            .ctx()
+            .read_response(self.details_edge())
+            .filter(|edge| edge.dragged() || edge.drag_stopped())
+            .and_then(|edge| edge.interact_pointer_pos());
+        if let Some(pointer) = dragged {
+            let bottom = ui.available_rect_before_wrap().bottom();
+            let height = (bottom - pointer.y).clamp(least, most);
+            return size(height, Some(height));
+        }
+        let share = 190.0_f32.min(room * 0.45);
+        // A pane squeezed into a smaller window keeps the height it is remembered with, so it
+        // is as tall as before once there is room again.
+        size(remembered.unwrap_or(share).clamp(least, most), remembered)
+    }
+
+    /// The details of the selected row, in the room below the tree: a heading that folds them
+    /// away or back, and under it, while they are shown, the details in a pane whose top edge
+    /// is dragged to make it taller or shorter. The fold and the height are remembered under
+    /// [`details_memory`], for every Tree view and the next run, and folding keeps the height
+    /// for when the details are shown again.
+    fn details_pane(
+        &mut self,
+        ui: &mut Ui,
+        pane: DetailsSize,
+        result: &TreeResult,
+        action: &mut Option<TreeAction>,
+    ) {
+        let room = ui.available_rect_before_wrap();
+        let rect = Rect::from_min_max(
+            egui::pos2(room.left(), (room.bottom() - pane.height).max(room.top())),
+            room.max,
+        );
+        let pal = widgets::pal(ui);
+        ui.painter().rect_filled(rect, 0.0, pal.frame_background);
+        let mut hidden = self.details_hidden;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(DETAILS_MARGIN))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                ui.horizontal(|ui| {
+                    let (icon, tip) = if hidden {
+                        (widgets::Icon::ChevronRight, "analysis.tree_details_show")
+                    } else {
+                        (widgets::Icon::Next, "analysis.tree_details_hide")
+                    };
+                    let button =
+                        widgets::mini_icon_button(ui, icon, tr(tip)).on_hover_text(tr(tip));
+                    let label = ui.add(
+                        egui::Label::new(egui::RichText::new(tr("analysis.tree_details")).strong())
+                            // Clicked as the button is, but not a Tab stop of its own: the
+                            // button is the one place the keyboard folds the details.
+                            .sense(Sense::CLICK)
+                            .selectable(false),
+                    );
+                    if button.clicked() || label.clicked() {
+                        hidden = !hidden;
+                    }
+                });
+                if !self.details_hidden {
+                    egui::ScrollArea::vertical()
+                        .id_salt("xml_tree_details")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.details_ui(ui, result, action));
+                }
+            },
+        );
+        ui.advance_cursor_after_rect(rect);
+        // The top edge: the line between the tree and the pane, and the pane's margin under it,
+        // so that it takes nothing from the bottom of the tree.
+        let edge_rect = Rect::from_x_y_ranges(
+            rect.x_range(),
+            rect.top() - 1.0..=rect.top() + DETAILS_MARGIN.y + 1.0,
+        );
+        let line = if self.details_hidden {
+            pal.border
+        } else {
+            let edge = ui
+                // Dragged with the mouse only: not a Tab stop, as the keyboard can't move it.
+                .interact(edge_rect, self.details_edge(), Sense::DRAG)
+                .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+            if edge.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if edge.hovered() || edge.dragged() {
+                pal.accent
+            } else {
+                pal.border
+            }
+        };
+        ui.painter()
+            .hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, line));
+        self.details_hidden = hidden;
+        let kept = (hidden, pane.remember);
+        if kept != pane.before {
+            ui.data_mut(|d| d.insert_persisted(details_memory(), kept));
+        }
     }
 
     fn toolbar(&mut self, ui: &mut Ui, diff: &TreeDiff) {
