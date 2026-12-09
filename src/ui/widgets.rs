@@ -651,6 +651,19 @@ pub fn toggle_icon_button(
     } else {
         label
     };
+    toggle_button_named(ui, on, icon, label, name, tip)
+}
+
+/// [`toggle_icon_button`] named `name` for a screen reader, with `tip` for its tooltip: a
+/// tooltip that tells what a click does from the state it is in.
+pub fn toggle_button_named(
+    ui: &mut Ui,
+    on: &mut bool,
+    icon: Option<Icon>,
+    label: &str,
+    name: &str,
+    tip: &str,
+) -> Response {
     let r = paint_button(
         ui,
         icon,
@@ -2184,8 +2197,6 @@ pub struct PaneHeader<'a> {
     pub name: &'a str,
     /// The folder shown dimmed beside the name; empty for none.
     pub dir: &'a str,
-    /// Changed and not saved: a dot after the name.
-    pub modified: bool,
     /// Shown when the name is pointed at.
     pub hover: &'a str,
 }
@@ -2225,10 +2236,6 @@ pub fn pane_header(ui: &mut Ui, rect: Rect, h: &PaneHeader, controls: impl FnOnc
                             ..Default::default()
                         };
                         job.append(h.name, 0.0, format(name_font, p.text));
-                        if h.modified {
-                            let font = FontId::proportional(theme::size::caption());
-                            job.append("  ●", 0.0, format(font, p.warning));
-                        }
                         if !h.dir.is_empty() {
                             let font = FontId::proportional(theme::size::small());
                             job.append(&format!("   {}", h.dir), 0.0, format(font, p.text_dim));

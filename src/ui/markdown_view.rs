@@ -717,7 +717,6 @@ impl MarkdownView {
         });
     }
 
-    /// `location` shows the location pane, as it does in the text compare.
     /// The header of page `p`, drawn as the text compare draws a pane's, with the lock that
     /// says the page is only compared here.
     fn pane_header(&self, ui: &mut Ui, p: usize, n: usize, rect: Rect) {
@@ -730,7 +729,6 @@ impl MarkdownView {
             active: p == self.active,
             name: &name,
             dir: &dir,
-            modified: false,
             hover: self.labels.get(p).map_or("", String::as_str),
         };
         widgets::pane_header(ui, rect, &header, |ui| {
@@ -748,7 +746,9 @@ impl MarkdownView {
         });
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, c: &Colors, location: bool) {
+    /// `location`, the width of a side's lane in it, shows the location pane, as it does in
+    /// the text compare.
+    pub fn ui(&mut self, ui: &mut Ui, c: &Colors, location: Option<f32>) {
         crate::ui::page_images::install(ui.ctx());
         if !std::mem::take(&mut self.nav_drawn) && !self.hosted {
             widgets::toolbar(ui, |ui| self.nav(ui));
@@ -757,7 +757,8 @@ impl MarkdownView {
         let pal = widgets::pal(ui);
         let n = self.pages.len().clamp(1, 3);
         // The location pane is the scroll bar too: its box is the part in view, and is dragged.
-        let side = if location { 8.0 + 7.0 * n as f32 } else { BAR };
+        // Its columns are a pixel narrower than the text compare's lanes of the same setting.
+        let side = location.map_or(BAR, |lane| 8.0 + (lane - 1.0) * n as f32);
         let header = ui.allocate_space(vec2(ui.available_width(), HEADER)).1;
         ui.painter().rect_filled(header, 0.0, pal.frame_background);
         let (lefts, col) =
@@ -840,7 +841,7 @@ impl MarkdownView {
         let steady = self.stable_total();
         let at = |v: &Self, y: f32| v.convert(y, &v.heights, &v.stable);
         let strip = Rect::from_min_max(pos2(body.right() - side, body.top()), body.max);
-        if location {
+        if location.is_some() {
             let marks = self.location_marks(c);
             let first = at(self, offset);
             let shown = (at(self, offset + view_h) - first).max(1.0);
@@ -2212,7 +2213,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| view.ui(ui, &colors, false),
+                |ui| view.ui(ui, &colors, None),
             );
             output.textures_delta.clear();
             output
@@ -2365,7 +2366,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
                 ..Default::default()
             };
-            ctx.run_ui(raw, |ui| v.ui(ui, &c, false))
+            ctx.run_ui(raw, |ui| v.ui(ui, &c, None))
                 .textures_delta
                 .clear();
             let heights = &v.tables[&(0, 0)].heights;
@@ -2396,7 +2397,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 800.0))),
                 ..Default::default()
             };
-            ctx.run_ui(raw, |ui| v.ui(ui, &c, false))
+            ctx.run_ui(raw, |ui| v.ui(ui, &c, None))
                 .textures_delta
                 .clear();
             let t = &v.tables[&(0, 0)];
@@ -2462,7 +2463,7 @@ mod tests {
                     modifiers: egui::Modifiers::NONE,
                 });
             }
-            ctx.run_ui(raw, |ui| v.ui(ui, &c, false))
+            ctx.run_ui(raw, |ui| v.ui(ui, &c, None))
                 .textures_delta
                 .clear();
         };

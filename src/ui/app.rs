@@ -547,7 +547,7 @@ fn content_ui(
         Content::Web(v) => {
             v.header(ui, cfg, named);
             if let Some(f) = &mut v.formatted {
-                f.ui(ui, colors, cfg.show_location_pane);
+                f.ui(ui, colors, cfg.location_lane());
             }
             v.inner
                 .as_deref_mut()
@@ -17113,6 +17113,47 @@ impl OxideMergeApp {
                                                 ui,
                                                 &mut c.show_location_pane,
                                                 tr("view.location_pane"),
+                                            );
+                                            // Sizes of the text compare, in whole pixels.
+                                            let size = |ui: &mut egui::Ui,
+                                                            value: &mut f32,
+                                                            range: (f32, f32),
+                                                            label: &str| {
+                                                let mut px = value.round() as i32;
+                                                if widgets::slider(
+                                                    ui,
+                                                    &mut px,
+                                                    range.0 as i32..=range.1 as i32,
+                                                    label,
+                                                )
+                                                .changed()
+                                                {
+                                                    *value = px as f32;
+                                                }
+                                            };
+                                            use crate::config::{
+                                                CONNECTOR_MAX, CONNECTOR_MIN, LINE_SPACING_MAX,
+                                                MAP_LANE_MAX, MAP_LANE_MIN,
+                                            };
+                                            ui.add_enabled_ui(c.show_location_pane, |ui| {
+                                                size(
+                                                    ui,
+                                                    &mut c.map_lane_width,
+                                                    (MAP_LANE_MIN, MAP_LANE_MAX),
+                                                    tr("opt.map_width"),
+                                                );
+                                            });
+                                            size(
+                                                ui,
+                                                &mut c.connector_width,
+                                                (CONNECTOR_MIN, CONNECTOR_MAX),
+                                                tr("opt.connector_width"),
+                                            );
+                                            size(
+                                                ui,
+                                                &mut c.line_spacing,
+                                                (0.0, LINE_SPACING_MAX),
+                                                tr("opt.line_spacing"),
                                             );
                                             widgets::checkbox(
                                                 ui,

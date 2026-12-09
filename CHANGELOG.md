@@ -22,8 +22,17 @@ release on GitHub uses its section of this file as the release notes.
 - Tabs can be pinned from their right-click menu. A pinned tab stays first, shows a pin in place
   of its close button, is not closed by the middle mouse button, *Close others*, *Close tabs to the
   right* or *Close all*, and stays pinned in the next session and in saved workspaces.
+- A text comparison's side drawer has a *Changes* tab that lists every difference, with its lines
+  on each side and what changed; clicking one goes to it, and the list follows the current one.
+- *Options → General → Editor* sets the width of the location pane's columns, the width of the
+  band with the connectors between the panes, and extra space under each line of a text
+  comparison.
 
 ### Changed
+
+- Whether a side of a text comparison can be edited (*Writable*, *Read-only*, *Read-only on disk*
+  or *Compare only*) and *Modified* moved from the bar under it to its header, beside the lock,
+  whose tooltip now says what a click does.
 
 - A file dropped on a start page path field goes in that field, and one dropped elsewhere on the
   page (or anywhere on Linux, which does not say where) in the first empty field, rather than opening the *Select files or folders* dialog; filling

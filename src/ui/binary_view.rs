@@ -1427,7 +1427,7 @@ impl BinaryView {
         let avail = ui.available_rect_before_wrap();
         let header_h = 36.0;
         let loc_w = if cfg.show_location_pane {
-            14.0 + 8.0 * n as f32
+            cfg.map_width(n)
         } else {
             0.0
         };

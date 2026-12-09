@@ -575,10 +575,18 @@ image::text.png[Two-way text comparison]
 
 Each side of the comparison has a header above the text and a footer below it:
 
-* The header shows the file name and its folder. The lock button in the header makes that side
-  read-only.
+* The header shows the file name and its folder, whether you can edit that side (see below), and
+  *Modified* when it has changes that are not saved. The lock button at its right end makes that
+  side read-only, or editable again; pointing at it says which a click does.
 * The footer shows the line-ending style and the encoding that OxideMerge uses when it saves the
   file, together with the current line and the total number of lines.
+
+*Side panel*, at the right end of the toolbar, opens a drawer. Its *Changes* tab lists every
+difference with its line numbers on each side (a dash where a side has no lines) and what changed:
+*Added*, *Removed* or *Changed*, or, in a three-way merge, which side changed, *Conflict* or
+*Resolved conflict*. Click one to go to it. The current difference is checked, and the list scrolls
+to it as you move from one difference to another. The table, Tree and Formatted views have no
+*Changes* tab.
 
 If you choose a different encoding in the footer, OxideMerge reads the file again using that
 encoding. After you change the encoding, check the text, especially before you edit or save the
@@ -836,7 +844,7 @@ The cursor works in the side-by-side view. In the inline view, double-click a li
 kbd:[Enter] or kbd:[F2], to edit it side by side (see <<inline-view>>); in the table view,
 double-click a cell to edit it.
 
-The bar under each pane shows whether you can edit it:
+The header of each pane shows whether you can edit it:
 
 * *Writable*: you can edit the file and save it.
 * *Read-only*: the pane is locked, for example with the lock button in its header, and does not
@@ -5426,6 +5434,12 @@ General::
   grow with a bigger interface font, so its text is never cut off; icons keep their size.
 * *Edit theme colors...*: opens the theme editor (see <<theme-editor>>).
 * *Line numbers*, *Location pane*, *View whitespace* and *Syntax highlighting*.
+* *Location pane width*, *Connector width* and *Extra line spacing* size a text comparison: the
+  width of each side's column in the location pane (4 to 24 pixels, 8 by default; the binary
+  comparison and the Formatted view follow it too), the width of
+  the band between the panes with the connectors and copy arrows (48 to 120, 56 by default; a
+  three-way merge draws its two bands a little narrower), and the space added under each line
+  (0 to 12, none by default).
 * *Highlight files up to*: the size in MB above which a file is shown without syntax highlighting
   (16 MB by default; see <<troubleshooting>>, _Performance_).
 * *Layout* (see the view options in <<text-comparison>>).

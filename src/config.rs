@@ -120,6 +120,19 @@ pub const VERTICAL_TAB_MAX: f32 = 360.0;
 /// Width of the collapsed tab rail, in logical pixels.
 pub const VERTICAL_TAB_RAIL: f32 = 42.0;
 
+/// Width of the band between the panes of a text compare, where the connectors and copy
+/// arrows are, between two files; a three-way merge draws its two bands narrower.
+pub const CONNECTOR_DEFAULT: f32 = 56.0;
+/// Room for the two copy arrows side by side.
+pub const CONNECTOR_MIN: f32 = 48.0;
+pub const CONNECTOR_MAX: f32 = 120.0;
+/// Width of one side's lane in the difference map of a text compare.
+pub const MAP_LANE_DEFAULT: f32 = 8.0;
+pub const MAP_LANE_MIN: f32 = 4.0;
+pub const MAP_LANE_MAX: f32 = 24.0;
+/// Space added under each line of a text compare, in logical pixels.
+pub const LINE_SPACING_MAX: f32 = 12.0;
+
 fn default_vertical_tab_width() -> f32 {
     VERTICAL_TAB_DEFAULT
 }
@@ -705,6 +718,12 @@ pub struct Config {
     pub vertical_tab_width: f32,
     /// The user collapsed the vertical list to its rail.
     pub vertical_tabs_collapsed: bool,
+    /// Width of the band with the connectors between two panes of a text compare.
+    pub connector_width: f32,
+    /// Width of each side's lane in the difference map of a text compare.
+    pub map_lane_width: f32,
+    /// Space added under each line of a text compare.
+    pub line_spacing: f32,
     pub show_line_numbers: bool,
     pub show_whitespace: bool,
     pub show_identical: bool,
@@ -791,6 +810,9 @@ impl Default for Config {
             text_layout: TextLayout::default(),
             tab_layout: TabLayoutMode::Horizontal,
             vertical_tab_width: VERTICAL_TAB_DEFAULT,
+            connector_width: CONNECTOR_DEFAULT,
+            map_lane_width: MAP_LANE_DEFAULT,
+            line_spacing: 0.0,
             vertical_tabs_collapsed: false,
             show_line_numbers: true,
             show_whitespace: false,
@@ -908,11 +930,18 @@ fn sanitize_tab_layout(value: &mut serde_json::Value) {
         }
         None => {}
     }
-    if obj
-        .get("vertical_tab_width")
-        .is_some_and(|w| !w.as_f64().is_some_and(|n| n.is_finite()))
-    {
-        obj.remove("vertical_tab_width");
+    for key in [
+        "vertical_tab_width",
+        "connector_width",
+        "map_lane_width",
+        "line_spacing",
+    ] {
+        if obj
+            .get(key)
+            .is_some_and(|w| !w.as_f64().is_some_and(|n| n.is_finite()))
+        {
+            obj.remove(key);
+        }
     }
     if obj
         .get("vertical_tabs_collapsed")
@@ -923,6 +952,35 @@ fn sanitize_tab_layout(value: &mut serde_json::Value) {
 }
 
 impl Config {
+    /// Puts the text compare's sizes back inside their ranges.
+    pub fn clamp_text_sizes(&mut self) {
+        self.connector_width = self.connector_width.clamp(CONNECTOR_MIN, CONNECTOR_MAX);
+        self.map_lane_width = self.map_lane_width.clamp(MAP_LANE_MIN, MAP_LANE_MAX);
+        self.line_spacing = self.line_spacing.clamp(0.0, LINE_SPACING_MAX);
+    }
+
+    /// Width of each band between the panes of a text compare of `panes` files.
+    pub fn connector_band(&self, panes: usize) -> f32 {
+        let w = self.connector_width.clamp(CONNECTOR_MIN, CONNECTOR_MAX);
+        if panes == 2 {
+            w
+        } else {
+            // As before: 44 by default, and never so narrow the arrows overlap.
+            (w * 44.0 / CONNECTOR_DEFAULT).round().max(44.0)
+        }
+    }
+
+    /// Width of each side's lane of the location pane, when it is shown.
+    pub fn location_lane(&self) -> Option<f32> {
+        self.show_location_pane
+            .then(|| self.map_lane_width.clamp(MAP_LANE_MIN, MAP_LANE_MAX))
+    }
+
+    /// Width of the difference map of a compare of `panes` files, when it is shown.
+    pub fn map_width(&self, panes: usize) -> f32 {
+        14.0 + self.map_lane_width.clamp(MAP_LANE_MIN, MAP_LANE_MAX) * panes as f32
+    }
+
     /// The code font size in egui points: the chosen one, or the desktop's.
     pub fn code_px(&self) -> f32 {
         crate::ui::system_fonts::pt_to_px(
@@ -1024,6 +1082,7 @@ impl Config {
             .filter(|px| *px > 0.0 && (*px - crate::ui::system_fonts::CLASSIC_PX).abs() > 0.01);
         let mut cfg: Config = serde_json::from_value(value).ok()?;
         cfg.vertical_tab_width = clamp_vertical_tab_width(cfg.vertical_tab_width);
+        cfg.clamp_text_sizes();
         if old_color_blind {
             if let Ok(preset) = crate::ui::theme_file::import(include_str!(
                 "../assets/themes/colorblind-blue-orange.json"
@@ -1399,6 +1458,39 @@ mod tests {
         let loaded = Config::parse(&value.to_string()).unwrap();
         assert_eq!(loaded.image_view, ImageViewPrefs::default());
         assert_eq!(loaded.image_block, 4);
+    }
+
+    #[test]
+    fn text_compare_sizes_default_clamp_and_survive_bad_values() {
+        let cfg = Config::parse(r#"{"language":"ja"}"#).unwrap();
+        assert_eq!(
+            (cfg.connector_width, cfg.map_lane_width, cfg.line_spacing),
+            (CONNECTOR_DEFAULT, MAP_LANE_DEFAULT, 0.0)
+        );
+        // The bands and the map are as wide as before by default.
+        assert_eq!((cfg.connector_band(2), cfg.connector_band(3)), (56.0, 44.0));
+        assert_eq!((cfg.map_width(2), cfg.map_width(3)), (30.0, 38.0));
+
+        let cfg = Config::parse(
+            r#"{"language":"ja","connector_width":5000,"map_lane_width":1,"line_spacing":-3}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.language, "ja");
+        assert_eq!(
+            (cfg.connector_width, cfg.map_lane_width, cfg.line_spacing),
+            (CONNECTOR_MAX, MAP_LANE_MIN, 0.0)
+        );
+        assert_eq!(cfg.connector_band(3), 94.0);
+
+        let cfg = Config::parse(
+            r#"{"language":"ja","connector_width":null,"map_lane_width":"wide","line_spacing":6}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.language, "ja");
+        assert_eq!(
+            (cfg.connector_width, cfg.map_lane_width, cfg.line_spacing),
+            (CONNECTOR_DEFAULT, MAP_LANE_DEFAULT, 6.0)
+        );
     }
 
     #[test]

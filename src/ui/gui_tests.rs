@@ -6380,6 +6380,96 @@ fn copying_into_a_locked_side_is_disabled_and_says_why() {
     assert!(!gui.widget(tr("cmd.auto_merge")).enabled);
 }
 
+/// The drawer's Changes list names each difference by its lines and what changed, and goes to
+/// the one chosen; the pane headers say whether each side can be typed into and has changes.
+#[test]
+fn the_changes_list_goes_to_a_difference_and_headers_tell_each_sides_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a.txt", "a\nb\nc\nd\ne\nf\ng\n"),
+            ("b.txt", "a\nB\nc\nd\nnew\ne\ng\n"),
+        ],
+    );
+    let mut gui = Gui::start("changes_list", compare(&[d.join("a.txt"), d.join("b.txt")]));
+    let first = gui.text_view().cur_block;
+    gui.click(tr("drawer.toggle"));
+    let added = format!("— ↔ 5   {}", tr("changes.added"));
+    let removed = format!("6 ↔ —   {}", tr("changes.removed"));
+    let changed = format!("2 ↔ 2   {}", tr("changes.changed"));
+    assert!(gui.shows(&changed), "{}", gui.describe());
+    assert!(gui.shows(&removed));
+    gui.click(&added);
+    let v = gui.text_view();
+    assert_ne!(v.cur_block, first);
+    let b = &v.diff.blocks[v.cur_block.unwrap()];
+    assert!(b.ranges[0].is_empty() && b.ranges[1] == (4..5));
+    assert_eq!(gui.widget(&added).toggled, Some(accesskit::Toggled::True));
+
+    // Both sides are writable; a locked one says so in its header, and so does a changed one.
+    let writable = gui
+        .widgets
+        .iter()
+        .filter(|w| w.role == accesskit::Role::Label && w.label == tr("label.writable"))
+        .count();
+    assert_eq!(writable, 2);
+    if let Content::Text(v) = &mut gui.app.tabs[0].content {
+        v.panes[0].doc.read_only = true;
+        v.panes[1].doc.modified = true;
+    }
+    gui.settle();
+    assert!(gui.shows(tr("label.read_only")));
+    assert!(gui.shows(tr("label.modified")));
+}
+
+/// The connector band, the location pane and the line height follow the Options.
+#[test]
+fn the_text_compare_sizes_follow_the_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[("a.txt", "1\nx\n3\nx\n5\n"), ("b.txt", "1\ny\n3\ny\n5\n")],
+    );
+    let geometry = |cfg: crate::config::Config| {
+        let mut gui = Gui::with_config(
+            "text_sizes",
+            cfg,
+            compare(&[d.join("a.txt"), d.join("b.txt")]),
+        );
+        gui.settle();
+        // The copy arrows sit at the two edges of the band between the panes, on the first
+        // line of each difference, two lines apart.
+        let arrows = |label: &str| -> Vec<Rect> {
+            gui.widgets
+                .iter()
+                .filter(|w| w.label == label)
+                .map(|w| w.rect)
+                .collect()
+        };
+        let (to_right, to_left) = (arrows(tr("cmd.copy_right")), arrows(tr("cmd.copy_left")));
+        assert_eq!(
+            (to_right.len(), to_left.len()),
+            (2, 2),
+            "{}",
+            gui.describe()
+        );
+        (
+            to_left[0].right() - to_right[0].left(),
+            to_right[1].center().y - to_right[0].center().y,
+        )
+    };
+    let (band, apart) = geometry(config());
+    let mut wide = config();
+    wide.connector_width = 100.0;
+    wide.line_spacing = 8.0;
+    let (wider, further) = geometry(wide);
+    assert_eq!(wider - band, 44.0);
+    assert_eq!(further - apart, 16.0);
+}
+
 /// Stepping a file tab of a folder comparison on to the next file keeps the tab's pin and its
 /// recovery choice.
 #[test]

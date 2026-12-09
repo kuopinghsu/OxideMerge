@@ -74,6 +74,39 @@ enum HlNote {
 /// bookmark and edit marks.
 const SIGN_X: f32 = 10.0;
 
+/// In a pane's header, right to left after its lock: whether the side can be typed into
+/// (`access_key`, from [`TextView::access_key`]) and, when `modified`, that it has changes
+/// not saved.
+fn pane_state(ui: &mut Ui, access_key: &'static str, modified: bool) {
+    let pal = widgets::pal(ui);
+    let access = RichText::new(tr(access_key)).small();
+    let read_only = access_key != "label.writable";
+    ui.add(egui::Label::new(if read_only {
+        access.color(pal.warning)
+    } else {
+        access.color(pal.text_dim)
+    }))
+    .on_hover_text(match access_key {
+        "label.read_only" => tr("msg.readonly"),
+        "label.compare_only" => tr("tip.compare_only"),
+        "label.read_only_disk" => tr("tip.read_only_disk"),
+        _ => tr("tip.writable"),
+    });
+    if modified {
+        ui.add(egui::Label::new(
+            RichText::new(tr("label.modified"))
+                .small()
+                .color(pal.accent),
+        ))
+        .on_hover_text(tr("tip.modified"));
+    }
+}
+
+/// The space the user chose to add under each line, in range.
+fn line_spacing(cfg: &Config) -> f32 {
+    cfg.line_spacing.clamp(0.0, crate::config::LINE_SPACING_MAX)
+}
+
 const MAC: bool = cfg!(target_os = "macos");
 
 /// Whether `m` moves or deletes by word: Option on macOS (`mac`), Ctrl on Windows and Linux,
@@ -2506,6 +2539,8 @@ enum ULine {
 pub enum TextPanel {
     Review,
     Verification,
+    /// The list of the differences, to go to one.
+    Changes,
 }
 
 /// What a file is shown as in the Formatted view.
@@ -2636,6 +2671,8 @@ pub struct TextView {
     /// have less room.
     pub drawer_memory: &'static str,
     pub drawer_tab: TextPanel,
+    /// The difference the Changes list last scrolled to.
+    changes_shown: Option<usize>,
     pub review_decision: Option<Box<crate::core::review_state::Decision>>,
     pub review_dirty: bool,
     semantic_mode: bool,
@@ -2826,6 +2863,7 @@ impl TextView {
             drawer_seen: None,
             drawer_memory: "text_drawer",
             drawer_tab: TextPanel::Review,
+            changes_shown: None,
             review_decision: None,
             review_dirty: false,
             semantic_mode: false,
@@ -8680,7 +8718,8 @@ impl TextView {
         self.tab_size = cfg.tab_size;
         self.ensure_layout(0, cfg.tab_size);
         let font = FontId::monospace(cfg.code_px());
-        let row_h = ui.fonts_mut(|f| f.row_height(&font)) + theme::row_padding();
+        let row_h =
+            ui.fonts_mut(|f| f.row_height(&font)) + theme::row_padding() + line_spacing(cfg);
         let char_w = ui.fonts_mut(|f| f.glyph_width(&font, 'M'));
         self.page_rows = ((ui.available_height() / row_h) as usize)
             .saturating_sub(1)
@@ -9187,26 +9226,41 @@ impl TextView {
         let mut ro = doc.read_only;
         let compare_only = doc.compare_only;
         let mut unlocked = false;
+        let access_key = Self::access_key(doc);
         let header = widgets::PaneHeader {
             side: p,
             panes: n,
             active,
             name: &name,
             dir: &dir,
-            modified,
             hover: &title,
         };
         widgets::pane_header(ui, rect, &header, |ui| {
             let lock = if ro { Icon::Lock } else { Icon::Unlock };
+            // What clicking the lock does, from the state it is in.
+            let lock_tip = if ro {
+                tr("tip.unlock_side")
+            } else {
+                tr("tip.lock_side")
+            };
             // Text read from a file cannot be unlocked: saving it would replace the file
             // with its text.
             unlocked = ui
                 .add_enabled_ui(!compare_only, |ui| {
-                    widgets::toggle_icon_button(ui, &mut ro, Some(lock), "", tr("label.read_only"))
-                        .on_disabled_hover_text(tr("tip.compare_only"))
-                        .clicked()
+                    widgets::toggle_button_named(
+                        ui,
+                        &mut ro,
+                        Some(lock),
+                        "",
+                        tr("label.read_only"),
+                        lock_tip,
+                    )
+                    .on_disabled_hover_text(tr("tip.compare_only"))
+                    .clicked()
                 })
                 .inner;
+            // Whether typing goes into this side, and whether it has changes not saved.
+            pane_state(ui, access_key, modified);
         });
         if unlocked {
             self.set_lock(p, ro);
@@ -9269,8 +9323,6 @@ impl TextView {
                 .and_then(|r| self.diff.rows.get(r))
                 .and_then(|r| r.line(p))
                 .map_or(0, |l| l + 1);
-            let access_key = Self::access_key(&self.panes[p].doc);
-            let read_only = access_key != "label.writable";
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add(
                     egui::Label::new(
@@ -9280,27 +9332,6 @@ impl TextView {
                     )
                     .truncate(),
                 );
-                if self.panes[p].doc.modified {
-                    ui.add(egui::Label::new(
-                        RichText::new(tr("label.modified"))
-                            .small()
-                            .color(pal.accent),
-                    ))
-                    .on_hover_text(tr("tip.modified"));
-                }
-                // Whether typing goes into this pane.
-                let access = RichText::new(tr(access_key)).small();
-                ui.add(egui::Label::new(if read_only {
-                    access.color(pal.warning)
-                } else {
-                    access.color(pal.text_dim)
-                }))
-                .on_hover_text(match access_key {
-                    "label.read_only" => tr("msg.readonly"),
-                    "label.compare_only" => tr("tip.compare_only"),
-                    "label.read_only_disk" => tr("tip.read_only_disk"),
-                    _ => tr("tip.writable"),
-                });
             });
         });
         if let Some(e) = enc_choice {
@@ -13076,6 +13107,84 @@ impl TextView {
             .collect();
         crate::core::analysis::identity(&(context, &self.opts))
     }
+    /// Which change difference `b` is, in words.
+    fn change_kind(&self, b: usize) -> &'static str {
+        let blk = &self.diff.blocks[b];
+        if self.n() == 3 {
+            return match blk.kind {
+                BlockKind::LeftOnly => tr("changes.left"),
+                BlockKind::RightOnly => tr("changes.right"),
+                BlockKind::BothSame => tr("changes.both_same"),
+                BlockKind::Compatible => tr("changes.compatible"),
+                BlockKind::Conflict if self.is_open_conflict(b) => tr("changes.conflict"),
+                BlockKind::Conflict => tr("changes.resolved"),
+                BlockKind::Diff => tr("changes.changed"),
+            };
+        }
+        match (blk.ranges[0].is_empty(), blk.ranges[1].is_empty()) {
+            (true, _) => tr("changes.added"),
+            (_, true) => tr("changes.removed"),
+            _ => tr("changes.changed"),
+        }
+    }
+
+    /// The lines of difference `b` on each side, from 1: "4–7 ↔ 4", a dash where a side has none.
+    fn change_lines(&self, b: usize) -> String {
+        let blk = &self.diff.blocks[b];
+        blk.ranges[..self.n()]
+            .iter()
+            .map(|r| match r.len() {
+                0 => "—".to_string(),
+                1 => (r.start + 1).to_string(),
+                _ => format!("{}–{}", r.start + 1, r.end),
+            })
+            .collect::<Vec<_>>()
+            .join(" ↔ ")
+    }
+
+    /// The Changes tab of the drawer: each difference, its lines and what changed. Choosing
+    /// one goes to it; the current one is checked and kept in view.
+    fn changes_ui(&mut self, ui: &mut Ui) {
+        let blocks: Vec<usize> = self.significant().collect();
+        if blocks.is_empty() {
+            ui.label(tr("msg.identical"));
+            return;
+        }
+        let row_h = widgets::pick_row_height() + ui.spacing().item_spacing.y;
+        let current = self
+            .cur_block
+            .and_then(|c| blocks.iter().position(|&b| b == c));
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(self.id.with("changes"))
+            .auto_shrink(false);
+        if self.changes_shown != self.cur_block {
+            self.changes_shown = self.cur_block;
+            if let Some(i) = current {
+                let view = ui.available_height();
+                area = area.vertical_scroll_offset((i as f32 * row_h - view / 2.0).max(0.0));
+            }
+        }
+        let mut chosen = None;
+        area.show_rows(
+            ui,
+            row_h - ui.spacing().item_spacing.y,
+            blocks.len(),
+            |ui, rows| {
+                for i in rows {
+                    let b = blocks[i];
+                    let label = format!("{}   {}", self.change_lines(b), self.change_kind(b));
+                    if widgets::pick_row(ui, Some(i) == current, None, &label, false).clicked() {
+                        chosen = Some(b);
+                    }
+                }
+            },
+        );
+        if let Some(b) = chosen {
+            self.select_block(b);
+            self.changes_shown = Some(b);
+        }
+    }
+
     fn hunk_review_ui(&mut self, ui: &mut Ui) {
         use crate::core::review_state::{Decision, State};
         if self.review_decision.is_none() {
@@ -13377,6 +13486,10 @@ impl TextView {
         }
         if self.n() == 3 {
             tabs.push((TextPanel::Verification, tr("analysis.merge_verification")));
+        }
+        // The differences of the lines; tables, and the Tree and Formatted views, have their own.
+        if self.n() >= 2 && !self.table_mode && !self.tree_active && !self.formatted_active {
+            tabs.push((TextPanel::Changes, tr("changes.title")));
         }
         tabs
     }
@@ -13766,7 +13879,7 @@ impl TextView {
                     let color = widgets::pal(ui).text_dim;
                     widgets::info_bar(ui, Icon::Help, tr("text.pdf_inferred"), color);
                 }
-                view.ui(ui, c, cfg.show_location_pane);
+                view.ui(ui, c, cfg.location_lane());
                 if let Some(forward) = view.step_file.take() {
                     self.step_file = Some(forward);
                 }
@@ -14256,6 +14369,9 @@ impl TextView {
                     if tab == TextPanel::Review {
                         self.hunk_review_ui(ui);
                     }
+                    if tab == TextPanel::Changes {
+                        self.changes_ui(ui);
+                    }
                     self.verification_ui(verify.then_some(ui), cfg);
                 },
             );
@@ -14325,21 +14441,22 @@ impl TextView {
         let wrap = self.wrap && !self.table_mode;
         let hbar_h = if wrap { 0.0 } else { 12.0 };
         let loc_w = if cfg.show_location_pane {
-            14.0 + 8.0 * n as f32
+            cfg.map_width(n)
         } else {
             0.0
         };
         let vbar_w = 12.0;
         let content_left = avail.left();
         let content_right = avail.right() - vbar_w - loc_w;
-        let link_w = if n == 2 { 56.0 } else { 44.0 };
+        let link_w = cfg.connector_band(n);
         let pane_w = ((content_right - content_left - link_w * (n - 1) as f32) / n as f32).max(1.0);
         let pane_step = pane_w + link_w;
         let pane_at = |x: f32| (((x - content_left) / pane_step).floor() as usize).min(n - 1);
         let body_top = avail.top() + header_h;
         let body_bottom = (avail.bottom() - footer_h - hbar_h).max(body_top + 20.0);
         let font = FontId::monospace(cfg.code_px());
-        let row_h = ui.fonts_mut(|f| f.row_height(&font)) + theme::row_padding();
+        let row_h =
+            ui.fonts_mut(|f| f.row_height(&font)) + theme::row_padding() + line_spacing(cfg);
         let char_w = ui.fonts_mut(|f| f.glyph_width(&font, 'M'));
         let body_h = body_bottom - body_top;
         let visible = body_h / row_h;
