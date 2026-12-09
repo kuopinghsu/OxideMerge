@@ -2001,18 +2001,43 @@ Difference:: Only the pixel differences are shown.
 
 To find and copy differences:
 
-* *Highlight differences* marks the regions that are different.
-** *Color distance threshold* sets how different two pixels must be to count as different.
-** *Block size* sets the size of the marked blocks.
-* Click a region to select it. kbd:[Alt+↓] and kbd:[Alt+↑] go to the next and the previous region.
-* kbd:[Alt+→] and kbd:[Alt+←] copy the current region to the other image. *Undo* reverses the copy,
-  and kbd:[Ctrl+S] saves the changed image.
+* *Highlight differences* draws a dashed frame around each region that is different, just outside
+  the pixels that changed. Turn it off to see the images without frames. When too many regions are
+  in view to frame, the changed pixels are tinted instead.
+* *Difference regions*, below the images, lists each region with its size, its position and how
+  many of its pixels changed, and says whether something was changed, added or removed.
+* Click a region, on the image or in the list, to select it. Its frame is drawn bolder, in the
+  current-line color, and the view moves to it if it is not already in view. kbd:[Alt+↓] and
+  kbd:[Alt+↑] go to the next and the previous region.
+* To unselect the region, click its card in the list again, click an empty part of the image, or
+  press kbd:[Esc]. With no region selected, kbd:[Esc] closes the tab.
+* kbd:[Alt+→] and kbd:[Alt+←] copy the pixels inside the current region's frame to the other image.
+  *Undo* reverses the copy, and kbd:[Ctrl+S] saves the changed image.
+
+*Comparison options*, the button next to *Highlight differences*, sets how differences are found, and what the
+view shows:
+
+* *Color distance threshold* sets how different two pixels must be to count as different.
+* *Block size* sets how close changed pixels must be to belong to the same region: changes in
+  neighboring blocks form one region. It does not change the size of the frames, which always fit
+  the changed pixels.
+* The comparison always uses each image at its own resolution. Zooming and fitting change only how
+  large the images are drawn.
+* *Link panes (pan together)* moves all images together when you drag one of them.
+* *Pixel inspector* marks the pixel under the pointer in every image and shows its colors.
+* *Difference regions* shows or hides the list of regions, and *Region thumbnails* adds a small
+  picture of each region, before and after, to its card.
+* *Background* sets what is shown behind transparent pixels: a checkerboard, a light color or a dark
+  color.
+
+These view settings are remembered for the next comparison.
 
 To zoom and move:
 
 * Zoom with the buttons, the mouse wheel or a pinch gesture. The zoom is centered on the pointer.
-* *Fit* fits the images to the window, and *1:1* shows them at their actual size.
-* Drag, or scroll with two fingers, to move all images together.
+* An image comparison opens fitted to the window. *Fit* fits the images again, and *1:1* shows them at
+  their actual size.
+* Drag, or scroll with two fingers, to move the images.
 
 The status bar shows how many pixels are different, and in how many regions.
 

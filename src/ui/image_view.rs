@@ -340,7 +340,9 @@ impl ImageView {
             self.status = tr("msg.readonly").into();
             return;
         }
-        let [x, y, w, h] = self.diff.regions[i];
+        // The pixels framed, not the whole blocks: those past them, too little apart to count
+        // as different, are left as they are.
+        let [x, y, w, h] = self.bounds(i);
         self.undo.push((self.images.clone(), self.modified.clone()));
         let (src, dst) = if from < to {
             let (a, b) = self.images.split_at_mut(to);
@@ -2075,6 +2077,37 @@ mod tests {
             status.ends_with("X: 1, Y: 0  |  RGB(10, 20, 30)  ↔  –"),
             "{status}"
         );
+    }
+
+    /// Copying a region to the other image copies the pixels in its frame, not the rest of
+    /// its blocks, where pixels too little apart to count as different keep their own colors.
+    #[test]
+    fn copying_a_region_copies_what_its_frame_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..2u8)
+            .map(|i| {
+                let path = dir.path().join(format!("{i}.png"));
+                let mut img = RgbaImage::from_pixel(8, 8, image::Rgba([100, 100, 100, 255]));
+                if i == 1 {
+                    img.put_pixel(2, 3, image::Rgba([255, 0, 0, 255]));
+                    // Under the threshold: in the same block, but not a difference.
+                    img.put_pixel(6, 6, image::Rgba([105, 100, 100, 255]));
+                }
+                img.save(&path).unwrap();
+                path
+            })
+            .collect();
+        let cfg = Config {
+            image_threshold: 10,
+            ..Config::default()
+        };
+        let mut v = ImageView::load(paths, &cfg).unwrap();
+        v.first_diff();
+        assert_eq!(v.bounds(0), [2, 3, 1, 1]);
+        v.copy_current(false);
+        assert_eq!(v.images[0].get_pixel(2, 3).0, [255, 0, 0, 255]);
+        assert_eq!(v.images[0].get_pixel(6, 6).0, [100, 100, 100, 255]);
+        assert!(v.diff.regions.is_empty());
     }
 
     #[test]
