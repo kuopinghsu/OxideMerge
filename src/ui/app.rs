@@ -3979,6 +3979,88 @@ struct Screenshot {
     taken: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
+/// The close, minimize and zoom buttons of a macOS window, as the system draws them: their
+/// fill and their rim. Measured on macOS 26, where they are 14 points across, 23 apart, with
+/// the first centered 16 points from the window's top and left edges.
+const WINDOW_BUTTONS: [([u8; 3], [u8; 3]); 3] = [
+    ([255, 95, 87], [224, 68, 62]),
+    ([254, 188, 46], [222, 161, 35]),
+    ([40, 200, 64], [26, 171, 41]),
+];
+const WINDOW_BUTTON_FIRST: f32 = 16.0;
+const WINDOW_BUTTON_STEP: f32 = 23.0;
+const WINDOW_BUTTON_RADIUS: f32 = 7.0;
+
+/// The part of a picture `ppp` pixels to the point the window buttons cover, with a little
+/// room round them: (left, top, right, bottom) in pixels.
+fn window_buttons_area(ppp: f32) -> (u32, u32, u32, u32) {
+    let reach = WINDOW_BUTTON_RADIUS + 2.0;
+    let right = WINDOW_BUTTON_FIRST + 2.0 * WINDOW_BUTTON_STEP + reach;
+    let bottom = WINDOW_BUTTON_FIRST + reach;
+    (
+        0,
+        0,
+        (right * ppp).ceil() as u32,
+        (bottom * ppp).ceil() as u32,
+    )
+}
+
+/// Draws the macOS window buttons into the top-left corner of `img`, a picture of this
+/// window at `ppp` pixels to the point, as the system draws them over the window. Only where
+/// that corner is one plain color, as the room the window leaves for them is: a picture that
+/// has them already, or is of something else, is left as it is. Whether it drew them.
+fn paint_window_buttons(img: &mut image::RgbaImage, ppp: f32) -> bool {
+    let (x0, y0, x1, y1) = window_buttons_area(ppp);
+    if x1 > img.width() || y1 > img.height() {
+        return false;
+    }
+    let plain = *img.get_pixel(x0, y0);
+    let close = |a: &image::Rgba<u8>| (0..4).all(|i| a.0[i].abs_diff(plain.0[i]) <= 3);
+    if !(y0..y1).all(|y| (x0..x1).all(|x| close(img.get_pixel(x, y)))) {
+        return false;
+    }
+    let radius = WINDOW_BUTTON_RADIUS * ppp;
+    // The rim is half a point wide, and never under a pixel.
+    let inner = radius - (0.5 * ppp).max(1.0);
+    const SAMPLES: u32 = 4;
+    for (i, (fill, rim)) in WINDOW_BUTTONS.iter().enumerate() {
+        let cx = (WINDOW_BUTTON_FIRST + i as f32 * WINDOW_BUTTON_STEP) * ppp;
+        let cy = WINDOW_BUTTON_FIRST * ppp;
+        let left = (cx - radius - 1.0).floor().max(0.0) as u32;
+        let top = (cy - radius - 1.0).floor().max(0.0) as u32;
+        for y in top..(cy + radius + 1.0).ceil() as u32 {
+            for x in left..(cx + radius + 1.0).ceil() as u32 {
+                // How much of the pixel the button covers, and how much of that its fill.
+                let (mut outer_hits, mut inner_hits) = (0, 0);
+                for sy in 0..SAMPLES {
+                    for sx in 0..SAMPLES {
+                        let px = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32 - cx;
+                        let py = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32 - cy;
+                        let d = (px * px + py * py).sqrt();
+                        outer_hits += u32::from(d <= radius);
+                        inner_hits += u32::from(d <= inner);
+                    }
+                }
+                if outer_hits == 0 {
+                    continue;
+                }
+                let n = (SAMPLES * SAMPLES) as f32;
+                let (fill_w, rim_w) = (inner_hits as f32 / n, (outer_hits - inner_hits) as f32 / n);
+                let under = img.get_pixel(x, y).0;
+                let mut out = under;
+                for c in 0..3 {
+                    let v = fill[c] as f32 * fill_w
+                        + rim[c] as f32 * rim_w
+                        + under[c] as f32 * (1.0 - fill_w - rim_w);
+                    out[c] = v.round().clamp(0.0, 255.0) as u8;
+                }
+                img.put_pixel(x, y, image::Rgba(out));
+            }
+        }
+    }
+    true
+}
+
 fn kind_name(k: FileKind) -> &'static str {
     match k {
         FileKind::Text => "text",
@@ -12577,6 +12659,8 @@ impl OxideMergeApp {
                 Some(Content::Text(v)) => v.handles_escape(),
                 Some(Content::Binary(v)) => v.find.open || v.goto.is_some(),
                 Some(Content::Folder(v)) => v.handles_escape(),
+                // In focus mode Escape leaves it first, as in the other views.
+                Some(Content::Image(v)) => v.handles_escape() && !self.focus_diff,
                 _ => false,
             };
         let text_typed = matches!(
@@ -18474,12 +18558,20 @@ impl OxideMergeApp {
         // Counted again from here, so the time allowed for saving is not spent waiting.
         shot.frames = 0;
         let path = shot.path.clone();
+        let ppp = ctx.pixels_per_point();
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
             egui::ScreenshotCallback::new(move |img| {
                 let [w, h] = img.size;
                 let rgba: Vec<u8> = img.pixels.iter().flat_map(|p| p.to_array()).collect();
                 let result = image::RgbaImage::from_raw(w as u32, h as u32, rgba)
-                    .map(|i| i.save(&path).map_err(|e| e.to_string()))
+                    .map(|mut i| {
+                        // macOS draws the window buttons itself, over room this window
+                        // leaves for them: the picture would have an empty corner.
+                        if cfg!(target_os = "macos") {
+                            paint_window_buttons(&mut i, ppp);
+                        }
+                        i.save(&path).map_err(|e| e.to_string())
+                    })
                     .unwrap_or_else(|| Err("bad image size".into()));
                 if let Err(e) = result {
                     eprintln!("{}: {e}", path.display());
@@ -18498,6 +18590,74 @@ mod gui_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window buttons go into the plain corner the window leaves for them, once: a picture
+    /// that has them already, or another app's, is left alone.
+    #[test]
+    fn window_buttons_are_drawn_once_into_the_room_left_for_them() {
+        let bg = image::Rgba([241, 242, 245, 255]);
+        for ppp in [1.0, 1.25, 2.0] {
+            let mut img = image::RgbaImage::from_pixel(400, 200, bg);
+            assert!(paint_window_buttons(&mut img, ppp));
+            for (i, (fill, _)) in WINDOW_BUTTONS.iter().enumerate() {
+                let cx = (WINDOW_BUTTON_FIRST + i as f32 * WINDOW_BUTTON_STEP) * ppp;
+                let at = img.get_pixel(cx as u32, (WINDOW_BUTTON_FIRST * ppp) as u32);
+                assert_eq!(&at.0[..3], fill, "button {i} at {ppp}");
+            }
+            // Between the buttons, and past them, the corner is as it was.
+            let gap = ((WINDOW_BUTTON_FIRST + WINDOW_BUTTON_STEP / 2.0) * ppp) as u32;
+            assert_eq!(*img.get_pixel(gap, (WINDOW_BUTTON_FIRST * ppp) as u32), bg);
+            assert_eq!(*img.get_pixel(0, 0), bg);
+            let before = img.clone();
+            assert!(!paint_window_buttons(&mut img, ppp));
+            assert_eq!(img, before);
+        }
+        // Something already in the corner, or a picture too small for it.
+        let mut img = image::RgbaImage::from_pixel(400, 200, bg);
+        img.put_pixel(30, 10, image::Rgba([0, 0, 0, 255]));
+        assert!(!paint_window_buttons(&mut img.clone(), 2.0));
+        assert!(!paint_window_buttons(
+            &mut image::RgbaImage::from_pixel(20, 20, bg),
+            1.0
+        ));
+    }
+
+    /// Adds the macOS window buttons to the pictures of the documentation taken before the
+    /// program drew them into its screenshots: run with
+    /// `cargo test --bin oxidemerge window_buttons_for_doc_pictures -- --ignored`.
+    /// Full-window pictures only, by their size; each is changed at most once.
+    #[test]
+    #[ignore = "changes the documentation pictures"]
+    fn window_buttons_for_doc_pictures() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for dir in ["docs/images/en", "docs/images/zh-TW", "images"] {
+            let mut files: Vec<_> = std::fs::read_dir(root.join(dir))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|e| e == "png"))
+                .collect();
+            files.sort();
+            for path in files {
+                let mut img = image::open(&path).unwrap().to_rgba8();
+                // The window is 1280 points wide: 1.25 pixels to the point in the guides,
+                // one in the README.
+                let ppp = match img.dimensions() {
+                    (1600, 1025) => 1.25,
+                    (1280, 820) => 1.0,
+                    _ => {
+                        println!("skipped (size)  {}", path.display());
+                        continue;
+                    }
+                };
+                if paint_window_buttons(&mut img, ppp) {
+                    img.save(&path).unwrap();
+                    println!("added           {}", path.display());
+                } else {
+                    println!("skipped (corner) {}", path.display());
+                }
+            }
+        }
+    }
 
     #[test]
     fn tabs_name_a_shared_file_once_with_the_folders_that_differ() {

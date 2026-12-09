@@ -208,6 +208,11 @@ OXIDEMERGE_TEST_CASES=20000 cargo test --release regress
 設為命令的標籤鍵（例如 `cmd.sync_folders`），會先執行該命令。搭配 `OXIDEMERGE_CONFIG_DIR` 與設定
 `language` 的 `config.json`，即可擷取其他語言的畫面。
 
+在 macOS 上，視窗按鈕（關閉、縮到最小、放大）是系統畫的，不是程式畫的，所以儲存圖片時會補畫在左上角
+留給它們的空白處。在這之前擷取的圖片，可以執行
+`cargo test --bin oxidemerge window_buttons_for_doc_pictures -- --ignored`，替 `docs/images` 與
+`images` 中的整個視窗截圖補上按鈕；已經有按鈕的圖片不會再改。
+
 若要看出時間花在哪裡，建置時加上 `PERF_LOG=1`（`make release PERF_LOG=1`、`make opt-size PERF_LOG=1` 或
 `make appimage PERF_LOG=1`），並設定 `OXIDEMERGE_PERF_LOG=1`（輸出到 stderr）或
 `OXIDEMERGE_PERF_LOG=/path/to/file`（附加寫入檔案）。未設定 `PERF_LOG=1` 的建置不含這份記錄。

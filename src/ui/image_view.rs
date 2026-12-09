@@ -26,13 +26,13 @@ pub enum ImgMode {
 }
 
 const BLINK_SECS: f64 = 0.6;
-/// A block whose pixels are off by less than this in every channel is one the eye may not
-/// tell apart in the two images: its mark blinks with them.
-const FAINT: u8 = 24;
-/// How strongly a pixel that differs is marked, and one of a block that differs faintly
-/// while the blink view shows the last image.
-const MARK: f32 = 0.4;
-const FLASH: f32 = 0.65;
+/// Room left between the pixels that differ and the dashed frame round them, in points.
+const FRAME_MARGIN: f32 = 5.0;
+/// Width of the frame round the region selected, in points.
+const CURRENT_FRAME_WIDTH: f32 = 2.5;
+/// The fewest pixels across a thumbnail shows, so a region of a pixel or two is seen with
+/// what is round it.
+const THUMB_MIN_CROP: u32 = 16;
 /// Room kept around an image fitted to its view, so its edges are not lost against the pane's.
 const FIT_MARGIN: f32 = 16.0;
 /// The most a fitted image is enlarged: enough for an icon to fill a pane.
@@ -76,6 +76,9 @@ impl RegionKind {
 
 struct RegionInfo {
     kind: RegionKind,
+    /// The smallest rectangle holding every pixel of the region that differs, `[x, y, w, h]`:
+    /// the region itself is whole blocks, and may be much larger.
+    bounds: [u32; 4],
     /// The pixels inside the region's bounds that differ.
     pixels: u64,
 }
@@ -87,10 +90,9 @@ pub struct ImageView {
     images: Vec<RgbaImage>,
     textures: Vec<Option<TextureHandle>>,
     diff_tex: Option<TextureHandle>,
-    /// The pixels that differ, white on nothing, to be drawn over the images in the color of
-    /// the marks: those of blocks that differ plainly, and those of blocks that differ
-    /// faintly. `None` where there are no such pixels.
-    mask_tex: [Option<TextureHandle>; 2],
+    /// The pixels that differ, white on nothing, tinted over the images where the regions in
+    /// view are too many to frame: made only for a comparison with that many regions.
+    mask_tex: Option<TextureHandle>,
     textures_dirty: bool,
     diff_dirty: bool,
     diff: ImageDiff,
@@ -124,6 +126,7 @@ pub struct ImageView {
     thumbs: HashMap<usize, [Option<TextureHandle>; 2]>,
     /// The region the list last scrolled to.
     listed: Option<usize>,
+    /// Whether every region that differs is framed, not only the one selected.
     pub show_blocks: bool,
     overlay_alpha: f32,
     /// Divider position of the swipe mode, as a fraction of the view width.
@@ -160,7 +163,7 @@ impl ImageView {
             images,
             textures: vec![None; n],
             diff_tex: None,
-            mask_tex: [None, None],
+            mask_tex: None,
             textures_dirty: true,
             diff_dirty: true,
             diff,
@@ -181,7 +184,7 @@ impl ImageView {
             region_info,
             thumbs: HashMap::new(),
             listed: None,
-            show_blocks: false,
+            show_blocks: true,
             overlay_alpha: 0.5,
             threshold: cfg.image_threshold,
             block: cfg.image_block.max(1),
@@ -271,6 +274,29 @@ impl ImageView {
             self.cur = Some(self.diff.regions.len() - 1);
             self.center_on_current();
         }
+    }
+
+    /// Selects region `i`, as its card in the list was clicked; a second click on the card of
+    /// the region selected leaves no region selected.
+    fn pick_card(&mut self, i: usize) {
+        if self.cur == Some(i) {
+            self.unselect();
+        } else {
+            self.cur = Some(i);
+            self.listed = self.cur;
+            self.center_on_current();
+        }
+    }
+
+    fn unselect(&mut self) {
+        self.cur = None;
+        self.listed = None;
+    }
+
+    /// Whether Escape is the view's to take, before the app's close-tab shortcut: it leaves
+    /// no region selected.
+    pub fn handles_escape(&self) -> bool {
+        self.cur.is_some()
     }
 
     fn center_on_current(&mut self) {
@@ -436,6 +462,13 @@ impl ImageView {
         s
     }
 
+    /// The pixels of region `i` that differ, as tightly as they go: see [`RegionInfo::bounds`].
+    fn bounds(&self, i: usize) -> [u32; 4] {
+        self.region_info
+            .get(i)
+            .map_or(self.diff.regions[i], |info| info.bounds)
+    }
+
     /// The colors of every image at `(x, y)`; `None` where an image is smaller.
     fn pixels_at(&self, x: u32, y: u32) -> Vec<Option<[u8; 4]>> {
         self.images
@@ -468,32 +501,36 @@ impl ImageView {
         );
         self.diff_tex = Some(ctx.load_texture(format!("{:?}diff", self.id), ci, IMAGE_TEXTURE));
         self.thumbs.clear();
-        let (w, h) = (self.diff.width as usize, self.diff.height as usize);
-        let (bs, bw) = (self.diff.block_size as usize, self.diff.blocks_x as usize);
-        for (class, tex) in self.mask_tex.iter_mut().enumerate() {
-            let mut any = false;
-            let pixels: Vec<Color32> = (self.diff.mask.iter().enumerate())
-                .map(|(i, &differs)| {
-                    let block = (i / w / bs) * bw + (i % w) / bs;
-                    if differs && is_faint(self.diff.strength[block]) == (class == 1) {
-                        any = true;
+        self.mask_tex = (self.diff.regions.len() > MAX_REGION_FRAMES).then(|| {
+            let pixels = (self.diff.mask.iter())
+                .map(|&d| {
+                    if d {
                         Color32::WHITE
                     } else {
                         Color32::TRANSPARENT
                     }
                 })
                 .collect();
-            *tex = any.then(|| {
-                ctx.load_texture(
-                    format!("{:?}mask{class}", self.id),
-                    ColorImage::new([w, h], pixels),
-                    IMAGE_TEXTURE,
-                )
-            });
-        }
+            let size = [self.diff.width as usize, self.diff.height as usize];
+            ctx.load_texture(
+                format!("{:?}mask", self.id),
+                ColorImage::new(size, pixels),
+                IMAGE_TEXTURE,
+            )
+        });
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cfg: &Config, c: &Colors) {
+        // Escape unselects the region selected, unless a dialog or popup open takes it to
+        // close, or a field is being typed in.
+        if self.handles_escape()
+            && !widgets::modal_open(ui.ctx())
+            && !widgets::typing(ui.ctx())
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.unselect();
+        }
         // Settings another image compare changed since this one last looked.
         if cfg.image_view != self.prefs_seen {
             self.prefs_seen = cfg.image_view;
@@ -668,16 +705,14 @@ impl ImageView {
         if self.center {
             self.center = false;
             if let Some(i) = self.cur {
-                let [x, y, w, h] = self.diff.regions[i];
-                // Moved only when the region is not in full view already, so a fitted view
-                // stays fitted while stepping through regions it shows.
-                let shown = Rect::from_min_size(Vec2::ZERO.to_pos2(), view_size).shrink(4.0);
+                let bounds = self.bounds(i);
+                let [x, y, w, h] = bounds;
+                // Moved only when the region's frame is not in full view already, so a fitted
+                // view stays fitted while stepping through regions it shows.
+                let shown = Rect::from_min_size(Vec2::ZERO.to_pos2(), view_size);
                 let visible = self.offsets.iter().all(|o| {
-                    let at = o.to_pos2() + vec2(x as f32, y as f32) * self.zoom;
-                    shown.contains_rect(Rect::from_min_size(
-                        at,
-                        vec2(w as f32, h as f32) * self.zoom,
-                    ))
+                    let frame = frame_rect(o.to_pos2(), self.zoom, bounds);
+                    shown.contains_rect(frame.expand(CURRENT_FRAME_WIDTH / 2.0))
                 });
                 if !visible {
                     let center = vec2(x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0);
@@ -978,38 +1013,39 @@ impl ImageView {
                     Color32::WHITE,
                 ),
             }
-            // While the images blink, the marks of what differs faintly blink with them, on the
-            // last image only and stronger: a pixel one shade off looks the same in both
-            // images, and under a mark that stayed it could not be told to differ at all. What
-            // differs plainly is seen to blink by itself, under the mark it always has.
-            let blink = (self.mode == ImgMode::Blink).then(|| self.blink_side(ui) != 0);
-            for (faint, strength) in block_marks(self.show_blocks, blink) {
-                let tint = c.conflict_marker.gamma_multiply(strength);
-                for (class, tex) in self.mask_tex.iter().enumerate() {
-                    if let (Some(t), true) = (tex, faint.is_none_or(|f| f == (class == 1))) {
-                        painter.image(t.id(), whole, uv, tint);
+            // A dashed frame a little way round the pixels of each region that differ, in the
+            // theme's change color, while differences are highlighted, and a bolder one in its
+            // current-line color round the region selected, always. Few enough of them to be
+            // drawn quickly: see `region_frames`.
+            let frame_of = |i: usize| frame_rect(origin, self.zoom, self.bounds(i));
+            if self.show_blocks {
+                let others = (0..self.diff.regions.len())
+                    .filter(|&i| self.cur != Some(i))
+                    .map(frame_of);
+                match region_frames(others, view) {
+                    Some(frames) => {
+                        for (r, dashed) in frames {
+                            let stroke = Stroke::new(1.5_f32, c.change_marker);
+                            if dashed {
+                                paint_dashed_rect(&painter, r, stroke);
+                            } else {
+                                painter.rect_stroke(r, 0.0, stroke, StrokeKind::Middle);
+                            }
+                        }
+                    }
+                    // Too many to frame: the pixels that differ are tinted instead, in one
+                    // picture drawn over the image.
+                    None => {
+                        if let Some(t) = &self.mask_tex {
+                            let tint = c.change_marker.gamma_multiply(MASK_TINT);
+                            painter.image(t.id(), whole, uv, tint);
+                        }
                     }
                 }
             }
-            // A dashed frame round each region that differs, in the theme's change color, and
-            // a bolder one in its current-line color round the region selected. Only those in
-            // view are drawn: an image can have thousands.
-            let frame_of = |[x, y, w, h]: [u32; 4]| {
-                Rect::from_min_size(
-                    origin + vec2(x as f32, y as f32) * self.zoom,
-                    vec2(w as f32, h as f32) * self.zoom,
-                )
-                .expand(3.0)
-            };
-            for (i, &region) in self.diff.regions.iter().enumerate() {
-                let r = frame_of(region);
-                if self.cur != Some(i) && r.intersects(view) {
-                    paint_dashed_rect(&painter, r, Stroke::new(1.5_f32, c.change_marker));
-                }
-            }
             if let Some(i) = self.cur {
-                let r = frame_of(self.diff.regions[i]);
-                paint_dashed_rect(&painter, r, Stroke::new(2.5_f32, c.current_line));
+                let stroke = Stroke::new(CURRENT_FRAME_WIDTH, c.current_line);
+                paint_dashed_rect(&painter, frame_of(i), stroke);
             }
             // The pixel under the pointer, at the same place in every pane.
             if let Some((x, y)) = self.probe.filter(|_| self.prefs.inspector) {
@@ -1022,13 +1058,8 @@ impl ImageView {
             if resp.clicked() {
                 if let Some(pos) = resp.interact_pointer_pos() {
                     if view.contains(pos) {
-                        let px = (pos - origin) / self.zoom;
-                        self.cur = self.diff.regions.iter().position(|[x, y, w, h]| {
-                            px.x >= *x as f32
-                                && px.y >= *y as f32
-                                && px.x < (*x + *w) as f32
-                                && px.y < (*y + *h) as f32
-                        });
+                        let frames = (0..self.diff.regions.len()).map(|i| (i, frame_of(i)));
+                        self.cur = region_at(frames, pos);
                     }
                 }
             }
@@ -1315,7 +1346,7 @@ impl ImageView {
                     for i in first..last {
                         let r = card_of(i);
                         let info = &self.region_info[i];
-                        let [x, y, w, h] = self.diff.regions[i];
+                        let [x, y, w, h] = info.bounds;
                         let title = format!("{:02} · {}", i + 1, info.kind.label());
                         let detail = format!("{w}×{h} @ {x}, {y} · {} px", info.pixels);
                         let selected = self.cur == Some(i);
@@ -1362,9 +1393,7 @@ impl ImageView {
                             self.paint_thumbs(ui, area, i, &mut made);
                         }
                         if resp.clicked() {
-                            self.cur = Some(i);
-                            self.listed = self.cur;
-                            self.center_on_current();
+                            self.pick_card(i);
                         }
                     }
                 });
@@ -1380,7 +1409,7 @@ impl ImageView {
                 return;
             }
             *made += 1;
-            let region = self.diff.regions[i];
+            let region = self.bounds(i);
             let last = self.n() - 1;
             let pair = [0, last].map(|side| {
                 thumbnail(&self.images[side], region).map(|ci| {
@@ -1478,6 +1507,67 @@ fn region_list_fit(shown: bool, thumbnails: bool, room: f32) -> (f32, bool) {
         .map(|t| (region_list_height(t), t))
         .find(|&(h, _)| room - h >= MIN_IMAGE_H)
         .unwrap_or((0.0, false))
+}
+
+/// The most frames of regions drawn in a pane besides the selected one's. Past that the
+/// regions are too many to tell apart by their frames, and drawing them would slow every
+/// frame: the pixels that differ are tinted instead, at [`MASK_TINT`].
+const MAX_REGION_FRAMES: usize = 400;
+/// How strongly the pixels that differ are tinted where their regions are too many to frame.
+const MASK_TINT: f32 = 0.5;
+/// The shortest side, in points, a region's frame is dashed at: a smaller one's dashes would
+/// be too few to read as a frame, so it is drawn as a plain line, which costs one shape.
+const DASHED_FRAME_MIN: f32 = 18.0;
+
+/// The most length of dashed frames drawn in a pane, in points: about 2,500 dashes. Frames
+/// past it are drawn as plain lines.
+const DASHED_FRAMES_LENGTH: f32 = 25_000.0;
+
+/// Where the dashed frame round `bounds`, `[x, y, w, h]` in image pixels, is drawn on screen,
+/// for an image whose top left corner is at `origin` and shown at `zoom`: [`FRAME_MARGIN`]
+/// outside the pixels, so it hides none of them.
+fn frame_rect(origin: egui::Pos2, zoom: f32, [x, y, w, h]: [u32; 4]) -> Rect {
+    Rect::from_min_size(
+        origin + vec2(x as f32, y as f32) * zoom,
+        vec2(w as f32, h as f32) * zoom,
+    )
+    .expand(FRAME_MARGIN)
+}
+
+/// The region whose frame, of `frames` (index, frame on screen), takes a click at `pos`:
+/// where frames overlap, the one whose pixels are nearest it.
+fn region_at(frames: impl Iterator<Item = (usize, Rect)>, pos: egui::Pos2) -> Option<usize> {
+    frames
+        .filter(|(_, r)| r.contains(pos))
+        .map(|(i, r)| (i, r.shrink(FRAME_MARGIN).distance_to_pos(pos)))
+        .fold(None, |best: Option<(usize, f32)>, (i, d)| match best {
+            Some((_, bd)) if bd <= d => best,
+            _ => Some((i, d)),
+        })
+        .map(|(i, _)| i)
+}
+
+/// Which of the frames `rects` (on screen) to draw in `view`, and whether each is dashed:
+/// those in view, dashed while large enough and while their dashes stay few; `None` when
+/// more than [`MAX_REGION_FRAMES`] of them are in view.
+fn region_frames(rects: impl Iterator<Item = Rect>, view: Rect) -> Option<Vec<(Rect, bool)>> {
+    let mut shown = Vec::new();
+    let mut dashed_length = 0.0;
+    for r in rects.filter(|r| r.intersects(view)) {
+        if shown.len() == MAX_REGION_FRAMES {
+            return None;
+        }
+        // Only the part in view is drawn, so only it counts.
+        let seen = r.intersect(view);
+        let length = 2.0 * (seen.width() + seen.height());
+        let dashed = r.width().min(r.height()) >= DASHED_FRAME_MIN
+            && dashed_length + length <= DASHED_FRAMES_LENGTH;
+        if dashed {
+            dashed_length += length;
+        }
+        shown.push((r, dashed));
+    }
+    Some(shown)
 }
 
 /// The outline of `r` in dashes of `stroke`, drawn round the rectangle without a break at
@@ -1590,12 +1680,14 @@ fn region_info(images: &[RgbaImage], diff: &ImageDiff) -> Vec<RegionInfo> {
         .iter()
         .map(|&[x, y, rw, rh]| {
             let (mut pixels, mut added, mut removed) = (0u64, 0u64, 0u64);
+            let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
             for yy in y..(y + rh).min(h) {
                 for xx in x..(x + rw).min(w) {
                     if !diff.mask[(yy as usize) * (w as usize) + xx as usize] {
                         continue;
                     }
                     pixels += 1;
+                    (x0, y0, x1, y1) = (x0.min(xx), y0.min(yy), x1.max(xx), y1.max(yy));
                     match (shows(first, xx, yy), shows(last, xx, yy)) {
                         (false, true) => added += 1,
                         (true, false) => removed += 1,
@@ -1610,7 +1702,16 @@ fn region_info(images: &[RgbaImage], diff: &ImageDiff) -> Vec<RegionInfo> {
             } else {
                 RegionKind::Changed
             };
-            RegionInfo { kind, pixels }
+            let bounds = if pixels > 0 {
+                [x0, y0, x1 - x0 + 1, y1 - y0 + 1]
+            } else {
+                [x, y, rw, rh]
+            };
+            RegionInfo {
+                kind,
+                bounds,
+                pixels,
+            }
         })
         .collect()
 }
@@ -1619,9 +1720,14 @@ fn region_info(images: &[RgbaImage], diff: &ImageDiff) -> Vec<RegionInfo> {
 /// across; `None` where the image has nothing there.
 fn thumbnail(img: &RgbaImage, [x, y, w, h]: [u32; 4]) -> Option<ColorImage> {
     let pad = (w.max(h) / 8).max(2);
-    let (x0, y0) = (x.saturating_sub(pad), y.saturating_sub(pad));
-    let x1 = (x + w + pad).min(img.width());
-    let y1 = (y + h + pad).min(img.height());
+    // Each way at least the room to make [`THUMB_MIN_CROP`] pixels across.
+    let (px, py) = (
+        pad.max(THUMB_MIN_CROP.saturating_sub(w).div_ceil(2)),
+        pad.max(THUMB_MIN_CROP.saturating_sub(h).div_ceil(2)),
+    );
+    let (x0, y0) = (x.saturating_sub(px), y.saturating_sub(py));
+    let x1 = (x + w + px).min(img.width());
+    let y1 = (y + h + py).min(img.height());
     if x0 >= x1 || y0 >= y1 {
         return None;
     }
@@ -1641,43 +1747,9 @@ fn thumbnail(img: &RgbaImage, [x, y, w, h]: [u32; 4]) -> Option<ColorImage> {
     ))
 }
 
-/// Whether a block whose first and last image are `strength` apart at most differs so little
-/// between them that the eye may not see it change.
-fn is_faint(strength: u8) -> bool {
-    (1..FAINT).contains(&strength)
-}
-
-/// The marks drawn over the pixels that differ: those of which blocks, by whether the blocks
-/// differ faintly (`None` for all of them), and how strongly. `blink` is whether the blink view shows the
-/// last image now, and `None` in the other views.
-fn block_marks(shown: bool, blink: Option<bool>) -> Vec<(Option<bool>, f32)> {
-    match (shown, blink) {
-        (false, _) => Vec::new(),
-        (true, None) => vec![(None, MARK)],
-        (true, Some(false)) => vec![(Some(false), MARK)],
-        (true, Some(true)) => vec![(Some(false), MARK), (Some(true), FLASH)],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// In the blink view the marks of blocks that differ faintly are there with the last
-    /// image only, so they blink; every other mark stays, as in the other views.
-    #[test]
-    fn faint_blocks_blink_with_the_images() {
-        assert!(block_marks(false, Some(true)).is_empty());
-        assert_eq!(block_marks(true, None), [(None, MARK)]);
-        assert_eq!(block_marks(true, Some(false)), [(Some(false), MARK)]);
-        assert_eq!(
-            block_marks(true, Some(true)),
-            [(Some(false), MARK), (Some(true), FLASH)]
-        );
-        // A shade apart is faint; the same, or far apart, is not.
-        assert!(is_faint(1) && is_faint(FAINT - 1));
-        assert!(!is_faint(0) && !is_faint(FAINT) && !is_faint(255));
-    }
 
     /// Fitting shrinks a large image to the view and enlarges a small one, by whole steps past 2×;
     /// either way it is the display alone: the comparison keeps every pixel.
@@ -1738,7 +1810,37 @@ mod tests {
         // A thumbnail keeps a little room around its region, within the image.
         let t = thumbnail(&images[1], diff.regions[0]).unwrap();
         assert!(t.size[0] <= THUMB_PX as usize && t.size[1] <= THUMB_PX as usize);
+        // A region of a pixel or two is shown with what is round it.
+        let t = thumbnail(&images[1], [20, 4, 1, 1]).unwrap();
+        assert_eq!(t.size, [THUMB_MIN_CROP as usize + 1, 8]);
         assert!(thumbnail(&images[1], [100, 100, 4, 4]).is_none());
+    }
+
+    /// A click on a region's card selects it, and a second click on the same card unselects
+    /// it; a click on another card selects that one instead.
+    #[test]
+    fn a_second_click_on_a_card_unselects_its_region() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..2u8)
+            .map(|i| {
+                let path = dir.path().join(format!("{i}.png"));
+                let mut img = RgbaImage::from_pixel(64, 8, image::Rgba([0, 0, 0, 255]));
+                if i == 1 {
+                    img.put_pixel(1, 1, image::Rgba([255, 0, 0, 255]));
+                    img.put_pixel(60, 1, image::Rgba([255, 0, 0, 255]));
+                }
+                img.save(&path).unwrap();
+                path
+            })
+            .collect();
+        let mut v = ImageView::load(paths, &Config::default()).unwrap();
+        assert_eq!(v.diff.regions.len(), 2);
+        v.pick_card(0);
+        assert_eq!((v.cur, v.handles_escape()), (Some(0), true));
+        v.pick_card(1);
+        assert_eq!(v.cur, Some(1));
+        v.pick_card(1);
+        assert_eq!((v.cur, v.listed, v.handles_escape()), (None, None, false));
     }
 
     /// A view starts with the saved settings, hands its own changes to the app, and lines its
@@ -1815,6 +1917,46 @@ mod tests {
         }
     }
 
+    /// A region's frame goes round the pixels that differ, not the whole blocks they are in,
+    /// with a little room outside them at any zoom.
+    #[test]
+    fn region_frames_hug_the_pixels_that_differ() {
+        let clear = image::Rgba([0, 0, 0, 0]);
+        let red = image::Rgba([255, 0, 0, 255]);
+        let a = RgbaImage::from_pixel(64, 64, clear);
+        let mut b = a.clone();
+        // Two pixels apart in one 32-pixel block: the region is the block, the frame theirs.
+        b.put_pixel(5, 6, red);
+        b.put_pixel(9, 7, red);
+        let images = vec![a, b];
+        let diff = image_cmp::compare(&images.iter().collect::<Vec<_>>(), 0, 32);
+        assert_eq!(diff.regions, [[0, 0, 32, 32]]);
+        let info = region_info(&images, &diff);
+        assert_eq!(info[0].bounds, [5, 6, 5, 2]);
+        for zoom in [0.5, 1.0, 8.0] {
+            let r = frame_rect(egui::pos2(10.0, 20.0), zoom, info[0].bounds);
+            let pixels = Rect::from_min_size(
+                egui::pos2(10.0 + 5.0 * zoom, 20.0 + 6.0 * zoom),
+                vec2(5.0, 2.0) * zoom,
+            );
+            assert_eq!(r, pixels.expand(FRAME_MARGIN));
+        }
+    }
+
+    /// A click inside frames that overlap selects the region whose pixels are nearest it, and
+    /// a click outside every frame none.
+    #[test]
+    fn a_click_picks_the_nearest_of_overlapping_frames() {
+        let frame = |x: f32| Rect::from_min_size(pos2(x, 0.0), vec2(4.0, 4.0)).expand(FRAME_MARGIN);
+        let frames = || [(0, frame(0.0)), (1, frame(6.0))].into_iter();
+        // Both frames take x = 5: region 0's pixels end at 4, region 1's begin at 6.
+        assert!(frame(0.0).contains(pos2(5.5, 2.0)) && frame(6.0).contains(pos2(5.5, 2.0)));
+        assert_eq!(region_at(frames(), pos2(5.5, 2.0)), Some(1));
+        assert_eq!(region_at(frames(), pos2(4.5, 2.0)), Some(0));
+        assert_eq!(region_at(frames(), pos2(7.0, 2.0)), Some(1));
+        assert_eq!(region_at(frames(), pos2(50.0, 2.0)), None);
+    }
+
     /// A region's frame is dashed: broken into many pieces all round it, none of them inside.
     #[test]
     fn region_frames_are_dashed_all_round() {
@@ -1829,6 +1971,73 @@ mod tests {
             .reduce(|a, b| a.union(b))
             .unwrap();
         assert!(bounds.expand(0.01).contains_rect(r.shrink(1.0)));
+    }
+
+    /// The picture of the pixels that differ, tinted where regions are too many to frame, is
+    /// made only for a comparison with that many regions.
+    #[test]
+    fn the_pixel_mask_is_made_only_for_too_many_regions() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |dots: u32| {
+            let paths: Vec<_> = (0..2u8)
+                .map(|i| {
+                    let path = dir.path().join(format!("{dots}_{i}.png"));
+                    let mut img = RgbaImage::from_pixel(512, 512, image::Rgba([0, 0, 0, 255]));
+                    for d in (0..dots).filter(|_| i == 1) {
+                        // One pixel in every other block: no two regions touch.
+                        let (bx, by) = (d % 32 * 2, d / 32 * 2);
+                        img.put_pixel(bx * 8, by * 8, image::Rgba([255, 0, 0, 255]));
+                    }
+                    img.save(&path).unwrap();
+                    path
+                })
+                .collect();
+            // Blocks of 8 pixels, the default.
+            ImageView::load(paths, &Config::default()).unwrap()
+        };
+        let ctx = egui::Context::default();
+        let mut few = load(3);
+        few.ensure_textures(&ctx);
+        assert!(few.mask_tex.is_none());
+        let mut many = load(MAX_REGION_FRAMES as u32 + 1);
+        assert_eq!(many.diff.regions.len(), MAX_REGION_FRAMES + 1);
+        many.ensure_textures(&ctx);
+        assert!(many.mask_tex.is_some());
+    }
+
+    /// Frames are drawn only in view, dashed only where large enough, and not at all when
+    /// there are too many to draw quickly or tell apart.
+    #[test]
+    fn region_frames_stay_few_enough_to_draw_quickly() {
+        let view = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let big = Rect::from_min_size(pos2(10.0, 10.0), vec2(100.0, 40.0));
+        let small = Rect::from_min_size(pos2(200.0, 10.0), vec2(8.0, 30.0));
+        let away = Rect::from_min_size(pos2(900.0, 10.0), vec2(100.0, 40.0));
+        assert_eq!(
+            region_frames([big, small, away].into_iter(), view).unwrap(),
+            [(big, true), (small, false)]
+        );
+        let tiny = |i: usize| {
+            Rect::from_min_size(
+                pos2((i % 100) as f32 * 8.0, (i / 100) as f32 * 8.0),
+                vec2(6.0, 6.0),
+            )
+        };
+        assert_eq!(
+            region_frames((0..MAX_REGION_FRAMES).map(tiny), view).map(|f| f.len()),
+            Some(MAX_REGION_FRAMES)
+        );
+        // Too many to frame: the pixels are tinted instead.
+        assert!(region_frames((0..MAX_REGION_FRAMES + 1).map(tiny), view).is_none());
+        // Many out of view do not count.
+        let many = (0..10_000).map(|_| away).chain([big]);
+        assert_eq!(region_frames(many, view).unwrap(), [(big, true)]);
+        // Large frames are dashed only up to a total length; the rest are plain.
+        let whole = view.shrink(1.0);
+        let frames = region_frames((0..30).map(|_| whole), view).unwrap();
+        let dashed = frames.iter().filter(|(_, d)| *d).count();
+        assert!(dashed > 0 && dashed < 30, "{dashed}");
+        assert!(dashed as f32 * 2.0 * (whole.width() + whole.height()) <= DASHED_FRAMES_LENGTH);
     }
 
     #[test]

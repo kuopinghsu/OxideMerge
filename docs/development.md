@@ -225,6 +225,11 @@ it, without a screen grab, once the comparison is done, and then closes. Set
 first. Use `OXIDEMERGE_CONFIG_DIR` with a `config.json` that sets `language` to take a picture in
 another language.
 
+On macOS the window buttons (close, minimize, zoom) are drawn by the system, not by the program, so
+they are drawn into the picture's empty top-left corner as it is saved. For pictures taken before
+that, `cargo test --bin oxidemerge window_buttons_for_doc_pictures -- --ignored` adds them to the
+full-window pictures in `docs/images` and `images`, leaving any that have them already.
+
 To see where time goes, build with `PERF_LOG=1` (`make release PERF_LOG=1`, `make opt-size PERF_LOG=1`,
 or `make appimage PERF_LOG=1`) and set `OXIDEMERGE_PERF_LOG=1` (stderr) or
 `OXIDEMERGE_PERF_LOG=/path/to/file` (append). The log is left out of the program unless `PERF_LOG=1`

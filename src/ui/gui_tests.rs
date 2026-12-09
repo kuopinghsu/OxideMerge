@@ -8993,6 +8993,65 @@ fn requested_locks_reach_folder_and_image_views() {
     assert_eq!(std::fs::read(&images[0]).unwrap(), before);
 }
 
+/// Escape unselects the region selected in an image compare and leaves the tab open; with
+/// none selected, it closes the tab as in any view.
+#[test]
+fn escape_unselects_an_image_region_before_closing_the_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let images: Vec<_> = ["left.png", "right.png"]
+        .iter()
+        .map(|n| dir.path().join(n))
+        .collect();
+    for (i, path) in images.iter().enumerate() {
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([i as u8 * 255, 0, 0, 255]))
+            .save(path)
+            .unwrap();
+    }
+    let mut gui = Gui::start(
+        "image_escape",
+        Some(OpenRequest {
+            paths: images,
+            ..Default::default()
+        }),
+    );
+    gui.frames(2);
+    let Content::Image(v) = &mut gui.app.tabs[0].content else {
+        panic!("image view");
+    };
+    v.first_diff();
+    assert!(v.handles_escape(), "a region is selected");
+    // In focus mode Escape leaves it first, and the region stays selected.
+    gui.app.toggle_focus_diff();
+    gui.frames(2);
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.frames(2);
+    assert!(!gui.app.focus_diff, "Escape left focus mode");
+    let Content::Image(v) = &gui.app.tabs[0].content else {
+        panic!("image view");
+    };
+    assert!(v.handles_escape(), "the region is still selected");
+    // A dialog open over the view takes Escape to close, and the region stays selected.
+    gui.app.about = true;
+    gui.frames(2);
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.frames(2);
+    assert!(!gui.app.about, "Escape closes the dialog");
+    let Content::Image(v) = &gui.app.tabs[0].content else {
+        panic!("image view");
+    };
+    assert!(v.handles_escape(), "the region is still selected");
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.frames(2);
+    assert_eq!(gui.app.tabs.len(), 1, "the compare stays open");
+    let Content::Image(v) = &gui.app.tabs[0].content else {
+        panic!("image view");
+    };
+    assert!(!v.handles_escape(), "Escape unselected the region");
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.frames(2);
+    assert!(gui.app.tabs.is_empty(), "a second Escape closes the tab");
+}
+
 #[test]
 fn projects_round_trip_labels_locks_and_move_with_their_files() {
     let dir = tempfile::tempdir().unwrap();

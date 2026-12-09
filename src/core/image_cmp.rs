@@ -5,18 +5,12 @@ use image::RgbaImage;
 pub struct ImageDiff {
     pub width: u32,
     pub height: u32,
-    pub block_size: u32,
-    pub blocks_x: u32,
     /// Whether each pixel differs, row by row: what the blocks are worked out from, kept to
     /// mark the pixels themselves.
     pub mask: Vec<bool>,
     pub diff_pixels: u64,
     /// Bounding rectangles (x, y, w, h) of connected differing regions, in pixels.
     pub regions: Vec<[u32; 4]>,
-    /// The most any channel of a pixel differs between the first image and the last, block by
-    /// block; 0 for a block where these two do not differ. They are the two the blink view
-    /// shows in turn, so this tells whether the eye can see a block change there.
-    pub strength: Vec<u8>,
     /// Visualisation of the absolute difference between the first image and the others.
     pub diff_image: RgbaImage,
 }
@@ -59,7 +53,6 @@ pub fn compare(images: &[&RgbaImage], threshold: u8, block_size: u32) -> ImageDi
     let bx = width.div_ceil(bs).max(1);
     let by = height.div_ceil(bs).max(1);
     let mut blocks = vec![false; (bx * by) as usize];
-    let mut strength = vec![0u8; blocks.len()];
     let mut mask = Vec::with_capacity(width as usize * height as usize);
     let mut diff_pixels = 0u64;
     let first = images[0];
@@ -101,11 +94,7 @@ pub fn compare(images: &[&RgbaImage], threshold: u8, block_size: u32) -> ImageDi
             mask.push(d);
             if d {
                 diff_pixels += 1;
-                let block = ((y / bs) * bx + x / bs) as usize;
-                blocks[block] = true;
-                if differs(p0, pl, threshold) {
-                    strength[block] = strength[block].max(apart(p0, pl));
-                }
+                blocks[((y / bs) * bx + x / bs) as usize] = true;
             }
         }
     }
@@ -113,10 +102,7 @@ pub fn compare(images: &[&RgbaImage], threshold: u8, block_size: u32) -> ImageDi
     ImageDiff {
         width,
         height,
-        block_size: bs,
-        blocks_x: bx,
         mask,
-        strength,
         diff_pixels,
         regions,
         diff_image,
@@ -174,17 +160,10 @@ mod tests {
         let (a, shade, far) = (px(100), px(101), px(255));
         let d = compare(&[&a, &shade], 0, 8);
         assert_eq!(d.diff_image.get_pixel(0, 0).0, [255, 159, 159, 255]);
-        assert_eq!(d.strength, [1]);
-        // The middle image alone differs, and much: a full red, but nothing for the blink
-        // view to show between the first image and the last.
+        // The middle image alone differs, and much: a full red.
         let d = compare(&[&a, &far, &a], 0, 8);
         assert_eq!(d.diff_pixels, 64);
         assert_eq!(d.diff_image.get_pixel(0, 0).0, [255, 63, 63, 255]);
-        assert_eq!(d.strength, [0]);
-        // The last image is a shade off under a middle one far off: the blink view shows
-        // the shade.
-        let d = compare(&[&a, &far, &shade], 0, 8);
-        assert_eq!(d.strength, [1]);
         // One pixel that differs is the only one marked, though its whole block is the area.
         let mut one = a.clone();
         one.put_pixel(3, 2, image::Rgba([0, 0, 0, 255]));
@@ -193,7 +172,7 @@ mod tests {
         assert_eq!((marked, d.regions), (vec![2 * 8 + 3], vec![[0, 0, 8, 8]]));
         // Images that are the same have no difference at all.
         let d = compare(&[&a, &a], 0, 8);
-        assert_eq!((d.diff_pixels, d.strength), (0, vec![0]));
+        assert_eq!((d.diff_pixels, d.regions), (0, vec![]));
     }
 
     #[test]
