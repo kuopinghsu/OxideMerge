@@ -53,6 +53,47 @@ pub struct Decision {
     pub ambiguous_rename: bool,
 }
 
+/// Where a file stands in the review, as the review pane counts, lists and steps through files:
+/// each file is in exactly one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// No decision yet that holds: unreviewed, in review, or decided before the file changed.
+    Remaining,
+    /// Accepted or resolved, and unchanged since.
+    Accepted,
+    /// Marked as needing action, and unchanged since.
+    NeedsAction,
+}
+impl Decision {
+    pub fn standing(&self) -> Standing {
+        if self.stale {
+            return Standing::Remaining;
+        }
+        match self.state {
+            State::Unreviewed | State::InReview => Standing::Remaining,
+            State::Accepted | State::Resolved => Standing::Accepted,
+            State::NeedsAction => Standing::NeedsAction,
+        }
+    }
+}
+
+/// How far a review has come, by [`Standing`]: `accepted + needs_action + remaining` is every
+/// file, and `changed` counts those of the remaining that were decided before they changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    pub total: usize,
+    pub accepted: usize,
+    pub needs_action: usize,
+    pub remaining: usize,
+    pub changed: usize,
+}
+impl Progress {
+    /// The files decided: accepted or needing action.
+    pub fn reviewed(&self) -> usize {
+        self.accepted + self.needs_action
+    }
+}
+
 /// Fingerprints of one compared path: with the path (`fingerprint`) and without (`content`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prints {
@@ -84,6 +125,10 @@ pub struct Summary {
     pub needs_action: usize,
     pub resolved: usize,
     pub stale: usize,
+    /// The counts as the review panel shows them, each file once: a stale decision is
+    /// remaining here, where the counts above take it as needing action.
+    #[serde(default)]
+    pub standing: Progress,
     pub entries: BTreeMap<String, Decision>,
     pub provenance: String,
 }
@@ -127,6 +172,32 @@ impl Workspace {
         }
         Ok(())
     }
+    /// The decision on `path`, or none made yet.
+    pub fn decision(&self, path: &str) -> Decision {
+        self.entries.get(path).cloned().unwrap_or_default()
+    }
+    /// Where `path` stands in the review.
+    pub fn standing(&self, path: &str) -> Standing {
+        self.entries
+            .get(path)
+            .map_or(Standing::Remaining, Decision::standing)
+    }
+    /// How far the review of `paths` has come.
+    pub fn progress(&self, paths: impl IntoIterator<Item = String>) -> Progress {
+        let mut p = Progress::default();
+        for path in paths {
+            p.total += 1;
+            match self.standing(&path) {
+                Standing::Accepted => p.accepted += 1,
+                Standing::NeedsAction => p.needs_action += 1,
+                Standing::Remaining => p.remaining += 1,
+            }
+            if self.entries.get(&path).is_some_and(|d| d.stale) {
+                p.changed += 1;
+            }
+        }
+        p
+    }
     pub fn summary(&self, paths: impl IntoIterator<Item = String>) -> Summary {
         let entries: BTreeMap<_, _> = paths
             .into_iter()
@@ -135,7 +206,7 @@ impl Workspace {
                 (p, d)
             })
             .collect();
-        let mut s = Summary { policy: self.policy.clone(), version: 1, total: entries.len(), unreviewed: 0, in_review: 0, accepted: 0, needs_action: 0, resolved: 0, stale: 0, entries, provenance: "Captured review annotations; reviewer names are free-form, not authenticated. Stale decisions require renewed review.".into() };
+        let mut s = Summary { policy: self.policy.clone(), version: 1, total: entries.len(), unreviewed: 0, in_review: 0, accepted: 0, needs_action: 0, resolved: 0, stale: 0, standing: Progress::default(), entries, provenance: "Captured review annotations; reviewer names are free-form, not authenticated. Stale decisions require renewed review.".into() };
         for d in s.entries.values() {
             if d.stale {
                 s.stale += 1;
@@ -150,6 +221,7 @@ impl Workspace {
                 State::Resolved => s.resolved += 1,
             }
         }
+        s.standing = self.progress(s.entries.keys().cloned());
         s
     }
     /// Rebase never transfers an accepted state to a different fingerprint automatically. A
@@ -296,6 +368,56 @@ pub fn annotate_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_file_stands_in_one_place_and_changed_files_are_to_review_again() {
+        let mut workspace = Workspace::default();
+        let decided = |state, stale| Decision {
+            state,
+            stale,
+            ..Default::default()
+        };
+        for (path, d) in [
+            ("in_review", decided(State::InReview, false)),
+            ("accepted", decided(State::Accepted, false)),
+            ("resolved", decided(State::Resolved, false)),
+            ("needs", decided(State::NeedsAction, false)),
+            ("changed_accepted", decided(State::Accepted, true)),
+            ("changed_needs", decided(State::NeedsAction, true)),
+        ] {
+            workspace.entries.insert(path.into(), d);
+        }
+        let paths = [
+            "new",
+            "in_review",
+            "accepted",
+            "resolved",
+            "needs",
+            "changed_accepted",
+            "changed_needs",
+        ];
+        let p = workspace.progress(paths.map(String::from));
+        assert_eq!(
+            p,
+            Progress {
+                total: 7,
+                accepted: 2,
+                needs_action: 1,
+                remaining: 4,
+                changed: 2
+            }
+        );
+        assert_eq!(p.reviewed() + p.remaining, p.total);
+        assert_eq!(workspace.standing("new"), Standing::Remaining);
+        assert_eq!(workspace.standing("changed_accepted"), Standing::Remaining);
+        assert_eq!(workspace.standing("resolved"), Standing::Accepted);
+        // The exported summary carries the same counts, beside its own.
+        assert_eq!(workspace.summary(paths.map(String::from)).standing, p);
+        // Decisions that are not counted the same way are still kept, as they were made.
+        assert_eq!(
+            workspace.decision("changed_needs").state,
+            State::NeedsAction
+        );
+    }
     #[test]
     fn comparison_policy_changes_invalidate_decisions_and_converter_identity_is_scoped() {
         let mut options = DiffOptions::default();

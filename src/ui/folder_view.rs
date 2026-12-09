@@ -335,6 +335,22 @@ pub enum FolderPanel {
     Baselines,
 }
 
+/// What the review pane lists: the files that stand one way, or those changed since they were
+/// decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReviewFilter {
+    Standing(crate::core::review_state::Standing),
+    Changed,
+}
+impl ReviewFilter {
+    fn lists(self, decision: &crate::core::review_state::Decision) -> bool {
+        match self {
+            ReviewFilter::Standing(standing) => decision.standing() == standing,
+            ReviewFilter::Changed => decision.stale,
+        }
+    }
+}
+
 pub struct FolderView {
     /// Whether the side drawer is open, and the panel it shows.
     pub drawer_open: bool,
@@ -342,8 +358,8 @@ pub struct FolderView {
     merge_verification: Box<super::merge_verification::FolderVerification>,
     pub workspace: crate::core::review_state::Workspace,
     pub baseline_panel: Box<super::baseline_panel::BaselinePanel>,
-    review_filter: Option<crate::core::review_state::State>,
-    review_stale_only: bool,
+    /// What the review pane lists, when not every file.
+    review_filter: Option<ReviewFilter>,
     review_fingerprints:
         Option<super::analysis::Task<BTreeMap<String, crate::core::review_state::Prints>>>,
     review_checked: bool,
@@ -880,7 +896,6 @@ impl FolderView {
             workspace: Default::default(),
             baseline_panel: Box::new(super::baseline_panel::BaselinePanel::with_review_links()),
             review_filter: None,
-            review_stale_only: false,
             review_fingerprints: None,
             review_checked: false,
             review_resume: None,
@@ -1651,6 +1666,13 @@ impl FolderView {
         }
     }
 
+    /// Marks the last comparison as stopped before it compared every file, as a window test
+    /// cannot stop one at a chosen moment.
+    #[cfg(test)]
+    pub(crate) fn mark_stopped(&mut self) {
+        self.stopped = true;
+    }
+
     pub fn stop(&mut self) {
         if let Some(r) = &self.running {
             r.progress.abort.store(true, Ordering::Relaxed);
@@ -1882,7 +1904,7 @@ impl FolderView {
     }
 
     fn review_filtering(&self) -> bool {
-        self.review_filter.is_some() || self.review_stale_only
+        self.review_filter.is_some()
     }
 
     /// The files the review filter lists, in display order.
@@ -1890,21 +1912,10 @@ impl FolderView {
         self.flat_list(cfg)
             .into_iter()
             .filter(|&i| {
-                let decision = self
-                    .workspace
-                    .entries
-                    .get(&self.items[i].rel_path())
-                    .cloned()
-                    .unwrap_or_default();
                 !self.items[i].is_dir
-                    && self.review_filter.is_none_or(|s| {
-                        if decision.stale {
-                            s == crate::core::review_state::State::NeedsAction
-                        } else {
-                            decision.state == s
-                        }
+                    && self.review_filter.is_none_or(|filter| {
+                        filter.lists(&self.workspace.decision(&self.items[i].rel_path()))
                     })
-                    && (!self.review_stale_only || decision.stale)
             })
             .collect()
     }
@@ -4459,10 +4470,7 @@ impl FolderView {
     }
 
     fn review_ui(&mut self, ui: Option<&mut Ui>, cfg: &Config) {
-        use crate::core::{
-            analysis,
-            review_state::{Decision, State},
-        };
+        use crate::core::analysis;
         if self
             .workspace
             .bind_policy(&self.dopts, &self.fopts, &self.filter_spec)
@@ -4521,190 +4529,312 @@ impl FolderView {
             }
         }
         let Some(ui) = ui else { return };
-        {
-            if let Some(task) = &self.review_fingerprints {
-                task.status(ui);
-            }
-            let summary = self.workspace.summary(
-                self.items
-                    .iter()
-                    .filter(|i| !i.is_dir)
-                    .map(|i| i.rel_path()),
+        if let Some(task) = &self.review_fingerprints {
+            task.status(ui);
+        }
+        let progress = self.review_progress_ui(ui);
+        ui.add_space(theme::space::SM as f32);
+        ui.separator();
+        self.review_decision_ui(ui);
+        ui.add_space(theme::space::SM as f32);
+        ui.separator();
+        self.review_next_ui(ui, cfg, progress);
+    }
+
+    /// The paths of the files under review.
+    fn review_paths(&self) -> impl Iterator<Item = String> + '_ {
+        self.items
+            .iter()
+            .filter(|i| !i.is_dir)
+            .map(|i| i.rel_path())
+    }
+
+    /// First in the review pane, how far the review has come: the files reviewed out of all of
+    /// them, with a bar; how they stand; how many changed since they were decided; and the
+    /// filters, one for each of those counts, listing just the files counted. Returns the counts.
+    fn review_progress_ui(&mut self, ui: &mut Ui) -> crate::core::review_state::Progress {
+        use crate::core::review_state::Standing;
+        let progress = self.workspace.progress(self.review_paths());
+        let pal = widgets::pal(ui);
+        ui.label(
+            egui::RichText::new(tr("workspace.progress_title"))
+                .font(theme::semibold(theme::size::body())),
+        );
+        ui.label(
+            egui::RichText::new(trf(
+                "workspace.reviewed_of",
+                &[
+                    ("done", progress.reviewed().to_string()),
+                    ("total", progress.total.to_string()),
+                ],
+            ))
+            .font(theme::semibold(theme::size::body() * 1.5)),
+        );
+        // The bar: accepted, then needing action, out of every file.
+        let (bar, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(bar, 3.0, pal.border);
+        if progress.total > 0 {
+            let part = |n: usize| bar.width() * n as f32 / progress.total as f32;
+            let accepted = part(progress.accepted);
+            let needs = part(progress.needs_action);
+            let left = egui::Rect::from_min_size(bar.min, egui::vec2(accepted, bar.height()));
+            let right = egui::Rect::from_min_size(
+                bar.min + egui::vec2(accepted, 0.0),
+                egui::vec2(needs, bar.height()),
             );
-            ui.label(format!(
-                "{}: {} · {}: {} · {}: {} · {}: {}",
-                tr("workspace.unreviewed"),
-                summary.unreviewed,
-                tr("workspace.accepted"),
-                summary.accepted + summary.resolved,
-                tr("workspace.needs_action"),
-                summary.needs_action,
-                tr("workspace.stale"),
-                summary.stale
-            ));
-            ui.horizontal_wrapped(|ui| {
-                let mut changed = false;
-                let all = self.review_filter.is_none();
-                if widgets::filter_chip(ui, all, tr("analysis.all"), None, None).clicked() {
-                    self.review_filter = None;
-                    changed = !all;
+            painter.rect_filled(left.union(right), 3.0, pal.warning);
+            painter.rect_filled(left, 3.0, pal.success);
+        }
+        ui.label(
+            egui::RichText::new(trf(
+                "workspace.counts",
+                &[
+                    ("accepted", progress.accepted.to_string()),
+                    ("needs", progress.needs_action.to_string()),
+                    ("remaining", progress.remaining.to_string()),
+                ],
+            ))
+            .color(pal.text_dim),
+        );
+        if progress.changed > 0 {
+            ui.colored_label(
+                pal.warning,
+                trf(
+                    "workspace.changed_count",
+                    &[("n", progress.changed.to_string())],
+                ),
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            let mut pick = None;
+            let all = self.review_filter.is_none();
+            if widgets::filter_chip(ui, all, tr("analysis.all"), Some(progress.total), None)
+                .clicked()
+            {
+                pick = Some(None);
+            }
+            for (filter, key, n) in [
+                (
+                    ReviewFilter::Standing(Standing::Remaining),
+                    "workspace.remaining",
+                    progress.remaining,
+                ),
+                (
+                    ReviewFilter::Standing(Standing::Accepted),
+                    "workspace.accepted",
+                    progress.accepted,
+                ),
+                (
+                    ReviewFilter::Standing(Standing::NeedsAction),
+                    "workspace.needs_action",
+                    progress.needs_action,
+                ),
+                (ReviewFilter::Changed, "workspace.changed", progress.changed),
+            ] {
+                let on = self.review_filter == Some(filter);
+                if widgets::filter_chip(ui, on, tr(key), Some(n), None).clicked() {
+                    pick = Some(Some(filter));
                 }
-                for state in State::ALL {
-                    let on = self.review_filter == Some(state);
-                    if widgets::filter_chip(ui, on, tr(state.key()), None, None).clicked() && !on {
-                        self.review_filter = Some(state);
-                        changed = true;
+            }
+            if let Some(filter) = pick.filter(|&f| f != self.review_filter) {
+                self.review_filter = filter;
+                self.view_key = None;
+                self.list_gen += 1;
+            }
+        });
+        progress
+    }
+
+    /// Second, the decision on the file selected: its state, who decided and why, kept as
+    /// typed; and, above them, a warning when the file changed since it was decided.
+    fn review_decision_ui(&mut self, ui: &mut Ui) {
+        use crate::core::{
+            analysis,
+            review_state::{Decision, State},
+        };
+        let selected = self
+            .cursor
+            .and_then(|v| self.visible.get(v))
+            .copied()
+            .or_else(|| self.selected.iter().next().copied());
+        let Some(i) = selected.filter(|&i| !self.items[i].is_dir) else {
+            ui.weak(tr("workspace.select_file"));
+            return;
+        };
+        let path = self.items[i].rel_path();
+        self.workspace.current = Some(path.clone());
+        ui.label(egui::RichText::new(&path).font(theme::semibold(theme::size::body())));
+        let mut decision = self.workspace.decision(&path);
+        if decision.stale {
+            ui.colored_label(widgets::pal(ui).warning, tr("workspace.stale"));
+        }
+        if let Some(old) = &decision.renamed_from {
+            let key = if decision.ambiguous_rename {
+                "workspace.ambiguous_rename"
+            } else {
+                "workspace.renamed_from"
+            };
+            ui.label(trf(key, &[("path", old.clone())]));
+        }
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            for state in State::ALL {
+                // A decision made before the file changed stays shown, under the warning above.
+                let on = decision.state == state;
+                if widgets::filter_chip(ui, on, tr(state.key()), None, None).clicked() {
+                    match crate::core::review_state::prints(&path, &self.roots, &self.dopts) {
+                        Ok(prints) => {
+                            decision.id = analysis::identity(&(&path, &prints.fingerprint));
+                            decision.fingerprint = prints.fingerprint;
+                            decision.content = prints.content;
+                            decision.state = state;
+                            decision.stale = false;
+                            decision.ambiguous_rename = false;
+                            changed = true;
+                        }
+                        Err(e) => self.status = e.to_string(),
                     }
                 }
-                changed |=
-                    widgets::checkbox(ui, &mut self.review_stale_only, tr("workspace.stale"))
-                        .changed();
-                if changed {
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("workspace.reviewer"));
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut decision.reviewer)
+                        .char_limit(64)
+                        .desired_width(f32::INFINITY),
+                )
+                .changed();
+        });
+        changed |= ui
+            .add(
+                egui::TextEdit::multiline(&mut decision.comment)
+                    .hint_text(tr("workspace.comment"))
+                    .char_limit(4096)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            )
+            .changed();
+        changed |= ui
+            .add(
+                egui::TextEdit::singleline(&mut decision.rationale)
+                    .hint_text(tr("workspace.rationale"))
+                    .char_limit(4096)
+                    .desired_width(f32::INFINITY),
+            )
+            .changed();
+        if changed {
+            self.workspace.entries.insert(path, Decision { ..decision });
+            self.view_key = None;
+            self.list_gen += 1;
+        }
+    }
+
+    /// Last, what to do next: go to the next file still to review, the main action; the export
+    /// of the summary and new inputs for the review are kept apart, in a menu. The review is
+    /// said to be done only when none is left of the files of a comparison that ran to its end,
+    /// listing some, and whose earlier decisions have been checked against them; otherwise,
+    /// with nothing left, the button is just unavailable.
+    fn review_next_ui(
+        &mut self,
+        ui: &mut Ui,
+        cfg: &Config,
+        progress: crate::core::review_state::Progress,
+    ) {
+        use crate::core::analysis;
+        let any = progress.remaining > 0;
+        let done = !any
+            && progress.total > 0
+            && self.running.is_none()
+            && !self.stopped
+            && self.review_fingerprints.is_none();
+        ui.horizontal(|ui| {
+            let mut next = ui
+                .add_enabled_ui(any, |ui| widgets::primary_button(ui, tr("workspace.next")))
+                .inner;
+            if done {
+                next = next.on_disabled_hover_text(tr("workspace.all_reviewed"));
+            }
+            if next.clicked() {
+                if let Some((path, i)) = self.next_to_review() {
+                    self.review_filter = None;
                     self.view_key = None;
                     self.list_gen += 1;
+                    self.workspace.current = Some(path);
+                    self.reveal(i, cfg);
                 }
-            });
-            ui.horizontal_wrapped(|ui| {
-                if widgets::bar_secondary_button(ui, tr("workspace.next")).clicked() {
-                    let current = self.workspace.current.as_deref();
-                    let mut candidates: Vec<_> = self
-                        .items
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, i)| !i.is_dir)
-                        .filter(|(_, i)| {
-                            self.workspace
-                                .entries
-                                .get(&i.rel_path())
-                                .is_none_or(|d| d.state == State::Unreviewed || d.stale)
-                        })
-                        .map(|(i, item)| (item.rel_path(), i))
-                        .collect();
-                    candidates.sort();
-                    if let Some((path, i)) = candidates
-                        .iter()
-                        .find(|(p, _)| current.is_none_or(|c| p.as_str() > c))
-                        .or(candidates.first())
-                        .cloned()
-                    {
-                        self.review_filter = None;
-                        self.review_stale_only = false;
-                        self.view_key = None;
-                        self.list_gen += 1;
-                        self.workspace.current = Some(path);
-                        self.reveal(i, cfg);
-                    }
-                }
-                if widgets::bar_secondary_button(ui, tr("workspace.export")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("review-summary.json")
-                        .ask_save()
-                    {
-                        if let Err(e) = analysis::report(&summary, &path, &self.roots) {
-                            self.status = e.to_string();
-                        }
-                    }
-                }
-                if widgets::bar_secondary_button(ui, tr("workspace.update_inputs")).clicked() {
-                    let mut roots = Vec::new();
-                    for _ in 0..self.n() {
-                        if let Some(path) = rfd::FileDialog::new().ask_folder() {
-                            roots.push(path);
-                        } else {
-                            break;
-                        }
-                    }
-                    if roots.len() == self.n() {
-                        self.display_roots =
-                            roots.iter().map(|p| p.display().to_string()).collect();
-                        self.roots = roots;
-                        self.read_only = vec![true; self.n()];
-                        self.start_compare();
-                    }
-                }
-            });
-            let selected = self
-                .cursor
-                .and_then(|v| self.visible.get(v))
-                .copied()
-                .or_else(|| self.selected.iter().next().copied());
-            if let Some(i) = selected.filter(|&i| !self.items[i].is_dir) {
-                let path = self.items[i].rel_path();
-                self.workspace.current = Some(path.clone());
-                ui.add_space(theme::space::SM as f32);
-                ui.separator();
-                ui.label(egui::RichText::new(&path).font(theme::semibold(theme::size::body())));
-                let mut decision = self
-                    .workspace
-                    .entries
-                    .get(&path)
-                    .cloned()
-                    .unwrap_or_default();
-                let mut changed = false;
-                ui.horizontal_wrapped(|ui| {
-                    for state in State::ALL {
-                        let on = decision.state == state;
-                        if widgets::filter_chip(ui, on, tr(state.key()), None, None).clicked() {
-                            match crate::core::review_state::prints(&path, &self.roots, &self.dopts)
-                            {
-                                Ok(prints) => {
-                                    decision.id = analysis::identity(&(&path, &prints.fingerprint));
-                                    decision.fingerprint = prints.fingerprint;
-                                    decision.content = prints.content;
-                                    decision.state = state;
-                                    decision.stale = false;
-                                    decision.ambiguous_rename = false;
-                                    changed = true;
-                                }
-                                Err(e) => self.status = e.to_string(),
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.menu_button(tr("workspace.more"), |ui| {
+                    if ui.button(tr("workspace.export")).clicked() {
+                        ui.close();
+                        let summary = self.workspace.summary(self.review_paths());
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name("review-summary.json")
+                            .ask_save()
+                        {
+                            if let Err(e) = analysis::report(&summary, &path, &self.roots) {
+                                self.status = e.to_string();
                             }
                         }
                     }
+                    if ui.button(tr("workspace.update_inputs")).clicked() {
+                        ui.close();
+                        self.update_review_inputs();
+                    }
                 });
-                ui.horizontal(|ui| {
-                    ui.label(tr("workspace.reviewer"));
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut decision.reviewer)
-                                .char_limit(64)
-                                .desired_width(f32::INFINITY),
-                        )
-                        .changed();
-                });
-                changed |= ui
-                    .add(
-                        egui::TextEdit::multiline(&mut decision.comment)
-                            .hint_text(tr("workspace.comment"))
-                            .char_limit(4096)
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed();
-                changed |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut decision.rationale)
-                            .hint_text(tr("workspace.rationale"))
-                            .char_limit(4096)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed();
-                if decision.stale {
-                    ui.colored_label(ui.visuals().warn_fg_color, tr("workspace.stale"));
-                }
-                if let Some(old) = &decision.renamed_from {
-                    let key = if decision.ambiguous_rename {
-                        "workspace.ambiguous_rename"
-                    } else {
-                        "workspace.renamed_from"
-                    };
-                    ui.label(trf(key, &[("path", old.clone())]));
-                }
-                if changed {
-                    self.workspace.entries.insert(path, Decision { ..decision });
-                    self.view_key = None;
-                    self.list_gen += 1;
-                }
+            });
+        });
+        if done {
+            ui.weak(tr("workspace.all_reviewed"));
+        }
+    }
+
+    /// The file still to review that comes next by path after the one the review is on, or
+    /// else the first; worked out only when asked for, as it goes through every file.
+    fn next_to_review(&self) -> Option<(String, usize)> {
+        use crate::core::review_state::Standing;
+        let current = self.workspace.current.as_deref();
+        let remaining = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !item.is_dir)
+            .map(|(i, item)| (item.rel_path(), i))
+            .filter(|(path, _)| self.workspace.standing(path) == Standing::Remaining);
+        let mut first: Option<(String, usize)> = None;
+        let mut after: Option<(String, usize)> = None;
+        for (path, i) in remaining {
+            if first.as_ref().is_none_or(|(p, _)| path < *p) {
+                first = Some((path.clone(), i));
             }
+            if current.is_none_or(|c| path.as_str() > c)
+                && after.as_ref().is_none_or(|(p, _)| path < *p)
+            {
+                after = Some((path, i));
+            }
+        }
+        after.or(first)
+    }
+
+    /// Asks for new folders to review, one for each side, and compares them, read-only.
+    fn update_review_inputs(&mut self) {
+        let mut roots = Vec::new();
+        for _ in 0..self.n() {
+            if let Some(path) = rfd::FileDialog::new().ask_folder() {
+                roots.push(path);
+            } else {
+                break;
+            }
+        }
+        if roots.len() == self.n() {
+            self.display_roots = roots.iter().map(|p| p.display().to_string()).collect();
+            self.roots = roots;
+            self.read_only = vec![true; self.n()];
+            self.start_compare();
         }
     }
 
@@ -6234,7 +6364,7 @@ mod tests {
 
     #[test]
     fn steps_between_files_as_listed_and_waits_for_the_docked_compare() {
-        use crate::core::review_state::{Decision, State};
+        use crate::core::review_state::{Decision, Standing, State};
         let dir = tempfile::tempdir().unwrap();
         for (side, text) in [("left", "x\n"), ("right", "y\n")] {
             std::fs::create_dir_all(dir.path().join(side)).unwrap();
@@ -6278,7 +6408,7 @@ mod tests {
             };
             v.workspace.entries.insert(rel.into(), decision);
         }
-        v.review_filter = Some(State::NeedsAction);
+        v.review_filter = Some(ReviewFilter::Standing(Standing::NeedsAction));
         v.rebuild_visible(&cfg);
         v.edge_diff(true, &cfg);
         v.step_diff(true, &cfg);
@@ -6300,7 +6430,7 @@ mod tests {
         v.step_diff(true, &cfg);
         assert_eq!(v.take_notice(), Some("msg.no_next_file"));
         v.workspace.entries.get_mut("c.txt").unwrap().state = State::NeedsAction;
-        v.review_filter = Some(State::Resolved);
+        v.review_filter = Some(ReviewFilter::Changed);
         v.rebuild_visible(&cfg);
         v.edge_diff(true, &cfg);
         assert_eq!(v.take_notice(), Some("msg.no_listed_different_files"));

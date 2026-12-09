@@ -25,6 +25,14 @@ release on GitHub uses its section of this file as the release notes.
   what they paired, an *Expand* menu with the folding commands, and a *?* button with what the view
   pairs and counts. The text toolbar's counter counts tree changes there, without the line counts,
   and there is no second counter above the tree.
+- The review panel of a folder comparison shows the review's progress first, with a bar and the
+  files reviewed out of all of them; then the decision on the selected file; then *Next
+  unreviewed* as its main button, with *Export review summary…* and *Update review inputs…* moved
+  into a *More* menu. Each file counts once, as accepted, needing action or remaining, and the
+  filters list exactly the files each count names. A file changed since its review counts as
+  remaining, with a warning giving how many, and *Next unreviewed* now also visits files in
+  review and those changed since review. The exported review summary keeps its counts and adds the
+  panel's, under `standing`.
 - The details of the selected row below the Tree view are in a pane whose top edge is dragged to
   make it taller or shorter, and whose *Details* heading folds it away and back, keeping its
   height. The height and the fold carry over to the next Tree view and the next run. It used to

@@ -9217,6 +9217,58 @@ fn folder_review_reopens_without_sources_and_keeps_annotations_and_options() {
 }
 
 #[test]
+fn the_review_is_said_to_be_done_only_once_there_were_files_to_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::create_dir_all(d.join("empty-left")).unwrap();
+    std::fs::create_dir_all(d.join("empty-right")).unwrap();
+    write(d, &[("left/a.txt", "a old\n"), ("right/a.txt", "a new\n")]);
+    let reviewed = |done: usize, total: usize| {
+        trf(
+            "workspace.reviewed_of",
+            &[("done", done.to_string()), ("total", total.to_string())],
+        )
+    };
+    // Nothing to review: not said to be reviewed.
+    let mut gui = Gui::with_config(
+        "review_done_empty",
+        config(),
+        compare(&[d.join("empty-left"), d.join("empty-right")]),
+    );
+    gui.click(tr("drawer.toggle"));
+    gui.settle();
+    assert!(gui.shows(&reviewed(0, 0)));
+    assert!(!gui.shows(tr("workspace.all_reviewed")));
+    assert!(!gui.widget(tr("workspace.next")).enabled);
+    drop(gui);
+
+    // Every file decided: said so, and Next has nowhere to go.
+    let mut gui = Gui::with_config(
+        "review_done",
+        config(),
+        compare(&[d.join("left"), d.join("right")]),
+    );
+    gui.click(tr("drawer.toggle"));
+    gui.settle();
+    assert!(!gui.shows(tr("workspace.all_reviewed")));
+    gui.click(tr("workspace.next"));
+    gui.click(tr("workspace.accepted"));
+    gui.settle();
+    assert!(gui.shows(&reviewed(1, 1)));
+    assert!(gui.shows(tr("workspace.all_reviewed")));
+    assert!(!gui.widget(tr("workspace.next")).enabled);
+    // A comparison stopped before its end may have left files out: not said to be reviewed.
+    let Content::Folder(view) = &mut gui.app.tabs[0].content else {
+        panic!("Expected a folder comparison");
+    };
+    view.mark_stopped();
+    gui.settle();
+    assert!(gui.shows(&reviewed(1, 1)));
+    assert!(!gui.shows(tr("workspace.all_reviewed")));
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+#[test]
 fn review_pane_decisions_survive_a_saved_review_and_follow_renamed_files() {
     use crate::core::review_state::State;
     let dir = tempfile::tempdir().unwrap();
@@ -9237,20 +9289,41 @@ fn review_pane_decisions_survive_a_saved_review_and_follow_renamed_files() {
         config(),
         compare(&[d.join("left"), d.join("right")]),
     );
-    let counts = |unreviewed: usize, accepted: usize, needs: usize| {
-        format!(
-            "{}: {unreviewed} · {}: {accepted} · {}: {needs} ·",
-            tr("workspace.unreviewed"),
-            tr("workspace.accepted"),
-            tr("workspace.needs_action")
+    let counts = |remaining: usize, accepted: usize, needs: usize| {
+        trf(
+            "workspace.counts",
+            &[
+                ("accepted", accepted.to_string()),
+                ("needs", needs.to_string()),
+                ("remaining", remaining.to_string()),
+            ],
         )
     };
     gui.click(tr("drawer.toggle"));
     assert!(gui.shows(tr("workspace.title")));
     assert!(gui.shows_text(&counts(3, 0, 0)));
+    // Progress first, the decision on the file selected second, the next action last; the
+    // export and new inputs are kept in a menu.
+    let reviewed = |done: usize| {
+        trf(
+            "workspace.reviewed_of",
+            &[("done", done.to_string()), ("total", "3".into())],
+        )
+    };
+    assert!(gui.shows(&reviewed(0)));
+    assert!(gui.shows(tr("workspace.select_file")));
+    assert!(!gui.shows(tr("workspace.export")));
+    gui.click(tr("workspace.more"));
+    assert!(gui.shows(tr("workspace.export")) && gui.shows(tr("workspace.update_inputs")));
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.settle();
+    let at = |gui: &Gui, label: &str| gui.widgets.iter().position(|w| named(w, label));
+    assert!(at(&gui, &reviewed(0)) < at(&gui, tr("workspace.select_file")));
+    assert!(at(&gui, tr("workspace.select_file")) < at(&gui, tr("workspace.next")));
     gui.click(tr("workspace.next"));
     gui.click(tr("workspace.accepted"));
     assert!(gui.shows_text(&counts(2, 1, 0)));
+    assert!(gui.shows(&reviewed(1)));
     gui.click(tr("workspace.next"));
     gui.click(tr("workspace.needs_action"));
     let comment = gui
@@ -9327,6 +9400,30 @@ fn review_pane_decisions_survive_a_saved_review_and_follow_renamed_files() {
     assert!(gui.shows(&trf("workspace.renamed_from", &[("path", "a.txt".into())])));
     gui.click("b.txt");
     assert!(gui.shows(tr("workspace.stale")));
+    // The changed file is to review again: counted with the remaining, not as needing action,
+    // and its decision and comment are kept.
+    assert!(gui.shows_text(&counts(2, 1, 0)));
+    assert!(gui.shows(&trf("workspace.changed_count", &[("n", "1".into())])));
+    let Content::Folder(view) = &gui.app.tabs[0].content else {
+        panic!("Expected a folder review");
+    };
+    assert_eq!(view.workspace.entries["b.txt"].state, State::NeedsAction);
+    assert_eq!(view.workspace.entries["b.txt"].comment, "Check the wording");
+    gui.click(tr("workspace.changed"));
+    assert!(gui.shows("b.txt") && !gui.shows("renamed.txt") && !gui.shows("c.txt"));
+    gui.click(tr("analysis.all"));
+    // Next goes to each file still to review, the changed one among them.
+    gui.click("renamed.txt");
+    gui.click(tr("workspace.next"));
+    let current = |gui: &Gui| {
+        let Content::Folder(view) = &gui.app.tabs[0].content else {
+            panic!("Expected a folder review");
+        };
+        view.workspace.current.clone()
+    };
+    assert_eq!(current(&gui).as_deref(), Some("b.txt"));
+    gui.click(tr("workspace.next"));
+    assert_eq!(current(&gui).as_deref(), Some("c.txt"));
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
 }
 

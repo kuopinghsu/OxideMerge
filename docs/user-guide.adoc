@@ -3496,7 +3496,7 @@ the unified view's `+` and `-` signs show each row's side.
 To share a folder report without the paths of your folders, turn on *File → Export → Hide folder
 paths in reports* (`--report-hide-paths` on the command line). The report then names the folders by
 their sides, and their paths appear nowhere in it, review notes and the review summary included.
-HTML reports include review notes. Use *Export review summary…* in the review panel to share the
+HTML reports include review notes. Use *More* > *Export review summary…* in the review panel to share the
 workspace summary as a separate JSON file. File names and the differences shown can still be
 sensitive, so check the report before you share it.
 
@@ -4033,8 +4033,22 @@ difference by difference. The *Review workspace* tab of a folder comparison reco
 .The review workspace
 image::review.png[Review workspace]
 
-*Next unreviewed* takes you to the next file that still needs a review. To review single
-differences, open the file from its folder comparison.
+The panel shows, from top to bottom:
+
+*Review progress*:: How many files are reviewed out of all of them, with a bar, and how they
+stand. Every file counts in exactly one place: *accepted* (accepted or resolved), *need action*,
+or *remaining* (not reviewed yet, in review, or changed since it was reviewed). Reviewed files are
+the accepted ones and those that need action. When files changed since their review, a warning
+says how many. Click *Remaining*, *Accepted*, *Needs action* or *Changed since review* to list just
+those files; each shows the same count as the line above it.
+The selected file:: Its decision, reviewer, comment and rationale. A file that changed since its
+review shows *Changed since review — review again* above its decision, which is kept as it was
+until you choose a state again. With no file selected, the panel says to select one.
+*Next unreviewed*:: Takes you to the next remaining file, after the one you are on. It is
+unavailable once every file is reviewed. *More* holds *Export review summary…* and *Update review
+inputs…*.
+
+To review single differences, open the file from its folder comparison.
 
 To keep your decisions and your position, save the folder review (see <<folder-reviews>>).
 OxideMerge saves only after the comparison, the file operations and the check of earlier decisions
@@ -4049,7 +4063,9 @@ longer match.
 * A decision stays with a file that was renamed without changes, and notes the old name.
 * If several new files have the same content, each one is marked for a new review.
 * Changes to converted content, to converters or to rules can make earlier decisions invalid.
-* A decision that is out of date counts as needing action. It never counts as accepted.
+* A decision that is out of date counts as remaining in the panel. The exported summary counts it
+  as both needing action and stale, and also gives the panel's counts, under `standing`. It never
+  counts as accepted.
 * Editing a reviewed file makes the file's decision out of date, as well as the decision on each
   difference whose lines, or the two lines around them, the edit changed. Decisions on other
   differences remain.
