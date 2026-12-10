@@ -6380,6 +6380,115 @@ fn copying_into_a_locked_side_is_disabled_and_says_why() {
     assert!(!gui.widget(tr("cmd.auto_merge")).enabled);
 }
 
+/// A three-way merge calls its middle the base when it is the common ancestor, keeps conflict
+/// navigation with the other navigation, offers to take only a side that would change the
+/// result, and says where the result is saved and whether it is.
+#[test]
+fn a_merge_names_its_base_and_says_where_the_result_goes() {
+    use crate::ui::commands::Cmd;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("mine.txt", "a\nB\nc\nd\ne\n"),
+            ("base.txt", "a\nb\nc\nd\ne\n"),
+            ("theirs.txt", "a\nb\nc\nD\ne\n"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "merge_base",
+        compare(&[d.join("mine.txt"), d.join("base.txt"), d.join("theirs.txt")]),
+    );
+    let chips = |gui: &Gui| -> Vec<String> {
+        gui.widgets
+            .iter()
+            .filter(|w| {
+                [
+                    tr("side.left"),
+                    tr("side.middle"),
+                    tr("side.base"),
+                    tr("side.right"),
+                ]
+                .contains(&w.label.as_str())
+            })
+            .filter(|w| w.role != accesskit::Role::TextRun)
+            .map(|w| w.label.clone())
+            .collect()
+    };
+    let shown = chips(&gui);
+    assert!(shown.contains(&tr("side.base").to_string()), "{shown:?}");
+    assert!(!shown.contains(&tr("side.middle").to_string()), "{shown:?}");
+
+    // Conflict navigation is among the Differences tools, before the copies of the Merge group.
+    let next_conflict = gui.widget(&Cmd::NextConflict.tip()).rect;
+    let last = gui.widget(&Cmd::LastDiff.tip()).rect;
+    let copy = gui.widget(tr("cmd.copy_from_left")).rect;
+    assert!(last.right() <= next_conflict.left() && next_conflict.right() <= copy.left());
+
+    // Only the left changed in the first difference: the base already has the right's lines.
+    let saves = trf("merge.saved_to", &[("file", "base.txt".into())]);
+    assert!(gui.shows(&saves), "{}", gui.describe());
+    assert!(gui.widget(tr("merge.take_left")).enabled);
+    assert!(!gui.widget(tr("merge.take_right")).enabled);
+    gui.click(tr("merge.take_left"));
+    assert_eq!(gui.text_view().panes[1].doc.lines[1], "B");
+    assert!(!gui.widget(tr("merge.take_left")).enabled);
+    assert!(gui.shows(&trf("merge.unsaved_to", &[("file", "base.txt".into())])));
+    gui.click(tr("merge.save_result"));
+    assert!(gui.shows(&saves));
+    assert_eq!(read(&d.join("base.txt")), "a\nB\nc\nd\ne\n");
+
+    // Its report calls the middle the base too.
+    let job = gui
+        .text_view()
+        .html_report_job("", crate::core::report::ReportDetail::default());
+    let html = job();
+    assert!(
+        html.contains(&format!("<b>{}</b>", tr("side.base"))),
+        "{html}"
+    );
+    assert_eq!(crate::core::report::side_name(1, 3), tr("side.base"));
+}
+
+/// A conflict file with the base's text calls its middle the base; one without it (diff2
+/// style), whose middle holds only the common lines, calls it the middle.
+#[test]
+fn a_conflict_file_calls_its_middle_the_base_only_when_it_has_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            (
+                "diff3.txt",
+                "a\n<<<<<<< ours\nmine\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> theirs\nz\n",
+            ),
+            (
+                "diff2.txt",
+                "a\n<<<<<<< ours\nmine\n=======\ntheirs\n>>>>>>> theirs\nz\n",
+            ),
+        ],
+    );
+    let mut gui = Gui::start("conflict_base", compare(&[d.join("diff3.txt")]));
+    assert!(gui.text_view().middle_is_base);
+    assert!(gui.shows(tr("side.base")));
+    gui.app.open(OpenRequest {
+        paths: vec![d.join("diff2.txt")],
+        ..Default::default()
+    });
+    gui.settle();
+    assert!(!gui.text_view().middle_is_base);
+    assert!(gui.shows(tr("side.middle")));
+    let html = gui
+        .text_view()
+        .html_report_job("", crate::core::report::ReportDetail::default())();
+    assert!(
+        html.contains(&format!("<b>{}</b>", tr("side.middle"))),
+        "{html}"
+    );
+}
+
 /// The drawer's Changes list names each difference by its lines and what changed, and goes to
 /// the one chosen; the pane headers say whether each side can be typed into and has changes.
 #[test]
@@ -14551,4 +14660,161 @@ fn a_tables_cell_details_fold_away_and_stay_folded() {
     gui.click(show);
     gui.settle();
     assert!(gui.shows(hide), "and shows them again");
+}
+
+/// Every control on a comparison's toolbar is centered on the same line, whatever group it is
+/// in and at either density: a wrapping row once let each group sit a little lower than the
+/// one before it, and in compact density a control taller than the buttons did the same.
+#[test]
+fn toolbar_controls_share_one_center_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "one\ntwo\nthree\n"),
+            ("right/a.txt", "one\n2\n3\n"),
+            ("right/b.txt", "new\n"),
+        ],
+    );
+    for (name, shade) in [("a.png", 10u8), ("b.png", 200)] {
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([shade, 0, 0, 255]))
+            .save(d.join(name))
+            .unwrap();
+    }
+    let views: [(&'static str, Vec<PathBuf>, &str); 3] = [
+        (
+            "toolbar_line_folders",
+            vec![d.join("left"), d.join("right")],
+            tr("cmd.refresh"),
+        ),
+        (
+            "toolbar_line_images",
+            vec![d.join("a.png"), d.join("b.png")],
+            tr("img.side_by_side"),
+        ),
+        (
+            "toolbar_line_text",
+            vec![d.join("left/a.txt"), d.join("right/a.txt")],
+            tr("btn.export_html"),
+        ),
+    ];
+    use accesskit::Role;
+    for compact in [false, true] {
+        for (name, paths, anchor) in &views {
+            let name: &'static str = if compact {
+                Box::leak(format!("{name}_compact").into_boxed_str())
+            } else {
+                name
+            };
+            let mut cfg = config();
+            cfg.compact_density = compact;
+            let mut gui = Gui::with_config(name, cfg, compare(paths));
+            gui.settle();
+            let anchor = *anchor;
+            let line = gui.widget(anchor).rect.center().y;
+            let off: Vec<(String, f32)> = gui
+                .widgets
+                .iter()
+                .filter(|w| matches!(w.role, Role::Button | Role::CheckBox | Role::RadioButton))
+                .map(|w| (w.label.clone(), w.rect.center().y))
+                .filter(|(_, y)| (y - line).abs() < 12.0 && (y - line).abs() > 0.5)
+                .collect();
+            let on = gui
+                .widgets
+                .iter()
+                .filter(|w| matches!(w.role, Role::Button | Role::CheckBox | Role::RadioButton))
+                .filter(|w| (w.rect.center().y - line).abs() <= 0.5)
+                .count();
+            assert!(on >= 5, "{name}: {}", gui.describe());
+            assert!(off.is_empty(), "{name}: off the line {line}: {off:?}");
+        }
+    }
+}
+
+/// An image compare's comparison options open, from the toolbar's row and from its More menu
+/// when the window is narrow, and stay open while used.
+#[test]
+fn image_comparison_options_open_from_the_row_and_the_more_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    for (name, shade) in [("a.png", 10u8), ("b.png", 200)] {
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([shade, 0, 0, 255]))
+            .save(d.join(name))
+            .unwrap();
+    }
+    let mut cfg = config();
+    cfg.language = "en".into();
+    let mut gui = Gui::with_config(
+        "image_options",
+        cfg,
+        compare(&[d.join("a.png"), d.join("b.png")]),
+    );
+    gui.settle();
+    gui.click(tr("img.advanced"));
+    gui.frames(3);
+    assert!(gui.shows(tr("img.threshold")), "{}", gui.describe());
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.frames(3);
+    assert!(!gui.shows(tr("img.threshold")));
+
+    gui.screen = egui::vec2(600.0, 600.0);
+    gui.frames(6);
+    assert!(!gui.shows(tr("img.advanced")), "in the closed More menu");
+    gui.click(tr("toolbar.more"));
+    gui.frames(3);
+    gui.click(tr("img.advanced"));
+    gui.frames(3);
+    let field = gui.widget(tr("img.threshold")).rect;
+    gui.click_at(field.center());
+    gui.frames(3);
+    assert!(gui.shows(tr("img.threshold")), "{}", gui.describe());
+}
+
+/// The start page's buttons sit on the line of what is beside them: Compare and More options,
+/// and the recent list's Clear and its heading.
+#[test]
+fn the_start_pages_buttons_line_up_with_what_is_beside_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let cfg = Config {
+        recent_compares: vec![vec![
+            d.join("a").display().to_string(),
+            d.join("b").display().to_string(),
+        ]],
+        ..config()
+    };
+    let mut gui = Gui::with_config("start_lines", cfg, None);
+    gui.settle();
+    let center = |gui: &Gui, label: &str| gui.widget(label).rect.center().y;
+    let compare = center(&gui, tr("btn.compare"));
+    let more = center(&gui, tr("start.more_options"));
+    assert!((compare - more).abs() <= 0.5, "{compare} {more}");
+    let heading = gui
+        .widgets
+        .iter()
+        .find(|w| w.role == accesskit::Role::Label && w.label == tr("label.recent"))
+        .map(|w| w.rect.center().y)
+        .expect("the recent list's heading");
+    let clear = center(&gui, tr("menu.clear_recent"));
+    assert!((heading - clear).abs() <= 1.0, "{heading} {clear}");
+    // The toast saying so: its text, Undo and Close on one line.
+    gui.click(tr("menu.clear_recent"));
+    gui.frames(3);
+    let said = gui
+        .widgets
+        .iter()
+        .find(|w| w.role == accesskit::Role::Label && w.label == tr("msg.recent_cleared"))
+        .map(|w| w.rect.center().y)
+        .expect("the toast");
+    for button in [tr("cmd.undo"), tr("btn.close")] {
+        let y = gui
+            .widgets
+            .iter()
+            .filter(|w| w.role == accesskit::Role::Button && w.label == button)
+            .map(|w| w.rect.center().y)
+            .min_by(|a, b| (a - said).abs().total_cmp(&(b - said).abs()))
+            .unwrap();
+        assert!((y - said).abs() <= 1.0, "{button}: {y} against {said}");
+    }
 }

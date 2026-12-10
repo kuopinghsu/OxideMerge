@@ -2673,6 +2673,9 @@ pub struct TextView {
     pub drawer_tab: TextPanel,
     /// The difference the Changes list last scrolled to.
     changes_shown: Option<usize>,
+    /// Of three files, the middle one is the common ancestor of the other two, and is called
+    /// the base. A conflict file without the base's text keeps calling it the middle.
+    pub middle_is_base: bool,
     pub review_decision: Option<Box<crate::core::review_state::Decision>>,
     pub review_dirty: bool,
     semantic_mode: bool,
@@ -2864,6 +2867,7 @@ impl TextView {
             drawer_memory: "text_drawer",
             drawer_tab: TextPanel::Review,
             changes_shown: None,
+            middle_is_base: true,
             review_decision: None,
             review_dirty: false,
             semantic_mode: false,
@@ -3665,13 +3669,13 @@ impl TextView {
         } else {
             let missing: Vec<&str> = (0..n)
                 .filter(|&p| self.sync_pending[p].is_none())
-                .map(|p| side_name(p, n))
+                .map(|p| self.side(p))
                 .collect();
             self.status = trf(
                 "sync.pick",
                 &[
                     ("line", (line + 1).to_string()),
-                    ("side", side_name(pane, n).to_string()),
+                    ("side", self.side(pane).to_string()),
                     ("others", missing.join(" / ")),
                 ],
             );
@@ -4432,8 +4436,18 @@ impl TextView {
         }
     }
 
+    /// What side `p` is called: in a three-way merge whose middle file is the common
+    /// ancestor of the other two, the middle is the base.
+    pub fn side(&self, p: usize) -> &'static str {
+        if self.n() == 3 && p == 1 && !self.middle_is_base {
+            tr("side.middle")
+        } else {
+            side_name(p, self.n())
+        }
+    }
+
     fn read_only_message(&self, pane: usize) -> String {
-        let side = side_name(pane, self.n()).to_string();
+        let side = self.side(pane).to_string();
         let key = if self.panes[pane].doc.compare_only {
             "msg.side_compare_only"
         } else {
@@ -6599,17 +6613,20 @@ impl TextView {
                 summary,
             )
         });
+        let base = self.n() == 3 && self.middle_is_base;
         Box::new(move || {
-            let refs: Vec<&[String]> = lines.iter().map(Vec::as_slice).collect();
-            let report = crate::core::report::text_report(
-                format, &titles, &refs, &diff, &opts, &notes, &rules, detail,
-            );
-            match &table {
-                Some((m, counts, warnings, summary)) => {
-                    table_match::annotate_report(report, format, m, (counts, warnings), summary)
+            crate::core::report::with_middle_as_base(base, || {
+                let refs: Vec<&[String]> = lines.iter().map(Vec::as_slice).collect();
+                let report = crate::core::report::text_report(
+                    format, &titles, &refs, &diff, &opts, &notes, &rules, detail,
+                );
+                match &table {
+                    Some((m, counts, warnings, summary)) => {
+                        table_match::annotate_report(report, format, m, (counts, warnings), summary)
+                    }
+                    None => report,
                 }
-                None => report,
-            }
+            })
         })
     }
 
@@ -6650,12 +6667,15 @@ impl TextView {
             })
             .into_iter()
             .collect();
+        let base = self.n() == 3 && self.middle_is_base;
         Box::new(move || {
-            let refs: Vec<&[String]> = lines.iter().map(Vec::as_slice).collect();
-            let fonts = crate::ui::fonts::document_fonts(&lang);
-            crate::core::pdf_report::text_pdf(
-                &titles, &refs, &diff, &opts, &notes, &rules, &sections, &fonts, &pdf,
-            )
+            crate::core::report::with_middle_as_base(base, || {
+                let refs: Vec<&[String]> = lines.iter().map(Vec::as_slice).collect();
+                let fonts = crate::ui::fonts::document_fonts(&lang);
+                crate::core::pdf_report::text_pdf(
+                    &titles, &refs, &diff, &opts, &notes, &rules, &sections, &fonts, &pdf,
+                )
+            })
         })
     }
 
@@ -6797,7 +6817,7 @@ impl TextView {
     /// Line statistics of every pair of sides: the pair's name, then its counts.
     pub fn statistics(&self) -> Vec<(String, diff::Stats)> {
         let n = self.n();
-        let name = |a: usize, b: usize| format!("{} ↔ {}", side_name(a, n), side_name(b, n));
+        let name = |a: usize, b: usize| format!("{} ↔ {}", self.side(a), self.side(b));
         if n == 2 {
             return vec![(name(0, 1), self.diff.stats())];
         }
@@ -7560,7 +7580,7 @@ impl TextView {
         } else if let Some(pane) = self.panes.get(self.active_pane) {
             s.push_str(&format!(
                 "  |  {}: {}",
-                side_name(self.active_pane, self.n()),
+                self.side(self.active_pane),
                 tr(Self::access_key(&pane.doc))
             ));
             if pane.doc.modified {
@@ -8225,6 +8245,33 @@ impl TextView {
                 if widgets::icon_button(ui, Icon::Last, &Cmd::LastDiff.tip()).clicked() {
                     self.last_diff();
                 }
+                // Going from conflict to conflict is navigation too: the Merge group only
+                // resolves.
+                if self.n() == 3 && !self.compare_only() {
+                    widgets::toolbar_sep(ui);
+                    if widgets::icon_button_hint(
+                        ui,
+                        Icon::PrevConflict,
+                        &Cmd::PrevConflict.tip_if(self.keys_enabled),
+                        tr("tip.nav_conflict"),
+                    )
+                    .clicked()
+                        && !self.prev_diff(true)
+                    {
+                        self.step_conflict = Some(false);
+                    }
+                    if widgets::icon_button_hint(
+                        ui,
+                        Icon::NextConflict,
+                        &Cmd::NextConflict.tip_if(self.keys_enabled),
+                        tr("tip.nav_conflict"),
+                    )
+                    .clicked()
+                        && !self.next_diff(true)
+                    {
+                        self.step_conflict = Some(true);
+                    }
+                }
             });
             // The compare options in force; frozen reviews are read-only.
             let frozen = self.frozen_options.is_some();
@@ -8348,29 +8395,6 @@ impl TextView {
                         self.copy_all(1, 0);
                     }
                 } else {
-                    if widgets::icon_button_hint(
-                        ui,
-                        Icon::PrevConflict,
-                        &Cmd::PrevConflict.tip_if(self.keys_enabled),
-                        tr("tip.nav_conflict"),
-                    )
-                    .clicked()
-                        && !self.prev_diff(true)
-                    {
-                        self.step_conflict = Some(false);
-                    }
-                    if widgets::icon_button_hint(
-                        ui,
-                        Icon::NextConflict,
-                        &Cmd::NextConflict.tip_if(self.keys_enabled),
-                        tr("tip.nav_conflict"),
-                    )
-                    .clicked()
-                        && !self.next_diff(true)
-                    {
-                        self.step_conflict = Some(true);
-                    }
-                    widgets::toolbar_sep(ui);
                     // Everything here goes into the middle. The keys of the commands that do
                     // the same are shown; Alt+arrow copies from the side the caret is in, so
                     // it is not given for the current difference. Auto merge has no key.
@@ -8589,14 +8613,38 @@ impl TextView {
             if let Some(b) = cur.filter(|_| editable) {
                 // What to take for the current difference: in the More menu when the bar is too
                 // narrow, unlike the conflicts left and saving.
+                // Taking a side whose lines the result already has would change nothing.
+                let has = |side: usize| {
+                    let blk = &self.diff.blocks[b];
+                    self.panes[side].doc.lines.get(blk.ranges[side].clone())
+                        == self.panes[1].doc.lines.get(blk.ranges[1].clone())
+                };
+                let (left_in, right_in) = (has(0), has(2));
+                let (left_name, right_name) = (self.side(0), self.side(2));
                 let (from_left, both, from_right, resolve) = widgets::tool_extra(ui, |ui| {
                     widgets::toolbar_sep(ui);
-                    let take = |ui: &mut Ui, icon, key| {
-                        widgets::bar_button(ui, true, icon, tr(key), false).clicked()
+                    let take = |ui: &mut Ui, icon, key, taken: Option<&str>| {
+                        let why =
+                            taken.map(|side| trf("merge.already_has", &[("side", side.into())]));
+                        let r = widgets::bar_button(ui, why.is_none(), icon, tr(key), false);
+                        match why {
+                            Some(why) => r.on_disabled_hover_text(why).clicked(),
+                            None => r.clicked(),
+                        }
                     };
-                    let from_left = take(ui, Some(Icon::CopyRight), "merge.take_left");
-                    let both = conflict && take(ui, None, "merge.take_both");
-                    let from_right = take(ui, Some(Icon::CopyLeft), "merge.take_right");
+                    let from_left = take(
+                        ui,
+                        Some(Icon::CopyRight),
+                        "merge.take_left",
+                        left_in.then_some(left_name),
+                    );
+                    let both = conflict && take(ui, None, "merge.take_both", None);
+                    let from_right = take(
+                        ui,
+                        Some(Icon::CopyLeft),
+                        "merge.take_right",
+                        right_in.then_some(right_name),
+                    );
                     let resolve = open.is_some()
                         && widgets::bar_button(
                             ui,
@@ -8620,20 +8668,42 @@ impl TextView {
                 }
             }
             let label = tr("merge.save_result");
-            let width = ui
-                .painter()
-                .layout_no_wrap(
-                    label.to_owned(),
-                    FontId::proportional(theme::size::dense()),
-                    Color32::PLACEHOLDER,
-                )
-                .size()
-                .x
-                + 32.0;
+            // Where the result goes, and whether it has changes not written there yet.
+            let output = self.panes[1].doc.path.clone();
+            let file = output
+                .as_deref()
+                .and_then(std::path::Path::file_name)
+                .map(|f| f.to_string_lossy().into_owned());
+            let destination = match (&file, modified) {
+                (Some(f), true) => trf("merge.unsaved_to", &[("file", f.clone())]),
+                (Some(f), false) => trf("merge.saved_to", &[("file", f.clone())]),
+                (None, _) => tr("merge.save_asks").to_string(),
+            };
+            let font = FontId::proportional(theme::size::dense());
+            let text_w = |t: &str| {
+                ui.painter()
+                    .layout_no_wrap(t.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                    .size()
+                    .x
+            };
+            let width = text_w(label) + 32.0 + text_w(&destination) + 12.0;
             widgets::toolbar_end(ui, width, |ui| {
                 ui.add_space(4.0);
                 let r = widgets::bar_button(ui, modified, None, label, left == 0)
                     .on_hover_text(Cmd::Save.tip_if(keys));
+                let shown = ui.add(
+                    egui::Label::new(RichText::new(&destination).font(font.clone()).color(
+                        if modified || file.is_none() {
+                            pal.warning
+                        } else {
+                            pal.text_dim
+                        },
+                    ))
+                    .truncate(),
+                );
+                if let Some(path) = &output {
+                    shown.on_hover_text(path.display().to_string());
+                }
                 if r.clicked() {
                     self.commit_pending_edit();
                     if let Err(e) = self.save_pane(1) {
@@ -9230,6 +9300,7 @@ impl TextView {
         let header = widgets::PaneHeader {
             side: p,
             panes: n,
+            label: self.side(p),
             active,
             name: &name,
             dir: &dir,
@@ -9813,8 +9884,8 @@ impl TextView {
                 painter.rect_filled(slot, theme::radius::XS, bg);
             }
             let label = match row.line(p) {
-                Some(l) => format!("{} {}", side_name(p, n), l + 1),
-                None => side_name(p, n).to_string(),
+                Some(l) => format!("{} {}", self.side(p), l + 1),
+                None => self.side(p).to_string(),
             };
             painter.text(
                 slot.left_top() + vec2(4.0, 1.0),
@@ -9870,12 +9941,7 @@ impl TextView {
             if widgets::dialog_title(ui, tr("dlg.bookmark_comment")) {
                 open = false;
             }
-            ui.label(format!(
-                "{} {} {}",
-                side_name(p, self.n()),
-                tr("label.line"),
-                l + 1
-            ));
+            ui.label(format!("{} {} {}", self.side(p), tr("label.line"), l + 1));
             let r = ui.add(
                 egui::TextEdit::multiline(&mut text)
                     .desired_rows(4)
@@ -11741,7 +11807,7 @@ impl TextView {
             } else if n == 2 && present == [1] {
                 tr("table.state_added").to_string()
             } else {
-                let sides: Vec<&str> = present.iter().map(|&q| side_name(q, n)).collect();
+                let sides: Vec<&str> = present.iter().map(|&q| self.side(q)).collect();
                 trf("table.state_only", &[("sides", sides.join(", "))])
             };
             (vec![only], true)
@@ -11880,7 +11946,7 @@ impl TextView {
                         ui.columns(n, |columns| {
                             for (q, ui) in columns.iter_mut().enumerate() {
                                 ui.horizontal_wrapped(|ui| {
-                                    widgets::side_chip(ui, q, n);
+                                    widgets::side_chip_named(ui, q, n, self.side(q));
                                     if let Some(place) = address(q) {
                                         ui.weak(RichText::new(place).monospace());
                                     }
@@ -12293,9 +12359,9 @@ impl TextView {
             let (p, column) = shown[i];
             let letters = column_letters(column);
             if group_titles[group_of[i]] == letters {
-                side_name(p, n).to_string()
+                self.side(p).to_string()
             } else {
-                format!("{} · {letters}", side_name(p, n))
+                format!("{} · {letters}", self.side(p))
             }
         };
         let header_changed =
@@ -12690,7 +12756,7 @@ impl TextView {
                                                             egui::Button::new(format!(
                                                                 "{} → {}",
                                                                 tr("table.copy_cell"),
-                                                                side_name(to, n)
+                                                                self.side(to)
                                                             )),
                                                         )
                                                         .clicked()
@@ -13879,6 +13945,7 @@ impl TextView {
                     let color = widgets::pal(ui).text_dim;
                     widgets::info_bar(ui, Icon::Help, tr("text.pdf_inferred"), color);
                 }
+                view.middle_is_base = self.middle_is_base;
                 view.ui(ui, c, cfg.location_lane());
                 if let Some(forward) = view.step_file.take() {
                     self.step_file = Some(forward);
@@ -14273,7 +14340,7 @@ impl TextView {
         const PAGE: usize = 100;
         let pages = count.div_ceil(PAGE).max(1);
         self.semantic_page = self.semantic_page.min(pages - 1);
-        ui.horizontal(|ui| {
+        widgets::button_row(ui, |ui| {
             if widgets::icon_button_enabled(
                 ui,
                 self.semantic_page > 0,

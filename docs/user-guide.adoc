@@ -301,7 +301,7 @@ Compare files or folders:: Enter a *Left* path and a *Right* path.
 * A line under the fields says what is still needed: a side with no path, or a path where nothing
   is found. When every side names something, it says *Ready to compare* and the kind of
   comparison, and *Compare* is shown as the main button.
-* With *3-way* chosen in the *Start* row, the form is titled *3-way merge* and adds a *Middle* path
+* With *3-way* chosen in the *Start* row, the form is titled *3-way merge* and adds a *Base* path
   for the base both sides started from. *Conflict* is the other way into a 3-way merge: it opens
   one file that already holds conflict markers.
 * Click *More options…* to open the *Select files or folders* dialog with these paths.
@@ -438,7 +438,7 @@ To use the *Select files or folders* dialog:
 
 . Enter or browse for the *Left* and *Right* paths. A path can be a file, a folder, or an address
   that starts with `http://` or `https://`. To compare three versions, turn on *3-way compare* and
-  enter a *Middle* path.
+  enter a *Base* path.
 . Turn on *Read-only* next to a side to protect it from changes. *Swap left/right* exchanges the two
   sides.
 . For folders, choose *Include subfolders*, a *Filter* and a *Compare method*.
@@ -1317,7 +1317,10 @@ image::three.png[Three-way text comparison]
 
 A three-way merge combines two edited versions of a file. Open the files in this order: your
 version, the base, the other version. OxideMerge compares the left and right versions with the base
-and combines the changes in the middle pane.
+and combines the changes in the middle pane. OxideMerge calls the middle side of every three-way
+comparison, of files or folders, *Base*, in the window and in reports. A conflict file without the
+base's text (see <<conflict-files>>) calls it *Middle* instead: there it holds only the lines both
+sides share.
 
 ==== Step 1: Choose the output file
 
@@ -1339,11 +1342,17 @@ TIP: If you use the left and right panes only as sources, make them read-only.
 The merge bar above the panes shows how many conflicts are left and provides these buttons:
 
 * *Next conflict*.
-* *Take left*, *Take both* and *Take right*, which apply to the current conflict.
+* *Take left*, *Take both* and *Take right*, which apply to the current conflict. *Take left* and
+  *Take right* are disabled when the result already has that side's lines; pointing at one says so.
 * *Mark resolved*, for a conflict that you have edited by hand. It keeps the middle text as it is
   and counts the conflict as resolved.
 * *Save result*, at the right end, which saves the middle pane. It becomes the main button when no
-  conflicts are left.
+  conflicts are left. Beside it, the bar names the file the result is saved to (point at it for the
+  whole path) and says *Not saved* while the result has changes not written there. When the result
+  has no file yet, it says that *Save result* asks where to save it.
+
+The toolbar keeps going from difference to difference and from conflict to conflict in its
+*Differences* group, apart from the *Merge* group, which copies into the result.
 
 To merge the files:
 
@@ -1426,10 +1435,10 @@ The comparison result is one of the following:
 |For example, *3 different · 1 only in Left*
 |A folder whose contents differ. The text summarizes what is different inside it.
 
-|*Left only*, *Middle only*, *Right only*
+|*Left only*, *Base only*, *Right only*
 |The item exists on one side only.
 
-|*Left is different*, *Middle is different*, *Right is different*
+|*Left is different*, *Base is different*, *Right is different*
 |Three-way comparison: one side differs from the other two.
 
 |*Missing in Left*, *Missing in Middle*, *Missing in Right*
@@ -1443,7 +1452,7 @@ To see the full description of a result, for example *Text files are different*,
 over it.
 
 The chips under the folder paths show item counts: *All*, *Different*, *Only in Left*, *Only in
-Right*, *Only in Middle* (three-way only) and *Identical*. Click a chip to hide or show that kind of
+Right*, *Only in Base* (three-way only) and *Identical*. Click a chip to hide or show that kind of
 item. Note the following about the counts:
 
 * In a three-way comparison, an item that is missing from one side counts as different.
@@ -1460,7 +1469,7 @@ The status bar shows how long the comparison took.
 Tree mode:: Shows subfolders as a tree. Turn it off to show a flat list.
 Press kbd:[→] and kbd:[←] to expand and collapse a folder. The toolbar also provides *Expand all*
 and *Collapse all*.
-Show:: Hides or shows *Identical*, *Different*, *Left only*, *Middle only* and *Right only* items.
+Show:: Hides or shows *Identical*, *Different*, *Left only*, *Base only* and *Right only* items.
 File compare below the folder list:: Shows the differences of the selected file below the list,
 without opening a tab. To show or hide this pane, click the pane button on the toolbar or press
 kbd:[Alt+P].
@@ -2588,7 +2597,7 @@ moving between folders does not sign in again each time. A folder shows its firs
 [[remote-recent]]
 === Recent connections and progress
 
-The fetched path then fills in the *Left*, *Middle* or *Right* path, the same as a local path. To
+The fetched path then fills in the *Left*, *Base* or *Right* path, the same as a local path. To
 compare two remote locations with each other, connect again for the other side. To compare a remote
 path with a local one, leave the other side local. OxideMerge remembers the last ten servers you
 connected to, in its settings file, so they are there the next time you start it: the protocol,

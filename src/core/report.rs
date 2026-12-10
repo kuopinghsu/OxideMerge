@@ -36,9 +36,31 @@ pub fn side_name(side: usize, panes: usize) -> &'static str {
     match (side, panes) {
         (0, _) => tr("side.left"),
         (1, 2) => tr("side.right"),
+        // Three inputs are mine, the base, theirs: the middle is their common ancestor.
+        (1, 3) if MIDDLE_IS_BASE.get() => tr("side.base"),
         (1, _) => tr("side.middle"),
         _ => tr("side.right"),
     }
+}
+
+thread_local! {
+    /// Cleared while a report of a three-way merge whose middle is not the common ancestor (a
+    /// conflict file without the base's text) is made on this thread: [`side_name`] then calls
+    /// the middle the middle, as the merge's window does.
+    static MIDDLE_IS_BASE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Runs `make`, a report of a three-way merge, with [`side_name`] calling the middle the base
+/// only when `base` is set.
+pub fn with_middle_as_base<R>(base: bool, make: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MIDDLE_IS_BASE.set(self.0);
+        }
+    }
+    let _restore = Restore(MIDDLE_IS_BASE.replace(base));
+    make()
 }
 
 pub fn status_text(it: &DirItem, panes: usize) -> String {

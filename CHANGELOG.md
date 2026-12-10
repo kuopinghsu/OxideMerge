@@ -28,8 +28,33 @@ release on GitHub uses its section of this file as the release notes.
   band with the connectors between the panes, and extra space under each line of a text
   comparison.
 
+- The merge bar names the file *Save result* writes to, with its whole path on hover, and says
+  when the result is not saved, or that *Save result* will ask where to save it.
+
 ### Changed
 
+- Toolbar groups line up: every group, button, icon and label on a toolbar is centered on one line,
+  in compact density too, where each group used to sit a little lower than the one before it. The
+  image compare's mode switch is outlined and as tall as the groups beside it, with the same text
+  size, and its *Highlight differences* toggle and comparison options are a group of their own. The
+  folder compare's search field is as tall as the toolbar's buttons.
+- Opening an image compare's *Comparison options* no longer stops a debug build.
+- The start page's *More options* and *Clear* buttons line up with *Compare* and the *Recent*
+  heading beside them, at the same compact size. A recent comparison's folders that don't fit its
+  card lose their first parts (…/samples/left ↔ …/samples/right), so the ends that tell the sides
+  apart stay in sight, and text that still doesn't fit ends with an ellipsis rather than being cut
+  off. Rows that put a field or text beside a button center them on one line, where the button used
+  to sit up to 3 pt lower: the path rows of the start page and the *Open* dialog, toasts, the
+  SFTP/FTP dialog's fields, the font rows of *Options*, the *Compare with revision*, patch and
+  workspace dialogs, the theme editor's colors and the semantic report's pages.
+- Three-way comparisons of files and folders call their middle side *Base*, the common ancestor
+  it is, in the window (header chips, the start page, folder filters and statuses such as *Base
+  only*) and in reports; a conflict file without the base's text (diff2 style) still calls it
+  *Middle*. Commands that name a position, such as *Copy from left to middle*, are unchanged.
+- *Take left* and *Take right* in the merge bar are disabled, saying why, when the result already
+  has that side's lines.
+- The previous and next conflict buttons moved from the toolbar's *Merge* group to its
+  *Differences* group, so that the *Merge* group only copies into the result.
 - Whether a side of a text comparison can be edited (*Writable*, *Read-only*, *Read-only on disk*
   or *Compare only*) and *Modified* moved from the bar under it to its header, beside the lock,
   whose tooltip now says what a click does.

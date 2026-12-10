@@ -535,7 +535,7 @@ impl ThemeEditor {
             .inner_margin(egui::Margin::symmetric(theme::space::SM, theme::space::XXS))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
+                widgets::button_row(ui, |ui| {
                     let theme = edited(cfg, dark);
                     let changed = theme.colors(section).contains_key(key);
                     let dragged = self

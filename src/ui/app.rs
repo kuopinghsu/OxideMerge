@@ -715,13 +715,18 @@ fn font_settings(ui: &mut egui::Ui, c: &mut Config) {
             );
         });
         ui.horizontal_wrapped(|ui| {
+            // As tall as the reset button from the start, so the family, the size and the
+            // reset are centered on one line rather than the button growing below it.
+            let row = widgets::icon_button_size(ui).y;
+            ui.set_min_height(row);
+            ui.set_row_height(row);
             // Room for the size and the reset beside the family, in narrow windows too; wide
             // enough otherwise for names such as "System (Microsoft JhengHei UI)" in full.
             let size_width = font_size_width(ui);
             let button = 30.0 + 2.0 * ui.spacing().button_padding.x.min(4.0) + 6.0;
             let width = (ui.available_width() - size_width - button - 16.0).clamp(90.0, 320.0);
             font_family_pick(ui, id, choice, system, mono, width);
-            ui.horizontal(|ui| {
+            widgets::button_row(ui, |ui| {
                 font_size_field(ui, id, choice, system, &range);
                 if widgets::icon_button_enabled(
                     ui,
@@ -2236,7 +2241,7 @@ fn remote_advanced(ui: &mut egui::Ui, d: &mut RemoteDialog) {
                             ("label.remote_client_key", &mut d.client_key),
                         ] {
                             ui.label(tr(label));
-                            ui.horizontal(|ui| {
+                            widgets::button_row(ui, |ui| {
                                 ui.add(egui::TextEdit::singleline(path).desired_width(260.0));
                                 if widgets::icon_button(ui, Icon::File, tr("btn.browse_file"))
                                     .clicked()
@@ -5000,20 +5005,65 @@ fn recent_card(
         egui::pos2(rect.right() - 10.0 - pin_w, rect.bottom()),
     ));
     let x = rect.left() + 20.0 + theme::icon_px(16.0);
-    clip.text(
-        egui::pos2(x, rect.center().y - 8.0),
-        Align2::LEFT_CENTER,
-        &title,
-        theme::semibold(theme::size::control()),
-        p.text,
-    );
-    clip.text(
-        egui::pos2(x, rect.center().y + 9.0),
-        Align2::LEFT_CENTER,
-        context,
-        FontId::proportional(theme::size::small()),
-        p.text_dim,
-    );
+    // Ended with an ellipsis where they don't fit, rather than cut off in a letter; the
+    // tooltip has the paths in full.
+    let room = clip.clip_rect().right() - x;
+    // Folders that don't fit lose their first parts alike, so the ends that tell the sides
+    // apart stay in sight.
+    let font = FontId::proportional(theme::size::small());
+    let fits = |t: &str| {
+        ui.painter()
+            .layout_no_wrap(t.to_owned(), font.clone(), p.text_dim)
+            .size()
+            .x
+            <= room
+    };
+    let context = if name.is_none() && !dirs.is_empty() && !fits(&context) {
+        let parts: Vec<Vec<&str>> = dirs
+            .iter()
+            .map(|d| d.split(['/', '\\']).filter(|s| !s.is_empty()).collect())
+            .collect();
+        let most = parts.iter().map(Vec::len).max().unwrap_or(0);
+        (1..most)
+            .rev()
+            .map(|keep| {
+                let shown: Vec<String> = dirs
+                    .iter()
+                    .zip(&parts)
+                    .map(|(d, p)| {
+                        if p.len() <= keep {
+                            d.clone()
+                        } else {
+                            let sep = if d.contains('\\') { "\\" } else { "/" };
+                            format!("…{sep}{}", p[p.len() - keep..].join(sep))
+                        }
+                    })
+                    .collect();
+                format!("{kind}  ·  {}", shown.join("  ↔  "))
+            })
+            .find(|t| fits(t))
+            .unwrap_or(context)
+    } else {
+        context
+    };
+    for (text, font, color, dy) in [
+        (
+            title.as_str(),
+            theme::semibold(theme::size::control()),
+            p.text,
+            -8.0,
+        ),
+        (
+            context.as_str(),
+            FontId::proportional(theme::size::small()),
+            p.text_dim,
+            9.0,
+        ),
+    ] {
+        let galley = widgets::elided_galley(ui, text, font, room, color);
+        let at = egui::pos2(x, rect.center().y + dy - galley.size().y / 2.0);
+        clip.galley(at, galley, color);
+    }
     widgets::focus_ring(ui, &resp, rect, theme::radius::LG);
     if show_pin {
         let size = theme::icon_px(16.0);
@@ -7703,7 +7753,7 @@ impl OxideMergeApp {
                             if !self.cfg.recent_remotes.is_empty() {
                                 let at = d.recent(&self.cfg.recent_remotes);
                                 ui.label(tr("label.recent"));
-                                ui.horizontal(|ui| {
+                                widgets::button_row(ui, |ui| {
                                     let shown = at.map_or_else(String::new, |i| {
                                         self.cfg.recent_remotes[i].label()
                                     });
@@ -7831,7 +7881,7 @@ impl OxideMergeApp {
                                 ui.end_row();
                             } else if d.sign_in() == SignIn::Key {
                                 ui.label(tr("label.remote_key_path"));
-                                ui.horizontal(|ui| {
+                                widgets::button_row(ui, |ui| {
                                     let w = widgets::field_width(
                                         ui,
                                         REMOTE_FIELD - icon_trailing(ui),
@@ -7914,7 +7964,7 @@ impl OxideMergeApp {
                                 ui.end_row();
                             }
                             ui.label(tr("label.remote_path"));
-                            ui.horizontal(|ui| {
+                            widgets::button_row(ui, |ui| {
                                 let w = widgets::field_width(
                                     ui,
                                     REMOTE_FIELD - icon_trailing(ui),
@@ -9145,7 +9195,7 @@ impl OxideMergeApp {
                                 ))
                                 .show(ui, |ui| {
                                     ui.set_min_width((list_w - 2.0 * pad_x).max(1.0));
-                                    ui.horizontal(|ui| {
+                                    widgets::button_row(ui, |ui| {
                                         widgets::inline_icon(ui, Icon::TabsHorizontal, p.text_dim);
                                         let trash_slot = theme::icon_px(30.0);
                                         let text_w = (ui.available_width() - trash_slot).max(80.0);
@@ -9364,6 +9414,8 @@ impl OxideMergeApp {
             ),
         ];
         let mut v = TextView::new(docs, &self.cfg);
+        // Without the base's text (diff2 style), the middle holds only the common lines.
+        v.middle_is_base = parts.has_base;
         if parts.has_base {
             v.auto_merge();
             v.bulk_edit = None;
@@ -12705,7 +12757,7 @@ impl OxideMergeApp {
                 .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
                     ui.label(tr("label.path"));
-                    ui.horizontal(|ui| {
+                    widgets::button_row(ui, |ui| {
                         path_r = Some(
                             ui.add(
                                 egui::TextEdit::singleline(&mut d.path)
@@ -12726,7 +12778,7 @@ impl OxideMergeApp {
                     });
                     ui.end_row();
                     ui.label(tr("label.revision"));
-                    ui.horizontal(|ui| {
+                    widgets::button_row(ui, |ui| {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut d.rev)
                                 .hint_text(d.rev_hint)
@@ -15919,7 +15971,8 @@ impl OxideMergeApp {
                                 if unpinned {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         let full = tr("menu.clear_recent");
-                                        if widgets::ghost_button_named(
+                                        // As compact as the buttons of the form above.
+                                        if widgets::bar_button_named(
                                             ui,
                                             tr("start.recent_clear"),
                                             full,
@@ -16220,7 +16273,8 @@ impl OxideMergeApp {
                 let mut rows = Vec::new();
                 let mut swap_w = None;
                 for (k, &s) in slots.iter().enumerate() {
-                    let row = ui.horizontal(|ui| {
+                    // Centered on the browse buttons, which are taller than the field.
+                    let row = widgets::button_row(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let chip = ui.allocate_ui_with_layout(
                             vec2(60.0, 28.0),
@@ -16347,7 +16401,9 @@ impl OxideMergeApp {
                         ready,
                     )
                     .clicked();
-                    more = widgets::ghost_button(ui, tr("start.more_options")).clicked();
+                    // The size of Compare beside it, so the two sit on one line.
+                    more = widgets::bar_button(ui, true, None, tr("start.more_options"), false)
+                        .clicked();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             egui::RichText::new(tr("start.drop_hint"))
@@ -16452,7 +16508,8 @@ impl OxideMergeApp {
                         }
                         let side_idx = if !d.three_way && s == 2 { 1 } else { s };
                         widgets::side_chip(ui, side_idx, sides);
-                        ui.horizontal(|ui| {
+                        // Centered on the buttons after the field, which are taller than it.
+                        widgets::button_row(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = f32::from(theme::space::XXS);
                             let trailing =
                                 ui.data(|m| m.get_temp::<f32>(trailing_id)).unwrap_or(150.0);
@@ -17749,7 +17806,7 @@ impl OxideMergeApp {
                 .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
                     ui.label(tr("patch.output"));
-                    ui.horizontal(|ui| {
+                    widgets::button_row(ui, |ui| {
                         path_r = Some(
                             ui.add(
                                 egui::TextEdit::singleline(&mut d.path)
@@ -18074,7 +18131,8 @@ impl OxideMergeApp {
                         })
                         .show(ui, |ui| {
                             ui.set_max_width(420.0);
-                            ui.horizontal(|ui| {
+                            // Centered on its buttons, which are taller than its text.
+                            widgets::button_row(ui, |ui| {
                                 if stays {
                                     widgets::inline_icon(ui, Icon::Warning, accent);
                                 } else {

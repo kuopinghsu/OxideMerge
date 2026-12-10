@@ -59,6 +59,8 @@ struct Glide {
 }
 
 pub struct MarkdownView {
+    /// Of three documents, the middle one is the base the other two came from.
+    pub middle_is_base: bool,
     /// Keeps cached slide previews available for the lifetime of the view.
     _slide_media_pins: Vec<std::sync::Arc<std::fs::File>>,
     pages: Vec<Vec<Block>>,
@@ -314,6 +316,7 @@ impl MarkdownView {
             }
         }
         MarkdownView {
+            middle_is_base: true,
             _slide_media_pins: slide_media_pins,
             heights: vec![ESTIMATE; rows.len()],
             stable: Vec::new(),
@@ -724,6 +727,7 @@ impl MarkdownView {
         let header = widgets::PaneHeader {
             side: p,
             panes: n,
+            label: self.side_label(p, n),
             // As in the text compare, one page is always the active one: the left until
             // another is clicked.
             active: p == self.active,
@@ -748,6 +752,15 @@ impl MarkdownView {
 
     /// `location`, the width of a side's lane in it, shows the location pane, as it does in
     /// the text compare.
+    /// What page `p` of `n` is called, as the text compare calls its side.
+    fn side_label(&self, p: usize, n: usize) -> &'static str {
+        if n == 3 && p == 1 && !self.middle_is_base {
+            tr("side.middle")
+        } else {
+            crate::core::report::side_name(p, n)
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, c: &Colors, location: Option<f32>) {
         crate::ui::page_images::install(ui.ctx());
         if !std::mem::take(&mut self.nav_drawn) && !self.hosted {

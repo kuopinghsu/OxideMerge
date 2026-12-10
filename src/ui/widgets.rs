@@ -521,6 +521,21 @@ pub fn bar_button(
     )
 }
 
+/// A [`bar_button`] without an icon or stress whose short label needs a fuller name for
+/// assistive technologies.
+pub fn bar_button_named(ui: &mut Ui, label: &str, name: &str) -> Response {
+    paint_button(
+        ui,
+        None,
+        label,
+        name,
+        FontId::proportional(theme::size::dense()),
+        Vec2::new(0.0, 26.0),
+        Look::Ghost,
+        true,
+    )
+}
+
 /// Accent-filled call-to-action button.
 pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
     paint_button(
@@ -701,13 +716,32 @@ pub fn segmented_tips<T: PartialEq + Copy>(
 ) -> bool {
     let p = pal(ui);
     let mut changed = false;
+    // On a toolbar it is drawn as a tool group is, outlined and as tall, its chosen segment the
+    // size of a button pressed in a group; elsewhere the height of fields beside it.
+    let (height, stroke, size) = if in_toolbar(ui) {
+        (
+            toolbar_row_height(ui),
+            Stroke::new(1.0_f32, p.border),
+            theme::size::control(),
+        )
+    } else {
+        (segmented_height(), Stroke::NONE, theme::size::dense())
+    };
+    // The track's padding gives way, down to none, to a segment as tall as its label needs,
+    // as on a compact toolbar: a taller segment would stand out of the toolbar's row.
+    let need = ui.fonts_mut(|f| f.row_height(&FontId::proportional(size))) + 8.0;
+    let pad = ((height - 2.0 * stroke.width - need) / 2.0)
+        .floor()
+        .clamp(0.0, f32::from(theme::space::XXS));
+    let segment_h = height - 2.0 * (pad + stroke.width);
     egui::Frame::new()
         .fill(p.control_group)
+        .stroke(stroke)
         // Match [`paint_button`]'s MD so the track and the selected segment share one shape.
         .corner_radius(theme::radius::MD)
-        .inner_margin(Margin::same(theme::space::XXS))
+        .inner_margin(Margin::symmetric(theme::space::XXS, pad as i8))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            row_of(ui, segment_h, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (v, label, tip) in options {
                     let sel = *value == *v;
@@ -716,8 +750,8 @@ pub fn segmented_tips<T: PartialEq + Copy>(
                         None,
                         label,
                         label,
-                        FontId::proportional(theme::size::dense()),
-                        Vec2::new(0.0, segmented_height() - 2.0 * f32::from(theme::space::XXS)),
+                        FontId::proportional(size),
+                        Vec2::new(0.0, segment_h),
                         Look::Segment(sel),
                         true,
                     );
@@ -743,7 +777,8 @@ pub fn layout_choice(ui: &mut Ui, layout: &mut crate::config::TextLayout) -> boo
     let mut changed = false;
     let pad = f32::from(theme::space::XXS);
     let n = TextLayout::ALL.len() as f32;
-    let seg_h = 24.0 + theme::grow();
+    // No taller than the buttons beside it, as in compact density, with its track.
+    let seg_h = (24.0 + theme::grow()).min(icon_button_size(ui).y - 2.0 * pad);
     let size = Vec2::new(
         n * (icon_size() + 20.0) + (n - 1.0) * 2.0 + 2.0 * pad,
         seg_h + 2.0 * pad,
@@ -856,6 +891,8 @@ pub fn search_button(ui: &mut Ui, width: f32, hint: &str, keys: &str, label: &st
 struct Overflow {
     /// What the toolbar remembers is kept under this.
     id: egui::Id,
+    /// The layer the toolbar is on: a popup opened from it is on another.
+    layer: egui::LayerId,
     /// The width of what [`toolbar_end`] lays out at the right of the row, as last laid out,
     /// or what [`toolbar_reserve`] leaves.
     end: f32,
@@ -924,6 +961,7 @@ pub fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
                 OVERFLOWS.with_borrow_mut(|o| {
                     o.push(Overflow {
                         id,
+                        layer: ui.layer_id(),
                         end,
                         end_seen: false,
                         first_too: false,
@@ -934,6 +972,14 @@ pub fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
                 });
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.spacing_mut().item_spacing.x = 2.0;
+                // A wrapping row centers each control in the height the row has reached so
+                // far, which grows as taller ones are added: each group would sit lower than
+                // the last. Every control is centered in a row the height of a group instead.
+                let row = toolbar_row_height(ui);
+                // The space left below the row's top is the row too, or a control would be
+                // centered in less than the row.
+                ui.set_min_height(row);
+                ui.set_row_height(row);
                 #[cfg(test)]
                 let top = ui.cursor().min.y;
                 let r = add(ui);
@@ -964,6 +1010,12 @@ pub fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     r.inner
 }
 
+/// The height of a [`toolbar`]'s row: that of a [`tool_group`]'s outline, its buttons and
+/// its border, the tallest control on it.
+pub fn toolbar_row_height(ui: &Ui) -> f32 {
+    icon_button_size(ui).y + 2.0
+}
+
 /// Leaves `width` at the right end of the [`toolbar`] being laid out, for what its caller lays
 /// out there itself: the groups that would reach into it go in the More menu, the first
 /// too. False when even the More button leaves it too little room.
@@ -980,6 +1032,12 @@ pub fn toolbar_reserve(ui: &Ui, width: f32) -> bool {
         });
     }
     fits
+}
+
+/// Whether `ui` is on the row of a [`toolbar`] being laid out, rather than in a popup opened
+/// from it.
+fn in_toolbar(ui: &Ui) -> bool {
+    OVERFLOWS.with_borrow(|o| o.last().is_some_and(|o| o.layer == ui.layer_id()))
 }
 
 /// Whether some groups of the [`toolbar`] being laid out are in its More menu.
@@ -1160,7 +1218,7 @@ pub fn tool_extra<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     };
     let start = ui.cursor().min.x;
     ui.add_space(gap);
-    let r = ui.horizontal(add);
+    let r = button_row(ui, add);
     ui.add_space(gap);
     let used = r.response.rect.right() + gap - start;
     if (used - width).abs() > 0.5 {
@@ -1436,7 +1494,7 @@ pub fn outlined_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::I
             0,
         ))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            button_row(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 // Marks the track, so the buttons in it hover in the group's colors.
                 let track = egui::UiStackInfo::new(egui::UiKind::GenericArea).with_tag(GROUP_TAG);
@@ -1445,6 +1503,20 @@ pub fn outlined_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::I
             })
             .inner
         })
+}
+
+/// A row of toolbar buttons, centered on one another. [`Ui::horizontal`] starts a row at
+/// egui's control height, which is less than theirs, and lets a taller control grow only
+/// downward: each button would sit below the middle of the row.
+pub fn button_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let height = icon_button_size(ui).y;
+    row_of(ui, height, add)
+}
+
+/// A row `height` tall whose controls are centered in it, see [`button_row`].
+fn row_of<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let size = Vec2::new(ui.available_size_before_wrap().x, height);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), add)
 }
 
 pub fn toolbar_sep(ui: &mut Ui) {
@@ -1855,6 +1927,10 @@ pub fn chip_button_named(
     let text_h = value_g.size().y.max(label_g.size().y);
     let h = if opts.filled {
         (24.0 + theme::grow()).max(text_h + 8.0)
+    } else if in_group(ui) {
+        // No taller than the group's buttons, as in compact density, or it would stand out of
+        // the group's row and push the groups after it down.
+        28.0_f32.min(icon_button_size(ui).y).max(text_h + 8.0)
     } else {
         28.0_f32.max(text_h + 8.0)
     };
@@ -1952,7 +2028,7 @@ pub fn chip_button_named(
 }
 
 /// `text` laid out in `font`, shortened with an ellipsis when wider than `max_w`.
-fn elided_galley(
+pub fn elided_galley(
     ui: &Ui,
     text: &str,
     font: FontId,
@@ -2192,6 +2268,8 @@ impl Outcome {
 pub struct PaneHeader<'a> {
     pub side: usize,
     pub panes: usize,
+    /// What the side's chip says: Left, Middle (or Base) or Right.
+    pub label: &'a str,
     /// The side last clicked: underlined in its color, its name in bold.
     pub active: bool,
     pub name: &'a str,
@@ -2219,7 +2297,7 @@ pub fn pane_header(ui: &mut Ui, rect: Rect, h: &PaneHeader, controls: impl FnOnc
             .max_rect(rect.shrink2(Vec2::new(8.0, 3.0))),
         |ui| {
             ui.horizontal_centered(|ui| {
-                side_chip(ui, h.side, h.panes);
+                side_chip_named(ui, h.side, h.panes, h.label);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     controls(ui);
@@ -2261,13 +2339,13 @@ pub fn tint(ui: &Ui, color: Color32) -> Color32 {
 
 /// Chip naming a compare side in its identity color.
 pub fn side_chip(ui: &mut Ui, side: usize, panes: usize) -> Response {
+    side_chip_named(ui, side, panes, crate::core::report::side_name(side, panes))
+}
+
+/// [`side_chip`] that says `label`, such as Base for a middle side that is the common ancestor.
+pub fn side_chip_named(ui: &mut Ui, side: usize, panes: usize, label: &str) -> Response {
     let c = side_color(ui, side, panes);
-    chip(
-        ui,
-        crate::core::report::side_name(side, panes),
-        c,
-        tint(ui, c),
-    )
+    chip(ui, label, c, tint(ui, c))
 }
 
 /// Rounded, bordered container for grouped content.

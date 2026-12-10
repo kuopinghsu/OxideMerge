@@ -597,26 +597,28 @@ impl ImageView {
                     self.zoom_to = Some(1.0);
                 }
             });
-            widgets::toolbar_sep(ui);
-            widgets::toggle_icon_button(
-                ui,
-                &mut self.show_blocks,
-                Some(Icon::Table),
-                if compact { "" } else { tr("img.show_blocks") },
-                tr("img.show_blocks"),
-            );
+            // The highlight and how differences are found, in a group as the others are.
+            widgets::tool_group(ui, group_caption("img.compare_options"), |ui| {
+                widgets::toggle_icon_button(
+                    ui,
+                    &mut self.show_blocks,
+                    Some(Icon::Table),
+                    if compact { "" } else { tr("img.show_blocks") },
+                    tr("img.show_blocks"),
+                );
+                let r = widgets::icon_button(ui, Icon::Settings, tr("img.advanced"));
+                let shown = egui::Popup::from_toggle_button_response(&r)
+                    .id(self.id.with("advanced"))
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .frame(widgets::pick_frame(ui))
+                    .show(|ui| recompute |= self.advanced_ui(ui));
+                widgets::chip_open(ui, &r, shown.is_some());
+            });
             if self.mode == ImgMode::Overlay {
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(tr("img.alpha")).color(pal.text_dim));
                 ui.add(egui::Slider::new(&mut self.overlay_alpha, 0.0..=1.0).show_value(false));
             }
-            let r = widgets::icon_button(ui, Icon::Settings, tr("img.advanced"));
-            let shown = egui::Popup::from_toggle_button_response(&r)
-                .id(self.id.with("advanced"))
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .frame(widgets::pick_frame(ui))
-                .show(|ui| recompute |= self.advanced_ui(ui));
-            widgets::chip_open(ui, &r, shown.is_some());
             widgets::tool_group(ui, group_caption("toolbar.differences"), |ui| {
                 if widgets::icon_button_hint(
                     ui,
@@ -1124,27 +1126,36 @@ impl ImageView {
                 56.0 * crate::ui::theme::ui_scale().max(1.0),
                 24.0 + crate::ui::theme::grow(),
             ];
-            egui::Grid::new(self.id.with("advanced_grid"))
-                .num_columns(2)
-                .spacing([12.0, 6.0])
+            // Indented as the note below it; space can't be added in a grid's cell itself.
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 10,
+                    ..Default::default()
+                })
                 .show(ui, |ui| {
-                    ui.add_space(4.0);
-                    ui.label(tr("img.threshold"));
-                    let r = ui
-                        .add_sized(
-                            field,
-                            egui::DragValue::new(&mut self.threshold).range(0..=255),
-                        )
-                        .on_hover_text(tr("img.threshold"));
-                    recompute |= settled(r);
-                    ui.end_row();
-                    ui.add_space(4.0);
-                    ui.label(tr("img.block_size"));
-                    let r = ui
-                        .add_sized(field, egui::DragValue::new(&mut self.block).range(1..=256))
-                        .on_hover_text(tr("img.block_size"));
-                    recompute |= settled(r);
-                    ui.end_row();
+                    egui::Grid::new(self.id.with("advanced_grid"))
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(tr("img.threshold"));
+                            let r = ui
+                                .add_sized(
+                                    field,
+                                    egui::DragValue::new(&mut self.threshold).range(0..=255),
+                                )
+                                .on_hover_text(tr("img.threshold"));
+                            recompute |= settled(r);
+                            ui.end_row();
+                            ui.label(tr("img.block_size"));
+                            let r = ui
+                                .add_sized(
+                                    field,
+                                    egui::DragValue::new(&mut self.block).range(1..=256),
+                                )
+                                .on_hover_text(tr("img.block_size"));
+                            recompute |= settled(r);
+                            ui.end_row();
+                        });
                 });
             ui.add_space(4.0);
             ui.horizontal(|ui| {

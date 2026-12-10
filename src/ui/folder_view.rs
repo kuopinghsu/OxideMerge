@@ -3933,11 +3933,13 @@ impl FolderView {
                 let close = egui::PopupCloseBehavior::CloseOnClickOutside;
                 widgets::drawer_toggle(ui, &mut self.drawer_open);
 
-                let search = widgets::search_edit(
+                // As tall as the toolbar's buttons.
+                let search = widgets::search_edit_at(
                     ui,
                     &mut self.search,
                     &key(tr("folder.search_hint"), Cmd::Find.key()),
                     if compact { 120.0 } else { 170.0 },
+                    Some(widgets::icon_button_size(ui).y),
                 );
                 if std::mem::take(&mut self.focus_search) {
                     search.request_focus();
