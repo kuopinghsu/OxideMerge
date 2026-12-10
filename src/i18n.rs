@@ -266,7 +266,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn analysis_strings_have_explicit_english_fallback_outside_traditional_chinese() {
+    fn analysis_strings_have_translations_or_intentional_english_fallback() {
         let en = english();
         for (code, text) in EMBEDDED {
             if *code == "en" || *code == "zh-TW" {
@@ -278,11 +278,22 @@ mod tests {
                     .iter()
                     .any(|p| k.starts_with(p))
             }) {
-                assert_eq!(
-                    table.get(key),
-                    Some(value),
-                    "Intentional English fallback for {code}: {key}"
-                );
+                if matches!(
+                    key.as_str(),
+                    "analysis.worker_failed" | "analysis.cancelled"
+                ) {
+                    let localized = table.get(key).expect("missing analysis message");
+                    assert!(
+                        !localized.trim().is_empty() && localized != value,
+                        "Expected a translation for {code}: {key}"
+                    );
+                } else {
+                    assert_eq!(
+                        table.get(key),
+                        Some(value),
+                        "Intentional English fallback for {code}: {key}"
+                    );
+                }
             }
         }
     }

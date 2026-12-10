@@ -113,6 +113,9 @@ pub const DIFF_KEYS: [&str; 35] = [
     "table_grid_line",
 ];
 
+/// Status colors exported only when explicitly set. Otherwise they follow the current theme.
+const OPTIONAL_STATUS_COLORS: [&str; 3] = ["modified", "moved", "unchanged"];
+
 /// The colors of `p`, in the order of [`UI_KEYS`].
 pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 37] {
     let [left, middle, right] = &mut p.sides;
@@ -536,10 +539,11 @@ fn export_group(theme: &CustomTheme, dark: bool) -> String {
             .keys()
             .iter()
             .zip(colors)
-            // The focus ring is written only when set: following the accent it says nothing,
-            // and versions without it can still read the file.
-            .filter(|(k, _)| {
-                !(section == Section::Ui && **k == "focus" && !theme.ui.contains_key("focus"))
+            // Keep adaptive colors unset in the file so they can keep following the theme.
+            .filter(|(k, _)| match section {
+                Section::Ui if **k == "focus" => theme.ui.contains_key(**k),
+                Section::Diff if OPTIONAL_STATUS_COLORS.contains(k) => theme.diff.contains_key(**k),
+                _ => true,
             })
             .map(|(k, col)| {
                 let given = theme.rgba(section, k).unwrap_or_else(|| rgba(col));
@@ -688,10 +692,11 @@ fn drop_built_in(theme: &mut CustomTheme, dark: bool) {
     let mut c = crate::ui::theme::custom_colors(dark, &ui_only);
     let built_in: Vec<String> = diff_slots(&mut c).map(|c| hex(rgba(*c))).into();
     theme.diff.retain(|k, v| {
-        DIFF_KEYS
-            .iter()
-            .position(|d| d == k)
-            .is_none_or(|i| built_in[i] != *v)
+        OPTIONAL_STATUS_COLORS.contains(&k.as_str())
+            || DIFF_KEYS
+                .iter()
+                .position(|d| d == k)
+                .is_none_or(|i| built_in[i] != *v)
     });
     // A theme's own colors can make another selection and highlight than the built-in ones.
     // One equal to that, as an export writes it, is left to follow later changes of those colors.
@@ -857,12 +862,15 @@ mod tests {
             }
         );
         assert_eq!(back.name(), "Soft \"grey\"");
-        // The file lists every color of both appearances, changed or not, but the focus ring,
-        // which is written only when set.
+        // Unset focus and status colors are omitted in both appearances.
         let v: Value = serde_json::from_str(&text).unwrap();
         for group in ["light", "dark"] {
             assert_eq!(v[group]["ui"].as_object().unwrap().len(), UI_KEYS.len() - 1);
-            assert_eq!(v[group]["diff"].as_object().unwrap().len(), DIFF_KEYS.len());
+            let diff = v[group]["diff"].as_object().unwrap();
+            assert_eq!(diff.len(), DIFF_KEYS.len() - OPTIONAL_STATUS_COLORS.len());
+            assert!(OPTIONAL_STATUS_COLORS
+                .iter()
+                .all(|key| !diff.contains_key(*key)));
         }
         assert_eq!(v["light"]["diff"]["search_match"], "#FFCC0080");
         // Syntax colors are written only where set, and the file names its schema.
@@ -873,7 +881,18 @@ mod tests {
         let plain = CustomTheme::default();
         let back = import(&export("", &plain, &plain)).unwrap();
         assert_eq!(back.light, Some(plain.clone()));
-        assert_eq!(back.dark, Some(plain));
+        assert_eq!(back.dark, Some(plain.clone()));
+
+        // A set status color stays an override even if it equals the built-in color today.
+        let mut colors = crate::ui::theme::custom_colors(false, &plain);
+        let mut explicit = plain.clone();
+        for (&key, color) in DIFF_KEYS.iter().zip(diff_slots(&mut colors)) {
+            if OPTIONAL_STATUS_COLORS.contains(&key) {
+                explicit.diff.insert(key.into(), hex(rgba(*color)));
+            }
+        }
+        let back = import(&export("", &explicit, &plain)).unwrap();
+        assert_eq!(back.light, Some(explicit));
     }
 
     #[test]

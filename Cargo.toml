@@ -86,7 +86,9 @@ webpki-roots = "1"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
 winit = { version = "0.30", default-features = false, features = ["x11"] }
+x11-dl = "2.21"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5"

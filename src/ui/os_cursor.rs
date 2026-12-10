@@ -4,12 +4,19 @@
 //! asked for here.
 
 /// The pointer's position in egui points over this app's window, or `None` when it is over none
-/// of them, or the system can't tell (Linux, and the tests, which move egui's pointer instead).
-pub fn pointer(ctx: &egui::Context) -> Option<egui::Pos2> {
+/// of them, or the system can't tell (for example a native Wayland window).
+pub fn pointer(ctx: &egui::Context, _frame: &eframe::Frame) -> Option<egui::Pos2> {
     if cfg!(test) {
         return None;
     }
-    imp::pointer(ctx)
+    #[cfg(target_os = "linux")]
+    {
+        imp::pointer(ctx, _frame)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        imp::pointer(ctx)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -102,7 +109,45 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+mod imp {
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    use std::sync::OnceLock;
+    use x11_dl::xlib::Xlib;
+
+    pub fn pointer(ctx: &egui::Context, frame: &eframe::Frame) -> Option<egui::Pos2> {
+        let RawDisplayHandle::Xlib(display) = frame.display_handle().ok()?.as_raw() else {
+            return None;
+        };
+        let RawWindowHandle::Xlib(window) = frame.window_handle().ok()?.as_raw() else {
+            return None;
+        };
+        let display = display.display?;
+        static XLIB: OnceLock<Option<Xlib>> = OnceLock::new();
+        let xlib = XLIB.get_or_init(|| Xlib::open().ok()).as_ref()?;
+        let (mut root, mut child, mut root_x, mut root_y, mut x, mut y, mut mask) =
+            (0, 0, 0, 0, 0, 0, 0);
+        // SAFETY: the handles are borrowed from the live eframe window on its UI thread.
+        // XQueryPointer writes into the local variables and returns false on another screen.
+        let same_screen = unsafe {
+            (xlib.XQueryPointer)(
+                display.as_ptr().cast(),
+                window.window,
+                &mut root,
+                &mut child,
+                &mut root_x,
+                &mut root_y,
+                &mut x,
+                &mut y,
+                &mut mask,
+            )
+        };
+        let pos = egui::pos2(x as f32, y as f32) / ctx.pixels_per_point();
+        (same_screen != 0 && ctx.viewport_rect().contains(pos)).then_some(pos)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod imp {
     pub fn pointer(_ctx: &egui::Context) -> Option<egui::Pos2> {
         None

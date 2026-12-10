@@ -905,7 +905,6 @@ fn the_start_page_takes_a_file_dropped_on_each_side_and_says_what_is_missing() {
     let row = |g: &Gui, s: usize| g.app.start_drop_rows.iter().find(|r| r.0 == s).unwrap().1;
     let right = row(&gui, 2).center();
     gui.events.push(Event::PointerMoved(right));
-    gui.frame();
     gui.drop_files(&[d.join("b.txt")]);
     assert_eq!(
         gui.app.start_paths[2],
@@ -933,9 +932,9 @@ fn the_start_page_takes_a_file_dropped_on_each_side_and_says_what_is_missing() {
     gui.settle();
     assert!(gui.shows(&need(1)));
 
-    // Dropped away from the fields, one file goes in the empty one; filling the last one
-    // compares them.
-    gui.events.push(Event::PointerMoved(Pos2::new(5.0, 5.0)));
+    // A drag with no position leaves only a stale position over the already-filled Left.
+    // It fills the empty Right instead, then compares.
+    gui.events.push(Event::PointerMoved(row(&gui, 0).center()));
     gui.frame();
     gui.drop_files(&[d.join("a.txt")]);
     assert_eq!(gui.app.tabs.len(), 1);
@@ -10014,6 +10013,53 @@ fn the_review_is_said_to_be_done_only_once_there_were_files_to_review() {
 }
 
 #[test]
+fn review_counts_and_next_follow_the_folder_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "same\n"),
+            ("right/a.txt", "same\n"),
+            ("left/b.txt", "old\n"),
+            ("right/b.txt", "new\n"),
+        ],
+    );
+    let mut cfg = config();
+    cfg.show_identical = false;
+    let mut gui = Gui::with_config(
+        "review_visible_files",
+        cfg,
+        compare(&[d.join("left"), d.join("right")]),
+    );
+    gui.click(tr("drawer.toggle"));
+    let reviewed = |done: &str, total: &str| {
+        trf(
+            "workspace.reviewed_of",
+            &[("done", done.into()), ("total", total.into())],
+        )
+    };
+    assert!(gui.shows(&reviewed("0", "1")));
+    gui.click(tr("workspace.next"));
+    let Content::Folder(view) = &gui.app.tabs[0].content else {
+        panic!("Expected a folder comparison");
+    };
+    assert_eq!(view.workspace.current.as_deref(), Some("b.txt"));
+    gui.click(tr("workspace.accepted"));
+    assert!(gui.shows(&reviewed("1", "1")));
+    assert!(!gui.widget(tr("workspace.next")).enabled);
+    assert!(!gui.shows(tr("workspace.all_reviewed")));
+    gui.app.cfg.show_identical = true;
+    gui.settle();
+    assert!(gui.shows(&reviewed("1", "2")));
+    gui.click(tr("workspace.next"));
+    let Content::Folder(view) = &gui.app.tabs[0].content else {
+        panic!("Expected a folder comparison");
+    };
+    assert_eq!(view.workspace.current.as_deref(), Some("a.txt"));
+}
+
+#[test]
 fn review_pane_decisions_survive_a_saved_review_and_follow_renamed_files() {
     use crate::core::review_state::State;
     let dir = tempfile::tempdir().unwrap();
@@ -10683,6 +10729,47 @@ fn table_columns_are_grouped_keys_stay_and_the_selected_cell_is_described() {
     assert!(gui.shows(tr("table.state_modified")));
     assert!(gui.shows("Difference +0.005"));
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+#[test]
+fn a_narrow_table_can_scroll_to_data_after_multiple_key_pairs() {
+    use crate::core::table_match::KeyColumn;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left.csv", "id,site,kind,amount\nk1,west,A,10.50\n"),
+            ("right.csv", "id,site,kind,amount\nk1,west,A,10.505\n"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "table_narrow_key_pairs",
+        compare(&[d.join("left.csv"), d.join("right.csv")]),
+    );
+    let view = text_view_mut(&mut gui);
+    view.table_match.header = true;
+    view.table_match.keys = ["id", "site", "kind"]
+        .into_iter()
+        .map(|key| KeyColumn::Name(key.into()))
+        .collect();
+    view.rediff();
+    gui.screen.x = 640.0;
+    gui.settle();
+    let cell = gui.widget("west").rect.center();
+    for _ in 0..6 {
+        gui.events.push(Event::PointerMoved(cell));
+        gui.events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-400.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        gui.frames(3);
+    }
+    gui.click("10.505");
+    assert!(gui.shows("Difference +0.005"));
 }
 
 #[test]
@@ -12527,6 +12614,85 @@ fn controls_fit_scaled_and_narrow_windows() {
                     format!("{view}: a toolbar wraps at {r:?}: {inside:#?}")
                 }))
             });
+        }
+    }
+    assert!(found.is_empty(), "crowded controls: {found:#?}");
+}
+
+/// The views' controls fit in every language too, with the largest default font: in the
+/// default window, a smaller one and the smallest the app allows, nothing is cut off at the
+/// window's edges, lies over another control or wraps a toolbar onto a second row.
+#[test]
+fn controls_fit_narrow_windows_in_every_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "one\ntwo\nthree\n"),
+            ("base.txt", "one\n2\nthree\n"),
+            ("right/a.txt", "one\n2\n3\n"),
+            ("left/sub/b.txt", "x\n"),
+            ("right/sub/b.txt", "y\n"),
+            ("a.csv", "id,name\n1,one\n2,two\n"),
+            ("b.csv", "id,name\n1,one\n2,TWO\n"),
+            ("a.xml", "<r><a>1</a></r>\n"),
+            ("b.xml", "<r><a>2</a></r>\n"),
+        ],
+    );
+    std::fs::write(d.join("a.bin"), [0_u8; 64]).unwrap();
+    std::fs::write(d.join("b.bin"), [1_u8; 64]).unwrap();
+    let views = || -> [(&'static str, Option<OpenRequest>); 7] {
+        [
+            ("fit_lang_start", None),
+            (
+                "fit_lang_text",
+                compare(&[d.join("left/a.txt"), d.join("right/a.txt")]),
+            ),
+            (
+                "fit_lang_merge",
+                compare(&[
+                    d.join("left/a.txt"),
+                    d.join("base.txt"),
+                    d.join("right/a.txt"),
+                ]),
+            ),
+            (
+                "fit_lang_folders",
+                compare(&[d.join("left"), d.join("right")]),
+            ),
+            (
+                "fit_lang_binary",
+                compare(&[d.join("a.bin"), d.join("b.bin")]),
+            ),
+            (
+                "fit_lang_table",
+                compare(&[d.join("a.csv"), d.join("b.csv")]),
+            ),
+            ("fit_lang_xml", compare(&[d.join("a.xml"), d.join("b.xml")])),
+        ]
+    };
+    let sizes = [
+        egui::vec2(1280.0, 820.0),
+        egui::vec2(960.0, 640.0),
+        egui::vec2(640.0, 400.0),
+    ];
+    let mut found = Vec::new();
+    for lang in i18n::languages().iter().map(|l| l.code.clone()) {
+        for (name, open) in views() {
+            let mut gui = Gui::with_config(name, largest_default_config(&lang), open);
+            gui.settle();
+            for size in sizes {
+                gui.screen = size;
+                gui.frames(4);
+                let view = format!("{lang} {name} {}x{}", size.x, size.y);
+                crowded_controls(&gui, &view, &mut found);
+                widgets::WRAPPED_TOOLBARS.with_borrow_mut(|w| w.clear());
+                gui.frames(1);
+                widgets::WRAPPED_TOOLBARS.with_borrow(|w| {
+                    found.extend(w.iter().map(|r| format!("{view}: a toolbar wraps at {r:?}")))
+                });
+            }
         }
     }
     assert!(found.is_empty(), "crowded controls: {found:#?}");

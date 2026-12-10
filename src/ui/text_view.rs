@@ -12386,7 +12386,7 @@ impl TextView {
         };
         // Columns compared with each other share one heading, over a row of their sides.
         let groups = self.column_groups(&shown);
-        let frozen = self.frozen_columns(&shown);
+        let key_columns_to_freeze = self.frozen_columns(&shown);
         let group_titles: Vec<String> = groups
             .iter()
             .map(|g| {
@@ -12861,13 +12861,25 @@ impl TextView {
                 let edge = Stroke::new(1.0, c.table_grid_line);
                 let header_clip = Rect::from_x_y_ranges(view.x_range(), header_band);
                 let body_clip = Rect::from_min_max(pos2(view.left(), header_band.max), view.max);
-                // Scrolled sideways, the record number and the key columns stay at the left
-                // edge, and the other columns pass under them.
+                // Keep whole key groups at the left, leaving at least a third of the viewport
+                // for scrolling. Extra key groups scroll with the other columns.
                 let shift = view.left() - record_head.left();
-                let frozen_right = match frozen {
-                    0 => record_head.right(),
-                    k => heads[k - 1].right(),
-                } + shift;
+                let freeze_limit = record_head.left() + view.width() * (2.0 / 3.0);
+                let freeze_record = record_head.right() <= freeze_limit;
+                let frozen = groups
+                    .iter()
+                    .take_while(|g| {
+                        g.end <= key_columns_to_freeze && heads[g.end - 1].right() <= freeze_limit
+                    })
+                    .last()
+                    .map_or(0, |g| g.end);
+                let frozen_right = if frozen > 0 {
+                    heads[frozen - 1].right() + shift
+                } else if freeze_record {
+                    record_head.right() + shift
+                } else {
+                    view.left()
+                };
                 let open_left = if scrolled { frozen_right } else { view.left() };
                 // The heading of group `g` across its columns, moved by `shift`, and shown
                 // right of `left`: its name stays in view while part of the group is.
@@ -12917,7 +12929,7 @@ impl TextView {
                 for g in 0..groups.len() {
                     group_heading(ui, g, 0.0, open_left);
                 }
-                if !scrolled {
+                if !scrolled || !freeze_record {
                     return;
                 }
                 let strip =

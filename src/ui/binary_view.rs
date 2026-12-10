@@ -1260,9 +1260,7 @@ impl BinaryView {
 
     pub fn ui(&mut self, ui: &mut Ui, cfg: &Config, c: &Colors) {
         if self.preview {
-            for ro in &mut self.read_only {
-                *ro = true;
-            }
+            self.read_only.fill(true);
         }
         if self.bpl != cfg.binary_bytes_per_line.clamp(4, 64) {
             self.bpl = cfg.binary_bytes_per_line.clamp(4, 64);

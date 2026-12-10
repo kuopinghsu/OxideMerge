@@ -724,15 +724,11 @@ impl DockView {
             DockView::Text(_) => {}
             DockView::Binary(v) => {
                 v.preview = true;
-                for ro in &mut v.read_only {
-                    *ro = true;
-                }
+                v.read_only.fill(true);
             }
             DockView::Image(v) => {
                 v.preview = true;
-                for ro in &mut v.read_only {
-                    *ro = true;
-                }
+                v.read_only.fill(true);
             }
         }
     }
@@ -2182,6 +2178,15 @@ impl FolderView {
 
     fn review_filtering(&self) -> bool {
         self.review_filter.is_some()
+    }
+
+    /// The files eligible for review under the current folder filters and search.
+    fn review_candidates<'a>(&'a self, cfg: &Config) -> impl Iterator<Item = (usize, &'a DirItem)> {
+        self.items
+            .iter()
+            .enumerate()
+            .zip(self.visibility(cfg))
+            .filter_map(|((i, item), visible)| (visible && !item.is_dir).then_some((i, item)))
     }
 
     /// The files the review filter lists, in display order.
@@ -4975,7 +4980,7 @@ impl FolderView {
         if let Some(task) = &self.review_fingerprints {
             task.status(ui);
         }
-        let progress = self.review_progress_ui(ui);
+        let progress = self.review_progress_ui(ui, cfg);
         ui.add_space(theme::space::SM as f32);
         ui.separator();
         self.review_decision_ui(ui);
@@ -4992,12 +4997,18 @@ impl FolderView {
             .map(|i| i.rel_path())
     }
 
-    /// First in the review pane, how far the review has come: the files reviewed out of all of
-    /// them, with a bar; how they stand; how many changed since they were decided; and the
+    /// First in the review pane, how far the review has come within the folder filters and search:
+    /// how many files were reviewed, how they stand, how many changed since they were decided, and the
     /// filters, one for each of those counts, listing just the files counted. Returns the counts.
-    fn review_progress_ui(&mut self, ui: &mut Ui) -> crate::core::review_state::Progress {
+    fn review_progress_ui(
+        &mut self,
+        ui: &mut Ui,
+        cfg: &Config,
+    ) -> crate::core::review_state::Progress {
         use crate::core::review_state::Standing;
-        let progress = self.workspace.progress(self.review_paths());
+        let progress = self
+            .workspace
+            .progress(self.review_candidates(cfg).map(|(_, item)| item.rel_path()));
         let pal = widgets::pal(ui);
         ui.label(
             egui::RichText::new(tr("workspace.progress_title"))
@@ -5187,13 +5198,16 @@ impl FolderView {
         cfg: &Config,
         progress: crate::core::review_state::Progress,
     ) {
-        use crate::core::analysis;
+        use crate::core::{analysis, review_state::Standing};
         let any = progress.remaining > 0;
         let done = !any
             && progress.total > 0
             && self.running.is_none()
             && !self.stopped
-            && self.review_fingerprints.is_none();
+            && self.review_fingerprints.is_none()
+            && self
+                .review_paths()
+                .all(|path| self.workspace.standing(&path) != Standing::Remaining);
         ui.horizontal(|ui| {
             let mut next = ui
                 .add_enabled_ui(any, |ui| widgets::primary_button(ui, tr("workspace.next")))
@@ -5202,12 +5216,13 @@ impl FolderView {
                 next = next.on_disabled_hover_text(tr("workspace.all_reviewed"));
             }
             if next.clicked() {
-                if let Some((path, i)) = self.next_to_review() {
+                if let Some((path, i)) = self.next_to_review(cfg) {
                     self.review_filter = None;
                     self.view_key = None;
                     self.list_gen += 1;
-                    self.workspace.current = Some(path);
-                    self.reveal(i, cfg);
+                    if self.reveal(i, cfg) {
+                        self.workspace.current = Some(path);
+                    }
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -5238,14 +5253,11 @@ impl FolderView {
 
     /// The file still to review that comes next by path after the one the review is on, or
     /// else the first; worked out only when asked for, as it goes through every file.
-    fn next_to_review(&self) -> Option<(String, usize)> {
+    fn next_to_review(&self, cfg: &Config) -> Option<(String, usize)> {
         use crate::core::review_state::Standing;
         let current = self.workspace.current.as_deref();
         let remaining = self
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| !item.is_dir)
+            .review_candidates(cfg)
             .map(|(i, item)| (item.rel_path(), i))
             .filter(|(path, _)| self.workspace.standing(path) == Standing::Remaining);
         let mut first: Option<(String, usize)> = None;

@@ -3817,6 +3817,7 @@ pub struct OxideMergeApp {
     /// The start page's path field rows as last drawn, with the field each is for: a file
     /// dropped on one goes in it.
     start_drop_rows: Vec<(usize, egui::Rect)>,
+    start_drop_pointer: Option<egui::Pos2>,
     /// The recent comparison being named on the start page.
     recent_rename: Option<RecentRename>,
     options_dlg: Option<OptionsDialog>,
@@ -4867,10 +4868,22 @@ fn compare_kind(paths: &[String]) -> &'static str {
     }
 }
 
-/// Where files dragged over the window are: from the system, which knows during a drag from
-/// another program when egui does not, or else egui's last pointer position.
-fn drop_pointer(ctx: &egui::Context) -> Option<egui::Pos2> {
-    crate::ui::os_cursor::pointer(ctx).or_else(|| ctx.input(|i| i.pointer.latest_pos()))
+/// Native coordinates are preferred during an external drag. Without them, only use a fresh
+/// pointer event, since egui's last position may predate the drag entirely.
+fn drop_pointer(ctx: &egui::Context, frame: &eframe::Frame) -> Option<egui::Pos2> {
+    crate::ui::os_cursor::pointer(ctx, frame).or_else(|| {
+        ctx.input(|i| {
+            match i.events.iter().rev().find(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerMoved(_) | egui::Event::PointerGone
+                )
+            }) {
+                Some(egui::Event::PointerMoved(pos)) => Some(*pos),
+                _ => None,
+            }
+        })
+    })
 }
 
 /// Whether one file dropped on the window opens by itself, rather than being one side of a
@@ -6200,6 +6213,7 @@ impl OxideMergeApp {
             start_fetched: Default::default(),
             start_three_way: false,
             start_drop_rows: Vec::new(),
+            start_drop_pointer: None,
             recent_rename: None,
             options_dlg: None,
             patch_dlg: None,
@@ -16444,7 +16458,7 @@ impl OxideMergeApp {
                 let field_w = ui.available_width() - 60.0 - 4.0 - 8.0 - 4.0 * 30.0 - 20.0 - 40.0;
                 let hovered_files = ui.input(|i| i.raw.hovered_files.len());
                 let target = (hovered_files == 1)
-                    .then(|| self.start_drop_slot(drop_pointer(ui.ctx())))
+                    .then(|| self.start_drop_slot(self.start_drop_pointer))
                     .flatten();
                 let mut rows = Vec::new();
                 let mut swap_w = None;
@@ -16500,7 +16514,10 @@ impl OxideMergeApp {
                             ui.add_space(swap_w.unwrap_or(26.0) + 4.0);
                         }
                     });
-                    rows.push((s, row.response.rect));
+                    let hit = row.response.rect.intersect(ui.clip_rect());
+                    if hit.is_positive() {
+                        rows.push((s, hit));
+                    }
                     // While one file is dragged over the window, the field it would go in.
                     if target == Some(s) {
                         let r = row.response.rect.expand(4.0);
@@ -18472,7 +18489,7 @@ impl OxideMergeApp {
         // One file dropped on the start page goes in the field it was dropped on, or the
         // first empty one.
         if self.tabs.is_empty() && dropped.len() == 1 && !opens_alone(&dropped[0]) {
-            if let Some(s) = self.start_drop_slot(drop_pointer(ctx)) {
+            if let Some(s) = self.start_drop_slot(self.start_drop_pointer) {
                 let path = dropped[0].display().to_string();
                 self.start_fill(s, path);
                 return;
@@ -18867,6 +18884,12 @@ impl eframe::App for OxideMergeApp {
         }
         self.was_focused = focused;
 
+        let start_file_drag = self.tabs.is_empty()
+            && self.open_dlg.is_none()
+            && self.options_dlg.is_none()
+            && !self.drops_busy()
+            && ctx.input(|i| i.raw.hovered_files.len() == 1 || i.raw.dropped_files.len() == 1);
+        self.start_drop_pointer = start_file_drag.then(|| drop_pointer(ctx, frame)).flatten();
         self.handle_drops(ctx);
         let modal = self.prompt.is_some()
             || self.sync_recovery.is_some()
@@ -19254,7 +19277,7 @@ impl eframe::App for OxideMergeApp {
             && self.options_dlg.is_none()
             && !self.drops_busy()
             && ctx.input(|i| i.raw.hovered_files.len()) == 1
-            && self.start_drop_slot(drop_pointer(ctx)).is_some();
+            && self.start_drop_slot(self.start_drop_pointer).is_some();
         if into_field {
             // The window hears nothing of a drag from another program, so it is drawn again
             // for the outline to follow the field under the pointer.

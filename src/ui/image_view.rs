@@ -544,9 +544,7 @@ impl ImageView {
 
     pub fn ui(&mut self, ui: &mut Ui, cfg: &Config, c: &Colors) {
         if self.preview {
-            for ro in &mut self.read_only {
-                *ro = true;
-            }
+            self.read_only.fill(true);
         }
         // Escape unselects the region selected, unless a dialog or popup open takes it to
         // close, or a field is being typed in.
