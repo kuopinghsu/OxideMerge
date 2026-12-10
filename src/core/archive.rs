@@ -109,7 +109,7 @@ fn needs_password(path: &Path, tried: Option<&Secret>) -> anyhow::Error {
     .into()
 }
 
-fn kind(path: &Path) -> Option<Kind> {
+fn named_kind(path: &Path) -> Option<Kind> {
     let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
     if let Some(&(_, k)) = SUFFIXES.iter().find(|(s, _)| name.ends_with(s)) {
         return Some(k);
@@ -117,6 +117,104 @@ fn kind(path: &Path) -> Option<Kind> {
     ZIP_EXTS
         .contains(&super::text::extension(path).as_str())
         .then_some(Kind::Zip)
+}
+
+fn kind(path: &Path) -> Option<Kind> {
+    named_kind(path).or_else(|| compressed_within(path).map(|(k, _)| k))
+}
+
+fn payload_skip(path: &Path) -> u64 {
+    if named_kind(path).is_some() {
+        0
+    } else {
+        compressed_within(path).map(|(_, n)| n).unwrap_or(0)
+    }
+}
+
+struct Shifted<R> {
+    inner: R,
+    base: u64,
+}
+
+impl<R> Shifted<R> {
+    fn new(inner: R, base: u64) -> Self {
+        Shifted { inner, base }
+    }
+}
+
+impl<R: Read + Seek> Read for Shifted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.inner.stream_position()? < self.base {
+            self.inner.seek(std::io::SeekFrom::Start(self.base))?;
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl<R: Seek> Seek for Shifted<R> {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        let abs = match pos {
+            std::io::SeekFrom::Start(n) => self.base.saturating_add(n),
+            std::io::SeekFrom::Current(d) => {
+                let cur = self.inner.stream_position()?.saturating_sub(self.base);
+                let logical = if d >= 0 {
+                    cur.saturating_add(d as u64)
+                } else {
+                    cur.saturating_sub(d.unsigned_abs())
+                };
+                self.base.saturating_add(logical)
+            }
+            std::io::SeekFrom::End(d) => {
+                let end = self.inner.seek(std::io::SeekFrom::End(0))?;
+                let logical_len = end.saturating_sub(self.base);
+                let logical = if d >= 0 {
+                    logical_len.saturating_add(d as u64)
+                } else {
+                    logical_len.saturating_sub(d.unsigned_abs())
+                };
+                self.base.saturating_add(logical)
+            }
+        };
+        self.inner.seek(std::io::SeekFrom::Start(abs))?;
+        Ok(abs.saturating_sub(self.base))
+    }
+}
+
+fn compressed_within(path: &Path) -> Option<(Kind, u64)> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 64];
+    let n = file.read(&mut buf).ok()?;
+    for off in 0..n {
+        let rest = &buf[off..];
+        if rest.starts_with(&[0x1f, 0x8b, 0x08]) && gzip_tar(path, off as u64) {
+            return Some((Kind::TarGz, off as u64));
+        }
+        if rest.starts_with(b"PK\x03\x04")
+            || rest.starts_with(b"PK\x05\x06")
+            || rest.starts_with(b"PK\x07\x08")
+        {
+            if zip_at(path, off as u64) {
+                return Some((Kind::Zip, off as u64));
+            }
+        }
+    }
+    None
+}
+
+fn gzip_tar(path: &Path, off: u64) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut dec = flate2::read::GzDecoder::new(Shifted::new(file, off));
+    let mut buf = [0u8; 512];
+    std::io::Read::read_exact(&mut dec, &mut buf).is_ok() && buf[257..262] == *b"ustar"
+}
+
+fn zip_at(path: &Path, off: u64) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    zip::ZipArchive::new(std::io::BufReader::new(Shifted::new(file, off))).is_ok()
 }
 
 pub fn is_archive(path: &Path) -> bool {
@@ -525,6 +623,7 @@ fn extract(
     password: Option<&Secret>,
 ) -> Result<()> {
     let open = || std::fs::File::open(path).with_context(|| format!("open {}", path.display()));
+    let skip = payload_skip(path);
     let extract_tar = |input: &mut dyn Read, whole: &dyn Fn() -> bool| {
         extract_tar(input, dir, budget, written, whole).with_context(|| path.display().to_string())
     };
@@ -538,12 +637,24 @@ fn extract(
             .is_ok()
     };
     match kind(path).unwrap_or(Kind::Zip) {
-        Kind::Zip => extract_zip(path, open()?, dir, budget, written, password)
-            .with_context(|| path.display().to_string()),
+        Kind::Zip => extract_zip(
+            path,
+            Shifted::new(open()?, skip),
+            dir,
+            budget,
+            written,
+            password,
+        )
+        .with_context(|| path.display().to_string()),
         Kind::Tar => extract_tar(&mut open()?, &|| false),
-        Kind::TarGz => extract_tar(&mut flate2::read::MultiGzDecoder::new(open()?), &|| {
-            first_whole(&|f| Ok(Box::new(flate2::read::GzDecoder::new(f))))
-        }),
+        Kind::TarGz => extract_tar(
+            &mut flate2::read::MultiGzDecoder::new(Shifted::new(open()?, skip)),
+            &|| {
+                first_whole(&|f| {
+                    Ok(Box::new(flate2::read::GzDecoder::new(Shifted::new(f, skip))))
+                })
+            },
+        ),
         Kind::TarBz2 => extract_tar(&mut bzip2::read::MultiBzDecoder::new(open()?), &|| {
             first_whole(&|f| Ok(Box::new(bzip2::read::BzDecoder::new(f))))
         }),
@@ -864,9 +975,9 @@ fn apple_metadata(rel: &Path) -> bool {
     })
 }
 
-fn extract_zip(
+fn extract_zip<R: Read + Seek>(
     path: &Path,
-    file: std::fs::File,
+    file: R,
     dir: &Path,
     budget: &Budget,
     written: &Record,
@@ -1672,7 +1783,7 @@ const SIGNED_EXTS: &[&str] = &["apk", "ipa", "appx", "msix", "crx", "xpi"];
 /// only be read, nor for a zip holding two entries of the same name, of which only the last
 /// is read.
 pub fn writable(path: &Path) -> bool {
-    match kind(path) {
+    match named_kind(path) {
         None | Some(Kind::Rar) => false,
         Some(Kind::Zip) => {
             !SIGNED_EXTS.contains(&super::text::extension(path).as_str())
@@ -3961,6 +4072,44 @@ mod tests {
             assert_eq!(text, "hello\n", "{}", archive.display());
             assert!(!out.path().join("dir/._a.txt").exists());
         }
+    }
+
+    #[test]
+    fn a_compressed_archive_past_leading_bytes_is_unpacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let gz_path = dir.path().join("a.bin");
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, &tar_bytes()).unwrap();
+        let mut bytes = vec![0x11; 21];
+        bytes.extend(gz.finish().unwrap());
+        std::fs::write(&gz_path, bytes).unwrap();
+        assert!(is_archive(&gz_path));
+        assert!(!writable(&gz_path));
+        let out = extract_to_temp(&gz_path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.path().join("dir/a.txt")).unwrap(),
+            "hello\n"
+        );
+
+        let zip_path = dir.path().join("b.bin");
+        let mut raw = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut raw));
+            w.start_file("n.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut w, b"zip\n").unwrap();
+            w.finish().unwrap();
+        }
+        let mut bytes = vec![0x22; 22];
+        bytes.extend(raw);
+        std::fs::write(&zip_path, bytes).unwrap();
+        assert!(is_archive(&zip_path));
+        assert!(!writable(&zip_path));
+        let out = extract_to_temp(&zip_path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.path().join("n.txt")).unwrap(),
+            "zip\n"
+        );
     }
 
     #[test]

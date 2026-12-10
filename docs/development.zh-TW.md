@@ -237,15 +237,18 @@ OXIDEMERGE_SCREENSHOT=review.png \
   target/release/oxidemerge samples/left samples/right
 ```
 
-在 macOS、Linux，或在已安裝 GNU Make 的 Windows 桌面上開啟 Git Bash，從儲存庫根目錄執行
-`make update-snapshots`，即可建置發行版並更新英文與繁體中文使用手冊的畫面截圖。
-若只要更新兩種語言的指定圖片，請執行 `make update-snapshots ARGS="start text"`。
-指令會先檢查指定的圖片名稱，等所有截圖都成功後才替換手冊中的圖片。
-在沒有顯示器的 Linux 上，腳本會啟動 Xvfb（請安裝 `xvfb` 或 `xorg-x11-server-Xvfb`），並使用 Mesa
-軟體繪製。若 Windows 未安裝 GNU Make，請在 Git Bash 執行 `cargo build --release`，再執行
-`bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`。若單次擷取超過約兩分鐘仍未結束，
-Windows 會以 `taskkill` 結束行程（Git Bash 無法對原生 `.exe` 送出 `SIGKILL`），其他平台則用
-`kill -KILL`；若視窗關閉被忽略，程式也會依牆上時間期限自行結束。三張 P4V 圖片需在 Perforce 中手動擷取。
+在 macOS、Linux，或在 Windows（Git Bash，或 PowerShell／cmd；後者的 `bash` 通常是 WSL）上，
+於已安裝 GNU Make 的環境從儲存庫根目錄執行 `make update-snapshots`，即可建置發行版並更新英文與
+繁體中文使用手冊的畫面截圖。若只要更新兩種語言的指定圖片，請執行
+`make update-snapshots ARGS="start text"`。指令會先檢查指定的圖片名稱，等所有截圖都成功後才替換
+手冊中的圖片。在沒有顯示器的 Linux 上，腳本會啟動 Xvfb（請安裝 `xvfb` 或
+`xorg-x11-server-Xvfb`），並使用 Mesa 軟體繪製。若 Windows 未安裝 GNU Make，請先執行
+`cargo build --release`，再執行 `bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`。
+從 WSL 執行時跑的是 Windows 版程式：腳本會透過 `WSLENV` 傳入 `OXIDEMERGE_SCREENSHOT` 與其餘截圖
+設定，並使用 Windows 路徑，視窗才會拍照並關閉。若單次擷取超過約兩分鐘仍未結束，Windows 會以
+`taskkill` 結束行程（Git Bash 無法對原生 `.exe` 送出 `SIGKILL`，WSL 的行程編號也不是 Win32 pid），
+其他平台則用 `kill -KILL`；若視窗關閉被忽略，程式也會依牆上時間期限自行結束。三張 P4V 圖片需在
+Perforce 中手動擷取。
 
 OxideMerge 會將使用手冊的截圖儲存為 1600 像素寬，並維持原始長寬比。直接使用
 `OXIDEMERGE_SCREENSHOT` 擷取時，預設採用視窗實際繪製的大小，也可用

@@ -5,9 +5,12 @@
 #   scripts/doc-screenshots.sh [PATH/TO/oxidemerge] [NAME...]
 #
 # With names (start, text, folder, ...) only those pictures are taken. Run it from the project
-# folder on macOS, Linux, or from Git Bash on Windows after `cargo build --release`. The program
-# captures the window and saves it at 1600 pixels wide. On Linux without a display, an Xvfb
-# session is started (install `xvfb` / `xorg-x11-server-Xvfb`) with Mesa software rendering.
+# folder on macOS, Linux, or on Windows after `cargo build --release`: Git Bash, or WSL's bash
+# (what `make` finds from PowerShell or cmd). The program captures the window and saves it at
+# 1600 pixels wide. On Linux without a display, an Xvfb session is started (install `xvfb` /
+# `xorg-x11-server-Xvfb`) with Mesa software rendering. A Windows build launched from WSL is
+# given Windows paths and the OXIDEMERGE_* variables via WSLENV; otherwise the window opens as
+# a normal session and never takes the picture or closes.
 # The steps of OXIDEMERGE_SCREENSHOT_COMMAND set up what each picture shows; see "Window tests"
 # in docs/development.md. The three P4V pictures are of Perforce's own program and are not
 # taken here.
@@ -23,8 +26,30 @@ bin=${1:-target/release/oxidemerge$exe}
 [ -d samples/left ] || { echo "run this from the project folder" >&2; exit 2; }
 output=${OXIDEMERGE_DOC_IMAGE_DIR:-docs/images}
 
+# WSL launching the Windows build. uname is Linux, but oxidemerge.exe does not see
+# OXIDEMERGE_* unless those names are listed in WSLENV, and it cannot write to /tmp.
+wsl_windows=0
+case "$(uname -s)" in
+  Linux)
+    if [ -n "${WSL_DISTRO_NAME:-}${WSL_INTEROP:-}" ] && [[ "$bin" == *.exe ]]; then
+      wsl_windows=1
+    fi
+    ;;
+esac
+
 # Keep generated fixture paths out of the home folder shown in the screenshots.
-work=$(mktemp -d)
+# On WSL the folder is on the Windows drive, so the .exe gets a drive path rather than \\wsl$.
+if [ "$wsl_windows" = 1 ]; then
+  win_temp=$(cmd.exe /c 'echo %TEMP%')
+  win_temp=${win_temp//$'\r'/}
+  win_temp=${win_temp//$'\n'/}
+  win_temp=${win_temp%"${win_temp##*[![:space:]]}"}
+  win_temp=${win_temp%\\}
+  [ -n "$win_temp" ] || { echo "could not find the Windows TEMP folder" >&2; exit 2; }
+  work=$(mktemp -d "$(wslpath -u "$win_temp" | tr -d '\r\n')/oxidemerge-shots.XXXXXX")
+else
+  work=$(mktemp -d)
+fi
 xvfb=
 cleanup() {
   [ -z "$xvfb" ] || kill "$xvfb" 2>/dev/null || true
@@ -33,7 +58,8 @@ cleanup() {
 trap cleanup EXIT
 
 # Headless Linux: own X display, software GL (same approach as gui-smoke / CI).
-if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+# A Windows .exe shows on the Windows desktop; it does not use this display.
+if [ "$wsl_windows" = 0 ] && [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
   if ! command -v Xvfb >/dev/null; then
     echo "no DISPLAY/WAYLAND_DISPLAY and no Xvfb: install xvfb (Debian/Ubuntu) or xorg-x11-server-Xvfb (Fedora/RHEL)" >&2
     exit 2
@@ -75,6 +101,24 @@ if [ -n "$exe" ]; then
   # (including `select:src/...` and `click:...` values that look like Unix paths to MSYS).
   export MSYS2_ARG_CONV_EXCL='*'
   export MSYS2_ENV_CONV_EXCL='OXIDEMERGE_CONFIG_DIR;OXIDEMERGE_SCREENSHOT;OXIDEMERGE_SCREENSHOT_COMMAND;OXIDEMERGE_SCREENSHOT_WIDTH'
+elif [ "$wsl_windows" = 1 ]; then
+  native_work=$(wslpath -w "$work" | tr -d '\r\n')
+  # Already Windows paths. A /p flag would translate them a second time.
+  # Screenshot steps stay verbatim: `select:src/...` must not be rewritten as a path.
+  spec="OXIDEMERGE_CONFIG_DIR:OXIDEMERGE_SCREENSHOT:OXIDEMERGE_SCREENSHOT_WIDTH:OXIDEMERGE_SCREENSHOT_COMMAND"
+  rest=
+  if [ -n "${WSLENV:-}" ]; then
+    IFS=: read -ra items <<< "${WSLENV}"
+    for item in "${items[@]}"; do
+      name=${item%%/*}
+      case "$name" in
+        OXIDEMERGE_CONFIG_DIR|OXIDEMERGE_SCREENSHOT|OXIDEMERGE_SCREENSHOT_WIDTH|OXIDEMERGE_SCREENSHOT_COMMAND) ;;
+        "") ;;
+        *) rest=${rest:+$rest:}$item ;;
+      esac
+    done
+  fi
+  export WSLENV="$spec${rest:+:$rest}"
 fi
 
 # Whether a background OxideMerge started from this shell is still alive.
@@ -84,19 +128,29 @@ pid_alive() {
 
 # End a hung capture. Git Bash cannot SIGKILL a native Win32 process; taskkill can.
 # Use single-slash options: MSYS2_ARG_CONV_EXCL='*' is set for the whole script, so
-# `//F` is not rewritten to `/F` and taskkill would reject it.
+# `//F` is not rewritten to `/F` and taskkill would reject it. WSL's $! is not a Win32
+# PID either; the capture still running is the recent oxidemerge.exe.
 stop_pid() {
   local pid=$1 winpid=
-  if [ -n "$exe" ]; then
+  if [ -n "$exe" ] || [ "$wsl_windows" = 1 ]; then
     if [ -r "/proc/$pid/winpid" ]; then
       winpid=$(tr -d '[:space:]' <"/proc/$pid/winpid")
-    else
+    elif [ -n "$exe" ]; then
       winpid=$(ps -p "$pid" -o winpid= 2>/dev/null | tr -d '[:space:]')
+    else
+      winpid=$(powershell.exe -NoProfile -Command '(Get-Process oxidemerge -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt (Get-Date).AddMinutes(-3) } | Sort-Object StartTime | Select-Object -Last 1).Id' | tr -d '[:space:]')
     fi
-    # Only the Windows PID: the MSYS $! value is not a Win32 PID and must not be
+    # Only the Windows PID: the shell's $! value is not a Win32 PID and must not be
     # passed to taskkill (/T would kill an unrelated process tree if one matched).
     if [ -n "$winpid" ]; then
-      taskkill /F /T /PID "$winpid" >/dev/null 2>&1 || true
+      if [ "$wsl_windows" = 1 ]; then
+        taskkill.exe /F /T /PID "$winpid" >/dev/null 2>&1 || true
+      else
+        taskkill /F /T /PID "$winpid" >/dev/null 2>&1 || true
+      fi
+    fi
+    if [ "$wsl_windows" = 1 ]; then
+      kill -KILL "$pid" 2>/dev/null || true
     fi
   else
     kill -KILL "$pid" 2>/dev/null || true
@@ -143,9 +197,9 @@ shot() {
     echo "{\"language\":\"$lang\",\"theme\":\"Light\",\"recovery\":false,\"restore_session\":false${extra:+,$extra}}" \
       > "$cfg/config.json"
     # A merge closed without saving ends with 1, as p4 expects: the picture says how it went.
-    OXIDEMERGE_CONFIG_DIR=$native_work/$name-$lang \
-      OXIDEMERGE_SCREENSHOT=$native_work/$name-$lang.png OXIDEMERGE_SCREENSHOT_WIDTH=1600 \
-      OXIDEMERGE_SCREENSHOT_COMMAND=$steps "$bin" "$@" >/dev/null 2>"$log" &
+    OXIDEMERGE_CONFIG_DIR="$native_work/$name-$lang" \
+      OXIDEMERGE_SCREENSHOT="$native_work/$name-$lang.png" OXIDEMERGE_SCREENSHOT_WIDTH=1600 \
+      OXIDEMERGE_SCREENSHOT_COMMAND="$steps" "$bin" "$@" >/dev/null 2>"$log" &
     local pid=$! deadline=$((SECONDS + 120))
     while pid_alive "$pid" && [ "$SECONDS" -lt "$deadline" ]; do
       sleep 0.25

@@ -170,8 +170,15 @@ fmt-check:
 # CHANGELOG.md has notes and a release date for it. Run it before you push the tag; make ci
 # runs it too once HEAD carries the tag of this version. (An older tag on HEAD is the last
 # release, before the version bump is committed.)
+# cmd.exe has no /dev/null: `2>/dev/null` makes it look for that path and print
+# "The system cannot find the path specified." It also has no head.
+ifeq ($(OS),Windows_NT)
+RELEASE_TAG := $(firstword $(shell git tag --points-at HEAD --list "v*" 2>NUL))
+VERSION_TAG := $(shell git tag --points-at HEAD --list "v$(VERSION)" 2>NUL)
+else
 RELEASE_TAG := $(shell git tag --points-at HEAD --list 'v*' 2>/dev/null | head -n 1)
 VERSION_TAG := $(shell git tag --points-at HEAD --list 'v$(VERSION)' 2>/dev/null)
+endif
 
 release-check:
 	scripts/check-version.sh $(VERSION) $(RELEASE_TAG)

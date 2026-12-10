@@ -64,6 +64,9 @@ release on GitHub uses its section of this file as the release notes.
   cannot `SIGKILL` a native `oxidemerge.exe`, so the script ends it with `taskkill`, and a
   documentation screenshot that cannot close the window still exits on a wall-clock deadline.
   MSYS no longer rewrites `OXIDEMERGE_SCREENSHOT_COMMAND` paths such as `select:src/...`.
+- `make update-snapshots` from PowerShell or cmd, where `bash` is WSL, now passes the screenshot
+  settings through to `oxidemerge.exe` and writes the pictures on a Windows path. The window was
+  opening as a normal session, saving nothing, and staying open.
 
 ### Changed
 

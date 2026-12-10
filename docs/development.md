@@ -256,18 +256,20 @@ OXIDEMERGE_SCREENSHOT=review.png \
   target/release/oxidemerge samples/left samples/right
 ```
 
-Run `make update-snapshots` from the repository root on macOS, Linux, or in Git Bash on a Windows
-desktop with GNU Make installed. It builds the release binary and refreshes the English and
-Traditional Chinese user guide screenshots. Run `make update-snapshots ARGS="start text"` to refresh
-selected images in both languages. The command validates the requested names before capturing and
-replaces the guide images after all requested captures succeed. On Linux without a display, the
-script starts Xvfb (install `xvfb` or `xorg-x11-server-Xvfb`) and uses Mesa software rendering. On
-Windows without GNU Make, run `cargo build --release`, then
-`bash scripts/doc-screenshots.sh target/release/oxidemerge.exe` from Git Bash. A capture that does
-not finish within about two minutes is ended with `taskkill` on Windows (Git Bash cannot
-`SIGKILL` a native `.exe`) and with `kill -KILL` elsewhere; the program also ends itself after a
-wall-clock deadline if the window close is ignored. The three P4V pictures are taken by hand in
-Perforce.
+Run `make update-snapshots` from the repository root on macOS, Linux, or on Windows (Git Bash, or
+PowerShell or cmd, where `bash` is often WSL) with GNU Make installed. It builds the release binary
+and refreshes the English and Traditional Chinese user guide screenshots. Run
+`make update-snapshots ARGS="start text"` to refresh selected images in both languages. The command
+validates the requested names before capturing and replaces the guide images after all requested
+captures succeed. On Linux without a display, the script starts Xvfb (install `xvfb` or
+`xorg-x11-server-Xvfb`) and uses Mesa software rendering. On Windows without GNU Make, run
+`cargo build --release`, then `bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`.
+From WSL that command runs the Windows build: the script shares `OXIDEMERGE_SCREENSHOT` and the
+other capture settings through `WSLENV` and uses a Windows path, so the window takes the picture
+and closes. A capture that does not finish within about two minutes is ended with `taskkill` on
+Windows (Git Bash cannot `SIGKILL` a native `.exe`; WSL's process id is not a Win32 pid either)
+and with `kill -KILL` elsewhere; the program also ends itself after a wall-clock deadline if the
+window close is ignored. The three P4V pictures are taken by hand in Perforce.
 
 OxideMerge saves guide screenshots at 1600 pixels wide while preserving their aspect ratio.
 Direct captures with `OXIDEMERGE_SCREENSHOT` use the window's rendered size unless
