@@ -74,63 +74,6 @@ enum HlNote {
 /// bookmark and edit marks.
 const SIGN_X: f32 = 10.0;
 
-/// In a pane's header, right to left after its lock: whether the side can be typed into
-/// (`access_key`, from [`TextView::access_key`]) and, when `modified`, that it has changes
-/// not saved.
-fn pane_state(ui: &mut Ui, access_key: &'static str, modified: bool) {
-    let pal = widgets::pal(ui);
-    let read_only = access_key != "label.writable";
-    let color = if read_only { pal.warning } else { pal.text_dim };
-    let tip = match access_key {
-        "label.read_only" => tr("msg.readonly"),
-        "label.compare_only" => tr("tip.compare_only"),
-        "label.read_only_disk" => tr("tip.read_only_disk"),
-        _ => tr("tip.writable"),
-    };
-    let access = RichText::new(tr(access_key)).small().color(color);
-    let width = |ui: &Ui, text: &str| {
-        ui.painter()
-            .layout_no_wrap(
-                text.to_string(),
-                egui::TextStyle::Small.resolve(ui.style()),
-                color,
-            )
-            .size()
-            .x
-    };
-    let mut words = width(ui, tr(access_key));
-    if modified {
-        words += width(ui, tr("label.modified")) + ui.spacing().item_spacing.x;
-    }
-    // In a narrow pane, words longer than the room left beside the side's name, as some
-    // translations are, give way to icons saying the same, by their tips and to a screen
-    // reader.
-    const NAME_ROOM: f32 = 40.0;
-    let narrow = words > ui.available_width() - NAME_ROOM;
-    if narrow {
-        let icon = if read_only { Icon::Lock } else { Icon::Unlock };
-        let r = widgets::small_icon(ui, icon, color);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tr(access_key)));
-        r.on_hover_text(format!("{}: {tip}", tr(access_key)));
-    } else {
-        ui.add(egui::Label::new(access)).on_hover_text(tip);
-    }
-    if modified && narrow {
-        // A dot, as an unsaved tab shows.
-        let (rect, r) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 3.5, pal.accent);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tr("label.modified")));
-        r.on_hover_text(format!("{}: {}", tr("label.modified"), tr("tip.modified")));
-    } else if modified {
-        ui.add(egui::Label::new(
-            RichText::new(tr("label.modified"))
-                .small()
-                .color(pal.accent),
-        ))
-        .on_hover_text(tr("tip.modified"));
-    }
-}
-
 /// The space the user chose to add under each line, in range.
 fn line_spacing(cfg: &Config) -> f32 {
     cfg.line_spacing.clamp(0.0, crate::config::LINE_SPACING_MAX)
@@ -8197,6 +8140,11 @@ impl TextView {
             let pal = widgets::pal(ui);
             let wide = ui.available_width() > 1250.0;
             let caption = |key: &'static str| wide.then(|| tr(key));
+            let drawer_width = (!self.panel_tabs().is_empty())
+                .then(|| widgets::icon_button_size(ui).x + ui.spacing().item_spacing.x);
+            if let Some(width) = drawer_width {
+                widgets::toolbar_reserve(ui, width);
+            }
             widgets::tool_group(ui, caption("toolbar.differences"), |ui| {
                 // The Tree view's first result, which the counter counts, is being made. A
                 // result already shown stays counted while another is made for new key rules.
@@ -8601,8 +8549,8 @@ impl TextView {
                     self.export_request = true;
                 }
             });
-            if !self.panel_tabs().is_empty() {
-                widgets::toolbar_end(ui, 34.0, |ui| {
+            if let Some(width) = drawer_width {
+                widgets::toolbar_end(ui, width, |ui| {
                     widgets::drawer_toggle(ui, &mut self.drawer_open);
                 });
             }
@@ -8620,6 +8568,18 @@ impl TextView {
         let modified = self.panes[1].doc.modified || self.edit.is_some();
         let keys = self.keys_enabled;
         widgets::toolbar(ui, |ui| {
+            let save = tr("merge.save_result");
+            let font = FontId::proportional(theme::size::dense());
+            let text_w = |ui: &Ui, text: &str| {
+                ui.painter()
+                    .layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                    .size()
+                    .x
+            };
+            // Leave the Save button on the row. The destination takes any space still free.
+            const SAVE_INSET: f32 = 4.0;
+            let save_width = text_w(ui, save) + 20.0 + SAVE_INSET + ui.spacing().item_spacing.x;
+            widgets::toolbar_reserve(ui, save_width);
             let pal = widgets::pal(ui);
             let (icon, color, text) = if left > 0 {
                 let n = left.to_string();
@@ -8651,13 +8611,19 @@ impl TextView {
                     .color(color),
             );
             widgets::announce(ui, &said, false);
-            let next = tr("merge.next_conflict");
-            if left > 0
-                && widgets::bar_button(ui, true, Some(Icon::NextConflict), next, false)
+            let next = left > 0
+                && widgets::tool_extra(ui, |ui| {
+                    widgets::bar_button(
+                        ui,
+                        true,
+                        Some(Icon::NextConflict),
+                        tr("merge.next_conflict"),
+                        false,
+                    )
                     .on_hover_text(Cmd::NextConflict.tip_if(keys))
                     .clicked()
-                && !self.next_diff(true)
-            {
+                });
+            if next && !self.next_diff(true) {
                 self.cursor_row = None;
                 self.next_diff(true);
             }
@@ -8718,7 +8684,6 @@ impl TextView {
                     self.mark_resolved(b);
                 }
             }
-            let label = tr("merge.save_result");
             // Where the result goes, and whether it has changes not written there yet.
             let output = self.panes[1].doc.path.clone();
             let file = output
@@ -8730,48 +8695,40 @@ impl TextView {
                 (Some(f), false) => trf("merge.saved_to", &[("file", f.clone())]),
                 (None, _) => tr("merge.save_asks").to_string(),
             };
-            let font = FontId::proportional(theme::size::dense());
-            let text_w = |t: &str| {
-                ui.painter()
-                    .layout_no_wrap(t.to_owned(), font.clone(), Color32::PLACEHOLDER)
-                    .size()
-                    .x
-            };
-            // The destination is cut short rather than wrap the bar (its tooltip has the path):
-            // the end asks for room for some of it, and takes what the row has left.
-            const SHORTEST: f32 = 60.0;
-            let destination_w = text_w(&destination);
-            let width = text_w(label) + 32.0 + destination_w.min(SHORTEST) + 12.0;
-            let on_row = ui.max_rect().right() - ui.cursor().min.x >= width;
+            let on_row = ui.max_rect().right() - ui.cursor().min.x >= save_width;
             let row_left = if on_row {
                 ui.cursor().min.x
             } else {
                 ui.max_rect().left()
             };
-            widgets::toolbar_end(ui, width, |ui| {
-                ui.add_space(4.0);
-                let r = widgets::bar_button(ui, modified, None, label, left == 0)
-                    .on_hover_text(Cmd::Save.tip_if(keys));
-                let room = (ui.cursor().max.x - row_left - ui.spacing().item_spacing.x)
-                    .max(SHORTEST.min(destination_w));
-                let color = if modified || file.is_none() {
-                    pal.warning
-                } else {
-                    pal.text_dim
-                };
-                let shown = ui
-                    .scope(|ui| {
-                        ui.set_max_width(room);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&destination).font(font.clone()).color(color),
+            widgets::toolbar_end(ui, save_width, |ui| {
+                ui.add_space(SAVE_INSET);
+                let r = widgets::bar_button(ui, modified, None, save, left == 0);
+                let room = ui.cursor().max.x - row_left - ui.spacing().item_spacing.x;
+                let tip = Cmd::Save.tip_if(keys);
+                if room >= text_w(ui, &destination).min(36.0) {
+                    r.clone().on_hover_text(tip);
+                    let color = if modified || file.is_none() {
+                        pal.warning
+                    } else {
+                        pal.text_dim
+                    };
+                    let shown = ui
+                        .scope(|ui| {
+                            ui.set_max_width(room);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&destination).font(font.clone()).color(color),
+                                )
+                                .truncate(),
                             )
-                            .truncate(),
-                        )
-                    })
-                    .inner;
-                if let Some(path) = &output {
-                    shown.on_hover_text(path.display().to_string());
+                        })
+                        .inner;
+                    if let Some(path) = &output {
+                        shown.on_hover_text(path.display().to_string());
+                    }
+                } else {
+                    r.clone().on_hover_text(format!("{tip}\n{destination}"));
                 }
                 if r.clicked() {
                     self.commit_pending_edit();
@@ -9383,7 +9340,7 @@ impl TextView {
         widgets::pane_header(ui, rect, &header, |ui| {
             // A preview is read-only throughout: its header says so, with no lock to open.
             if preview {
-                pane_state(ui, access_key, modified);
+                widgets::pane_state(ui, access_key, modified, None);
                 return;
             }
             let lock = if ro { Icon::Lock } else { Icon::Unlock };
@@ -9410,7 +9367,7 @@ impl TextView {
                 })
                 .inner;
             // Whether typing goes into this side, and whether it has changes not saved.
-            pane_state(ui, access_key, modified);
+            widgets::pane_state(ui, access_key, modified, None);
         });
         if unlocked {
             self.set_lock(p, ro);

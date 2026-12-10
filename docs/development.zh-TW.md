@@ -221,10 +221,10 @@ OXIDEMERGE_CONFIG_DIR=/tmp/shots OXIDEMERGE_SCREENSHOT=xml-tree.png \
 穩定下來才開始：
 
 - 命令的標籤鍵，同上；
-- `click:<名稱>`：在無障礙樹中找到該名稱最上層、可用的元件並點一下。名稱可以是標籤鍵（例如
+- `click:<名稱>`：在無障礙樹中找到該名稱最上層、可點選的控制項並點一下。名稱可以是標籤鍵（例如
   `drawer.toggle` 或 `btn.edit`，依視窗的語言讀取），也可以是文字本身。沒有名稱完全相同的元件時，
   會點名稱以它開頭或包含它的元件，例如名為 `<cat:catalog>` 的樹狀列；
-- `select:<路徑>`：將比較資料夾中該相對路徑的檔案或資料夾設為資料夾比較的目前項目；
+- `select:<路徑>`：將比較資料夾中該相對路徑且符合目前篩選條件的檔案或資料夾設為目前項目；
 - `type:<文字>`：在點選的欄位中輸入文字；
 - `key:<名稱>`：按一下按鍵，名稱依 egui 的命名，例如 `Escape` 或 `Enter`。
 
@@ -240,6 +240,7 @@ OXIDEMERGE_SCREENSHOT=review.png \
 在 macOS 上，或在已安裝 GNU Make 的 Windows 桌面上開啟 Git Bash，從儲存庫根目錄執行
 `make update-snapshots`，即可建置發行版並更新英文與繁體中文使用手冊的畫面截圖。
 若只要更新兩種語言的指定圖片，請執行 `make update-snapshots ARGS="start text"`。
+指令會先檢查指定的圖片名稱，等所有截圖都成功後才替換手冊中的圖片。
 若 Windows 未安裝 GNU Make，請在 Git Bash 執行 `cargo build --release`，再執行
 `bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`。三張 P4V 圖片需在 Perforce 中手動擷取。
 

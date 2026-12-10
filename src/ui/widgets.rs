@@ -2486,6 +2486,63 @@ pub fn pane_header(ui: &mut Ui, rect: Rect, h: &PaneHeader, controls: impl FnOnc
     );
 }
 
+/// Editability and unsaved changes in a pane header, with icons when the labels would crowd
+/// out the file name.
+pub fn pane_state(ui: &mut Ui, access_key: &'static str, modified: bool, hover: Option<&str>) {
+    use crate::i18n::tr;
+    let pal = pal(ui);
+    let read_only = access_key != "label.writable";
+    let color = if read_only { pal.warning } else { pal.text_dim };
+    let tip = hover.unwrap_or_else(|| match access_key {
+        "label.read_only" => tr("msg.readonly"),
+        "label.compare_only" => tr("tip.compare_only"),
+        "label.read_only_disk" => tr("tip.read_only_disk"),
+        _ => tr("tip.writable"),
+    });
+    let access = egui::RichText::new(tr(access_key)).small().color(color);
+    let width = |ui: &Ui, text: &str| {
+        ui.painter()
+            .layout_no_wrap(
+                text.to_string(),
+                egui::TextStyle::Small.resolve(ui.style()),
+                color,
+            )
+            .size()
+            .x
+    };
+    let mut words = width(ui, tr(access_key));
+    if modified {
+        words += width(ui, tr("label.modified")) + ui.spacing().item_spacing.x;
+    }
+    // In a narrow pane, words longer than the room left beside the side's name, as some
+    // translations are, give way to icons saying the same, by their tips and to a screen
+    // reader.
+    const NAME_ROOM: f32 = 40.0;
+    let narrow = words > ui.available_width() - NAME_ROOM;
+    if narrow {
+        let icon = if read_only { Icon::Lock } else { Icon::Unlock };
+        let r = small_icon(ui, icon, color);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tr(access_key)));
+        r.on_hover_text(format!("{}: {tip}", tr(access_key)));
+    } else {
+        ui.add(egui::Label::new(access)).on_hover_text(tip);
+    }
+    if modified && narrow {
+        // A dot, as an unsaved tab shows.
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 3.5, pal.accent);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tr("label.modified")));
+        r.on_hover_text(format!("{}: {}", tr("label.modified"), tr("tip.modified")));
+    } else if modified {
+        ui.add(egui::Label::new(
+            egui::RichText::new(tr("label.modified"))
+                .small()
+                .color(pal.accent),
+        ))
+        .on_hover_text(tr("tip.modified"));
+    }
+}
+
 pub fn side_color(ui: &Ui, side: usize, panes: usize) -> Color32 {
     let idx = if panes == 2 && side == 1 { 2 } else { side };
     pal(ui).sides[idx.min(2)]
@@ -3353,7 +3410,7 @@ fn slider_named<N: egui::emath::Numeric>(
             info
         });
         if show_name && !name.is_empty() {
-            ui.label(name);
+            ui.add(egui::Label::new(name).wrap());
         }
         if value.to_f64() != before {
             resp.mark_changed();

@@ -1570,27 +1570,12 @@ impl BinaryView {
                 } else {
                     "label.writable"
                 };
-                let access = egui::RichText::new(tr(access_key)).small();
-                ui.add(egui::Label::new(if self.read_only[p] {
-                    access.color(pal.warning)
-                } else {
-                    access.color(pal.text_dim)
-                }))
-                .on_hover_text(if self.preview {
-                    tr("msg.preview_read_only")
-                } else if self.read_only[p] {
-                    tr("msg.readonly")
-                } else {
-                    tr("tip.writable")
-                });
-                if modified {
-                    ui.add(egui::Label::new(
-                        egui::RichText::new(tr("label.modified"))
-                            .small()
-                            .color(pal.accent),
-                    ))
-                    .on_hover_text(tr("tip.modified"));
-                }
+                widgets::pane_state(
+                    ui,
+                    access_key,
+                    modified,
+                    self.preview.then(|| tr("msg.preview_read_only")),
+                );
             });
         }
 

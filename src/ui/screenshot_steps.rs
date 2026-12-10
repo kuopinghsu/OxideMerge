@@ -65,26 +65,29 @@ pub fn parse(spec: &str) -> Result<VecDeque<Step>, String> {
 
 /// A widget of the last frame: its name, where it is, and whether it takes clicks.
 #[derive(Clone, Debug)]
-pub struct Named {
-    pub name: String,
-    pub rect: Rect,
-    pub enabled: bool,
+struct Named {
+    id: accesskit::NodeId,
+    name: String,
+    rect: Rect,
+    clickable: bool,
 }
 
 /// Reads the widgets of each frame from its accessibility tree, and feeds the window the
 /// pointer events of a click, a frame apart, as a hand on the mouse would.
 #[derive(Default)]
 pub struct StepPlugin {
-    pub widgets: Vec<Named>,
-    events: VecDeque<Vec<Event>>,
+    widgets: Vec<Named>,
+    events: VecDeque<Event>,
+    click_target: Option<accesskit::NodeId>,
+    click_delivered: bool,
 }
 
 impl StepPlugin {
     /// The topmost widget that takes clicks named `name`, with or without the key that runs it ("Open  (⌘O)");
     /// failing that, the topmost whose name starts with it, as a button that names what it
     /// shows after its words, or holds it, as a row of a tree named by its state first.
-    pub fn find(&self, name: &str) -> Option<&Named> {
-        let topmost = || self.widgets.iter().rev().filter(|w| w.enabled);
+    fn find(&self, name: &str) -> Option<&Named> {
+        let topmost = || self.widgets.iter().rev().filter(|w| w.clickable);
         topmost()
             .find(|w| named(&w.name, name))
             .or_else(|| topmost().find(|w| w.name.starts_with(name)))
@@ -110,28 +113,44 @@ impl StepPlugin {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        self.events.push_back(vec![event(true)]);
-        self.events.push_back(vec![event(false)]);
+        self.events.push_back(event(true));
+        self.events.push_back(event(false));
     }
 
     /// Types `text` into the field that has the keyboard.
     pub fn type_text(&mut self, text: &str) {
-        self.events.push_back(vec![Event::Text(text.to_string())]);
+        self.events.push_back(Event::Text(text.to_string()));
+    }
+
+    /// Starts or polls a click. The step succeeds after egui delivers it to the named widget.
+    pub fn click_named(&mut self, name: &str) -> bool {
+        if self.clicking() {
+            return false;
+        }
+        if std::mem::take(&mut self.click_delivered) {
+            return true;
+        }
+        if let Some(widget) = self.find(name) {
+            let pos = widget.rect.center();
+            self.click_target = Some(widget.id);
+            self.click(pos);
+        }
+        false
     }
 
     /// Clicks at `at`: the pointer moves there, presses, lets go and leaves the window, so that
     /// nothing is drawn as hovered in the picture.
-    pub fn click(&mut self, at: Pos2) {
+    fn click(&mut self, at: Pos2) {
         let button = |pressed| Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        self.events.push_back(vec![Event::PointerMoved(at)]);
-        self.events.push_back(vec![button(true)]);
-        self.events.push_back(vec![button(false)]);
-        self.events.push_back(vec![Event::PointerGone]);
+        self.events.push_back(Event::PointerMoved(at));
+        self.events.push_back(button(true));
+        self.events.push_back(button(false));
+        self.events.push_back(Event::PointerGone);
     }
 
     /// Whether events of a click are still to be given to the window.
@@ -153,14 +172,37 @@ impl egui::Plugin for StepPlugin {
     }
 
     fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
-        if let Some(events) = self.events.pop_front() {
-            input.events.extend(events);
+        if let Some(event) = self.events.pop_front() {
+            input.events.push(event);
         }
     }
 
-    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
         if let Some(tree) = &output.platform_output.accesskit_update {
             self.widgets = widgets_of(tree);
+        }
+        if let Some(target) = self.click_target {
+            match self.events.front() {
+                Some(Event::PointerButton { pressed: true, .. }) => {
+                    // The move has landed. Skip the press if another widget covers this point.
+                    let hovered = ctx.interaction_snapshot(|i| {
+                        i.hovered.iter().any(|id| id.accesskit_id() == target)
+                    });
+                    if !hovered {
+                        self.click_target = None;
+                        self.events.clear();
+                        self.events.push_back(Event::PointerGone);
+                    }
+                }
+                Some(Event::PointerGone) => {
+                    // The release has landed. A moved or covered target must be retried.
+                    self.click_delivered = ctx.interaction_snapshot(|i| {
+                        i.clicked.is_some_and(|id| id.accesskit_id() == target)
+                    });
+                    self.click_target = None;
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -183,12 +225,15 @@ fn widgets_of(tree: &accesskit::TreeUpdate) -> Vec<Named> {
             continue;
         };
         out.push(Named {
+            id,
             name: name.to_string(),
             rect: Rect::from_min_max(
                 Pos2::new(b.x0 as f32, b.y0 as f32),
                 Pos2::new(b.x1 as f32, b.y1 as f32),
             ),
-            enabled: !n.is_disabled(),
+            clickable: !n.is_disabled()
+                && n.role() != accesskit::Role::Label
+                && n.supports_action(accesskit::Action::Click),
         });
     }
     out
@@ -255,9 +300,10 @@ mod tests {
     #[test]
     fn a_name_is_found_whole_first_then_by_its_start() {
         let w = |name: &str, x: f32| Named {
+            id: accesskit::NodeId(1),
             name: name.into(),
             rect: Rect::from_min_size(Pos2::new(x, 0.0), egui::vec2(10.0, 10.0)),
-            enabled: true,
+            clickable: true,
         };
         let p = StepPlugin {
             widgets: vec![
@@ -269,7 +315,7 @@ mod tests {
                     150.0,
                 ),
             ],
-            events: VecDeque::new(),
+            ..Default::default()
         };
         // The topmost of two, drawn last.
         assert_eq!(p.find("Edit").unwrap().rect.left(), 100.0);
@@ -278,7 +324,7 @@ mod tests {
         assert!(p.find("Nothing").is_none());
         // One that takes no clicks is passed over.
         let mut p = p;
-        p.widgets[2].enabled = false;
+        p.widgets[2].clickable = false;
         assert_eq!(p.find("Edit").unwrap().rect.left(), 0.0);
         assert_eq!(
             p.names(),
@@ -288,5 +334,26 @@ mod tests {
                 "Contains changes · 4 changes: <cat:catalog> | <c:catalog>"
             ]
         );
+    }
+
+    #[test]
+    fn static_and_selectable_labels_are_skipped_as_click_targets() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.plugin_or_default::<StepPlugin>();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.add(egui::Label::new("Caption").selectable(false));
+            ui.add(egui::Label::new("Selectable caption").selectable(true));
+            let _ = ui.button("Button");
+        });
+        output.textures_delta.clear();
+        ctx.with_plugin(|p: &mut StepPlugin| {
+            assert!(p.names().contains(&"Caption"));
+            assert!(p.names().contains(&"Selectable caption"));
+            assert!(p.find("Caption").is_none());
+            assert!(p.find("Selectable caption").is_none());
+            assert!(p.find("Button").is_some());
+        })
+        .unwrap();
     }
 }

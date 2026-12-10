@@ -20,7 +20,6 @@ bin=${1:-target/release/oxidemerge$exe}
 [ $# -gt 0 ] && shift
 [ -x "$bin" ] || { echo "no program at $bin: run cargo build --release" >&2; exit 2; }
 [ -d samples/left ] || { echo "run this from the project folder" >&2; exit 2; }
-only=" $* "
 output=${OXIDEMERGE_DOC_IMAGE_DIR:-docs/images}
 
 # Keep generated fixture paths out of the home folder shown in the screenshots.
@@ -45,15 +44,14 @@ printf '# Server settings\nhost = localhost\nport = 8081\ntimeout = 60\nlog_leve
 recent='"recent_compares":[["samples/left","samples/right"],["samples/left/src/main.rs","samples/right/src/main.rs"],["samples/three/left.txt","samples/three/base.txt","samples/three/right.txt"],["samples/left/picture.png","samples/right/picture.png"]]'
 remote='"recent_remotes":[{"protocol":"sftp","host":"build.example.com","port":"2222","user":"ann","sign_in":"password"}]'
 failed=0
-matched=()
 
 # shot NAME SETTINGS STEPS [ARGS...]: SETTINGS are extra config.json fields, STEPS the steps of
 # OXIDEMERGE_SCREENSHOT_COMMAND ("" for none). RULES=1 adds the Build logs rules file.
 shot() {
   local name=$1 extra=$2 steps=$3
   shift 3
-  case $only in "  ") ;; *" $name "*) ;; *) return 0 ;; esac
-  matched+=("$name")
+  contains_name "$name" "${selected[@]}" || return 0
+  local lang
   for lang in en zh-TW; do
     local cfg=$work/$name-$lang log=$work/$name-$lang.log status=0
     mkdir -p "$cfg"
@@ -79,11 +77,7 @@ shot() {
       exit 1
     fi
     wait "$pid" || status=$?
-    if [ "$status" -le 1 ] && [ -s "$work/$name-$lang.png" ]; then
-      mkdir -p "$output/$lang"
-      mv -f "$work/$name-$lang.png" "$output/$lang/$name.png"
-      echo "$output/$lang/$name.png"
-    else
+    if [ "$status" -gt 1 ] || [ ! -s "$work/$name-$lang.png" ]; then
       echo "FAILED $lang/$name (exit $status):" >&2
       cat "$log" >&2
       failed=1
@@ -91,44 +85,81 @@ shot() {
   done
 }
 
-L=samples/left R=samples/right
-shot start "$recent" ""
-shot dialog "$recent" "menu.open"
-shot sftp-connect "$recent,$remote" "menu.open_remote"
-shot text "" "" $L/src/main.rs $R/src/main.rs
-shot inline "" "click:cmd.inline_view" $L/src/main.rs $R/src/main.rs
-shot p4-diff "" "" --dl Depot --dr Workspace $L/src/main.rs $R/src/main.rs
-shot theme-editor "" "theme.edit" $L/src/main.rs $R/src/main.rs
-shot csv "" "cmd.next_diff" samples/tables/orders.oxmproj
-shot three "" "" samples/three/left.txt samples/three/base.txt samples/three/right.txt
-shot verify "" "click:drawer.toggle;click:analysis.merge_verification;click:analysis.preview_merge" \
-  samples/three/left.txt samples/three/base.txt samples/three/right.txt
-shot conflict "" "" samples/three/conflict.txt
-shot p4-merge "" "" "$native_work/p4demo/tmp.4821.base.txt" "$native_work/p4demo/tmp.4821.theirs.txt" \
-  "$native_work/p4demo/yours.txt" "$native_work/p4demo/tmp.4821.result.txt"
-shot folder "" "" $L $R
-shot docked '"folder_file_pane":true' "select:src/main.rs" $L $R
-shot review "" "select:src/main.rs;click:drawer.toggle" $L $R
-shot baseline "" "select:src/main.rs;click:drawer.toggle;click:baseline.title;click:impact.title;click:baseline.important;type:config;click:baseline.compare" $L $R
-shot alldiffs "" "cmd.all_diffs" -r $L $R
-shot sync "" "cmd.sync_folders" samples/sync/source samples/sync/destination
-shot binary-compact '"text_layout":"Compact"' "" $L/bin/firmware.bin $R/bin/firmware.bin
-shot binary-aligned '"text_layout":"Aligned"' "" $L/bin/firmware.bin $R/bin/firmware.bin
-shot image "" "" $L/picture.png $R/picture.png
-shot web "" "" samples/web/left.html samples/web/right.html
-shot rules-off "" "" $L/logs/build.log $R/logs/build.log
-RULES=1 shot rules-on '"rules":"Build logs"' "" $L/logs/build.log $R/logs/build.log
-RULES=1 shot rules '"rules":"Build logs"' "cmd.edit_rules" $L/logs/build.log $R/logs/build.log
-RULES=1 shot rules-editor '"rules":"Build logs"' "cmd.edit_rules;click:btn.edit" \
-  $L/logs/build.log $R/logs/build.log
-shot semantic "" "cmd.view_semantic" $L/config/app.json $R/config/app.json
-shot xml-tree "" "cmd.view_tree" samples/xml/catalog-left.xml samples/xml/catalog-right.xml
-shot xml-collection "" "cmd.view_tree;click:analysis.tree_matching;click:analysis.tree_keys;type:book@id;key:Escape;click:<cat:catalog>;click:analysis.tree_collection" \
-  samples/xml/catalog-left.xml samples/xml/catalog-right.xml
+# Use the same recipes to validate requests and to take the pictures.
+guide_shots() {
+  local recipe=$1 L=samples/left R=samples/right
+  "$recipe" start "$recent" ""
+  "$recipe" dialog "$recent" "menu.open"
+  "$recipe" sftp-connect "$recent,$remote" "menu.open_remote"
+  "$recipe" text "" "" $L/src/main.rs $R/src/main.rs
+  "$recipe" inline "" "click:cmd.inline_view" $L/src/main.rs $R/src/main.rs
+  "$recipe" p4-diff "" "" --dl Depot --dr Workspace $L/src/main.rs $R/src/main.rs
+  "$recipe" theme-editor "" "theme.edit" $L/src/main.rs $R/src/main.rs
+  "$recipe" csv "" "cmd.next_diff" samples/tables/orders.oxmproj
+  "$recipe" three "" "" samples/three/left.txt samples/three/base.txt samples/three/right.txt
+  "$recipe" verify "" "click:drawer.toggle;click:analysis.merge_verification;click:analysis.preview_merge" \
+    samples/three/left.txt samples/three/base.txt samples/three/right.txt
+  "$recipe" conflict "" "" samples/three/conflict.txt
+  "$recipe" p4-merge "" "" "$native_work/p4demo/tmp.4821.base.txt" "$native_work/p4demo/tmp.4821.theirs.txt" \
+    "$native_work/p4demo/yours.txt" "$native_work/p4demo/tmp.4821.result.txt"
+  "$recipe" folder "" "" $L $R
+  "$recipe" docked '"folder_file_pane":true' "select:src/main.rs" $L $R
+  "$recipe" review "" "select:src/main.rs;click:drawer.toggle" $L $R
+  "$recipe" baseline "" "select:src/main.rs;click:drawer.toggle;click:baseline.title;click:impact.title;click:baseline.important;type:config;click:baseline.compare" $L $R
+  "$recipe" alldiffs "" "cmd.all_diffs" -r $L $R
+  "$recipe" sync "" "cmd.sync_folders" samples/sync/source samples/sync/destination
+  "$recipe" binary-compact '"text_layout":"Compact"' "" $L/bin/firmware.bin $R/bin/firmware.bin
+  "$recipe" binary-aligned '"text_layout":"Aligned"' "" $L/bin/firmware.bin $R/bin/firmware.bin
+  "$recipe" image "" "" $L/picture.png $R/picture.png
+  "$recipe" web "" "" samples/web/left.html samples/web/right.html
+  "$recipe" rules-off "" "" $L/logs/build.log $R/logs/build.log
+  RULES=1 "$recipe" rules-on '"rules":"Build logs"' "" $L/logs/build.log $R/logs/build.log
+  RULES=1 "$recipe" rules '"rules":"Build logs"' "cmd.edit_rules" $L/logs/build.log $R/logs/build.log
+  RULES=1 "$recipe" rules-editor '"rules":"Build logs"' "cmd.edit_rules;click:btn.edit" \
+    $L/logs/build.log $R/logs/build.log
+  "$recipe" semantic "" "cmd.view_semantic" $L/config/app.json $R/config/app.json
+  "$recipe" xml-tree "" "cmd.view_tree" samples/xml/catalog-left.xml samples/xml/catalog-right.xml
+  "$recipe" xml-collection "" "cmd.view_tree;click:analysis.tree_matching;click:analysis.tree_keys;type:book@id;key:Escape;click:<cat:catalog>;click:analysis.tree_collection" \
+    samples/xml/catalog-left.xml samples/xml/catalog-right.xml
+}
+
+contains_name() {
+  local requested=$1 name
+  shift
+  for name in "$@"; do
+    if [ "$requested" = "$name" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+register_shot() {
+  available+=("$1")
+}
+
+available=()
+guide_shots register_shot
 for requested in "$@"; do
-  case " ${matched[*]:-} " in
-    *" $requested "*) ;;
-    *) echo "Unknown guide screenshot: $requested" >&2; failed=1 ;;
-  esac
+  if ! contains_name "$requested" "${available[@]}"; then
+    echo "Unknown guide screenshot: $requested" >&2
+    failed=1
+  fi
 done
-exit $failed
+[ "$failed" -eq 0 ] || exit 1
+selected=("$@")
+if [ "$#" -eq 0 ]; then
+  selected=("${available[@]}")
+fi
+guide_shots shot
+[ "$failed" -eq 0 ] || exit 1
+
+# Keep the existing guides intact until every requested image has been captured.
+mkdir -p "$output/en" "$output/zh-TW"
+for name in "${available[@]}"; do
+  contains_name "$name" "${selected[@]}" || continue
+  for lang in en zh-TW; do
+    mv -f "$work/$name-$lang.png" "$output/$lang/$name.png"
+    echo "$output/$lang/$name.png"
+  done
+done

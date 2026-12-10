@@ -13290,16 +13290,18 @@ impl OxideMergeApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.available_width() >= 36.0
-                    && widgets::icon_button(ui, Icon::Help, &Cmd::Help.tip()).clicked()
-                {
+                // The buttons grow with the font. Keep their full width clear of the last menu.
+                let icon_slot = widgets::icon_button_size(ui).x + ui.spacing().item_spacing.x;
+                let fits = |ui: &egui::Ui| ui.available_width() >= icon_slot;
+                if fits(ui) && widgets::icon_button(ui, Icon::Help, &Cmd::Help.tip()).clicked() {
                     m.picked = Some(Cmd::Help);
                 }
                 let palette = Cmd::Palette.tip();
                 // Narrow windows keep the icon; wide ones show a search field for commands.
-                let wide = ui.available_width() > 420.0;
+                const SEARCH_WIDTH: f32 = 230.0;
+                let wide =
+                    ui.available_width() > 420.0_f32.max(3.0 * icon_slot + SEARCH_WIDTH + 8.0);
                 // Icons that no longer fit are left out; the menus offer the same commands.
-                let fits = |ui: &egui::Ui| ui.available_width() >= 36.0;
                 if !wide && fits(ui) && widgets::icon_button(ui, Icon::Palette, &palette).clicked()
                 {
                     m.picked = Some(Cmd::Palette);
@@ -13335,7 +13337,7 @@ impl OxideMergeApp {
                 if wide {
                     ui.add_space(8.0);
                     let hint = tr("palette.search");
-                    if widgets::search_button(ui, 230.0, hint, Cmd::Palette.key(), &palette)
+                    if widgets::search_button(ui, SEARCH_WIDTH, hint, Cmd::Palette.key(), &palette)
                         .clicked()
                     {
                         m.picked = Some(Cmd::Palette);
@@ -19434,19 +19436,7 @@ impl OxideMergeApp {
                 true
             }
             Step::Click(name) => ctx
-                .with_plugin(|p: &mut StepPlugin| {
-                    // The last click is still being given to the window.
-                    if p.clicking() {
-                        return false;
-                    }
-                    match p.find(name).map(|w| w.rect.center()) {
-                        Some(at) => {
-                            p.click(at);
-                            true
-                        }
-                        None => false,
-                    }
-                })
+                .with_plugin(|p: &mut StepPlugin| p.click_named(name))
                 .unwrap_or(false),
             Step::Type(text) => ctx
                 .with_plugin(|p: &mut StepPlugin| {
@@ -19469,10 +19459,7 @@ impl OxideMergeApp {
             Step::Select(path) => {
                 let cfg = &self.cfg;
                 match self.tabs.get_mut(self.active).map(|t| t.content.view_mut()) {
-                    Some(Content::Folder(f)) if f.has_rel(path) => {
-                        f.select_rel(path, cfg);
-                        true
-                    }
+                    Some(Content::Folder(f)) => f.select_rel(path, cfg),
                     _ => false,
                 }
             }

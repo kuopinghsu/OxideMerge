@@ -2611,22 +2611,18 @@ impl FolderView {
         matches!(self.dock, Some((_, Dock::Waiting(_) | Dock::Loading(_))))
     }
 
-    /// Whether an item is at `rel`, relative to the compared folders.
-    pub fn has_rel(&self, rel: &str) -> bool {
-        self.items.iter().any(|it| it.rel_path() == rel)
-    }
-
-    /// Selects file `rel` without opening it, as a tab of all differences moves to it.
-    pub fn select_rel(&mut self, rel: &str, cfg: &Config) {
+    /// Selects `rel` without opening it. Returns false if it is missing or filtered out.
+    pub fn select_rel(&mut self, rel: &str, cfg: &Config) -> bool {
         if self
             .cursor_item()
             .is_some_and(|i| self.items[i].rel_path() == rel)
         {
-            return;
+            return true;
         }
-        if let Some(i) = self.items.iter().position(|it| it.rel_path() == rel) {
-            self.reveal(i, cfg);
-        }
+        self.items
+            .iter()
+            .position(|it| it.rel_path() == rel)
+            .is_some_and(|i| self.reveal(i, cfg))
     }
 
     /// The file under the cursor and the difference its docked compare shows.
@@ -4219,7 +4215,7 @@ impl FolderView {
             let tight = compact && ui.available_width() < more + measured(ui, loose_id) + 16.0;
             let right_id = self.id.with(("toolbar_right_width", compact, tight));
             let chip_opts = widgets::ChipOpts {
-                value_max: tight.then_some(72.0),
+                value_max: tight.then_some(64.0),
                 ..Default::default()
             };
             let wrap = !widgets::toolbar_reserve(ui, measured(ui, right_id) + 16.0) && compact;

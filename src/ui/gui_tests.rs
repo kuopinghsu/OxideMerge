@@ -7283,23 +7283,10 @@ fn tab_layout_switch_keeps_the_comparison_and_options_cancel_restores_it() {
     assert!(!gui.shows(tr("tab.collapse")));
 
     gui.click(tr("menu.options").trim_end_matches(['.', '…']));
-    let ok = gui.widget(tr("btn.ok")).rect;
-    let pane = egui::pos2(ok.left() - 300.0, ok.top() - 120.0);
-    for _ in 0..12 {
-        if gui.widget(tr("tab.layout_vertical")).rect.bottom() < ok.top() {
-            break;
-        }
-        gui.events.push(Event::PointerMoved(pane));
-        gui.events.push(Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -120.0),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-            modifiers: Modifiers::NONE,
-        });
-        gui.frames(6);
-    }
-    gui.click_a(accesskit::Role::RadioButton, tr("tab.layout_vertical"));
+    gui.tab_to("the vertical tab layout option", |w| {
+        w.role == accesskit::Role::RadioButton && named(w, tr("tab.layout_vertical"))
+    });
+    gui.key(Modifiers::NONE, Key::Space);
     gui.frames(2);
     assert_eq!(gui.app.cfg.tab_layout, TabLayoutMode::Horizontal);
     assert_eq!(
@@ -12693,28 +12680,30 @@ fn controls_fit_narrow_windows_in_every_language() {
                 gui.frames(4);
                 let view = format!("{lang} {name} {}x{}", size.x, size.y);
                 crowded_controls(&gui, &view, &mut found);
-                // Nor does a label lie over another, as words too long for their place would.
-                // Rows scrolled under the status bar are cut off there, not drawn over it.
-                let bar_top = gui.screen.y - theme::density::status_bar() - 1.0;
-                let labels: Vec<&Widget> = gui
+                // Accessibility bounds include portions of a scrolled label that are clipped.
+                // Use the clip of the painted text when checking for visible overlaps.
+                let labels: Vec<_> = gui
                     .widgets
                     .iter()
-                    .filter(|w| {
-                        w.role == accesskit::Role::Label
-                            && w.rect.area() > 0.0
-                            && (w.rect.bottom() <= bar_top || w.rect.top() >= bar_top)
-                            // Past the window's foot: a row scrolled under the bar.
-                            && w.rect.bottom() <= gui.screen.y
+                    .filter(|w| w.role == accesskit::Role::Label)
+                    .filter_map(|w| {
+                        let visible = gui.shapes.iter().find_map(|shape| {
+                            let egui::Shape::Text(text) = &shape.shape else {
+                                return None;
+                            };
+                            (text.galley.text() == w.label && w.rect.expand(1.0).contains(text.pos))
+                                .then(|| w.rect.intersect(shape.clip_rect))
+                        })?;
+                        visible.is_positive().then_some((&w.label, visible))
                     })
                     .collect();
-                for (i, a) in labels.iter().enumerate() {
-                    for b in &labels[i + 1..] {
-                        let both = a.rect.intersect(b.rect);
-                        let nested = a.rect.contains_rect(b.rect) || b.rect.contains_rect(a.rect);
+                for (i, (a, ra)) in labels.iter().enumerate() {
+                    for (b, rb) in &labels[i + 1..] {
+                        let both = ra.intersect(*rb);
+                        let nested = ra.contains_rect(*rb) || rb.contains_rect(*ra);
                         if !nested && both.width() > 2.0 && both.height() > 2.0 {
                             found.push(format!(
-                                "{view}: label {:?} at {:?} lies over {:?} at {:?}",
-                                a.label, a.rect, b.label, b.rect
+                                "{view}: label {a:?} at {ra:?} lies over {b:?} at {rb:?}"
                             ));
                         }
                     }
@@ -15867,6 +15856,10 @@ fn screenshot_steps_select_click_and_type_before_the_picture() {
     let roots = [d.join("left"), d.join("right")];
     let mut gui = Gui::start("screenshot_steps", compare_folders(&roots));
     gui.settle();
+    gui.app.cfg.show_identical = false;
+    gui.settle();
+    let hidden = crate::ui::screenshot_steps::Step::Select("d.txt".into());
+    assert!(!gui.app.screenshot_step(&hidden, &gui.ctx));
     let steps = "select:sub/c.txt;click:drawer.toggle;click:baseline.title;\
                  click:baseline.important;type:config";
     gui.app.screenshot = Some(Screenshot {
