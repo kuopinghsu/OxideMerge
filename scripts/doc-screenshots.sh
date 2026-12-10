@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Takes the pictures of the user guides again, in English and Traditional Chinese, into
-# docs/images/en and docs/images/zh-TW:
+# docs/images/en and docs/images/zh-TW. English captures that already exist under images/
+# (README.md / README_zh-TW.md) are copied there too:
 #
 #   scripts/doc-screenshots.sh [PATH/TO/oxidemerge] [NAME...]
 #
@@ -291,6 +292,7 @@ guide_shots shot
 [ "$failed" -eq 0 ] || exit 1
 
 # Keep the existing guides intact until every requested image has been captured.
+readme_images=${OXIDEMERGE_README_IMAGE_DIR:-images}
 mkdir -p "$output/en" "$output/zh-TW"
 for name in "${available[@]}"; do
   contains_name "$name" "${selected[@]}" || continue
@@ -298,4 +300,9 @@ for name in "${available[@]}"; do
     mv -f "$work/$name-$lang.png" "$output/$lang/$name.png"
     echo "$output/$lang/$name.png"
   done
+  # README screenshots live in images/ (English only); refresh those that are already there.
+  if [ -f "$readme_images/$name.png" ]; then
+    cp -f "$output/en/$name.png" "$readme_images/$name.png"
+    echo "$readme_images/$name.png"
+  fi
 done

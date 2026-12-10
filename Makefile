@@ -83,7 +83,7 @@ help:
 	@echo '  appimage-native   Linux AppImage built on this Linux host (needs its glibc or newer)'
 	@echo '  user-guide        User guide PDF files (English, Traditional Chinese) in dist/'
 	@echo '  user-guide-pdf    The latest user guide PDF files in docs/dist, to commit'
-	@echo '  update-snapshots  Refresh English and Traditional Chinese guide images'
+	@echo '  update-snapshots  Refresh guide images (and README images/ for English)'
 	@echo '                    (macOS, Windows, or Linux; Linux starts Xvfb when needed)'
 	@echo '                    Pass ARGS="start text" to refresh selected images'
 	@echo '  clean             Remove build output and dist/'

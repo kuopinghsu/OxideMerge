@@ -2162,8 +2162,10 @@ view shows:
 * *Block size* sets how close changed pixels must be to belong to the same region: changes in
   neighboring blocks form one region. It does not change the size of the frames, which always fit
   the changed pixels.
-* The comparison always uses each image at its own resolution. Zooming and fitting change only how
-  large the images are drawn.
+* The comparison always uses each image at its own resolution, except when they share an aspect
+  ratio but differ in size (for example the same window captured at another width): the smaller
+  ones are scaled up first so difference markers line up with the same controls on every side.
+  Zooming and fitting change only how large the images are drawn.
 * *Link panes (pan together)* moves all images together when you drag one of them.
 * *Pixel inspector* marks the pixel under the pointer in every image and shows its colors.
 * *Difference regions* shows or hides the list of regions, and *Region thumbnails* adds a small

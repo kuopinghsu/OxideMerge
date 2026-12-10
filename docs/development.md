@@ -258,7 +258,8 @@ OXIDEMERGE_SCREENSHOT=review.png \
 
 Run `make update-snapshots` from the repository root on macOS, Linux, or on Windows (Git Bash, or
 PowerShell or cmd, where `bash` is often WSL) with GNU Make installed. It builds the release binary
-and refreshes the English and Traditional Chinese user guide screenshots. Run
+and refreshes the English and Traditional Chinese user guide screenshots. English captures that
+also appear in the top-level `images/` folder (the README screenshots) are copied there too. Run
 `make update-snapshots ARGS="start text"` to refresh selected images in both languages. The command
 validates the requested names before capturing and replaces the guide images after all requested
 captures succeed. On Linux without a display, the script starts Xvfb (install `xvfb` or
