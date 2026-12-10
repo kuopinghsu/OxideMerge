@@ -1670,6 +1670,14 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_light_and_dark_colors_are_all_readable_on_what_they_are_drawn_on() {
+        for dark in [false, true] {
+            let issues = contrast_issues(dark, &CustomTheme::default());
+            assert!(issues.is_empty(), "dark {dark}: {issues:?}");
+        }
+    }
+
+    #[test]
     fn colors_hard_to_read_are_found_and_said_against_what() {
         let mut theme = CustomTheme::default();
         // The built-in dark text is clear on its background.

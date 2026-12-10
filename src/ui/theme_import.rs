@@ -284,7 +284,15 @@ impl Draft {
             Some(mix(diff(d, "missing_line")?, diff(d, "text")?, 0.05))
         });
         self.fill(Diff, "gutter_text", |d| {
-            Some(mix(diff(d, "text")?, diff(d, "text_background")?, 0.5))
+            // Dim toward the page, then ensure contrast on every surface that paints with it:
+            // gutter marks (3:1), ignored content on ignored_line / text_background (4.5:1).
+            let bg = diff(d, "text_background")?;
+            let ignored = diff(d, "ignored_line").unwrap_or(bg);
+            let gutter = diff(d, "gutter_background").unwrap_or(bg);
+            let mut ink = mix(diff(d, "text")?, bg, 0.5);
+            ink = readable_on(bg, ink, 4.5);
+            ink = readable_on(ignored, ink, 4.5);
+            Some(readable_on(gutter, ink, 3.0))
         });
     }
 

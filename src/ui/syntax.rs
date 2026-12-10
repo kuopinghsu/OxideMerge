@@ -37,8 +37,22 @@ fn base_themes() -> &'static (Theme, Theme) {
     static T: OnceLock<(Theme, Theme)> = OnceLock::new();
     T.get_or_init(|| {
         let mut ts = ThemeSet::load_defaults();
-        let light = ts.themes.remove("InspiredGitHub").unwrap_or_default();
-        let dark = ts.themes.remove("base16-ocean.dark").unwrap_or_default();
+        let mut light = ts.themes.remove("InspiredGitHub").unwrap_or_default();
+        let mut dark = ts.themes.remove("base16-ocean.dark").unwrap_or_default();
+        // Their colors are made for their own backgrounds: they are made readable on ours, the
+        // text background and every line color, as the theme editor checks them.
+        for (theme, is_dark) in [(&mut light, false), (&mut dark, true)] {
+            let mut c = crate::ui::theme::custom_colors(is_dark, &Default::default());
+            let diff: Vec<Color32> = crate::ui::theme_file::diff_slots(&mut c).map(|c| *c).into();
+            // One set of solid backgrounds for every scope of this appearance.
+            let backs = crate::ui::theme_contrast::syntax_backs(&diff);
+            for item in &mut theme.scopes {
+                if let Some(fg) = &mut item.style.foreground {
+                    let c = Color32::from_rgba_unmultiplied(fg.r, fg.g, fg.b, fg.a);
+                    *fg = color(crate::ui::theme_contrast::legible_on(c, &backs, is_dark));
+                }
+            }
+        }
         (light, dark)
     })
 }

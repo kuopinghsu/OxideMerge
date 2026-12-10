@@ -70,7 +70,14 @@ fn pairs() -> Vec<(Slot, Vec<(Slot, f32)>)> {
         ((Diff, "text"), on_lines(TEXT)),
         (
             (Diff, "gutter_text"),
-            vec![((Diff, "gutter_background"), MARK)],
+            // Line numbers and signs sit on the gutter. Ignored file content reuses this color
+            // on ignored_line (side-by-side) and on text_background when unified folds an
+            // ignored block as unchanged (see text_view), so those uses need text contrast.
+            vec![
+                ((Diff, "gutter_background"), MARK),
+                ((Diff, "ignored_line"), TEXT),
+                ((Diff, "text_background"), TEXT),
+            ],
         ),
     ];
     for key in [
@@ -152,6 +159,57 @@ pub fn ratio(a: Color32, b: Color32) -> f32 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+/// Backgrounds a syntax color must read on, with the contrast [`issues`] asks of it, from the
+/// compare colors in `diff` (in the order of [`DIFF_KEYS`]).
+pub(crate) fn syntax_backs(diff: &[Color32]) -> Vec<(Color32, f32)> {
+    let backs = pairs()
+        .into_iter()
+        .find(|(fg, _)| fg.0 == Section::Syntax)
+        .map(|(_, backs)| backs)
+        .unwrap_or_default();
+    let shown = Shown {
+        ui: Vec::new(),
+        diff: diff.to_vec(),
+        syntax: Vec::new(),
+    };
+    backs
+        .into_iter()
+        .map(|(back, min)| (shown.solid(back, None), min))
+        .collect()
+}
+
+/// `code`, a color code is highlighted in, made as readable as [`issues`] asks on the text
+/// background and line colors of `diff` (in the order of `DIFF_KEYS`): darkened on a light
+/// appearance and lightened on a dark one, no further than needed, so it keeps its hue.
+pub fn legible_code(code: Color32, diff: &[Color32], dark: bool) -> Color32 {
+    legible_on(code, &syntax_backs(diff), dark)
+}
+
+/// `code` mixed toward white (dark appearance) or black (light) until it meets every `(back,
+/// min)` contrast, or that end color if none of the steps do.
+pub(crate) fn legible_on(code: Color32, backs: &[(Color32, f32)], dark: bool) -> Color32 {
+    let toward = if dark { Color32::WHITE } else { Color32::BLACK };
+    let [r, g, b, a] = code.to_srgba_unmultiplied();
+    let step = |k: u8| {
+        let t = f32::from(k) / 50.0;
+        let mix = |v: u8, w: u8| (f32::from(v) * (1.0 - t) + f32::from(w) * t).round() as u8;
+        Color32::from_rgba_unmultiplied(
+            mix(r, toward.r()),
+            mix(g, toward.g()),
+            mix(b, toward.b()),
+            a,
+        )
+    };
+    (0..=50)
+        .map(step)
+        .find(|c| {
+            backs
+                .iter()
+                .all(|&(back, min)| ratio(over(*c, back), back) >= min)
+        })
+        .unwrap_or(toward)
+}
+
 /// The colors of `shown` too close to one they are drawn on, each with the one it is closest
 /// to.
 pub fn issues(shown: &Shown) -> HashMap<Slot, Issue> {
@@ -204,5 +262,42 @@ mod tests {
         // a translucent color is seen on what is under it
         let half = Color32::from_rgba_unmultiplied(0, 0, 0, 128);
         assert_eq!(over(half, Color32::WHITE), Color32::from_rgb(127, 127, 127));
+    }
+
+    #[test]
+    fn legible_code_leaves_a_clear_color_and_moves_a_dim_one_only_as_far_as_needed() {
+        let white = Color32::WHITE;
+        let black = Color32::BLACK;
+        let light_gray = Color32::from_gray(180); // ~2.1:1 on white, fine on black
+        let dark_gray = Color32::from_gray(60); // ~2.4:1 on black, fine on white
+        // Plain white/black text backgrounds only, so the mix target is clear.
+        let light_backs = [(white, TEXT)];
+        let dark_backs = [(black, TEXT)];
+        assert_eq!(legible_on(black, &light_backs, false), black);
+        assert_eq!(legible_on(white, &dark_backs, true), white);
+        // Already clear: unchanged.
+        assert_eq!(legible_on(dark_gray, &light_backs, false), dark_gray);
+        assert_eq!(legible_on(light_gray, &dark_backs, true), light_gray);
+        let darkened = legible_on(light_gray, &light_backs, false);
+        assert!(
+            ratio(over(darkened, white), white) >= TEXT && darkened.r() < light_gray.r(),
+            "{light_gray:?} -> {darkened:?}"
+        );
+        let lightened = legible_on(dark_gray, &dark_backs, true);
+        assert!(
+            ratio(over(lightened, black), black) >= TEXT && lightened.r() > dark_gray.r(),
+            "{dark_gray:?} -> {lightened:?}"
+        );
+        // Through the public helper, with a real diff slot list of one background.
+        let mut light_diff = vec![Color32::TRANSPARENT; DIFF_KEYS.len()];
+        light_diff[DIFF_KEYS
+            .iter()
+            .position(|k| *k == "text_background")
+            .unwrap()] = white;
+        assert_eq!(legible_code(black, &light_diff, false), black);
+        // A translucent color that never reaches the floor becomes opaque black/white.
+        let faint = Color32::from_rgba_unmultiplied(128, 128, 128, 8);
+        assert_eq!(legible_on(faint, &light_backs, false), black);
+        assert_eq!(legible_on(faint, &dark_backs, true), white);
     }
 }

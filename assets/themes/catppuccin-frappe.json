@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/kuopinghsu/OxideMerge/main/docs/theme.schema.json",
-  "name": "Catppuccin Frappé",
+  "name": "Catppuccin Frapp\u00e9",
   "light": {
     "ui": {
       "bar_background": "#E6E9EF",
@@ -59,7 +59,7 @@
       "change_marker": "#1E66F5",
       "conflict_marker": "#E05252",
       "gutter_background": "#F8F9FB",
-      "gutter_text": "#999CAC",
+      "gutter_text": "#656772",
       "text": "#4C4F69",
       "text_background": "#E6E9EF",
       "current_line": "#7287FD",
@@ -130,7 +130,7 @@
       "change_marker": "#6AA8E8",
       "conflict_marker": "#F2706A",
       "gutter_background": "#1B1C20",
-      "gutter_text": "#7B829E",
+      "gutter_text": "#989EB3",
       "text": "#C6D0F5",
       "text_background": "#303446",
       "current_line": "#F2CDCD",

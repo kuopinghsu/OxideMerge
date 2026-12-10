@@ -903,7 +903,8 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
             added_marker: ui.success,
             removed_marker: ui.danger,
             gutter_background: rgb(0x1B1C20),
-            gutter_text: rgb(0x5F646E),
+            // Also paints ignored file content on ignored_line; needs text contrast there.
+            gutter_text: rgb(0x888C94),
             text: rgb(0xDCDFE4),
             text_background: ui.background,
             current_line: ui.accent,
@@ -940,7 +941,8 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
             added_marker: ui.success,
             removed_marker: ui.danger,
             gutter_background: rgb(0xF8F9FB),
-            gutter_text: rgb(0xA2A9B4),
+            // Also paints ignored file content on ignored_line; needs text contrast there.
+            gutter_text: rgb(0x6B717A),
             text: rgb(0x1D2128),
             text_background: ui.background,
             current_line: ui.accent,
