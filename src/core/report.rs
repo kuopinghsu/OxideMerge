@@ -127,6 +127,32 @@ pub fn fmt_time(t: Option<SystemTime>) -> String {
     }
 }
 
+/// A size written short, in bytes below a kibibyte and otherwise in the largest unit that
+/// keeps it at 1 or more, with one decimal below 10: "980 B", "1.2 KB", "160 KB", "3.4 MB".
+pub fn fmt_size_compact(s: Option<u64>) -> String {
+    let Some(s) = s else {
+        return String::new();
+    };
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
+    if s < 1024 {
+        return format!("{s} B");
+    }
+    let mut v = s as f64 / 1024.0;
+    let mut unit = 0;
+    while v >= 1024.0 && unit + 1 < UNITS.len() {
+        v /= 1024.0;
+        unit += 1;
+    }
+    // Rounded first, so 9.96 KB is written 10 KB rather than 10.0 KB.
+    if (v * 10.0).round() < 100.0 {
+        format!("{:.1} {}", v, UNITS[unit])
+    } else if v.round() < 1024.0 || unit + 1 == UNITS.len() {
+        format!("{:.0} {}", v, UNITS[unit])
+    } else {
+        format!("1.0 {}", UNITS[unit + 1])
+    }
+}
+
 pub fn fmt_size(s: Option<u64>) -> String {
     match s {
         Some(s) => {
@@ -499,6 +525,24 @@ pub fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_sizes_keep_two_or_three_figures_in_the_largest_unit_that_fits() {
+        let short = |n: u64| fmt_size_compact(Some(n));
+        assert_eq!(fmt_size_compact(None), "");
+        assert_eq!(short(0), "0 B");
+        assert_eq!(short(1023), "1023 B");
+        assert_eq!(short(1024), "1.0 KB");
+        assert_eq!(short(1229), "1.2 KB");
+        // Rounded up to ten, it drops the decimal rather than show 10.0.
+        assert_eq!(short(10_199), "10 KB");
+        assert_eq!(short(163_840), "160 KB");
+        // Just short of a mebibyte it is written as one, not as 1024 KB.
+        assert_eq!(short(1024 * 1024 - 1), "1.0 MB");
+        assert_eq!(short(3_565_158), "3.4 MB");
+        assert_eq!(short(5 * 1024u64.pow(3)), "5.0 GB");
+        assert_eq!(short(u64::MAX), "16384 PB");
+    }
 
     #[test]
     fn hidden_paths_stay_hidden_in_error_text_of_every_format() {

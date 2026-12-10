@@ -80,11 +80,17 @@ pub enum Icon {
     /// Three dots in a row: the tools a narrow toolbar has no room for.
     More,
     Pin,
+    /// Arrows out to two corners: give a pane the whole view.
+    Maximize,
+    /// Arrows in from two corners: give a maximized pane its place back.
+    Restore,
+    /// A box with an arrow out of its corner: open in a tab of its own.
+    OpenTab,
 }
 
 #[cfg(test)]
 impl Icon {
-    pub const ALL: [Icon; 64] = [
+    pub const ALL: [Icon; 67] = [
         Icon::First,
         Icon::Prev,
         Icon::Next,
@@ -149,6 +155,9 @@ impl Icon {
         Icon::TabsVertical,
         Icon::More,
         Icon::Pin,
+        Icon::Maximize,
+        Icon::Restore,
+        Icon::OpenTab,
     ];
 }
 
@@ -415,6 +424,32 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 (10.0, 9.0),
             ]);
             g.line(&[(12.0, 13.0), (12.0, 21.0)]);
+        }
+        Icon::Maximize => {
+            g.line(&[(14.0, 4.0), (20.0, 4.0), (20.0, 10.0)]);
+            g.line(&[(20.0, 4.0), (13.5, 10.5)]);
+            g.line(&[(10.0, 20.0), (4.0, 20.0), (4.0, 14.0)]);
+            g.line(&[(4.0, 20.0), (10.5, 13.5)]);
+        }
+        Icon::Restore => {
+            g.line(&[(14.0, 4.0), (14.0, 10.0), (20.0, 10.0)]);
+            g.line(&[(14.0, 10.0), (20.5, 3.5)]);
+            g.line(&[(4.0, 14.0), (10.0, 14.0), (10.0, 20.0)]);
+            g.line(&[(10.0, 14.0), (3.5, 20.5)]);
+        }
+        Icon::OpenTab => {
+            g.line(&[
+                (11.0, 4.0),
+                (6.0, 4.0),
+                (4.0, 6.0),
+                (4.0, 18.0),
+                (6.0, 20.0),
+                (18.0, 20.0),
+                (20.0, 18.0),
+                (20.0, 13.0),
+            ]);
+            g.line(&[(15.0, 4.0), (20.0, 4.0), (20.0, 9.0)]);
+            g.line(&[(20.0, 4.0), (11.0, 13.0)]);
         }
         Icon::Plus => {
             g.line(&[(12.0, 4.0), (12.0, 20.0)]);

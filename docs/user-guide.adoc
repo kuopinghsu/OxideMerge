@@ -1132,7 +1132,9 @@ or by their names when the first row is the header.
   each side has there in full, with the part that differs marked, and for two numbers how much they
   differ, such as *Difference +0.005*. Drag the panel's top edge to make it taller, or click the
   arrow at its start to fold it away to its heading, *Details*, and back. Every table opens with
-  the panel folded or shown, and as tall, as it was last left.
+  the panel folded or shown, and as tall, as it was last left. In a pane too short for both the
+  panel and some rows, such as the preview below a folder list, the panel is not shown; maximize
+  the preview or open the file in a tab to see it.
 * The chips above the table list *All* rows or only the *Changed* ones; when matching by key, also
   the *Added*, *Removed*, *Modified*, *Reordered* or *Ambiguous* ones, each with its count. Going to
   a row that is not listed shows all rows again.
@@ -1452,8 +1454,9 @@ To see the full description of a result, for example *Text files are different*,
 over it.
 
 The chips under the folder paths show item counts: *All*, *Different*, *Only in Left*, *Only in
-Right*, *Only in Base* (three-way only) and *Identical*. Click a chip to hide or show that kind of
-item. Note the following about the counts:
+Right*, *Only in Base* (three-way only) and *Identical*. Each chip has a dot in the color that the
+list uses for that kind of item, whether the chip is on or off. Click a chip to hide or show that
+kind of item. Note the following about the counts:
 
 * In a three-way comparison, an item that is missing from one side counts as different.
 * Empty folders, and folders that were not scanned, are counted by the result that they show.
@@ -1469,13 +1472,32 @@ The status bar shows how long the comparison took.
 Tree mode:: Shows subfolders as a tree. Turn it off to show a flat list.
 Press kbd:[→] and kbd:[←] to expand and collapse a folder. The toolbar also provides *Expand all*
 and *Collapse all*.
+Columns:: Shows or hides the *Comparison result*, *Modified*, *Modified on each side*, *Sizes* and
+*Extension* columns. The *Name* column is always shown. *Modified on each side* adds a date column
+for each side, such as *Left Date*; the newer side's date is shown in that side's color. *Short
+sizes* writes sizes as `1.2 KB` or `3.4 MB`; to see the exact number of bytes, move the pointer
+over a size. You can also right-click a column heading to choose the columns.
 Show:: Hides or shows *Identical*, *Different*, *Left only*, *Base only* and *Right only* items.
 File compare below the folder list:: Shows the differences of the selected file below the list,
 without opening a tab. To show or hide this pane, click the pane button on the toolbar or press
 kbd:[Alt+P].
 
+Selected rows have an outline in the accent color, so you can tell them from the row under the
+pointer.
+
 .The file compare pane below the folder list
 image::docked.png[Folder comparison with the file compare pane]
+
+The pane is a read-only preview. Its header shows *Preview*, the name of the file and *Read-only*.
+The pane does not offer copying, merging, editing, the read-only locks or the line-ending choice;
+to change the file, open it in a tab. The header has these buttons:
+
+* *Open in tab* opens the file in its own tab, as kbd:[Enter] does.
+* *Maximize the preview* gives the pane the whole view. The list is hidden, but the arrow keys
+  still move through it. Click *Show the list again* to restore the list.
+
+To resize the pane, drag the line above its header. OxideMerge remembers the share of the view that
+the pane takes, also after a restart, and keeps that share when the window size changes.
 
 When this pane is shown, the navigation keys behave differently:
 
@@ -1512,6 +1534,11 @@ The toolbar contains the following commands, from left to right:
   synchronization (see <<folder-sync>>).
 * *Select by name...* selects the items whose names match wildcards, such as `*.c; *.h`.
 * *All differences* opens all changed text files in a single tab (see <<all-differences>>).
+* *Open all in tabs* opens each different file that the list shows in its own tab, as the filter
+  chips, the *Show* options and the search leave the list; files in collapsed folders count too.
+  A file that is already open in a tab from this comparison is not opened again. The folder
+  comparison stays in front, and a message says how many tabs were opened. At most 30 files are
+  opened at a time; click again after closing some tabs to open the rest.
 * *Export HTML* saves an HTML report (see <<reports>>).
 * *Filter* selects which files and folders are compared (see <<filters>>).
 * *Rules* selects the compare rules file for this comparison (see <<compare-rules>>).

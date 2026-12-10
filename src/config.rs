@@ -9,6 +9,38 @@ use crate::ui::theme_file::CustomTheme;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// The columns of a folder compare's list besides the name, which is always shown, and the
+/// folder, which the flat list shows and the tree does not need.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct FolderColumns {
+    /// How the item compares.
+    pub result: bool,
+    /// The newest modification time of the sides, and which side is newer.
+    pub modified: bool,
+    /// The modification time of each side, a column each.
+    pub side_modified: bool,
+    /// The size of each side, a column each.
+    pub sizes: bool,
+    /// The file name's extension.
+    pub ext: bool,
+    /// Sizes written short (1.2 KB), the exact number of bytes shown on hover.
+    pub compact_sizes: bool,
+}
+
+impl Default for FolderColumns {
+    fn default() -> Self {
+        Self {
+            result: true,
+            modified: true,
+            side_modified: false,
+            sizes: true,
+            ext: true,
+            compact_sizes: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
 pub enum ThemeMode {
     #[default]
@@ -759,6 +791,8 @@ pub struct Config {
     pub show_edit_markers: bool,
     /// Folder compares show the selected file's differences below the list.
     pub folder_file_pane: bool,
+    /// The columns a folder compare's list shows besides the name, and how sizes are written.
+    pub folder_columns: FolderColumns,
     pub session: Vec<SessionTab>,
     pub session_active: usize,
     /// Named, saved sets of tabs the user can reopen any time (see [`Workspace`]), not only
@@ -843,6 +877,7 @@ impl Default for Config {
             show_line_detail: false,
             show_edit_markers: true,
             folder_file_pane: false,
+            folder_columns: FolderColumns::default(),
             session: Vec::new(),
             session_active: 0,
             workspaces: Vec::new(),

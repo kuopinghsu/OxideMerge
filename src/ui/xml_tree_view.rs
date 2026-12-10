@@ -1566,6 +1566,8 @@ impl XmlTreeView {
                 theme::list_states(ui.visuals_mut(), &p);
                 egui_extras::TableBuilder::new(ui)
                     .id_salt("xml_collection")
+                    // No taller than the room left, as the default 200 pt can be in a short pane.
+                    .min_scrolled_height(0.0)
                     .striped(true)
                     .resizable(true)
                     .auto_shrink([false, false])

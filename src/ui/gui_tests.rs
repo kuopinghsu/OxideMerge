@@ -55,6 +55,8 @@ struct Gui {
     controls: Vec<Widget>,
     /// The widget with the keyboard, which a screen reader reads out.
     focus: Option<Widget>,
+    /// What the last frame painted, in order.
+    shapes: Vec<egui::epaint::ClippedShape>,
     copied: Vec<String>,
     closed: bool,
     /// Whether the window is asked to close on the next frame, as by its close button.
@@ -99,6 +101,7 @@ impl Gui {
             widgets: Vec::new(),
             controls: Vec::new(),
             focus: None,
+            shapes: Vec::new(),
             copied: Vec::new(),
             closed: false,
             close_asked: false,
@@ -140,6 +143,7 @@ impl Gui {
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut out = self.ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, frame));
         out.textures_delta.clear();
+        self.shapes = std::mem::take(&mut out.shapes);
         for c in &out.platform_output.commands {
             if let egui::OutputCommand::CopyText(t) = c {
                 self.copied.push(t.clone());
@@ -156,6 +160,22 @@ impl Gui {
         // A window asked to close closes unless the program cancels it.
         self.closed |= commands(&egui::ViewportCommand::Close)
             || close_asked && !commands(&egui::ViewportCommand::CancelClose);
+    }
+
+    /// The shapes the last frame painted inside `rect`, nested ones taken out of their groups.
+    fn shapes_in(&self, rect: Rect) -> Vec<egui::Shape> {
+        fn flat(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| flat(s, out)),
+                s => out.push(s.clone()),
+            }
+        }
+        let mut out = Vec::new();
+        for c in &self.shapes {
+            flat(&c.shape, &mut out);
+        }
+        out.retain(|s| rect.contains_rect(s.visual_bounding_rect()));
+        out
     }
 
     fn frames(&mut self, n: usize) {
@@ -14816,5 +14836,601 @@ fn the_start_pages_buttons_line_up_with_what_is_beside_them() {
             .min_by(|a, b| (a - said).abs().total_cmp(&(b - said).abs()))
             .unwrap();
         assert!((y - said).abs() <= 1.0, "{button}: {y} against {said}");
+    }
+}
+
+/// Opens the folder comparison of `left/a.txt` and `right/a.txt` (and `extra`) with the file
+/// compare docked below the list, and waits until `a.txt` shows in it.
+fn docked_preview(
+    name: &'static str,
+    cfg: Config,
+    extra: &[(&str, &str)],
+) -> (Gui, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[("left/a.txt", "1\nx\n3\n"), ("right/a.txt", "1\nX\n3\n")],
+    );
+    write(d, extra);
+    let cfg = Config {
+        folder_file_pane: true,
+        ..cfg
+    };
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::with_config(name, cfg, compare_folders(&roots));
+    gui.settle();
+    gui.click("a.txt");
+    gui.wait_until(
+        "the preview",
+        |gui| matches!(&gui.app.tabs[0].content, Content::Folder(f) if f.docked().is_some()),
+    );
+    gui.frames(4);
+    (gui, dir)
+}
+
+#[test]
+fn the_docked_preview_says_it_is_read_only_and_offers_nothing_that_would_change_the_files() {
+    let (mut gui, _dir) = docked_preview("docked_read_only", config(), &[]);
+    let list_row = gui.widget("a.txt").rect.top();
+    let header = gui.widget(tr("dock.title")).rect;
+    assert!(header.top() > list_row, "the strip is under the list");
+    // It names the file shown, and says it cannot be changed.
+    let names_file = gui
+        .widgets
+        .iter()
+        .any(|w| w.label == "a.txt" && w.rect.top() > header.top() - 4.0);
+    assert!(names_file, "{}", gui.describe());
+    assert!(gui.shows(tr("label.read_only")));
+    // Nothing is offered that a preview cannot do, not even disabled: no copying, merging or
+    // editing, no lock to open, no line-ending choice.
+    let below = |gui: &Gui, label: &str| {
+        gui.widgets
+            .iter()
+            .any(|w| named(w, label) && w.rect.top() > header.top())
+    };
+    for label in [
+        tr(Cmd::CopyRight.label()),
+        tr(Cmd::Undo.label()),
+        tr("tip.eol"),
+    ] {
+        assert!(
+            !below(&gui, label),
+            "{label:?} in the preview\n{}",
+            gui.describe()
+        );
+    }
+    assert!(
+        !gui.widgets
+            .iter()
+            .any(|w| w.role == accesskit::Role::CheckBox
+                && w.rect.top() > header.top()
+                && w.label.contains(tr("label.read_only"))),
+        "a lock in the preview"
+    );
+    // Its line ending is still said, only not as a choice.
+    assert!(gui.shows("LF"), "{}", gui.describe());
+    // Its lines' menu offers what reads them, nothing that would change them.
+    let text = gui
+        .widgets
+        .iter()
+        .find(|w| w.role == accesskit::Role::Document && w.rect.top() > header.top())
+        .unwrap_or_else(|| panic!("no text\n{}", gui.describe()))
+        .rect;
+    let pos = egui::pos2(text.left() + 200.0, text.top() + 30.0);
+    // The folder toolbar has copy buttons of its own; the menu must add none.
+    let keys = [
+        "cmd.copy_right",
+        "cmd.copy_left",
+        "cmd.edit_line",
+        "cmd.delete_line",
+    ];
+    let count = |gui: &Gui, key: &'static str| {
+        gui.widgets
+            .iter()
+            .filter(|w| w.label.contains(tr(key)))
+            .count()
+    };
+    let before: Vec<usize> = keys.iter().map(|k| count(&gui, k)).collect();
+    gui.events.push(Event::PointerMoved(pos));
+    gui.frame();
+    for pressed in [true, false] {
+        gui.events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        gui.frame();
+    }
+    gui.settle();
+    assert!(
+        gui.shows(tr("cmd.copy_text")),
+        "no menu\n{}",
+        gui.describe()
+    );
+    for (key, before) in keys.iter().zip(before) {
+        assert_eq!(count(&gui, key), before, "{key} in the preview's menu");
+    }
+}
+
+#[test]
+fn a_three_way_preview_still_steps_through_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "1\nL\n3\n"),
+            ("base/a.txt", "1\nB\n3\n"),
+            ("right/a.txt", "1\nR\n3\n"),
+        ],
+    );
+    let cfg = Config {
+        folder_file_pane: true,
+        ..config()
+    };
+    let roots = [d.join("left"), d.join("base"), d.join("right")];
+    let mut gui = Gui::with_config("docked_three_way", cfg, compare_folders(&roots));
+    gui.settle();
+    gui.click("a.txt");
+    gui.wait_until(
+        "the preview",
+        |gui| matches!(&gui.app.tabs[0].content, Content::Folder(f) if f.docked().is_some()),
+    );
+    gui.frames(4);
+    let header = gui.widget(tr("dock.title")).rect.top();
+    let below = |label: &str| {
+        gui.widgets
+            .iter()
+            .any(|w| named(w, label) && w.rect.top() > header)
+    };
+    // The toolbar's icon buttons, not the one the conflict banner has.
+    let on_toolbar = |label: &str| {
+        gui.widgets
+            .iter()
+            .any(|w| named(w, label) && w.rect.top() > header && w.rect.width() < 48.0)
+    };
+    assert!(
+        on_toolbar(tr(Cmd::NextConflict.label())),
+        "{}",
+        gui.describe()
+    );
+    assert!(on_toolbar(tr(Cmd::PrevConflict.label())));
+    // Nothing that resolves them, though.
+    assert!(!below(tr(Cmd::CopyRight.label())));
+}
+
+#[test]
+fn the_docked_preview_maximizes_restores_and_opens_in_a_tab() {
+    let (mut gui, _dir) = docked_preview("docked_maximize", config(), &[]);
+    let row = |gui: &Gui| {
+        gui.widgets
+            .iter()
+            .filter(|w| w.label == "a.txt")
+            .map(|w| w.rect.top())
+            .fold(f32::MAX, f32::min)
+    };
+    let list_row = row(&gui);
+    let strip = gui.widget(tr("dock.title")).rect.top();
+    gui.click(tr("dock.maximize"));
+    gui.frames(4);
+    // The list is gone: what names a.txt is the strip, now at the top of the view.
+    let max_strip = gui.widget(tr("dock.title")).rect.top();
+    assert!(max_strip < strip - 100.0, "{max_strip} vs {strip}");
+    assert!(row(&gui) >= max_strip - 4.0, "the list row still shows");
+    gui.click(tr("dock.restore"));
+    gui.frames(4);
+    assert!((row(&gui) - list_row).abs() < 1.0);
+    assert!((gui.widget(tr("dock.title")).rect.top() - strip).abs() < 1.0);
+    // Open in tab compares the file in a tab of its own, as Enter does.
+    gui.click(tr("dock.open_tab"));
+    gui.frames(4);
+    assert_eq!(gui.app.tabs.len(), 2);
+    assert!(matches!(
+        gui.app.tabs[gui.app.active].content,
+        Content::Text(_)
+    ));
+}
+
+#[test]
+fn the_docked_preview_keeps_its_share_of_the_view_when_the_window_changes() {
+    let (mut gui, _dir) = docked_preview("docked_ratio", config(), &[]);
+    let splitter = gui
+        .widgets
+        .iter()
+        .find(|w| w.role == accesskit::Role::Splitter && w.rect.top() > 300.0)
+        .unwrap_or_else(|| panic!("no splitter\n{}", gui.describe()))
+        .rect;
+    let bottom = gui.screen.y;
+    let was = bottom - gui.widget(tr("dock.title")).rect.top();
+    // Dragged up, it takes more of the view.
+    let from = splitter.center();
+    let to = from - egui::vec2(0.0, 120.0);
+    gui.events.push(Event::PointerMoved(from));
+    gui.frame();
+    gui.events.push(Event::PointerButton {
+        pos: from,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    gui.frame();
+    for k in 1..=6 {
+        gui.events
+            .push(Event::PointerMoved(from + (to - from) * (k as f32 / 6.0)));
+        gui.frame();
+    }
+    gui.events.push(Event::PointerButton {
+        pos: to,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    gui.frames(4);
+    let dock = bottom - gui.widget(tr("dock.title")).rect.top();
+    assert!(dock > was + 100.0, "{was} then {dock}");
+    let before = gui.widget(tr("dock.title")).rect.top() / gui.screen.y;
+    // A shorter window gives it the same share, not the same height.
+    gui.screen = egui::vec2(SCREEN.x, 640.0);
+    gui.frames(6);
+    let after = gui.widget(tr("dock.title")).rect.top() / gui.screen.y;
+    assert!((after - before).abs() < 0.06, "{before} then {after}");
+    // A window too short for that share squeezes it, but does not make it the one kept.
+    // The share is kept for the next run, as egui keeps what it persists.
+    let rid = crate::ui::widgets::remembered("folder_file_pane").with("ratio");
+    let kept = |gui: &Gui| gui.ctx.data_mut(|d| d.get_persisted::<f32>(rid));
+    let share = kept(&gui).expect("the share is kept");
+    gui.screen = egui::vec2(SCREEN.x, 380.0);
+    gui.frames(6);
+    gui.screen = SCREEN;
+    gui.frames(6);
+    assert_eq!(kept(&gui), Some(share));
+    let back = gui.widget(tr("dock.title")).rect.top() / gui.screen.y;
+    assert!((back - before).abs() < 0.01, "{before} then {back}");
+}
+
+#[test]
+fn the_folder_lists_columns_follow_the_view_settings() {
+    let mut cfg = config();
+    cfg.folder_file_pane = false;
+    let (mut gui, _dir) = {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let big = "x".repeat(5000);
+        write(d, &[("left/a.txt", big.as_str()), ("right/a.txt", "small")]);
+        let roots = [d.join("left"), d.join("right")];
+        let gui = Gui::with_config("folder_columns", cfg, compare_folders(&roots));
+        (gui, dir)
+    };
+    gui.settle();
+    let heading = |s: usize, key: &'static str| trf(key, &[("side", side_name(s, 2).to_string())]);
+    assert!(gui.shows(tr("col.ext")));
+    assert!(!gui.shows(&heading(0, "col.side_date")));
+    assert!(gui.shows("5,000"));
+    // Each side's time in a column of its own, sizes written short, no extension.
+    gui.app.cfg.folder_columns.side_modified = true;
+    gui.app.cfg.folder_columns.compact_sizes = true;
+    gui.app.cfg.folder_columns.ext = false;
+    gui.frames(4);
+    assert!(gui.shows(&heading(0, "col.side_date")));
+    assert!(gui.shows(&heading(1, "col.side_date")));
+    assert!(!gui.shows(tr("col.ext")));
+    assert!(gui.shows("4.9 KB"), "{}", gui.describe());
+    assert!(gui.shows("5 B"));
+    // The headings' menu picks them too.
+    let pos = gui
+        .widgets
+        .iter()
+        .find(|w| w.label.starts_with(tr("col.name")))
+        .unwrap_or_else(|| panic!("no Name heading\n{}", gui.describe()))
+        .rect
+        .center();
+    gui.events.push(Event::PointerMoved(pos));
+    gui.frame();
+    for pressed in [true, false] {
+        gui.events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        gui.frame();
+    }
+    gui.settle();
+    gui.click(tr("view.col_sizes"));
+    assert!(!gui.app.cfg.folder_columns.sizes);
+    gui.frames(4);
+    assert!(!gui.shows("4.9 KB"));
+    assert!(!gui.shows(&heading(0, "col.side_size")));
+}
+
+#[test]
+fn the_folder_filter_chips_wear_their_kinds_color_whether_on_or_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "1"),
+            ("right/a.txt", "2"),
+            ("left/b.txt", "b"),
+        ],
+    );
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::with_config("folder_chip_colors", config(), compare_folders(&roots));
+    gui.settle();
+    let chip = trf("stats.only_in", &[("side", side_name(0, 2).into())]);
+    let color_of = |gui: &mut Gui| {
+        let rect = gui.widget(&chip).rect;
+        gui.shapes_in(rect)
+            .into_iter()
+            .find_map(|s| match s {
+                egui::Shape::Circle(c) => Some(c.fill),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no dot on {chip:?}"))
+    };
+    let on = color_of(&mut gui);
+    let left = crate::ui::theme::palette(gui.ctx.global_style().visuals.dark_mode).sides[0];
+    assert_eq!(on, left);
+    gui.click(&chip);
+    gui.frames(2);
+    assert_eq!(
+        color_of(&mut gui),
+        left,
+        "the dot does not say whether it is on"
+    );
+}
+
+#[test]
+fn open_all_in_tabs_opens_each_listed_difference_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "1"),
+            ("right/a.txt", "2"),
+            ("left/b.txt", "1"),
+            ("right/b.txt", "2"),
+            ("left/sub/c.txt", "1"),
+            ("right/sub/c.txt", "2"),
+            ("left/same.txt", "s"),
+            ("right/same.txt", "s"),
+            ("left/only.txt", "o"),
+        ],
+    );
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::with_config("open_all_in_tabs", config(), compare_folders(&roots));
+    gui.settle();
+    // One of them is open already, from the list.
+    gui.double_click("b.txt");
+    gui.settle();
+    assert_eq!(gui.app.tabs.len(), 2);
+    gui.app.activate_tab(0);
+    gui.settle();
+    gui.click(tr("folder.open_diff_tabs"));
+    gui.settle();
+    // The two others open, the folder compare stays in front, and nothing identical or on one
+    // side only opens.
+    assert_eq!(gui.app.tabs.len(), 4, "{}", gui.describe());
+    assert_eq!(gui.app.active, 0);
+    let mut rels: Vec<String> = gui
+        .app
+        .tabs
+        .iter()
+        .filter_map(|t| t.origin.as_ref().map(|o| o.rel.clone()))
+        .collect();
+    rels.sort();
+    assert_eq!(rels, ["a.txt", "b.txt", "sub/c.txt"]);
+    // Clicked again, it opens nothing more.
+    gui.click(tr("folder.open_diff_tabs"));
+    gui.settle();
+    assert_eq!(gui.app.tabs.len(), 4);
+}
+
+#[test]
+fn a_spreadsheet_in_a_short_preview_keeps_its_table_above_the_details_and_sheet_tabs() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    let roots = [root.join("left/docs"), root.join("right/docs")];
+    let cfg = Config {
+        folder_file_pane: true,
+        tree_mode: false,
+        ..config()
+    };
+    let mut gui = Gui::with_config("xlsx_short_preview", cfg, compare_folders(&roots));
+    // At the usual window size the preview leaves the table less than egui's usual 200 pt.
+    gui.settle();
+    gui.click("budget.xlsx");
+    gui.wait_until(
+        "the preview",
+        |gui| matches!(&gui.app.tabs[0].content, Content::Folder(f) if f.docked().is_some()),
+    );
+    gui.frames(6);
+    // Rows show, above whatever panel is below the table: the sheet tabs, and the cell
+    // details when there is room for them as well.
+    let check = |gui: &Gui| {
+        let tabs = gui
+            .widgets
+            .iter()
+            .find(|w| w.label.starts_with("Summary"))
+            .unwrap_or_else(|| panic!("no sheet tabs\n{}", gui.describe()))
+            .rect
+            .top()
+            - 3.0;
+        let details = gui
+            .widgets
+            .iter()
+            .find(|w| named(w, tr("analysis.tree_details_hide")))
+            .map(|d| {
+                gui.widgets
+                    .iter()
+                    .filter(|w| {
+                        w.role == accesskit::Role::Splitter && w.rect.bottom() <= d.rect.top()
+                    })
+                    .map(|w| w.rect.top())
+                    .fold(f32::MIN, f32::max)
+            });
+        let edge = details.unwrap_or(tabs);
+        let mut cells = 0;
+        for c in &gui.shapes {
+            if let egui::Shape::Text(t) = &c.shape {
+                let text = t.galley.text();
+                if text == "Finance, internal" || text == "Report date" {
+                    let at = t.pos.y;
+                    if at < edge && c.clip_rect.top() < edge && at > edge - 300.0 {
+                        cells += 1;
+                    }
+                    assert!(
+                        c.clip_rect.bottom() <= edge + 1.0 || at < edge - 300.0 || at > edge,
+                        "a cell clipped to {} under the edge at {edge}",
+                        c.clip_rect.bottom()
+                    );
+                }
+            }
+        }
+        assert!(cells > 0, "no rows show above {edge}\n{}", gui.describe());
+        details.is_some()
+    };
+    assert!(!check(&gui), "the details leave the rows no room");
+    // Maximized, there is room for both.
+    gui.click(tr("dock.maximize"));
+    gui.frames(6);
+    assert!(check(&gui), "the details show where there is room");
+    // Asked to edit a cell, it says where the file can be edited: it has no lock to open.
+    let cell = gui
+        .widgets
+        .iter()
+        .find(|w| w.label == "Finance, internal")
+        .unwrap_or_else(|| panic!("no cell\n{}", gui.describe()))
+        .rect
+        .center();
+    gui.time += 1.0;
+    gui.events.push(Event::PointerMoved(cell));
+    gui.frame();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            gui.events.push(Event::PointerButton {
+                pos: cell,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            gui.frame();
+        }
+    }
+    gui.frames(3);
+    assert!(
+        gui.toasts()
+            .iter()
+            .any(|(_, t)| t.contains(tr("msg.preview_read_only")))
+            || gui.shows_text(tr("msg.preview_read_only")),
+        "{:?}\n{}",
+        gui.toasts(),
+        gui.describe()
+    );
+}
+
+#[test]
+fn open_all_in_tabs_finds_tabs_that_opened_in_the_background() {
+    // The samples have archives, which are unpacked on another thread before their tab opens.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    let roots = [root.join("left"), root.join("right")];
+    let mut gui = Gui::with_config("open_all_background", config(), compare_folders(&roots));
+    gui.settle();
+    let click = |gui: &mut Gui| {
+        let at = gui.widget(tr("folder.open_diff_tabs")).rect.center();
+        gui.events.push(Event::PointerMoved(at));
+        gui.frame();
+        for pressed in [true, false] {
+            gui.events.push(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            gui.frame();
+        }
+    };
+    // Clicked twice at once: what is still opening counts as open.
+    click(&mut gui);
+    click(&mut gui);
+    gui.wait_until("every tab", |gui| gui.app.opening.is_empty());
+    gui.frames(3);
+    let opened = gui.app.tabs.len();
+    assert!(opened > 20, "{opened} tabs");
+    // and once open, back at the folder compare, it opens nothing more.
+    gui.app.activate_tab(0);
+    gui.frames(3);
+    click(&mut gui);
+    gui.wait_until("every tab", |gui| gui.app.opening.is_empty());
+    gui.frames(3);
+    let names: Vec<String> = gui.app.tabs.iter().map(|t| t.title()).collect();
+    assert_eq!(gui.app.tabs.len(), opened, "{names:#?}");
+}
+
+#[test]
+fn the_docked_preview_keeps_its_size_from_file_to_file() {
+    // The samples have files of every kind, some converted on loading, as a .docx is.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    let roots = [root.join("left"), root.join("right")];
+    let cfg = Config {
+        folder_file_pane: true,
+        tree_mode: false,
+        ..config()
+    };
+    let mut gui = Gui::with_config("docked_size_files", cfg, compare_folders(&roots));
+    gui.settle();
+    let wait = |gui: &mut Gui| {
+        for _ in 0..60 {
+            gui.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    gui.click_at(gui.widget("app.json").rect.center());
+    wait(&mut gui);
+    // Made taller by hand,
+    let splitter = gui
+        .widgets
+        .iter()
+        .find(|w| w.role == accesskit::Role::Splitter && w.rect.top() > 300.0)
+        .unwrap()
+        .rect;
+    let from = splitter.center();
+    let to = from - egui::vec2(0.0, 150.0);
+    gui.events.push(Event::PointerMoved(from));
+    gui.frame();
+    gui.events.push(Event::PointerButton {
+        pos: from,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    gui.frame();
+    for k in 1..=6 {
+        gui.events
+            .push(Event::PointerMoved(from + (to - from) * (k as f32 / 6.0)));
+        gui.frame();
+    }
+    gui.events.push(Event::PointerButton {
+        pos: to,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    gui.frames(4);
+    let sized = gui.widget(tr("dock.title")).rect.top();
+    assert!(sized < splitter.top() - 100.0);
+    // it stays so for the files shown after, the documents among them.
+    for _ in 0..12 {
+        gui.key(Modifiers::NONE, Key::ArrowDown);
+        wait(&mut gui);
+        let shown = match &gui.app.tabs[0].content {
+            Content::Folder(f) => f.docked().map(|(rel, _)| rel),
+            _ => None,
+        };
+        let top = gui.widget(tr("dock.title")).rect.top();
+        assert!((top - sized).abs() < 1.0, "{shown:?}: {sized} then {top}");
     }
 }

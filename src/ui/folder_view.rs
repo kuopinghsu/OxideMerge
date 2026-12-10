@@ -8,7 +8,9 @@ use crate::core::folder::{self, CmpStatus, DirItem, FolderOptions, Progress, Sca
 use crate::core::folder_merge::{self, Step};
 use crate::core::folder_sync;
 use crate::core::patch::{self, PatchStyle};
-use crate::core::report::{self, fmt_size, fmt_time, side_name, status_text, ReportFormat};
+use crate::core::report::{
+    self, fmt_size, fmt_size_compact, fmt_time, side_name, status_text, ReportFormat,
+};
 use crate::core::rules::{self, RuleDraft};
 use crate::core::text::{self, FileKind, TextDoc};
 use crate::i18n::{tr, trf};
@@ -76,6 +78,8 @@ pub enum FolderAction {
     FolderOptions,
     /// Save the HTML report of the folder compare with the differences of every changed file.
     HtmlReport,
+    /// Show or hide columns of the list, or write sizes another way.
+    Columns(crate::config::FolderColumns),
     /// Show or hide each kind of item.
     Show {
         identical: bool,
@@ -84,6 +88,12 @@ pub enum FolderAction {
     },
     /// Show the differences of every changed file in one tab.
     AllDiffs,
+    /// Open each different file the list shows in a tab of its own (each an `OpenFiles`),
+    /// leaving out `more` beyond the most opened at once.
+    OpenDiffTabs {
+        files: Vec<FolderAction>,
+        more: usize,
+    },
     SaveReview(bool),
     /// Save the HTML report of the docked file compare: a file name to suggest, and what makes
     /// the report.
@@ -93,13 +103,15 @@ pub enum FolderAction {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Col {
     Name,
     Folder,
     Result,
     /// The newest modification time of the sides.
     Modified,
+    /// The modification time of one side.
+    SideModified(usize),
     Size(usize),
     Ext,
 }
@@ -444,6 +456,12 @@ pub struct FolderView {
     dock_forward: bool,
     /// The last step went through open conflicts only.
     dock_conflicts: bool,
+    /// The docked file compare takes the whole of the view, the list hidden.
+    pub dock_max: bool,
+    /// Open the docked file in a tab of its own, asked from the dock's header, until taken.
+    dock_open_tab: bool,
+    /// Columns picked from the headings' menu, until the app takes them.
+    columns_request: Option<crate::config::FolderColumns>,
     /// The files next and previous step through, in order, while the list and the options
     /// it depends on stay the same.
     stops: std::cell::RefCell<Option<(StopsKey, std::rc::Rc<Stops>)>>,
@@ -518,6 +536,105 @@ enum PeekKind {
 /// Files larger than this are not loaded for the quick preview.
 const PEEK_MAX_BYTES: u64 = 4 << 20;
 const PEEK_MAX_LINES: usize = 5000;
+/// Checks that show or hide the folder list's columns, and one that writes sizes short.
+pub fn columns_menu(ui: &mut Ui, c: &mut crate::config::FolderColumns) {
+    for (on, key) in [
+        (&mut c.result, "col.result"),
+        (&mut c.modified, "col.modified"),
+        (&mut c.side_modified, "view.col_side_modified"),
+        (&mut c.sizes, "view.col_sizes"),
+        (&mut c.ext, "col.ext"),
+    ] {
+        if widgets::menu_check(ui, *on, tr(key), "").clicked() {
+            *on = !*on;
+        }
+    }
+    ui.separator();
+    if widgets::menu_check(ui, c.compact_sizes, tr("view.compact_sizes"), "")
+        .on_hover_text(tr("view.compact_sizes_tip"))
+        .clicked()
+    {
+        c.compact_sizes = !c.compact_sizes;
+    }
+}
+
+/// The heading of a column of the folder list.
+fn column_heading(col: Col, n: usize) -> String {
+    match col {
+        Col::Name => tr("col.name").into(),
+        Col::Folder => tr("col.folder").into(),
+        Col::Result => tr("col.result").into(),
+        Col::Modified => tr("col.modified").into(),
+        Col::SideModified(s) => trf("col.side_date", &[("side", side_name(s, n).to_string())]),
+        Col::Size(s) => trf("col.side_size", &[("side", side_name(s, n).to_string())]),
+        Col::Ext => tr("col.ext").into(),
+    }
+}
+
+/// The most files *Open differences in tabs* opens at once.
+const MAX_DIFF_TABS: usize = 30;
+
+/// The share of the folder view the docked file compare takes until it is resized.
+const DOCK_RATIO: f32 = 0.45;
+
+/// The strip at the top of the docked file compare: what it shows and that it is a read-only
+/// preview, with buttons to open the file in a tab of its own and to give the preview the
+/// whole view or the list back.
+fn dock_header(
+    ui: &mut Ui,
+    name: Option<&str>,
+    can_open: bool,
+    maximized: bool,
+    open_tab: &mut bool,
+    toggle_max: &mut bool,
+) {
+    let p = widgets::pal(ui);
+    let strip = egui::Frame::new()
+        .fill(p.background)
+        .inner_margin(egui::Margin::symmetric(theme::space::MD, theme::space::XXS))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::button_row(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(tr("dock.title"))
+                        .font(theme::semibold(theme::size::control()))
+                        .color(p.text),
+                );
+                if let Some(name) = name {
+                    ui.label(egui::RichText::new("·").color(p.text_dim));
+                    ui.add(egui::Label::new(egui::RichText::new(name).color(p.text)).truncate());
+                    widgets::chip(ui, tr("label.read_only"), p.text_dim, p.control_group);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (icon, tip) = if maximized {
+                        (Icon::Restore, tr("dock.restore"))
+                    } else {
+                        (Icon::Maximize, tr("dock.maximize"))
+                    };
+                    if widgets::icon_button(ui, icon, tip).clicked() {
+                        *toggle_max = true;
+                    }
+                    if widgets::ghost_icon_button_enabled(
+                        ui,
+                        can_open,
+                        Icon::OpenTab,
+                        tr("dock.open_tab"),
+                    )
+                    .clicked()
+                    {
+                        *open_tab = true;
+                    }
+                });
+            });
+        });
+    let rect = strip.response.rect;
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        egui::Stroke::new(1.0_f32, p.border),
+    );
+}
+
 /// Files larger than this are not loaded into the docked file compare.
 const DOCK_MAX_BYTES: u64 = 8 << 20;
 /// The docked file compare loads once the selection has stayed this long on an item, so
@@ -664,6 +781,7 @@ fn load_dock_view(it: &DirItem, roots: &[PathBuf], cfg: &Config, dopts: &DiffOpt
     };
     let mut v = TextView::new(docs, &cfg);
     v.keys_enabled = false;
+    v.preview = true;
     // Its drawer, in a shorter pane, is remembered apart from the text tabs'.
     v.drawer_memory = "docked_text_drawer";
     Ok(Some(Box::new(v)))
@@ -949,6 +1067,9 @@ impl FolderView {
             dock_land: None,
             dock_forward: true,
             dock_conflicts: false,
+            dock_max: false,
+            dock_open_tab: false,
+            columns_request: None,
             list_gen: 0,
             nav_text: None,
             stops: Default::default(),
@@ -1820,6 +1941,7 @@ impl FolderView {
                 cmp_numeric(shown(a), shown(b)).then_with(name)
             }
             Col::Modified => newest(ia).cmp(&newest(ib)).then_with(name),
+            Col::SideModified(s) => ia.mtime[s].cmp(&ib.mtime[s]).then_with(name),
             Col::Size(s) => ia.size[s].cmp(&ib.size[s]).then_with(name),
             Col::Ext => cmp_ci(sort_ext(ia), sort_ext(ib)).then_with(name),
         };
@@ -1869,7 +1991,17 @@ impl FolderView {
     /// more, as the chips above the list may have shown the old counts this frame.
     fn update_visible(&mut self, ctx: &egui::Context, cfg: &Config) {
         // The tree has no Folder column to show the sort on.
-        if cfg.tree_mode && self.sort.0 == Col::Folder {
+        // Nor a hidden column.
+        let fc = cfg.folder_columns;
+        let hidden = match self.sort.0 {
+            Col::Name | Col::Folder => false,
+            Col::Result => !fc.result,
+            Col::Modified => !fc.modified,
+            Col::SideModified(_) => !fc.side_modified,
+            Col::Size(_) => !fc.sizes,
+            Col::Ext => !fc.ext,
+        };
+        if hidden || cfg.tree_mode && self.sort.0 == Col::Folder {
             self.sort = (Col::Name, true);
             self.view_key = None;
             self.list_gen += 1;
@@ -2560,6 +2692,36 @@ impl FolderView {
             rules: self.rules.clone(),
             snapshot_options: self.snapshot_options.clone().map(Box::new),
         })
+    }
+
+    /// The different files the list shows, as its filters, chips, search and review filter leave
+    /// it, folded folders' files included, in the list's order.
+    fn listed_different_files(&self, cfg: &Config) -> Vec<usize> {
+        let listed = if self.review_filtering() {
+            self.review_list(cfg)
+        } else {
+            self.display_order(cfg, true)
+        };
+        listed
+            .into_iter()
+            .filter(|&i| {
+                let it = &self.items[i];
+                !it.is_dir && it.status == CmpStatus::Different
+            })
+            .collect()
+    }
+
+    /// Opens the different files listed each in a tab of their own, the first
+    /// [`MAX_DIFF_TABS`] of them.
+    fn diff_tabs_action(&self, cfg: &Config) -> Option<FolderAction> {
+        let all = self.listed_different_files(cfg);
+        let more = all.len().saturating_sub(MAX_DIFF_TABS);
+        let files: Vec<FolderAction> = all
+            .into_iter()
+            .take(MAX_DIFF_TABS)
+            .filter_map(|i| self.open_action(i, None))
+            .collect();
+        (!files.is_empty()).then_some(FolderAction::OpenDiffTabs { files, more })
     }
 
     fn has_two_local_folders(&self) -> bool {
@@ -3310,12 +3472,56 @@ impl FolderView {
         let mut conflict_step = None;
         let mut skip = false;
         let mut retry = false;
-        egui::Panel::bottom(widgets::remembered("folder_file_pane"))
-            .resizable(true)
-            .default_size(avail * 0.45)
-            .size_range(100.0..=(avail - 120.0).max(100.0))
-            .frame(egui::Frame::new())
-            .show(ui, |ui| match &mut self.dock {
+        // The share of the view it takes is remembered, in this run and the next, rather than
+        // its height: a taller or shorter window gives it the same share. When the height it
+        // is in changes, the panel forgets its own size and starts again at that share.
+        let pane_id = widgets::remembered("folder_file_pane");
+        let ratio_id = pane_id.with("ratio");
+        let last_id = pane_id.with("last");
+        let last = ui.data(|d| d.get_temp::<f32>(last_id));
+        let same_room = last.is_some_and(|a| (a - avail).abs() < 0.5);
+        // Where egui keeps the panel's size and its edge's drag: under the id it is given,
+        // within the view's scope.
+        let panel_id = ui.scope_id().with_salt(egui::IdSalt::new(pane_id));
+        if !same_room {
+            ui.data_mut(|d| d.remove::<egui::containers::panel::PanelState>(panel_id));
+        }
+        let ratio = ui
+            .data_mut(|d| d.get_persisted::<f32>(ratio_id))
+            .filter(|r| r.is_finite())
+            .unwrap_or(DOCK_RATIO)
+            .clamp(0.1, 0.95);
+        let most = (avail - 120.0).max(100.0);
+        let maximized = self.dock_max;
+        let panel = if maximized {
+            egui::Panel::bottom(pane_id.with("max"))
+                .resizable(false)
+                .exact_size(avail)
+        } else {
+            egui::Panel::bottom(pane_id)
+                .resizable(true)
+                .default_size((avail * ratio).clamp(100.0, most))
+                .size_range(100.0..=most)
+        };
+        // What the header names: the file docked, or nothing yet.
+        let docked_name = self.dock.as_ref().map(|(i, _)| self.items[*i].rel_path());
+        let can_open = matches!(self.dock, Some((_, Dock::Ready(..) | Dock::Failed(_))));
+        let mut open_tab = false;
+        let mut toggle_max = false;
+        let shown = panel.frame(egui::Frame::new()).show(ui, |ui| {
+            // The panel keeps the height its contents take, not the one it gave them: a view
+            // that draws shorter for a frame (a converted document just loaded) would shrink it
+            // for good. It always takes all of it.
+            ui.set_min_height(ui.available_height());
+            dock_header(
+                ui,
+                docked_name.as_deref(),
+                can_open,
+                maximized,
+                &mut open_tab,
+                &mut toggle_max,
+            );
+            match &mut self.dock {
                 Some((_, Dock::Ready(Some(v), ..))) => {
                     // Snapshot reviews keep the saved options; lock the docked chip too.
                     if let Some(opts) = &self.snapshot_options {
@@ -3329,6 +3535,9 @@ impl FolderView {
                         }
                     }
                     v.ui(ui, cfg, c);
+                    if let Some(notice) = v.preview_notice.take() {
+                        self.notice = Some(notice);
+                    }
                     step = v.step_file.take();
                     conflict_step = v.step_conflict.take();
                     if let Some(r) = v.rule_request.take() {
@@ -3384,7 +3593,26 @@ impl FolderView {
                         ui.label(egui::RichText::new(note).color(widgets::pal(ui).text_dim));
                     });
                 }
-            });
+            }
+        });
+        if !maximized {
+            // Only the user dragging its edge changes the share: one the panel's limits force
+            // on a short window would otherwise be kept when the window grows again.
+            let dragged = ui.ctx().is_being_dragged(panel_id.with("__resize"));
+            let share = shown.response.rect.height() / avail.max(1.0);
+            if dragged && share.is_finite() {
+                ui.data_mut(|d| d.insert_persisted(ratio_id, share));
+            }
+            ui.data_mut(|d| d.insert_temp(last_id, avail));
+        } else {
+            ui.data_mut(|d| d.remove::<f32>(last_id));
+        }
+        if toggle_max {
+            self.dock_max = !self.dock_max;
+        }
+        if open_tab {
+            self.dock_open_tab = true;
+        }
         if retry {
             if let Some((i, _)) = self.dock {
                 let since = Instant::now().checked_sub(DOCK_DELAY);
@@ -3912,6 +4140,29 @@ impl FolderView {
                 {
                     action = Some(FolderAction::AllDiffs);
                 }
+                // From the counts, not the list: working out which are listed is left for the
+                // click, as it goes through every item.
+                let any = self.total.different > 0;
+                if ui
+                    .add_enabled_ui(ready && any, |ui| {
+                        labelled(ui, Icon::OpenTab, tr("folder.open_diff_tabs"))
+                            .on_hover_text(tr("folder.open_diff_tabs_tip"))
+                            .on_disabled_hover_text(if ready {
+                                tr("folder.open_diff_tabs_none")
+                            } else {
+                                tr("msg.comparing")
+                            })
+                    })
+                    .inner
+                    .clicked()
+                {
+                    action = Some(self.diff_tabs_action(cfg).unwrap_or(
+                        FolderAction::OpenDiffTabs {
+                            files: Vec::new(),
+                            more: 0,
+                        },
+                    ));
+                }
                 if labelled(ui, Icon::Export, tr("btn.export_html"))
                     .on_hover_text(Cmd::HtmlReport.tip())
                     .clicked()
@@ -4349,26 +4600,43 @@ impl FolderView {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let count = |label: &str, k: usize| (label.to_owned(), k);
                     let files = t.all();
-                    let mut chip = |ui: &mut Ui, on: &mut bool, (label, k): (String, usize)| {
-                        let r = widgets::filter_chip(ui, *on, &label, Some(k), None);
+                    // Each kind wears the color of its rows' status dot, shown or hidden alike,
+                    // so the chips say what they stand for apart from whether they are on.
+                    let pal = widgets::pal(ui);
+                    let mut chip = |ui: &mut Ui,
+                                    on: &mut bool,
+                                    (label, k): (String, usize),
+                                    dot: Option<Color32>| {
+                        let r = widgets::filter_chip(ui, *on, &label, Some(k), dot);
                         if r.clicked() {
                             *on = !*on;
                             changed = true;
                         }
                         r
                     };
-                    chip(ui, &mut all, count(tr("view.all"), files));
+                    chip(ui, &mut all, count(tr("view.all"), files), None);
                     widgets::toolbar_sep(ui);
                     chip(
                         ui,
                         &mut different,
                         count(tr("view.different"), t.different + t.errors),
+                        Some(pal.warning),
                     );
                     for s in 0..n {
                         let label = trf("stats.only_in", &[("side", side_name(s, n).into())]);
-                        chip(ui, &mut unique[unique_slot(s)], count(&label, t.only[s]));
+                        chip(
+                            ui,
+                            &mut unique[unique_slot(s)],
+                            count(&label, t.only[s]),
+                            Some(widgets::side_color(ui, s, n)),
+                        );
                     }
-                    chip(ui, &mut identical, count(tr("view.identical"), t.identical));
+                    chip(
+                        ui,
+                        &mut identical,
+                        count(tr("view.identical"), t.identical),
+                        Some(pal.success),
+                    );
                 });
             });
         if !changed {
@@ -5011,6 +5279,7 @@ impl FolderView {
         } else {
             self.dock = None;
             self.dock_land = None;
+            self.dock_max = false;
         }
         // Dock chip edits land after the early rescan above.
         if std::mem::take(&mut self.rescan_for_diff) {
@@ -5020,6 +5289,13 @@ impl FolderView {
         let mut result: Option<FolderAction> = captured_action
             .or(header_action)
             .or_else(|| self.rule_request.take().map(FolderAction::AddRule))
+            .or_else(|| self.columns_request.take().map(FolderAction::Columns))
+            .or_else(|| {
+                // The docked file in a tab of its own, as Enter opens it.
+                let asked = std::mem::take(&mut self.dock_open_tab);
+                let i = self.dock.as_ref().map(|(i, _)| *i)?;
+                asked.then(|| self.open_action(i, None)).flatten()
+            })
             .or_else(|| self.layout_choice.take().map(FolderAction::Layout))
             .or_else(|| {
                 self.file_report
@@ -5036,6 +5312,7 @@ impl FolderView {
         let mut double: Option<usize> = None;
         let mut menu: Option<MenuCmd> = None;
         let mut new_sort: Option<Col> = None;
+        let mut new_cols: Option<crate::config::FolderColumns> = None;
 
         // keyboard navigation
         let row_h =
@@ -5145,6 +5422,10 @@ impl FolderView {
         let list_rect = ui.available_rect_before_wrap();
         let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
         list_ui.set_clip_rect(list_rect.intersect(ui.clip_rect()));
+        // Under a maximized preview the list is not shown; the keys still step through it.
+        if self.dock_max && cfg.folder_file_pane {
+            list_ui.set_invisible();
+        }
         // Like a file manager's list: the view color, alternate rows in its alternate color.
         list_ui
             .painter()
@@ -5152,14 +5433,45 @@ impl FolderView {
         let ui = &mut list_ui;
         // The tree already shows where each item is.
         let folder_col = !cfg.tree_mode;
-        // Starting widths and minimums of the columns before the last, which takes the rest.
-        let mut widths: Vec<(f32, f32)> = vec![(280.0, 80.0)];
+        // The columns shown, as the View settings pick them; the name is always one.
+        let fc = cfg.folder_columns;
+        let mut shown = vec![Col::Name];
         if folder_col {
-            widths.push((160.0, 40.0));
+            shown.push(Col::Folder);
         }
-        widths.extend([(230.0, 60.0), (210.0, 60.0)]);
-        let modified = widths.len() - 1;
-        widths.extend((0..n).map(|_| (90.0, 30.0)));
+        if fc.result {
+            shown.push(Col::Result);
+        }
+        if fc.modified {
+            shown.push(Col::Modified);
+        }
+        if fc.side_modified {
+            shown.extend((0..n).map(Col::SideModified));
+        }
+        if fc.sizes {
+            shown.extend((0..n).map(Col::Size));
+        }
+        // The extension takes what the others leave; without it, an empty column does, so the
+        // last one shown keeps its width.
+        let filler = !fc.ext;
+        if fc.ext {
+            shown.push(Col::Ext);
+        }
+        let sized = if filler { shown.len() } else { shown.len() - 1 };
+        // Starting widths and minimums of the columns before the one that takes the rest.
+        let mut widths: Vec<(f32, f32)> = shown[..sized]
+            .iter()
+            .map(|c| match c {
+                Col::Name => (280.0, 80.0),
+                Col::Folder => (160.0, 40.0),
+                Col::Result => (230.0, 60.0),
+                Col::Modified => (210.0, 60.0),
+                Col::SideModified(_) => (170.0, 60.0),
+                Col::Size(_) => (90.0, 30.0),
+                Col::Ext => (90.0, 30.0),
+            })
+            .collect();
+        let modified = shown[..sized].iter().position(|c| *c == Col::Modified);
         // They hold text, so they grow with the interface font, as a larger font starts afresh.
         let grow = theme::ui_scale().max(1.0);
         for w in &mut widths {
@@ -5192,22 +5504,31 @@ impl FolderView {
                 (time + ui.spacing().item_spacing.x + badge + 16.0).ceil(),
             )
         };
-        widths[modified].0 = widths[modified].0.max(date_w);
-        // A size column starts wide enough for its heading, which names the side and is longer
-        // in some languages, with room for the sort mark.
-        for s in 0..n {
+        if let Some(m) = modified {
+            widths[m].0 = widths[m].0.max(date_w);
+        }
+        // A column of a side starts wide enough for its heading, which names the side and is
+        // longer in some languages, with room for the sort mark; one of times, for a time.
+        let pad = 2.0 * ui.spacing().button_padding.x + theme::icon_px(14.0) + 12.0;
+        for (k, col) in shown[..sized].iter().enumerate() {
+            let heading = match col {
+                Col::Size(_) | Col::SideModified(_) => column_heading(*col, n),
+                _ => continue,
+            };
             let heading = ui
                 .painter()
                 .layout_no_wrap(
-                    trf("col.side_size", &[("side", side_name(s, n).to_string())]),
+                    heading,
                     theme::semibold(theme::size::small()),
                     Color32::PLACEHOLDER,
                 )
                 .size()
                 .x;
-            let pad = 2.0 * ui.spacing().button_padding.x + theme::icon_px(14.0) + 12.0;
-            let w = &mut widths[modified + 1 + s].0;
+            let w = &mut widths[k].0;
             *w = w.max((heading + pad).ceil());
+            if matches!(col, Col::SideModified(_)) {
+                *w = w.max(time_w);
+            }
         }
         // A list too narrow for them starts them narrower, in steps of an eighth, each step
         // keeping its own column state, so every column stays in view.
@@ -5222,19 +5543,24 @@ impl FolderView {
         let mut head = egui::Rect::NOTHING;
         theme::list_states(ui.visuals_mut(), &pal);
         let mut table = TableBuilder::new(ui)
+            // No taller than the room left, which a large preview below can make less than
+            // the default 200 pt the list would otherwise run over it with.
+            .min_scrolled_height(0.0)
             .id_salt(self.id.with((
                 folder_col,
                 eighths,
                 font_step,
                 // the Modified column is as wide as its badge in the language shown
                 crate::i18n::current_language(),
+                // and a column shown or hidden starts the widths afresh
+                &shown,
             )))
             .striped(true)
             .resizable(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
         for (i, (width, least)) in widths.into_iter().enumerate() {
-            let width = if i == modified {
+            let width = if Some(i) == modified {
                 // What the narrowed columns leave, up to its full width: the badge is cut only
                 // where there is no room for it.
                 let others = (need - width) * scale;
@@ -5248,19 +5574,7 @@ impl FolderView {
         if let Some(r) = self.scroll_to.take() {
             table = table.scroll_to_row(r, None);
         }
-        let mut cols = vec![(Col::Name, tr("col.name").to_string())];
-        if folder_col {
-            cols.push((Col::Folder, tr("col.folder").into()));
-        }
-        cols.push((Col::Result, tr("col.result").into()));
-        cols.push((Col::Modified, tr("col.modified").into()));
-        for s in 0..n {
-            cols.push((
-                Col::Size(s),
-                trf("col.side_size", &[("side", side_name(s, n).to_string())]),
-            ));
-        }
-        cols.push((Col::Ext, tr("col.ext").into()));
+        let cols: Vec<(Col, String)> = shown.iter().map(|&c| (c, column_heading(c, n))).collect();
 
         let sort = self.sort;
         let tolerance = self.fopts.time_tolerance_secs;
@@ -5296,19 +5610,37 @@ impl FolderView {
                         if response.clicked() {
                             new_sort = Some(*col);
                         }
+                        // The headings' menu picks the columns, as a file manager's does.
+                        response.context_menu(|ui| {
+                            widgets::menu(ui, |ui| {
+                                let mut c = fc;
+                                columns_menu(ui, &mut c);
+                                if c != fc {
+                                    new_cols = Some(c);
+                                }
+                            });
+                        });
                         if sorted {
                             let mark = if sort.1 { Icon::Prev } else { Icon::Next };
                             widgets::small_icon(ui, mark, color);
                         }
                     });
                 }
+                if filler {
+                    header.col(|ui| {
+                        head = head.union(ui.max_rect());
+                    });
+                }
             })
-            .body(|body| {
+            .body(|mut body| {
+                // Rows scrolled under the headings are cut off there, and so are their outlines.
+                let body_clip = body.ui_mut().clip_rect();
                 body.rows(row_h, visible.len(), |mut row| {
                     let vi = row.index();
                     let idx = visible[vi];
                     let it = &items[idx];
-                    row.set_selected(selected.contains(&idx));
+                    let is_sel = selected.contains(&idx);
+                    row.set_selected(is_sel);
                     // Only errors tint the whole row; other differences mark its edge, so a
                     // list where most rows differ stays readable.
                     let bg = (it.status == CmpStatus::Error).then_some(c.folder_error_row);
@@ -5322,120 +5654,201 @@ impl FolderView {
                     };
                     let txt = egui::RichText::new;
                     let sc = status_color(it);
-                    row.col(|ui| {
-                        paint_bg(ui);
-                        if matches!(
-                            it.status,
-                            CmpStatus::Different | CmpStatus::Unique | CmpStatus::Error
-                        ) {
-                            let r = ui.max_rect().expand2(vec2(0.0, 2.0));
-                            let edge = egui::Rect::from_min_size(r.min, vec2(3.0, r.height()));
-                            ui.painter().rect_filled(edge, 0.0, sc);
-                        }
-                        if tree {
-                            ui.add_space(it.depth as f32 * 16.0);
-                            if it.is_dir && !it.children.is_empty() {
-                                let open = searching || expanded.contains(&it.rel_path());
-                                let (icon, key) = if open {
-                                    (Icon::Next, "folder.collapse")
-                                } else {
-                                    (Icon::ChevronRight, "folder.expand")
-                                };
-                                let name = trf(key, &[("name", it.name.clone())]);
-                                if widgets::mini_icon_button(ui, icon, &name).clicked() {
-                                    toggle = Some(idx);
-                                }
-                            } else {
-                                ui.add_space(16.0);
+                    for &col in &shown {
+                        match col {
+                            Col::Name => {
+                                row.col(|ui| {
+                                    paint_bg(ui);
+                                    if matches!(
+                                        it.status,
+                                        CmpStatus::Different | CmpStatus::Unique | CmpStatus::Error
+                                    ) {
+                                        let r = ui.max_rect().expand2(vec2(0.0, 2.0));
+                                        let edge =
+                                            egui::Rect::from_min_size(r.min, vec2(3.0, r.height()));
+                                        ui.painter().rect_filled(edge, 0.0, sc);
+                                    }
+                                    if tree {
+                                        ui.add_space(it.depth as f32 * 16.0);
+                                        if it.is_dir && !it.children.is_empty() {
+                                            let open =
+                                                searching || expanded.contains(&it.rel_path());
+                                            let (icon, key) = if open {
+                                                (Icon::Next, "folder.collapse")
+                                            } else {
+                                                (Icon::ChevronRight, "folder.expand")
+                                            };
+                                            let name = trf(key, &[("name", it.name.clone())]);
+                                            if widgets::mini_icon_button(ui, icon, &name).clicked()
+                                            {
+                                                toggle = Some(idx);
+                                            }
+                                        } else {
+                                            ui.add_space(16.0);
+                                        }
+                                    }
+                                    let (icon, icon_color) = if it.is_dir {
+                                        (Icon::Folder, pal.folder_icon)
+                                    } else {
+                                        (Icon::File, pal.text_dim)
+                                    };
+                                    widgets::inline_icon(ui, icon, icon_color);
+                                    ui.add(
+                                        egui::Label::new(txt(
+                                            if self.notes.contains_key(&it.rel_path()) {
+                                                format!("* {}", it.name)
+                                            } else {
+                                                it.name.clone()
+                                            },
+                                        ))
+                                        .selectable(false)
+                                        .truncate(),
+                                    );
+                                });
+                            }
+                            Col::Folder => {
+                                row.col(|ui| {
+                                    paint_bg(ui);
+                                    ui.add(
+                                        egui::Label::new(
+                                            txt(it.rel_dir.clone()).color(pal.text_dim),
+                                        )
+                                        .selectable(false)
+                                        .truncate(),
+                                    );
+                                });
+                            }
+                            Col::Result => {
+                                row.col(|ui| {
+                                    paint_bg(ui);
+                                    let (dot, _) =
+                                        ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                                    ui.painter().circle_filled(dot.center(), 4.0, sc);
+                                    let label = shown_status(it, n, tallies.get(idx));
+                                    let detail =
+                                        (!it.is_dir && it.binary && it.status != CmpStatus::Unique)
+                                            .then(|| tr("kind.binary"));
+                                    let r = ui.add(
+                                        egui::Label::new(
+                                            txt(label)
+                                                .font(FontId::proportional(theme::size::control())),
+                                        )
+                                        .selectable(false)
+                                        .truncate(),
+                                    );
+                                    if let Some(d) = detail {
+                                        ui.label(
+                                            txt(format!("· {d}"))
+                                                .size(theme::size::small())
+                                                .color(pal.text_dim),
+                                        );
+                                    }
+                                    r.on_hover_ui(|ui| {
+                                        ui.label(status_text(it, n));
+                                    });
+                                });
+                            }
+                            Col::Modified => {
+                                row.col(|ui| {
+                                    paint_bg(ui);
+                                    let r = ui.add(
+                                        egui::Label::new(txt(fmt_time(newest(it))))
+                                            .selectable(false),
+                                    );
+                                    if let Some(s) = newer_side(it, n, tolerance) {
+                                        ui.label(
+                                            txt(trf(
+                                                "folder.newer",
+                                                &[("side", side_name(s, n).into())],
+                                            ))
+                                            .size(theme::size::small())
+                                            .color(side_cols[s]),
+                                        );
+                                    }
+                                    if it.mtime[..n].iter().flatten().count() > 1 {
+                                        r.on_hover_ui(|ui| {
+                                            for s in (0..n).filter(|&s| it.exists[s]) {
+                                                ui.label(format!(
+                                                    "{}  {}",
+                                                    side_name(s, n),
+                                                    fmt_time(it.mtime[s])
+                                                ));
+                                            }
+                                        });
+                                    }
+                                });
+                            }
+                            Col::SideModified(s) => {
+                                row.col(|ui| {
+                                    paint_bg(ui);
+                                    // The newer side's time in its color, when the sides differ.
+                                    let color = (newer_side(it, n, tolerance) == Some(s))
+                                        .then_some(side_cols[s]);
+                                    let mut t = txt(fmt_time(it.mtime[s]));
+                                    if let Some(c) = color {
+                                        t = t.color(c);
+                                    }
+                                    ui.add(egui::Label::new(t).selectable(false).truncate());
+                                });
+                            }
+                            Col::Size(s) => {
+                                let size = it.size[s];
+                                row.col(|ui| {
+                                    paint_bg(ui);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if fc.compact_sizes {
+                                            let r = ui.add(
+                                                egui::Label::new(txt(fmt_size_compact(size)))
+                                                    .selectable(false),
+                                            );
+                                            // The exact number of bytes, as the full sizes show it.
+                                            if let Some(b) = size.filter(|b| *b >= 1024) {
+                                                r.on_hover_text(trf(
+                                                    "folder.bytes",
+                                                    &[("n", fmt_size(Some(b)))],
+                                                ));
+                                            }
+                                        } else {
+                                            ui.add(
+                                                egui::Label::new(txt(fmt_size(size)))
+                                                    .selectable(false),
+                                            );
+                                        }
+                                    });
+                                });
+                            }
+                            Col::Ext => {
+                                row.col(|ui| {
+                                    paint_bg(ui);
+                                    ui.add(egui::Label::new(txt(it.ext())).selectable(false));
+                                });
                             }
                         }
-                        let (icon, icon_color) = if it.is_dir {
-                            (Icon::Folder, pal.folder_icon)
-                        } else {
-                            (Icon::File, pal.text_dim)
-                        };
-                        widgets::inline_icon(ui, icon, icon_color);
-                        ui.add(
-                            egui::Label::new(txt(if self.notes.contains_key(&it.rel_path()) {
-                                format!("* {}", it.name)
-                            } else {
-                                it.name.clone()
-                            }))
-                            .selectable(false)
-                            .truncate(),
-                        );
-                    });
-                    if folder_col {
-                        row.col(|ui| {
-                            paint_bg(ui);
-                            ui.add(
-                                egui::Label::new(txt(it.rel_dir.clone()).color(pal.text_dim))
-                                    .selectable(false)
-                                    .truncate(),
-                            );
-                        });
                     }
-                    row.col(|ui| {
-                        paint_bg(ui);
-                        let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 4.0, sc);
-                        let label = shown_status(it, n, tallies.get(idx));
-                        let detail = (!it.is_dir && it.binary && it.status != CmpStatus::Unique)
-                            .then(|| tr("kind.binary"));
-                        let r = ui.add(
-                            egui::Label::new(
-                                txt(label).font(FontId::proportional(theme::size::control())),
-                            )
-                            .selectable(false)
-                            .truncate(),
-                        );
-                        if let Some(d) = detail {
-                            ui.label(
-                                txt(format!("· {d}"))
-                                    .size(theme::size::small())
-                                    .color(pal.text_dim),
-                            );
-                        }
-                        r.on_hover_ui(|ui| {
-                            ui.label(status_text(it, n));
-                        });
-                    });
-                    row.col(|ui| {
-                        paint_bg(ui);
-                        let r =
-                            ui.add(egui::Label::new(txt(fmt_time(newest(it)))).selectable(false));
-                        if let Some(s) = newer_side(it, n, tolerance) {
-                            ui.label(
-                                txt(trf("folder.newer", &[("side", side_name(s, n).into())]))
-                                    .size(theme::size::small())
-                                    .color(side_cols[s]),
-                            );
-                        }
-                        if it.mtime[..n].iter().flatten().count() > 1 {
-                            r.on_hover_ui(|ui| {
-                                for s in (0..n).filter(|&s| it.exists[s]) {
-                                    ui.label(format!(
-                                        "{}  {}",
-                                        side_name(s, n),
-                                        fmt_time(it.mtime[s])
-                                    ));
-                                }
-                            });
-                        }
-                    });
-                    for &size in it.size.iter().take(n) {
-                        row.col(|ui| {
-                            paint_bg(ui);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add(egui::Label::new(txt(fmt_size(size))).selectable(false));
-                            });
-                        });
+                    if filler {
+                        row.col(paint_bg);
                     }
-                    row.col(|ui| {
-                        paint_bg(ui);
-                        ui.add(egui::Label::new(txt(it.ext())).selectable(false));
-                    });
                     let resp = row.response();
+                    // Selected rows are outlined in the accent, a run of them as one block,
+                    // which a hovered row never is: the two fills alone are alike in lightness.
+                    if is_sel {
+                        let rect = resp.rect.shrink2(vec2(0.0, 0.5));
+                        let above = vi > 0 && selected.contains(&visible[vi - 1]);
+                        let below = vi + 1 < visible.len() && selected.contains(&visible[vi + 1]);
+                        let painter =
+                            egui::Painter::new(resp.ctx.clone(), resp.layer_id, body_clip);
+                        let stroke = Stroke::new(1.0_f32, pal.accent);
+                        let (l, r) = (rect.left() + 0.5, rect.right() - 0.5);
+                        let (top, bottom) = (resp.rect.top(), resp.rect.bottom());
+                        painter.vline(l, top..=bottom, stroke);
+                        painter.vline(r, top..=bottom, stroke);
+                        if !above {
+                            painter.hline(l..=r, top + 0.5, stroke);
+                        }
+                        if !below {
+                            painter.hline(l..=r, bottom - 0.5, stroke);
+                        }
+                    }
                     if let Some(note) = self.notes.get(&it.rel_path()) {
                         resp.clone().on_hover_text(note);
                     }
@@ -5607,6 +6020,9 @@ impl FolderView {
             );
         }
 
+        if new_cols.is_some() {
+            self.columns_request = new_cols;
+        }
         if let Some(col) = new_sort {
             self.sort = if self.sort.0 == col {
                 (col, !self.sort.1)
@@ -6397,6 +6813,73 @@ mod tests {
         let empty = || crate::core::text::TextDoc::from_text(None, "");
         let tab = TextView::new(vec![empty(), empty()], &cfg);
         assert_ne!(text.drawer_memory, tab.drawer_memory);
+    }
+
+    #[test]
+    fn open_all_in_tabs_takes_the_files_the_list_shows_in_its_order() {
+        use crate::core::review_state::{Decision, Standing, State};
+        let dir = tempfile::tempdir().unwrap();
+        for (side, text) in [("left", "x\n"), ("right", "y\n")] {
+            for f in ["b.txt", "a.txt", "sub/c.txt"] {
+                let path = dir.path().join(side).join(f);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            std::fs::write(dir.path().join(side).join("same.txt"), "s").unwrap();
+        }
+        let roots = vec![dir.path().join("left"), dir.path().join("right")];
+        let display = roots.iter().map(|r| r.display().to_string()).collect();
+        let cfg = Config::default();
+        let mut v = FolderView::new(roots, display, Vec::new(), "", &[], &cfg);
+        while v.running.is_some() {
+            std::thread::sleep(Duration::from_millis(10));
+            v.poll();
+        }
+        v.rebuild_visible(&cfg);
+        let listed = |v: &FolderView| -> Vec<String> {
+            match v.diff_tabs_action(&cfg) {
+                Some(FolderAction::OpenDiffTabs { files, more }) => {
+                    assert_eq!(more, 0);
+                    files
+                        .into_iter()
+                        .map(|f| match f {
+                            FolderAction::OpenFiles { rel, .. } => rel,
+                            _ => unreachable!(),
+                        })
+                        .collect()
+                }
+                _ => Vec::new(),
+            }
+        };
+        // Folded folders' files too, in the order the list shows them; nothing identical.
+        let mut all = listed(&v);
+        let in_order = all.clone();
+        all.sort();
+        assert_eq!(all, ["a.txt", "b.txt", "sub/c.txt"]);
+        let order: Vec<String> = v
+            .display_order(&cfg, true)
+            .into_iter()
+            .map(|i| v.items[i].rel_path())
+            .filter(|r| in_order.contains(r))
+            .collect();
+        assert_eq!(in_order, order);
+        // Only those the review filter lists.
+        for (rel, state) in [
+            ("a.txt", State::NeedsAction),
+            ("b.txt", State::Accepted),
+            ("sub/c.txt", State::NeedsAction),
+        ] {
+            let decision = Decision {
+                state,
+                ..Default::default()
+            };
+            v.workspace.entries.insert(rel.into(), decision);
+        }
+        v.review_filter = Some(ReviewFilter::Standing(Standing::NeedsAction));
+        v.rebuild_visible(&cfg);
+        let mut needing = listed(&v);
+        needing.sort();
+        assert_eq!(needing, ["a.txt", "sub/c.txt"]);
     }
 
     #[test]

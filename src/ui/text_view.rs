@@ -2812,6 +2812,13 @@ pub struct TextView {
     note_edit: Option<NoteEdit>,
     /// Off for a preview that must leave the keyboard to the view around it.
     pub keys_enabled: bool,
+    /// A read-only preview, as the folder compare's docked one: it leaves out what would change
+    /// the files (copying, merging, editing, the locks and the line-ending choice) rather than
+    /// show it disabled.
+    pub preview: bool,
+    /// Said by a preview asked to edit, for the folder compare showing it to pass on: the
+    /// preview has no status line of its own.
+    pub preview_notice: Option<&'static str>,
     /// Whether the view around this one chooses how the files are shown, as a web page compare
     /// does: no Text / Semantic / Tree switch of this view's own then.
     pub modes_elsewhere: bool,
@@ -2951,6 +2958,8 @@ impl TextView {
             sync_points: Vec::new(),
             note_edit: None,
             keys_enabled: true,
+            preview: false,
+            preview_notice: None,
             modes_elsewhere: false,
             paste_hint: None,
             edit_markers: cfg.show_edit_markers,
@@ -4147,9 +4156,9 @@ impl TextView {
 
     /// Whether the view shown only compares, so nothing may be copied, merged or edited from
     /// the toolbar, the menus or the keyboard: the Tree view, whose copies would go to the
-    /// text panes it hides.
+    /// text panes it hides, and a read-only preview.
     pub fn compare_only(&self) -> bool {
-        self.tree_active
+        self.tree_active || self.preview
     }
 
     /// Whether the difference commands have differences to step through: not in a Formatted
@@ -4412,7 +4421,7 @@ impl TextView {
 
     fn writable(&mut self, pane: usize) -> bool {
         if self.panes[pane].doc.read_only {
-            self.status = self.read_only_message(pane);
+            self.refuse_edit(pane);
             false
         } else {
             true
@@ -4446,9 +4455,21 @@ impl TextView {
         }
     }
 
+    /// Says why `pane` cannot be changed: in the status line, and for a preview, which has none,
+    /// through the folder compare showing it.
+    fn refuse_edit(&mut self, pane: usize) {
+        self.status = self.read_only_message(pane);
+        if self.preview {
+            self.preview_notice = Some("msg.preview_read_only");
+        }
+    }
+
     fn read_only_message(&self, pane: usize) -> String {
         let side = self.side(pane).to_string();
-        let key = if self.panes[pane].doc.compare_only {
+        // A preview has no lock to open: its file is edited in a tab of its own.
+        let key = if self.preview {
+            "msg.preview_read_only"
+        } else if self.panes[pane].doc.compare_only {
             "msg.side_compare_only"
         } else {
             "msg.side_read_only"
@@ -4946,7 +4967,7 @@ impl TextView {
             return;
         }
         if self.panes[pane].doc.read_only {
-            self.status = self.read_only_message(pane);
+            self.refuse_edit(pane);
             return;
         }
         self.col_sel = None;
@@ -8247,7 +8268,9 @@ impl TextView {
                 }
                 // Going from conflict to conflict is navigation too: the Merge group only
                 // resolves.
-                if self.n() == 3 && !self.compare_only() {
+                // The Tree view has no conflicts to go to; a preview steps through them as
+                // through differences.
+                if self.n() == 3 && !self.tree_active {
                     widgets::toolbar_sep(ui);
                     if widgets::icon_button_hint(
                         ui,
@@ -8499,7 +8522,8 @@ impl TextView {
                 // Folding and wrapping stay on, as their keys and the View menu do in every
                 // view: they take effect when the text is shown again. The inline view and the
                 // layout only change the text panes, which the Tree view hides.
-                let text_shown = !self.compare_only();
+                // A preview shows its text, only not to be changed.
+                let text_shown = !self.tree_active;
                 let mut collapse = self.collapse;
                 if widgets::toggle_icon_button(
                     ui,
@@ -9306,7 +9330,13 @@ impl TextView {
             dir: &dir,
             hover: &title,
         };
+        let preview = self.preview;
         widgets::pane_header(ui, rect, &header, |ui| {
+            // A preview is read-only throughout: its header says so, with no lock to open.
+            if preview {
+                pane_state(ui, access_key, modified);
+                return;
+            }
             let lock = if ro { Icon::Lock } else { Icon::Unlock };
             // What clicking the lock does, from the state it is in.
             let lock_tip = if ro {
@@ -9363,17 +9393,27 @@ impl TextView {
             } else {
                 eol.label().to_string()
             };
-            // Chips like the folder toolbar's choices, in the footer's small text.
+            // Chips like the folder toolbar's choices, in the footer's small text. A preview,
+            // never saved, only says which the file has.
             const EOLS: [Eol; 3] = [Eol::CrLf, Eol::Lf, Eol::Cr];
-            let chip = ui.push_id((self.id, "eol", p), |ui| {
-                widgets::chip_select(ui, tr("tip.eol"), &eol_label, 58.0)
-                    .on_hover_text(tr("tip.eol"))
-            });
-            let labels = EOLS.map(Eol::label);
-            if let Some(i) =
-                widgets::chip_popup(ui, &chip.inner, &labels, |i| EOLS[i] == eol, false)
-            {
-                eol_choice = Some(EOLS[i]);
+            if self.preview {
+                ui.label(
+                    RichText::new(&eol_label)
+                        .size(theme::size::small())
+                        .color(widgets::pal(ui).text_dim),
+                )
+                .on_hover_text(tr("tip.eol_file"));
+            } else {
+                let chip = ui.push_id((self.id, "eol", p), |ui| {
+                    widgets::chip_select(ui, tr("tip.eol"), &eol_label, 58.0)
+                        .on_hover_text(tr("tip.eol"))
+                });
+                let labels = EOLS.map(Eol::label);
+                if let Some(i) =
+                    widgets::chip_popup(ui, &chip.inner, &labels, |i| EOLS[i] == eol, false)
+                {
+                    eol_choice = Some(EOLS[i]);
+                }
             }
             let chip = ui.push_id((self.id, "enc", p), |ui| {
                 widgets::chip_select(ui, tr("tip.encoding"), &format!("{enc_name}{bom}"), 96.0)
@@ -11827,6 +11867,9 @@ impl TextView {
         (parts.join(" · "), differs)
     }
 
+    /// The height a table needs below its toolbars to show the cell details as well as some rows.
+    const CELL_DETAILS_ROOM: f32 = 260.0;
+
     /// The selected cell, below the table: where it is, the column and the record it belongs
     /// to, what became of it, and what each side has there in full, with what differs marked.
     fn cell_details(&self, ui: &mut Ui, c: &Colors, merge_gaps: &[Vec<MergeGap>; 3]) {
@@ -12242,8 +12285,11 @@ impl TextView {
         Self::table_bar_frame(ui, |ui| self.table_tools(ui));
         let merge_gaps = self.table_merge_gaps();
         self.sheet_tabs(ui, c);
-        // Below the table and above the sheet tabs.
-        self.cell_details(ui, c, &merge_gaps);
+        // Below the table and above the sheet tabs, when there is room for both: in a short
+        // pane, such as the folder compare's preview, the table's rows come first.
+        if ui.available_height() >= Self::CELL_DETAILS_ROOM {
+            self.cell_details(ui, c, &merge_gaps);
+        }
         let visible = self.table_rows();
         let shown = self.shown_columns();
         let mut next_column = [None; 3];
@@ -12456,6 +12502,10 @@ impl TextView {
                     .ceil();
                 theme::list_states(ui.visuals_mut(), &pal);
                 let mut builder = egui_extras::TableBuilder::new(ui)
+                    // No taller than the room left: by default a table takes at least 200 pt,
+                    // which in a short pane (the folder compare's preview) runs over the sheet
+                    // tabs and cell details below it.
+                    .min_scrolled_height(0.0)
                     // Fitted widths are kept apart from those set by hand, which come back.
                     .id_salt(self.id.with((
                         "records",
@@ -12731,7 +12781,8 @@ impl TextView {
                                     }
                                     cell.context_menu(|ui| {
                                         widgets::menu_setup(ui);
-                                        if let Some(r) = aligned.line(p) {
+                                        // A preview offers no edits, not even disabled ones.
+                                        if let Some(r) = aligned.line(p).filter(|_| !self.preview) {
                                             if ui
                                                 .add_enabled(
                                                     !self.panes[p].doc.read_only && value.is_some(),
@@ -15657,6 +15708,7 @@ impl TextView {
 
         // context menu
         let mut action: Option<MenuAction> = None;
+        let compare_only = self.compare_only();
         if let Some((r, p)) = self.ctx_target {
             let block = self.diff.rows.get(r).and_then(|row| row.block());
             let lines = selection.filter(|&(a, b)| (a..=b).contains(&r));
@@ -15667,7 +15719,9 @@ impl TextView {
                         (None, Some(b)) => Some(MenuAction::Copy(b, from, to)),
                         _ => None,
                     };
-                    if lines.is_some() || block.is_some() {
+                    // A preview changes nothing: no copying or editing, not even disabled.
+                    let edits = !compare_only;
+                    if edits && (lines.is_some() || block.is_some()) {
                         let items: &[(String, usize, usize)] = if n == 2 {
                             &[
                                 (format!("→  {}", tr("cmd.copy_right")), 0, 1),
@@ -15688,16 +15742,18 @@ impl TextView {
                         }
                         ui.separator();
                     }
-                    if ui.button(tr("cmd.edit_line")).clicked() {
-                        action = Some(MenuAction::Edit(r, p));
+                    if edits {
+                        if ui.button(tr("cmd.edit_line")).clicked() {
+                            action = Some(MenuAction::Edit(r, p));
+                        }
+                        if ui.button(tr("cmd.insert_line")).clicked() {
+                            action = Some(MenuAction::InsertBelow(r, p));
+                        }
+                        if ui.button(tr("cmd.delete_line")).clicked() {
+                            action = Some(MenuAction::DeleteLine(r, p));
+                        }
+                        ui.separator();
                     }
-                    if ui.button(tr("cmd.insert_line")).clicked() {
-                        action = Some(MenuAction::InsertBelow(r, p));
-                    }
-                    if ui.button(tr("cmd.delete_line")).clicked() {
-                        action = Some(MenuAction::DeleteLine(r, p));
-                    }
-                    ui.separator();
                     if ui.button(tr("cmd.copy_text")).clicked() {
                         action = Some(MenuAction::CopyText(r, p));
                     }

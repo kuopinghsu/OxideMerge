@@ -7,6 +7,21 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Added
 
+- Folder list columns can be chosen in *View → Folder list → Columns* or by right-clicking a
+  column heading: *Comparison result*, *Modified*, *Modified on each side* (a date column per side,
+  the newer side's date in its color), *Sizes* and *Extension*. *Short sizes* writes sizes as
+  `1.2 KB`, with the exact number of bytes on hover. The choice is kept in the configuration.
+- *Open all in tabs* on the folder compare's toolbar opens each different file the list shows (as
+  its filters and search leave it) in a tab of its own, up to 30 at a time. Files already open in
+  a tab from that comparison are not opened again, and the folder compare stays in front. That
+  includes archives and large files, which open on another thread: a tab opened that way now
+  knows which folder item it shows, so opening the item again, by this button or a double-click,
+  goes to it instead of opening a second copy, and a large text file can step on to the next file.
+- The file compare docked below a folder list has a header saying *Preview*, the file's name and
+  *Read-only*, with *Open in tab* and *Maximize the preview* / *Show the list again*. Its share
+  of the view is remembered, after a restart too, and kept when the window is resized. It also
+  keeps its size from file to file: a document converted on loading, such as a .docx, no longer
+  shrinks it.
 - Command palette entries *Show as text*, *Show as table*, *Show formatted*, *Show semantic
   report* and *Show as tree* switch a text compare to the views its files offer. They also work
   with `OXIDEMERGE_SCREENSHOT_COMMAND`, so documentation pictures can show those views.
@@ -33,6 +48,18 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- The docked file compare is a read-only preview throughout: it no longer shows the copy, merge
+  and edit buttons disabled, nor the read-only locks or the line-ending choice; the line ending
+  is shown as plain text. Asked to edit (a double-clicked cell), it says the preview is read-only
+  and that the file is edited in a tab, where before nothing happened.
+- A spreadsheet or other table in a short pane, such as the folder compare's preview, no longer
+  runs over its sheet tabs and cell details: the table takes only the room left, and the cell
+  details step aside when there is no room for them and some rows. The folder list and the XML
+  tree's collection table no longer run over a large preview below them either.
+- The folder filter chips have a dot in the color of their kind (different, each side's only,
+  identical), whether the chip is on or off.
+- Selected rows of a folder list are outlined in the accent color, so they no longer look like the
+  row under the pointer.
 - Toolbar groups line up: every group, button, icon and label on a toolbar is centered on one line,
   in compact density too, where each group used to sit a little lower than the one before it. The
   image compare's mode switch is outlined and as tall as the groups beside it, with the same text

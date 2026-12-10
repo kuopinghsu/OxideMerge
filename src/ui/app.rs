@@ -142,6 +142,10 @@ pub struct Tab {
     descriptions: Vec<Option<String>>,
     /// The folder compare this tab was opened from, for moving on to its next or previous file.
     origin: Option<Origin>,
+    /// The folder compare and item this tab was opened from, where it has no [`Origin`] to
+    /// step on with (the folder compare of an archive in it): so that opening the item again
+    /// comes back to this tab.
+    folder_item: Option<(u64, String)>,
     live_folder_origin: Option<(u64, String)>,
     /// Temporary copies of sides (a Git revision, extracted archives, a file or folder fetched
     /// over SFTP), deleted with the last tab showing them: the folder compare and the files
@@ -3657,6 +3661,16 @@ struct PendingOpen {
     /// gone by then, and handed to the tab.
     temps: Vec<std::sync::Arc<tempfile::TempDir>>,
     remote: Vec<Option<RemoteFile>>,
+    /// Opened from a folder compare: where it came from, given to its tab once it opens.
+    from_folder: Option<FromFolder>,
+}
+
+/// What a tab opened from a folder compare is given: where it came from, the temporary copies
+/// that compare reads from, and the review decision taken there.
+struct FromFolder {
+    origin: Origin,
+    temps: Vec<std::sync::Arc<tempfile::TempDir>>,
+    review: crate::core::review_state::Decision,
 }
 
 /// Files together at least this large are compared on another thread, with a *Cancel*
@@ -4108,6 +4122,18 @@ fn adjacent_file(
     } else {
         f.adjacent_different_file(cfg, rel, forward)
     }
+}
+
+/// What opening a file of a folder compare came to.
+enum FolderOpen {
+    /// It is open already, in the tab at this index.
+    Found(usize),
+    /// It is still being opened, on another thread.
+    Opening,
+    /// A tab of its own opens for it, now or once it is read.
+    Opened,
+    /// It could not be opened, for this reason.
+    Failed(String),
 }
 
 /// How an open went.
@@ -8801,6 +8827,7 @@ impl OxideMergeApp {
             archives: None,
             temps,
             remote,
+            from_folder: None,
         });
     }
 
@@ -8851,6 +8878,7 @@ impl OxideMergeApp {
             archives: Some(retry),
             temps: Vec::new(),
             remote: Vec::new(),
+            from_folder: None,
         });
     }
 
@@ -8915,6 +8943,12 @@ impl OxideMergeApp {
                         self.extracted = None;
                         // Staged copies handed to this open go to its tab, as for text.
                         self.give_staged(before, o.temps, o.remote);
+                        // The archive's own folder compare: opened again from the same item,
+                        // it comes back here.
+                        if let (Some(from), true) = (&o.from_folder, self.tabs.len() > before.0) {
+                            let item = (from.origin.folder, from.origin.rel.clone());
+                            self.tabs.last_mut().unwrap().folder_item = Some(item);
+                        }
                         if let Opened::Failed(e) = opened {
                             self.error(e);
                         }
@@ -8942,6 +8976,17 @@ impl OxideMergeApp {
                     self.push_tab(Content::Text(*view), o.source);
                     self.tabs.last_mut().unwrap().descriptions = o.descriptions;
                     self.give_staged((self.tabs.len() - 1, opening), o.temps, o.remote);
+                    // Read on another thread, it learns where it came from now, as it would
+                    // have when opened at once.
+                    if let Some(from) = o.from_folder {
+                        let t = self.tabs.last_mut().unwrap();
+                        if let Content::Text(view) = t.content.view_mut() {
+                            view.review_decision = Some(Box::new(from.review));
+                            view.restore_review_cursor();
+                        }
+                        t.origin = Some(from.origin);
+                        t.temps.extend(from.temps);
+                    }
                     if let Some(r) = o.recent {
                         self.cfg.add_recent_compare(&r);
                     }
@@ -9549,6 +9594,7 @@ impl OxideMergeApp {
             source,
             descriptions: Vec::new(),
             origin: None,
+            folder_item: None,
             live_folder_origin: None,
             temps,
             remote,
@@ -13493,6 +13539,9 @@ impl OxideMergeApp {
                 tr("view.folder_file_pane"),
                 &Cmd::ToggleFilePane.shown_key(),
             );
+            submenu(ui, tr("view.columns"), |ui| {
+                crate::ui::folder_view::columns_menu(ui, &mut cfg.folder_columns);
+            });
             ui.separator();
             ui.label(egui::RichText::new(tr("view.show")).weak().small());
             check(ui, &mut cfg.show_identical, tr("view.identical"), "");
@@ -13756,12 +13805,181 @@ impl OxideMergeApp {
         self.invalidate_tab_reveal();
     }
 
+    /// Opens a file of the folder compare `folder` in a tab of its own, as `open` (an
+    /// [`FolderAction::OpenFiles`]) asks, unless a tab of that compare shows it already. The new
+    /// tab knows where it came from, for stepping on to other files and for review decisions.
+    fn open_folder_file(
+        &mut self,
+        folder: Option<u64>,
+        temps: Option<Vec<std::sync::Arc<tempfile::TempDir>>>,
+        open: FolderAction,
+    ) -> FolderOpen {
+        let FolderAction::OpenFiles {
+            paths,
+            missing,
+            read_only,
+            descriptions,
+            kind,
+            rel,
+            rules,
+            snapshot_options,
+        } = open
+        else {
+            return FolderOpen::Failed(String::new());
+        };
+        // Same file from this folder compare: its tab, not another copy, or nothing while it
+        // is still opening.
+        if let Some(i) = folder.and_then(|id| self.find_folder_file_tab(id, &rel)) {
+            return FolderOpen::Found(i);
+        }
+        if folder.is_some_and(|id| {
+            self.opening.iter().any(|o| {
+                o.from_folder
+                    .as_ref()
+                    .is_some_and(|f| f.origin.folder == id && f.origin.rel == rel)
+            })
+        }) {
+            return FolderOpen::Opening;
+        }
+        let (origin_roots, origin_archives) = folder
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .and_then(|t| match t.content.view() {
+                Content::Folder(v) => Some((
+                    v.roots.clone(),
+                    (0..v.n())
+                        .map(|s| v.archive_source(s).map(Path::to_path_buf))
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let count = self.tabs.len();
+        let opening = self.opening.len();
+        let request = OpenRequest {
+            paths,
+            missing,
+            read_only,
+            descriptions,
+            kind,
+            skip_recent: true,
+            rules: Some(rules),
+            snapshot_options,
+            ..Default::default()
+        };
+        if let Opened::Failed(e) = self.open_quietly(request, None) {
+            return FolderOpen::Failed(e);
+        }
+        let Some(folder) = folder else {
+            return FolderOpen::Opened;
+        };
+        let review = self
+            .tabs
+            .iter()
+            .find(|t| t.id == folder)
+            .and_then(|t| match &t.content {
+                Content::Folder(v) => v.workspace.entries.get(&rel).cloned(),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let from = FromFolder {
+            origin: Origin {
+                folder,
+                rel,
+                roots: origin_roots,
+                archives: origin_archives,
+            },
+            temps: temps.unwrap_or_default(),
+            review,
+        };
+        if self.tabs.len() > count {
+            if let Some(t) = self.tabs.last_mut() {
+                if let Content::Text(view) = t.content.view_mut() {
+                    view.review_decision = Some(Box::new(from.review));
+                    view.restore_review_cursor();
+                }
+                t.origin = Some(from.origin);
+                t.temps = from.temps;
+            }
+        } else if self.opening.len() > opening {
+            // Read or unpacked on another thread: its tab is told once it opens.
+            if let Some(o) = self.opening.last_mut() {
+                o.from_folder = Some(from);
+            }
+        }
+        FolderOpen::Opened
+    }
+
+    /// Opens each of `files` (all [`FolderAction::OpenFiles`] of the folder compare shown) in a
+    /// tab of its own, skipping those a tab shows already, and stays on the folder compare.
+    /// `more` files were left out, so as not to open too many tabs at once.
+    fn open_diff_tabs(&mut self, files: Vec<FolderAction>, more: usize) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if !matches!(tab.content.view(), Content::Folder(_)) {
+            return;
+        }
+        let folder = tab.id;
+        let temps = tab.shown_temps();
+        let (mut opened, mut open_already) = (0, 0);
+        let mut skipped = Vec::new();
+        let mut more = more;
+        let total = files.len();
+        for (k, file) in files.into_iter().enumerate() {
+            // An archive asking for its password asks once: the files after it wait for the
+            // next click, as the others of that archive would ask again.
+            if self.archive_password.is_some() {
+                more += total - k;
+                break;
+            }
+            let rel = match &file {
+                FolderAction::OpenFiles { rel, .. } => rel.clone(),
+                _ => continue,
+            };
+            match self.open_folder_file(Some(folder), Some(temps.clone()), file) {
+                FolderOpen::Found(_) | FolderOpen::Opening => open_already += 1,
+                FolderOpen::Opened => opened += 1,
+                FolderOpen::Failed(e) => skipped.push(format!("{rel}: {e}")),
+            }
+        }
+        let failed = skipped.len();
+        if let Some(i) = self.tabs.iter().position(|t| t.id == folder) {
+            self.activate_tab(i);
+        }
+        if opened + open_already + failed == 0 {
+            self.notify(tr("folder.open_diff_tabs_none"));
+            return;
+        }
+        let mut parts = Vec::new();
+        if opened > 0 {
+            parts.push(trf("folder.tabs_opened", &[("n", opened.to_string())]));
+        }
+        if open_already > 0 {
+            parts.push(trf(
+                "folder.tabs_open_already",
+                &[("n", open_already.to_string())],
+            ));
+        }
+        if failed > 0 {
+            parts.push(trf("folder.tabs_failed", &[("n", failed.to_string())]));
+        }
+        if more > 0 {
+            parts.push(trf("folder.tabs_more", &[("n", more.to_string())]));
+        }
+        self.notify(parts.join(" · "));
+        self.report_skipped(&skipped);
+    }
+
     /// Tab already showing a file opened from folder compare `folder` at `rel`, if any.
     fn find_folder_file_tab(&self, folder: u64, rel: &str) -> Option<usize> {
         self.tabs.iter().position(|tab| {
             tab.origin
                 .as_ref()
                 .is_some_and(|origin| origin.folder == folder && origin.rel == rel)
+                || tab
+                    .folder_item
+                    .as_ref()
+                    .is_some_and(|(f, r)| *f == folder && r == rel)
         })
     }
 
@@ -18890,75 +19108,20 @@ impl eframe::App for OxideMergeApp {
                     skip_recent: true,
                     ..Default::default()
                 }),
-                FolderAction::OpenFiles {
-                    paths,
-                    missing,
-                    read_only,
-                    descriptions,
-                    kind,
-                    rel,
-                    rules,
-                    snapshot_options,
-                } => {
+                open @ FolderAction::OpenFiles { .. } => {
                     let folder = self.tabs.get(self.active).map(|t| match &t.content {
                         Content::Diffs(v) => v.folder,
                         _ => t.id,
                     });
-                    // Same file from this folder compare: jump to its tab instead of
-                    // opening another copy.
-                    if let Some(i) = folder.and_then(|id| self.find_folder_file_tab(id, &rel)) {
-                        self.activate_tab(i);
-                    } else {
-                        let temps = self.tabs.get(self.active).map(Tab::shown_temps);
-                        let (origin_roots, origin_archives) = folder
-                            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-                            .and_then(|t| match t.content.view() {
-                                Content::Folder(v) => Some((
-                                    v.roots.clone(),
-                                    (0..v.n())
-                                        .map(|s| v.archive_source(s).map(Path::to_path_buf))
-                                        .collect(),
-                                )),
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                        let count = self.tabs.len();
-                        self.open(OpenRequest {
-                            paths,
-                            missing,
-                            read_only,
-                            descriptions,
-                            kind,
-                            skip_recent: true,
-                            rules: Some(rules),
-                            snapshot_options,
-                            ..Default::default()
-                        });
-                        if let (Some(folder), true) = (folder, self.tabs.len() > count) {
-                            let review = self
-                                .tabs
-                                .iter()
-                                .find(|t| t.id == folder)
-                                .and_then(|t| match &t.content {
-                                    Content::Folder(v) => v.workspace.entries.get(&rel).cloned(),
-                                    _ => None,
-                                })
-                                .unwrap_or_default();
-                            if let Some(t) = self.tabs.last_mut() {
-                                if let Content::Text(view) = t.content.view_mut() {
-                                    view.review_decision = Some(Box::new(review));
-                                    view.restore_review_cursor();
-                                }
-                                t.origin = Some(Origin {
-                                    folder,
-                                    rel,
-                                    roots: origin_roots,
-                                    archives: origin_archives,
-                                });
-                                t.temps = temps.unwrap_or_default();
-                            }
-                        }
+                    let temps = self.tabs.get(self.active).map(Tab::shown_temps);
+                    match self.open_folder_file(folder, temps, open) {
+                        FolderOpen::Found(i) => self.activate_tab(i),
+                        FolderOpen::Failed(e) => self.error(e),
+                        FolderOpen::Opened | FolderOpen::Opening => {}
                     }
+                }
+                FolderAction::OpenDiffTabs { files, more } => {
+                    self.open_diff_tabs(files, more);
                 }
                 FolderAction::OpenFolders { paths } => {
                     self.open(OpenRequest {
@@ -18991,6 +19154,7 @@ impl eframe::App for OxideMergeApp {
                     self.cfg.show_different = different;
                     self.cfg.show_unique = unique;
                 }
+                FolderAction::Columns(c) => self.cfg.folder_columns = c,
                 FolderAction::AddRule(draft) => self.open_rule_dialog(self.active, draft),
                 FolderAction::EditRules => self.open_options(OptTab::Rules),
                 FolderAction::CompareOptions => {
