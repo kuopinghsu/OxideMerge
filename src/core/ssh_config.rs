@@ -116,6 +116,20 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Create a test fixture with the same private permissions expected of real SSH configs.
+#[cfg(test)]
+pub(crate) fn write_test_config(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(contents.as_ref())
+}
+
 /// The local user's name, as `%u` and the user to sign in as when nothing else names one.
 pub fn local_user() -> String {
     #[cfg(unix)]
@@ -1282,14 +1296,14 @@ Host prod # main db
     fn includes_are_read_in_place_and_none_turns_a_value_off() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("conf.d")).unwrap();
-        std::fs::write(dir.path().join("conf.d/b.conf"), "Host *\n  Port 2\n").unwrap();
-        std::fs::write(
-            dir.path().join("conf.d/a.conf"),
+        write_test_config(&dir.path().join("conf.d/b.conf"), "Host *\n  Port 2\n").unwrap();
+        write_test_config(
+            &dir.path().join("conf.d/a.conf"),
             "Host web\n  HostName web.example\n  ProxyJump none\n",
         )
         .unwrap();
         let config = dir.path().join("config");
-        std::fs::write(
+        write_test_config(
             &config,
             "Host web\n  Include conf.d/*.conf\nHost *\n  ProxyJump jump\n  Port 3\n",
         )
@@ -1423,7 +1437,7 @@ Match !canonical
     fn a_user_owned_config_file_passes_the_windows_privacy_check() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
-        std::fs::write(&config, "Host *\n  Port 22\n").unwrap();
+        write_test_config(&config, "Host *\n  Port 22\n").unwrap();
         assert!(
             read_config_file(&config, true).is_ok(),
             "a normal user-owned config must not be refused"
@@ -1564,7 +1578,7 @@ Match
         let config = dir.path().join("config");
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend(b"Host prod\n  HostName prod.example.com\nHost *\n  HostName other\n");
-        std::fs::write(&config, bytes).unwrap();
+        write_test_config(&config, bytes).unwrap();
         CONFIG_PATH.with(|p| *p.borrow_mut() = Some(config));
         let r = lookup("prod", None, Some("ann")).unwrap();
         CONFIG_PATH.with(|p| *p.borrow_mut() = None);

@@ -4877,7 +4877,7 @@ mod tests {
         )
         .unwrap();
         let config = dir.path().join("config");
-        std::fs::write(
+        super::super::ssh_config::write_test_config(
             &config,
             format!(
                 "Host jumped piped certified wrong both\n  HostName 127.0.0.1\n  Port 2222\n\
@@ -4931,7 +4931,7 @@ mod tests {
         let never = AtomicBool::new(false);
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
-        std::fs::write(
+        super::super::ssh_config::write_test_config(
             &config,
             format!(
                 "Host keyed\n  HostName 127.0.0.1\n  Port 2222\n  User {}\n  IdentitiesOnly yes\n\

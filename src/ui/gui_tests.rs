@@ -4668,13 +4668,10 @@ fn frames_drawn_in_software_are_kept_apart() {
         idle: ms(40),
     }));
     gui.frame();
-    let start = Instant::now();
+    let start = gui.app.last_frame.unwrap();
     gui.frames(3);
-    assert!(
-        start.elapsed() >= ms(120),
-        "three frames in {:?}",
-        start.elapsed()
-    );
+    let elapsed = gui.app.last_frame.unwrap().duration_since(start);
+    assert!(elapsed >= ms(120), "three frame starts in {elapsed:?}");
     // A frame with no input, such as a spinner's, is told apart from one that answers a key.
     let mut raw = egui::RawInput::default();
     eframe::App::raw_input_hook(&mut gui.app, &gui.ctx, &mut raw);
@@ -14618,15 +14615,13 @@ fn a_narrow_toolbar_puts_the_groups_that_dont_fit_in_a_more_menu() {
     let more = tr("toolbar.more");
     let undo = widgets::with_key(tr("cmd.undo"), Cmd::Undo.key());
     assert!(!gui.shows(more), "all fit at {:?}", gui.screen);
-    let next = gui
-        .widget(&widgets::with_key(tr("cmd.next_diff"), Cmd::NextDiff.key()))
-        .rect;
-    assert!((gui.widget(&undo).rect.center().y - next.center().y).abs() < 4.0);
+    let next = widgets::with_key(tr("cmd.next_diff"), Cmd::NextDiff.key());
+    assert!((gui.widget(&undo).rect.center().y - gui.widget(&next).rect.center().y).abs() < 4.0);
     gui.screen = egui::vec2(640.0, 600.0);
     gui.frames(6);
     let button = gui.widget(more).rect;
     assert!(
-        (button.center().y - next.center().y).abs() < 4.0,
+        (button.center().y - gui.widget(&next).rect.center().y).abs() <= 0.5,
         "on the toolbar's row: {button:?}"
     );
     assert!(button.right() <= gui.screen.x, "{button:?}");
@@ -14682,7 +14677,6 @@ fn a_narrow_toolbar_puts_the_groups_that_dont_fit_in_a_more_menu() {
         gui.key(Modifiers::NONE, Key::Tab);
         gui.frames(1);
     }
-    let next = widgets::with_key(tr("cmd.next_diff"), Cmd::NextDiff.key());
     gui.click(&next);
     gui.frames(2);
     assert!(!gui.shows(&undo), "the click closes it");

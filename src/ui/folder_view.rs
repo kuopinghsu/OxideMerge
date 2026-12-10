@@ -5729,8 +5729,19 @@ impl FolderView {
         // A list too narrow for them starts them narrower, in steps of an eighth, each step
         // keeping its own column state, so every column stays in view.
         let need = widths.iter().map(|w| w.0).sum::<f32>();
-        let fixed = 40.0 + ui.spacing().item_spacing.x * (widths.len() + 2) as f32;
-        let eighths = (((list_rect.width() - fixed) / need * 8.0).floor() as u8).clamp(3, 8);
+        let fixed = 40.0
+            + ui.spacing().scroll.allocated_width()
+            + ui.spacing().item_spacing.x * (widths.len() + 2) as f32;
+        let budget = list_rect.width() - fixed;
+        let eighths = (3_u8..=8)
+            .rev()
+            .find(|&step| {
+                let scale = step as f32 / 8.0;
+                // The Modified column may need more than its scaled width to keep the time.
+                let extra = modified.map_or(0.0, |i| (time_w - widths[i].0 * scale).max(0.0));
+                need * scale + extra <= budget
+            })
+            .unwrap_or(3);
         let scale = eighths as f32 / 8.0;
         // The header strip is painted under the table: each cell is clipped to its own rect,
         // which would leave the gaps between columns in the view color.
@@ -5757,10 +5768,9 @@ impl FolderView {
             .cell_layout(Layout::left_to_right(Align::Center));
         for (i, (width, least)) in widths.into_iter().enumerate() {
             let width = if Some(i) == modified {
-                // What the narrowed columns leave, up to its full width: the badge is cut only
-                // where there is no room for it.
-                let others = (need - width) * scale;
-                (list_rect.width() - fixed - others).clamp((width * scale).max(time_w), width)
+                // TableBuilder keeps resizable widths within each step. Use a width that
+                // fits even at the narrow end of this step, and let Extension fill the rest.
+                (width * scale).max(time_w)
             } else {
                 width * scale
             };
@@ -5791,7 +5801,7 @@ impl FolderView {
                         let text = egui::RichText::new(label.as_str())
                             .font(theme::semibold(theme::size::small()))
                             .color(color);
-                        let response = ui.add(egui::Button::new(text).frame(false));
+                        let response = ui.add(egui::Button::new(text).frame(false).truncate());
                         if sorted {
                             let key = if sort.1 {
                                 "col.sorted_ascending"

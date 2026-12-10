@@ -222,10 +222,11 @@ fn paint_button(
         _ => p.text,
     };
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, fg);
-    let text_w = if text.is_empty() {
-        0.0
+    // An empty galley still has a line height. Icon-only buttons use their supplied size.
+    let text_size = if text.is_empty() {
+        Vec2::ZERO
     } else {
-        galley.size().x
+        galley.size()
     };
     let icon_w = match (icon.is_some(), text.is_empty()) {
         (false, _) => 0.0,
@@ -233,8 +234,8 @@ fn paint_button(
         (true, false) => icon_size() + 6.0,
     };
     let size = Vec2::new(
-        (icon_w + text_w + 20.0).max(min.x),
-        min.y.max(galley.size().y + 8.0),
+        (icon_w + text_size.x + 20.0).max(min.x),
+        min.y.max(text_size.y + 8.0),
     );
     let (rect, resp) = ui.allocate_exact_size(
         size,
@@ -317,7 +318,7 @@ fn paint_button(
             stroke,
             StrokeKind::Inside,
         );
-        let left = rect.center().x - (icon_w + text_w) / 2.0;
+        let left = rect.center().x - (icon_w + text_size.x) / 2.0;
         if let Some(icon) = icon {
             let r = Rect::from_center_size(
                 egui::pos2(left + icon_size() / 2.0, rect.center().y),
@@ -1192,7 +1193,6 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
         Ok(r) => return r,
         Err(add) => add,
     };
-    let start = ui.cursor().min.x;
     ui.add_space(gap);
     let caption = caption.map(|caption| {
         // Laid out the height of the outline beside it, as last drawn (it grows with the font):
@@ -1215,7 +1215,11 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
         (rect, galley)
     });
     let r = outlined_group(ui, add);
+    let spacing = ui.spacing().item_spacing.x;
+    let mut used = r.response.rect.width() + 2.0 * gap + spacing;
     if let Some((caption_rect, galley)) = caption {
+        // Sum the widths even when the caption or outline wrapped during this measurement.
+        used += caption_rect.width() + spacing;
         // The glyphs are centered rather than the line: the line of a CJK UI font such as
         // Microsoft JhengHei UI has a deep descent, which would leave the caption a pixel or
         // two above the buttons beside it.
@@ -1247,7 +1251,6 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
         ui.ctx().request_repaint();
     }
     ui.add_space(gap);
-    let used = r.response.rect.right() + gap - start;
     if (used - width).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(width_id, used));
         ui.ctx().request_repaint();
@@ -1277,11 +1280,10 @@ pub fn tool_extra<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         Ok(r) => return r,
         Err(add) => add,
     };
-    let start = ui.cursor().min.x;
     ui.add_space(gap);
     let r = button_row(ui, add);
     ui.add_space(gap);
-    let used = r.response.rect.right() + gap - start;
+    let used = r.response.rect.width() + 2.0 * gap + ui.spacing().item_spacing.x;
     if (used - width).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(width_id, used));
         ui.ctx().request_repaint();
@@ -1380,7 +1382,7 @@ fn overflowed<R, F: FnOnce(&mut Ui) -> R>(
         }
     });
     // Its width on the toolbar's row, as near as is known here.
-    let used = row.response.rect.width() + 2.0 * gap;
+    let used = row.response.rect.width() + 2.0 * gap + ui.spacing().item_spacing.x;
     if ui
         .data(|d| d.get_temp::<f32>(width_id))
         .is_none_or(|w| (w - used).abs() > 0.5)
