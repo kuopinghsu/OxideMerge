@@ -2,7 +2,7 @@ ifdef::backend-pdf[= OxideMerge User Guide: Compare, review and merge files and 
 ifndef::backend-pdf[= OxideMerge User Guide]
 :description: How to compare, review and merge files and folders with OxideMerge.
 :revnumber: 0.9.12
-:revdate: 2026-12-09
+:revdate: 2026-12-10
 :doctype: book
 :toc: left
 :toclevels: 2
@@ -80,6 +80,12 @@ Before you report a problem, see <<troubleshooting>> and <<limitations>>.
 [cols="12,16,72",options="header"]
 |===
 |Version |Date |Changes
+
+|0.9.12
+|2026-12-10
+|The docked file compare below a folder list previews text, binary and image files (not only text).
+HTML reports gained kind filters, a difference-distribution bar, stable change fingerprints and
+aggregate review progress. See the changelog for the full list.
 
 |0.9.11
 |2026-12-09
@@ -1488,13 +1494,19 @@ pointer.
 .The file compare pane below the folder list
 image::docked.png[Folder comparison with the file compare pane]
 
-The pane is a read-only preview. Its header shows *Preview*, the name of the file and *Read-only*.
-The pane does not offer copying, merging, editing, the read-only locks or the line-ending choice;
-to change the file, open it in a tab. The header has these buttons:
+The pane is a read-only preview of the file under the cursor. It opens the same kinds a tab would:
+text (including documents OxideMerge converts for comparison), binary and image. Local HTML files
+are previewed as text; a web URL comparison still needs its own tab. Its header shows *Preview*,
+the name of the file and *Read-only*. The pane does not offer copying, merging, editing, the
+read-only locks or the line-ending choice; binary and image previews stay locked too. To change the
+file, open it in a tab. The header has these buttons:
 
 * *Open in tab* opens the file in its own tab, as kbd:[Enter] does.
 * *Maximize the preview* gives the pane the whole view. The list is hidden, but the arrow keys
   still move through it. Click *Show the list again* to restore the list.
+
+A file larger than 8 MiB on any side, a file missing on a side, or a folder is not loaded in the
+pane; the pane says so and kbd:[Enter] opens a full comparison instead.
 
 To resize the pane, drag the line above its header. OxideMerge remembers the share of the view that
 the pane takes, also after a restart, and keeps that share when the window size changes.
@@ -3499,18 +3511,22 @@ browser, without OxideMerge.
 
 * Each difference appears as a card with line numbers, three lines of context and the changed words
   highlighted.
-* The report includes summary cards, an index, a side-by-side or unified view, light and dark
-  themes, a status filter and search.
+* The report includes summary cards, a difference-distribution bar (added / removed / changed /
+  conflict shares, when the report has differences), an index, a side-by-side or unified view,
+  light and dark themes, filters and search. Folder reports filter files by status; text and folder
+  reports also filter differences by kind (added, removed, changed, conflict). The live count below
+  the chips is the filtered subset; the summary cards above stay the full totals.
 * *Previous* and *Next* in the header, or kbd:[P] and kbd:[N], go to the previous and the next
   difference across files; a counter shows where you are, and the difference pulses briefly. A link
   to a difference, such as `report.html#f-3f9a0c12d4e7-d0`, opens its file and scrolls it into view
   below the header. A file's link is made from its path, not its place in the list, so it still
   points at the same file in the next report of the same folders. A text report numbers its
-  differences: `#d0` is the first. The view you switch to keeps the difference you were reading in
-  place.
-* The search box searches file names and paths, or, with *Search diff content*, the text of the
-  differences shown, whether their files are expanded or not. It shows how many files or differences
-  match, and *Clear* empties it.
+  differences: `#d0` is the first. Each difference also carries a `data-cid` fingerprint of its
+  path (when known), kind and line ranges — independent of list order. The view you switch to keeps
+  the difference you were reading in place.
+* The search box searches file names and paths (or difference headings in a text report), or, with
+  *Search diff content*, the text of the differences shown, whether their files are expanded or not.
+  It shows how many files or differences match, and *Clear* empties it.
 * The header carries the OxideMerge icon, and the page animates as it opens: the sections fade in
   and the counts in the summary cards count up. A browser set to reduce motion shows a still page,
   and so does printing.
@@ -3536,7 +3552,13 @@ A folder report includes the differences of each changed text file, and also:
   differ in bytes it leaves out;
 * a *Comparison settings* section with the compare method, file filter, options, line filters,
   substitutions and report limits, and which files the folder view showed;
-* a note of what the report leaves out or shortens.
+* a note of what the report leaves out or shortens;
+* review notes, and when a review workspace is present, aggregate review progress with the same
+  standing labels as the review panel (*Remaining*, *Changed since review*, and so on), without
+  embedding individual decisions or reviewer names.
+
+A text report also includes *Comparison settings* (the effective ignore options and report limits)
+and the same kind filter, search and distribution controls as above.
 
 [[report-detail]]
 ==== How much a report shows
@@ -3588,9 +3610,10 @@ the unified view's `+` and `-` signs show each row's side.
 To share a folder report without the paths of your folders, turn on *File → Export → Hide folder
 paths in reports* (`--report-hide-paths` on the command line). The report then names the folders by
 their sides, and their paths appear nowhere in it, review notes and the review summary included.
-HTML reports include review notes. Use *More* > *Export review summary…* in the review panel to share the
-workspace summary as a separate JSON file. File names and the differences shown can still be
-sensitive, so check the report before you share it.
+HTML reports include review notes and, when a review workspace is present, aggregate review progress
+with the review panel's standing labels. Use *More* > *Export review summary…* in the review panel
+to share the full workspace summary as a separate JSON file. File names and the differences shown
+can still be sensitive, so check the report before you share it.
 
 To save reports without opening them, turn off *File → Export → Open reports in the browser after
 saving*.

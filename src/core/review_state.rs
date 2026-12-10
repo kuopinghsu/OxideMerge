@@ -337,18 +337,16 @@ pub fn prints_of_digests(path: &str, sides: &[Option<String>], options: &DiffOpt
     }
 }
 /// Opt-in additive annotation: comparison tables and CSV columns retain their old shape.
+/// HTML and slideshow get aggregate progress only (no decision entries or reviewer names).
 pub fn annotate_report(
     mut content: String,
     format: super::report::ReportFormat,
     summary: &Summary,
 ) -> String {
-    use super::report::ReportFormat;
-    if !matches!(format, ReportFormat::Xml | ReportFormat::Text) {
-        return content;
-    }
-    let json = serde_json::to_string_pretty(summary).expect("review summary serializes");
+    use super::report::{esc, ReportFormat};
     match format {
         ReportFormat::Xml => {
+            let json = serde_json::to_string_pretty(summary).expect("review summary serializes");
             let escaped = super::xml_report::esc(&json);
             let at = content.rfind("</comparison>").unwrap_or(content.len());
             content.insert_str(
@@ -357,8 +355,37 @@ pub fn annotate_report(
             );
         }
         ReportFormat::Text => {
+            let json = serde_json::to_string_pretty(summary).expect("review summary serializes");
             content.push_str("\nReview workspace (format 1)\n");
             content.push_str(&json);
+        }
+        ReportFormat::Html | ReportFormat::Slideshow => {
+            let p = &summary.standing;
+            // Standing counts: remaining includes unreviewed, in-review, and stale decisions.
+            let rows = [
+                (crate::i18n::tr("report.review_total"), p.total),
+                (crate::i18n::tr("workspace.accepted"), p.accepted),
+                (crate::i18n::tr("workspace.needs_action"), p.needs_action),
+                (crate::i18n::tr("workspace.remaining"), p.remaining),
+                (crate::i18n::tr("workspace.changed"), p.changed),
+            ];
+            let mut section = format!(
+                "<aside class=\"box\" id=\"review\"><h2>{}</h2><dl>",
+                esc(crate::i18n::tr("report.review_progress"))
+            );
+            for (i, (label, n)) in rows.iter().enumerate() {
+                if *n == 0 && i != 0 {
+                    continue;
+                }
+                section.push_str(&format!("<dt>{}</dt><dd>{n}</dd>", esc(label)));
+            }
+            section.push_str("</dl></aside>");
+            // Prefer inside <main> so the block sits in the report layout, not after scripts.
+            let at = content
+                .rfind("</main>")
+                .or_else(|| content.rfind("</body>"))
+                .unwrap_or(content.len());
+            content.insert_str(at, &section);
         }
         _ => {}
     }

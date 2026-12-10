@@ -19098,6 +19098,8 @@ impl eframe::App for OxideMergeApp {
                 }
                 FolderAction::FilePane(on) => self.cfg.folder_file_pane = on,
                 FolderAction::Layout(layout) => self.cfg.text_layout = layout,
+                FolderAction::BinaryMoved(on) => self.cfg.binary_moved_blocks = on,
+                FolderAction::ImagePrefs(prefs) => self.cfg.image_view = prefs,
                 FolderAction::ShowAll => {
                     self.cfg.show_identical = true;
                     self.cfg.show_different = true;

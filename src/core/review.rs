@@ -434,14 +434,17 @@ pub fn annotate_report(
     match format {
         ReportFormat::Html | ReportFormat::Slideshow => {
             let mut section = format!(
-                "<aside><h2>{}</h2><dl>",
+                "<aside class=\"box\" id=\"annotations\"><h2>{}</h2><dl>",
                 esc(crate::i18n::tr("review.notes"))
             );
             for (path, note) in notes {
                 section.push_str(&format!("<dt>{}</dt><dd>{}</dd>", esc(path), esc(note)));
             }
             section.push_str("</dl></aside>");
-            let at = content.rfind("</body>").unwrap_or(content.len());
+            let at = content
+                .rfind("</main>")
+                .or_else(|| content.rfind("</body>"))
+                .unwrap_or(content.len());
             content.insert_str(at, &section);
         }
         ReportFormat::Xml => {

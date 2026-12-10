@@ -45,9 +45,10 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   **Pair selected files** to compare them. Save the project to keep the pair.
 - See all changed text files of a folder comparison in one list with **All differences**.
 - **Next difference** and **Previous difference** go through the file shown below the folder list
-  and then on to the next changed file. The status bar shows where you are, for example *File
-  2 / 5 · Difference 3 / 7*. In a three-way folder comparison, **Next conflict** and **Previous
-  conflict** go on to the next file that both sides changed and that still has an open conflict.
+  (a read-only preview of text, binary or image) and then on to the next changed file. The status
+  bar shows where you are, for example *File 2 / 5 · Difference 3 / 7*. In a three-way folder
+  comparison, **Next conflict** and **Previous conflict** go on to the next file that both sides
+  changed and that still has an open conflict.
 - **Synchronize two folders:** preview how one folder would be made to match the
   other, or only brought up to date from it, then apply the changes after you
   confirm. If applying fails or you stop it, OxideMerge attempts to undo the changes made so far;
@@ -137,7 +138,8 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
 
 ### Reports and saved work
 
-- Export HTML reports, HTML slideshows with one difference per slide, and XML
+- Export self-contained HTML reports (offline search, kind filters, light/dark themes, keyboard
+  navigation and optional review progress), HTML slideshows with one difference per slide, and XML
   reports for other programs. Export folder summaries as CSV or plain text.
 - Export PDF reports and print them, with the fonts embedded so Chinese, Japanese
   and Korean text prints too, and markers that still show in black and white.

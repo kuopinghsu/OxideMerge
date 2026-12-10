@@ -136,6 +136,8 @@ pub struct ImageView {
     cur: Option<usize>,
     pub modified: Vec<bool>,
     pub read_only: Vec<bool>,
+    /// A folder docked preview: locked for the whole view.
+    pub preview: bool,
     undo: Vec<(Vec<RgbaImage>, Vec<bool>)>,
     pub status: String,
     /// Set when difference navigation ran past the last (true) or first (false) difference,
@@ -191,6 +193,7 @@ impl ImageView {
             cur: None,
             modified: vec![false; n],
             read_only: vec![false; n],
+            preview: false,
             undo: Vec::new(),
             status: String::new(),
             id: egui::Id::unique(("imgview", std::time::Instant::now())),
@@ -276,6 +279,19 @@ impl ImageView {
         }
     }
 
+    /// Selects region `n`, when it exists.
+    pub fn go_to_diff(&mut self, n: usize) {
+        if n < self.diff.regions.len() {
+            self.cur = Some(n);
+            self.center_on_current();
+        }
+    }
+
+    /// The current region and how many there are, for the status bar.
+    pub fn diff_position(&self) -> (Option<usize>, usize) {
+        (self.cur, self.diff.regions.len())
+    }
+
     /// Selects region `i`, as its card in the list was clicked; a second click on the card of
     /// the region selected leaves no region selected.
     fn pick_card(&mut self, i: usize) {
@@ -337,7 +353,11 @@ impl ImageView {
             (_, false) => (2, 1),
         };
         if self.read_only[to] {
-            self.status = tr("msg.readonly").into();
+            self.status = if self.preview {
+                tr("msg.preview_read_only").into()
+            } else {
+                tr("msg.readonly").into()
+            };
             return;
         }
         // The pixels framed, not the whole blocks: those past them, too little apart to count
@@ -523,6 +543,11 @@ impl ImageView {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cfg: &Config, c: &Colors) {
+        if self.preview {
+            for ro in &mut self.read_only {
+                *ro = true;
+            }
+        }
         // Escape unselects the region selected, unless a dialog or popup open takes it to
         // close, or a field is being typed in.
         if self.handles_escape()

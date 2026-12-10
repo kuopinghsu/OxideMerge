@@ -178,6 +178,12 @@ button:disabled{opacity:.45;cursor:default}button:disabled:hover{border-color:va
 .chip{border-radius:99px;padding:4px 12px}.chip.on{background:var(--acc-s);border-color:var(--acc-s);color:var(--on-acc)}
 .chip .n{opacity:.8;margin-left:4px;font-variant-numeric:tabular-nums}
 .count{color:var(--dim);font-size:13px;margin:0 0 12px}
+.count .filt{color:var(--warn-t)}
+.dist h2{padding:10px 14px 6px}
+.dist .bars{display:flex;height:12px;border-radius:6px;overflow:hidden;background:var(--surface2);margin:0 14px 10px}
+.dist .bars span{min-width:2px}.dist .bars .add{background:var(--ok)}.dist .bars .del{background:var(--bad)}.dist .bars .chg{background:var(--warn)}.dist .bars .conf{background:var(--bad)}.dist .bars .uniq{background:var(--uniq)}.dist .bars .acc{background:var(--accent)}
+.dist .leg{display:flex;flex-wrap:wrap;gap:8px 14px;margin:0;padding:0 14px 14px;list-style:none;font-size:12.5px;color:var(--dim)}
+.dist .leg b{color:var(--text);font-variant-numeric:tabular-nums}
 .file{background:var(--surface);border:1px solid var(--border);border-radius:12px;margin-bottom:10px;box-shadow:var(--shadow);overflow:hidden;scroll-margin-top:var(--top,80px)}
 .file>summary,.file>.sum{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:10px 14px;list-style:none;cursor:pointer}
 .file>.sum{cursor:default}.file>summary::-webkit-details-marker{display:none}
@@ -292,24 +298,34 @@ window.oxmOpen=function(o){$('details.file').forEach(d=>d.open=o)};
 let opened=null,printing=false;const printed=()=>$('details.file,details.settings');
 addEventListener('beforeprint',()=>{printing=true;$('.stat .v[data-v]').forEach(v=>v.textContent=v.dataset.v);opened=printed().map(d=>d.open);printed().forEach(d=>d.open=true)});
 addEventListener('afterprint',()=>{if(opened)printed().forEach((d,i)=>d.open=opened[i]);opened=null});
-let status='all',mode='path',toc;
+let status='all',kind='all',mode='path',toc;
 const q=id('q'),qm=id('qm'),count=id('count'),files=$('.file[data-status]'),words=new Map();
 function text(h){let t=words.get(h);if(t==null){t=all(h,'table.s2 tr:not(.more)>td:not(.n)').map(c=>c.textContent).join('\n').toLowerCase();words.set(h,t)}return t}
 function tocLink(x){if(!toc)toc=new Map($('.toc a').map(a=>[a.getAttribute('href').slice(1),a]));return toc.get(x)}
-function apply(){if(!files.length){nav();return}
-const v=q?q.value.trim().toLowerCase():'',inText=!!v&&mode==='text';let nf=0,nb=0;
-files.forEach(f=>{let ok=status==='all'||f.dataset.status===status,hits=0;const hs=all(f,'.hunk');
-if(inText){hs.forEach(h=>{const m=text(h).includes(v);h.hidden=!m;if(m)hits++});if(!hits)ok=false}
-else{hs.forEach(h=>h.hidden=false);if(v&&!f.dataset.name.toLowerCase().includes(v))ok=false}
-f.hidden=!ok;if(ok){nf++;nb+=inText?hits:hs.length}const a=tocLink(f.id);if(a)a.hidden=!ok});
+function kindOk(h){return kind==='all'||h.dataset.kind===kind}
+function markChips(sel,key,val){$(sel).forEach(c=>{const on=c.dataset[key]===val;c.classList.toggle('on',on);c.setAttribute('aria-pressed',on)})}
+function setCount(base,filtered){if(!count)return;count.textContent='';count.appendChild(document.createTextNode(base));
+if(filtered){const s=document.createElement('span');s.className='filt';s.textContent=' '+fmt('filtered',{});count.appendChild(s)}}
+function apply(){const v=q?q.value.trim().toLowerCase():'',inText=!!v&&mode==='text';let nf=0,nb=0;
+const filtered=!!v||status!=='all'||kind!=='all';
+if(files.length){files.forEach(f=>{let ok=status==='all'||f.dataset.status===status;const hs=all(f,'.hunk');let hits=0;
+hs.forEach(h=>{let m=kindOk(h);if(m&&inText)m=text(h).includes(v);h.hidden=!m;if(m)hits++});
+// A kind or content filter hides files with no matching hunk, including summary-only cards.
+if(inText||kind!=='all'){if(!hits)ok=false}else if(v&&!(f.dataset.name||'').toLowerCase().includes(v))ok=false;
+f.hidden=!ok;if(ok){nf++;nb+=inText||kind!=='all'?hits:hs.length}const a=tocLink(f.id);if(a)a.hidden=!ok});
 const e=id('empty');if(e)e.hidden=nf>0;const s=id('scope');if(s)s.hidden=!inText;
-if(count)count.textContent=inText?fmt('blocks',{b:nb,f:nf}):fmt('files',{s:nf,n:files.length});
-const c=id('qc');if(c)c.disabled=!v&&status==='all';nav()}
-function pick(st){status=st;$('.chip').forEach(c=>{const on=c.dataset.status===st;c.classList.toggle('on',on);c.setAttribute('aria-pressed',on)})}
+setCount(inText||kind!=='all'?fmt('blocks',{b:nb,f:nf}):fmt('files',{s:nf,n:files.length}),filtered)}
+else{const hs=$('.hunk[data-kind]');hs.forEach(h=>{let m=kindOk(h);if(m&&v)m=inText?text(h).includes(v):(h.querySelector('.hh')||h).textContent.toLowerCase().includes(v);h.hidden=!m;if(m)nb++});
+setCount(fmt('diffs',{s:nb,n:hs.length}),filtered);
+const e=id('empty');if(e)e.hidden=nb>0||!hs.length;const s=id('scope');if(s)s.hidden=!inText}
+const c=id('qc');if(c)c.disabled=!filtered;nav()}
+function pick(st){status=st;markChips('.chip[data-status]','status',st)}
+function pickKind(k){kind=k;markChips('.chip[data-kind]','kind',k)}
 window.oxmStatus=function(b){pick(b.dataset.status);apply()};
+window.oxmKind=function(b){pickKind(b.dataset.kind);apply()};
 function setMode(m){mode=m==='text'?'text':'path';if(qm){qm.value=mode;const o=qm.options[qm.selectedIndex];if(q&&o)q.setAttribute('aria-label',o.textContent)}apply()}
 if(q)q.addEventListener('input',apply);if(qm)qm.addEventListener('change',()=>setMode(qm.value));
-window.oxmClear=function(){if(q)q.value='';pick('all');apply();if(q)q.focus()};
+window.oxmClear=function(){if(q)q.value='';pick('all');pickKind('all');apply();if(q)q.focus()};
 const prev=id('prev'),next=id('next'),pos=id('pos');
 const shown=()=>$('.hunk').filter(h=>!h.hidden&&!(h.closest('.file')||{}).hidden);
 function nav(){if(!pos)return;const hs=shown(),i=cur?hs.indexOf(cur):-1;pos.textContent=(i+1)+' / '+hs.length;
@@ -321,7 +337,7 @@ if(i>=0)k=i+dir;else{const lim=top()+2,y=h=>{const d=h.closest('details');return
 go(hs[Math.max(0,Math.min(hs.length-1,k))],how())}
 window.oxmJump=jump;
 function reveal(x){const t=x&&id(x);if(!t)return;const f=t.closest('.file');
-if((f&&f.hidden)||t.hidden){if(q)q.value='';pick('all');apply()}
+if((f&&f.hidden)||t.hidden){if(q)q.value='';pick('all');pickKind('all');apply()}
 if(t.classList.contains('hunk')){go(t,'auto');return}
 if(t.tagName==='DETAILS')t.open=true;const d=t.parentElement&&t.parentElement.closest('details');if(d)d.open=true;t.scrollIntoView({block:'start'})}
 function fromHash(){let h=location.hash.slice(1);try{h=decodeURIComponent(h)}catch(e){}reveal(h)}
@@ -388,6 +404,33 @@ pub(crate) fn kind(result: &DiffResult, b: usize) -> (&'static str, &'static str
         BlockKind::BothSame | BlockKind::Compatible => ("chg", tr("report.kind_both")),
         BlockKind::Diff => ("chg", tr("report.kind_changed")),
     }
+}
+
+/// How many non-ignored differences fall into each CSS kind (`add` / `del` / `chg` / `conf`).
+fn kind_counts(result: &DiffResult) -> [usize; 4] {
+    let mut counts = [0usize; 4];
+    for b in 0..result.blocks.len() {
+        if result.blocks[b].ignored {
+            continue;
+        }
+        let i = match kind(result, b).0 {
+            "add" => 0,
+            "del" => 1,
+            "conf" => 3,
+            _ => 2,
+        };
+        counts[i] += 1;
+    }
+    counts
+}
+
+fn kind_parts(counts: [usize; 4]) -> [(&'static str, usize, &'static str); 4] {
+    [
+        ("add", counts[0], tr("report.kind_added")),
+        ("del", counts[1], tr("report.kind_removed")),
+        ("chg", counts[2], tr("report.kind_changed")),
+        ("conf", counts[3], tr("report.kind_conflict")),
+    ]
 }
 
 pub(crate) fn line_range(r: &Range<usize>) -> String {
@@ -893,6 +936,8 @@ struct Doc<'a> {
 pub(crate) struct Extra {
     pub(crate) location: Option<String>,
     pub(crate) fields: Vec<String>,
+    /// Relative path (or other stable seed) for [`change_id`]; empty for a lone text report.
+    pub(crate) path: String,
 }
 
 /// The record each line of a table side is in, and whether the line is that record whole.
@@ -958,6 +1003,7 @@ pub(crate) fn block_extra(
         } else {
             Vec::new()
         },
+        path: String::new(),
     }
 }
 
@@ -1043,9 +1089,10 @@ fn hunk_html(
     let n = panes.len();
     let blk = &result.blocks[b];
     let (kclass, klabel) = kind(result, b);
+    let cid = change_id(&extra.path, kclass, &blk.ranges);
     let _ = write!(
         out,
-        "<section class=\"hunk\" id=\"{id}\"><div class=\"hh\"><span class=\"kind k-{kclass}\">{}</span><span class=\"pos\">",
+        "<section class=\"hunk\" id=\"{id}\" data-kind=\"{kclass}\" data-cid=\"{cid}\"><div class=\"hh\"><span class=\"kind k-{kclass}\">{}</span><span class=\"pos\">",
         esc(klabel)
     );
     for (p, range) in blk.ranges.iter().enumerate().take(n) {
@@ -1357,6 +1404,8 @@ fn templates() -> String {
     let words: BTreeMap<&str, &str> = [
         ("files", tr("report.showing_files")),
         ("blocks", tr("report.matching_blocks")),
+        ("diffs", tr("report.showing_diffs")),
+        ("filtered", tr("report.filtered_hint")),
         ("pos", tr("report.diff_n")),
     ]
     .into_iter()
@@ -1430,11 +1479,12 @@ pub fn text_report(
     };
     let mut out = String::new();
     let title = tr("report.text_title");
+    let interactive = shown > 0 || (detail == ReportDetail::Summary && listed > 0);
     page_start(
         &mut out,
         title,
         &Controls {
-            filter: false,
+            filter: interactive,
             view: n == 2 && shown > 0,
             expand: false,
             nav: shown > 0,
@@ -1479,6 +1529,8 @@ pub fn text_report(
     sides(&mut out, titles);
     rules_note(&mut out, rules);
     let s = result.stats();
+    let kinds = kind_counts(result);
+    let parts = kind_parts(kinds);
     let mut cards = vec![("acc", total.to_string(), tr("report.differences"))];
     if n == 2 {
         cards.push(("ok", s.added.to_string(), tr("report.added")));
@@ -1503,6 +1555,7 @@ pub fn text_report(
         ));
     }
     stat_cards(&mut out, &cards);
+    distribution_html(&mut out, &parts);
 
     // The differences come first, so the box above them can count what they left out.
     let mut body = String::new();
@@ -1523,6 +1576,7 @@ pub fn text_report(
         for (k, (b, _)) in list.iter().take(listed).enumerate() {
             let (kclass, label) = kind(result, *b);
             let blk = &result.blocks[*b];
+            let cid = change_id("", kclass, &blk.ranges);
             let sides: Vec<String> = blk
                 .ranges
                 .iter()
@@ -1532,7 +1586,7 @@ pub fn text_report(
                 .collect();
             let _ = write!(
                 body,
-                "<li id=\"d{k}\"><span class=\"kind k-{kclass}\">{}</span> <span class=\"pos\">{}</span></li>",
+                "<li id=\"d{k}\" class=\"hunk\" data-kind=\"{kclass}\" data-cid=\"{cid}\"><span class=\"kind k-{kclass}\">{}</span> <span class=\"pos\">{}</span></li>",
                 esc(label),
                 sides.join(" &nbsp;")
             );
@@ -1585,6 +1639,30 @@ pub fn text_report(
         omissions.push(cut_text(cut, limits));
     }
     omissions_html(&mut out, &omissions, detail);
+    text_settings_html(&mut out, opts, detail);
+    if interactive {
+        kind_chips_html(&mut out, &parts);
+        let _ = writeln!(
+            out,
+            "<p id=\"count\" class=\"count\" role=\"status\" aria-live=\"polite\">{}</p>",
+            esc(&trf(
+                "report.showing_diffs",
+                &[
+                    ("s", shown.max(listed).to_string()),
+                    ("n", total.to_string())
+                ]
+            ))
+        );
+        let mut scope = tr("report.search_scope").to_string();
+        if !omissions.is_empty() {
+            scope = format!("{scope} {}", tr("report.search_partial"));
+        }
+        let _ = writeln!(
+            out,
+            "<p id=\"scope\" class=\"count\" hidden>{}</p>",
+            esc(&scope)
+        );
+    }
 
     let comments: Vec<String> = notes
         .iter()
@@ -1612,6 +1690,13 @@ pub fn text_report(
         );
     }
     out.push_str(&body);
+    if interactive {
+        let _ = write!(
+            out,
+            "<div id=\"empty\" class=\"empty\" hidden>{}</div>",
+            esc(tr("report.no_match"))
+        );
+    }
     page_end(&mut out, toc);
     out
 }
@@ -1959,6 +2044,109 @@ fn cut_text(n: usize, limits: Limits) -> String {
     )
 }
 
+/// A change fingerprint from relative path (if any), kind and line ranges — not the ordinal
+/// `#dN` / `#f-…-dN` id, so it stays the same when a report lists the same difference in
+/// another order. Kept as `data-cid`; bookmark links still use the ordinal `id`.
+fn change_id(path: &str, kclass: &str, ranges: &[Range<usize>]) -> String {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for b in path
+        .bytes()
+        .chain(std::iter::once(b'|'))
+        .chain(kclass.bytes())
+    {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    for r in ranges {
+        for b in format!("|{}-{}", r.start, r.end).bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("c-{:012x}", h >> 16)
+}
+
+/// A bar of how differences break down by kind, from the full totals (not the filtered view).
+/// Omitted when every part is zero. Always expanded: a collapsed `<details>` hid the bar itself.
+fn distribution_html(out: &mut String, parts: &[(&str, usize, &str)]) {
+    let total: usize = parts.iter().map(|p| p.1).sum();
+    if total == 0 {
+        return;
+    }
+    let _ = write!(
+        out,
+        "<div class=\"box dist\"><h2>{}</h2><div class=\"bars\" role=\"img\" aria-label=\"{}\">",
+        esc(tr("report.distribution")),
+        esc(
+            &parts
+                .iter()
+                .filter(|(_, n, _)| *n > 0)
+                .map(|(_, n, label)| format!("{label}: {n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    );
+    for (class, n, label) in parts {
+        if *n == 0 {
+            continue;
+        }
+        let _ = write!(
+            out,
+            "<span class=\"{class}\" style=\"flex:{n}\" title=\"{}\"></span>",
+            esc(&format!("{label}: {n}"))
+        );
+    }
+    out.push_str("</div><ul class=\"leg\">");
+    for (class, n, label) in parts {
+        if *n == 0 {
+            continue;
+        }
+        let _ = write!(
+            out,
+            "<li><span class=\"kind k-{class}\">{}</span> <b>{n}</b></li>",
+            esc(label)
+        );
+    }
+    out.push_str("</ul></div>\n");
+}
+
+/// Chips that filter differences by kind (`data-kind` on each `.hunk`).
+fn kind_chips_html(out: &mut String, parts: &[(&str, usize, &str)]) {
+    let total: usize = parts.iter().map(|p| p.1).sum();
+    if total == 0 {
+        return;
+    }
+    let _ = write!(
+        out,
+        "<div class=\"chips js\" role=\"group\" aria-label=\"{}\">",
+        esc(tr("report.kind_filter"))
+    );
+    let _ = write!(
+        out,
+        "<button type=\"button\" class=\"chip on\" aria-pressed=\"true\" data-kind=\"all\" onclick=\"oxmKind(this)\">{}<span class=\"n\">{total}</span></button>",
+        esc(tr("report.all"))
+    );
+    for (k, n, label) in parts {
+        if *n == 0 {
+            continue;
+        }
+        let _ = write!(
+            out,
+            "<button type=\"button\" class=\"chip\" aria-pressed=\"false\" data-kind=\"{k}\" onclick=\"oxmKind(this)\">{}<span class=\"n\">{n}</span></button>",
+            esc(label)
+        );
+    }
+    out.push_str("</div>\n");
+}
+
+/// Effective comparison options for a text report (same fields as a folder report's settings).
+fn text_settings_html(out: &mut String, opts: &DiffOptions, detail: ReportDetail) {
+    let info = FolderReportInfo {
+        scope: Some(tr("report.scope_text").to_string()),
+        detail,
+        ..FolderReportInfo::default()
+    };
+    settings_html(out, Some(opts), &info, &Redact::new(false, &[], &[]));
+}
+
 /// The ids of the files of a folder report, made from their paths so that a link to a file
 /// keeps working in the next report of the same folders: `f-` and 12 hex digits of a hash of
 /// the path, and a number after it in the rare case two paths share them.
@@ -2121,6 +2309,7 @@ fn folder_report_within(
     let (mut shown_blocks, mut left_out, mut left_out_bytes, mut cut_blocks) = (0, 0, 0, 0);
     let mut summary_only = 0;
     let mut total_ignored = 0;
+    let mut kind_tally = [0usize; 4];
     let mut any_hunks = false;
     // All files share the size limit of a text report; a summary reads no file.
     let shown_opts = opts.filter(|_| info.detail != ReportDetail::Summary);
@@ -2167,6 +2356,10 @@ fn folder_report_within(
             let list = hunks(result);
             total = list.len();
             any_hunks = true;
+            let kc = kind_counts(result);
+            for (i, n) in kc.into_iter().enumerate() {
+                kind_tally[i] += n;
+            }
             if n == 2 {
                 stat_badges(&mut badges, &result.stats());
             } else {
@@ -2216,7 +2409,8 @@ fn folder_report_within(
                 }
                 budget -= cost;
                 rendered += 1;
-                let extra = block_extra(&reads, docs, result, h.0, &records);
+                let mut extra = block_extra(&reads, docs, result, h.0, &records);
+                extra.path = rel.clone();
                 if hunk_html(
                     &mut body,
                     &doc,
@@ -2421,6 +2615,8 @@ fn folder_report_within(
         cards.push(("", total_ignored.to_string(), tr("report.ignored")));
     }
     stat_cards(&mut out, &cards);
+    let parts = kind_parts(kind_tally);
+    distribution_html(&mut out, &parts);
     let mut omissions = Vec::new();
     if summary_only > 0 {
         omissions.push(trf(
@@ -2473,6 +2669,7 @@ fn folder_report_within(
         );
     }
     out.push_str("</div>\n");
+    kind_chips_html(&mut out, &parts);
     let _ = writeln!(
         out,
         "<p id=\"count\" class=\"count\" role=\"status\" aria-live=\"polite\">{}</p>",
@@ -2977,7 +3174,8 @@ mod tests {
         let summary = html(ReportDetail::Summary);
         assert!(!summary.contains("<table class=\"d"));
         assert!(summary.contains("<ol class=\"sumlist\""));
-        assert!(summary.contains("<li id=\"d0\">"));
+        assert!(summary.contains("id=\"d0\""));
+        assert!(summary.contains("data-kind="));
         let n = hunks(&r).len().to_string();
         assert!(summary.contains(&esc(&trf("report.omit_detail_summary", &[("n", n)]))));
 
@@ -3528,6 +3726,8 @@ mod tests {
         assert!(html.contains("<nav class=\"toc\" aria-label="));
         assert!(html.contains("role=\"status\" aria-live=\"polite\""));
         assert!(html.contains("aria-pressed=\"true\" data-status=\"all\""));
+        assert!(html.contains("data-kind=\"all\""));
+        assert!(html.contains("class=\"box dist\""));
         assert!(html.contains(&format!(">{}</option>", esc(tr("report.search_text")))));
         assert!(html.contains("<script type=\"application/json\" id=\"oxm-t\">"));
         // What the files hold stays text, wherever it is shown.
@@ -3536,5 +3736,76 @@ mod tests {
         assert!(html.contains("&quot;quoted&quot; &amp; &lt;i&gt;"));
         let json = templates();
         assert!(!json.contains('<') && json.starts_with('{'));
+        assert!(json.contains("filtered") && json.contains("diffs"));
+        // Offline: no remote script or stylesheet.
+        assert!(!html.contains("https://cdn"));
+        assert!(!html.contains("<script src="));
+        assert!(!html.contains("<link "));
+    }
+
+    #[test]
+    fn text_reports_carry_settings_kind_filters_and_stable_change_ids() {
+        let a = v(&["alpha", "keep", "old"]);
+        let b = v(&["alpha", "keep", "new", "tail"]);
+        let opts = DiffOptions {
+            ignore_case: true,
+            ..DiffOptions::default()
+        };
+        let result = compute(&[&a, &b], &opts);
+        let html = text_report(
+            &["L".into(), "R".into()],
+            &[&a, &b],
+            &result,
+            &opts,
+            &[],
+            "",
+            ReportDetail::Standard,
+        );
+        assert!(html.contains("id=\"q\""));
+        assert!(html.contains("data-kind=\"all\""));
+        assert!(html.contains("data-kind=\"add\"") || html.contains("data-kind=\"chg\""));
+        assert!(html.contains("data-cid=\"c-"));
+        assert!(html.contains("class=\"box dist\""));
+        assert!(html.contains(&esc(tr("report.settings"))));
+        assert!(html.contains(&esc(tr("opt.ignore_case"))));
+        assert!(html.contains(&esc(tr("report.scope_text"))));
+        assert!(html.contains("id=\"count\""));
+        // Ordinal anchors remain for existing bookmarks.
+        assert!(html.contains("id=\"d0\""));
+    }
+
+    #[test]
+    fn review_progress_annotates_html_without_decision_entries() {
+        use crate::core::review_state::{Decision, State, Workspace};
+        let mut workspace = Workspace::default();
+        workspace.entries.insert(
+            "a.txt".into(),
+            Decision {
+                state: State::Accepted,
+                reviewer: "secret-reviewer".into(),
+                comment: "<script>alert(1)</script>".into(),
+                ..Decision::default()
+            },
+        );
+        // Include an undecided path so remaining is non-zero and labeled as such.
+        let summary = workspace.summary(["a.txt".into(), "b.txt".into()]);
+        assert_eq!(summary.standing.remaining, 1);
+        let page = "<!DOCTYPE html><html><body><main>ok</main></body></html>".to_string();
+        let html = crate::core::review_state::annotate_report(
+            page,
+            crate::core::report::ReportFormat::Html,
+            &summary,
+        );
+        assert!(html.contains("id=\"review\""));
+        assert!(html.contains(&esc(tr("report.review_progress"))));
+        assert!(html.contains(&esc(tr("workspace.remaining"))));
+        assert!(html.contains(&esc(tr("workspace.accepted"))));
+        // Progress belongs inside <main>, ahead of scripts after </main>.
+        let review_at = html.find("id=\"review\"").expect("review section");
+        let main_end = html.find("</main>").expect("main end");
+        assert!(review_at < main_end);
+        assert!(!html.contains("secret-reviewer"));
+        assert!(!html.contains("<script>alert"));
+        assert!(!html.contains("alert(1)"));
     }
 }

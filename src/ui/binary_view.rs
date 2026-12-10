@@ -143,6 +143,8 @@ pub struct BinaryView {
     pub data: Vec<Arc<Vec<u8>>>,
     pub modified: Vec<bool>,
     pub read_only: Vec<bool>,
+    /// A folder docked preview: locked for the whole view, with no unlock control.
+    pub preview: bool,
     pub diffs: Vec<Range<usize>>,
     pub moved: Vec<binary::MovedBlock>,
     detect_moved: bool,
@@ -262,6 +264,7 @@ impl BinaryView {
             data: data.into_iter().map(Arc::new).collect(),
             modified: vec![false; n],
             read_only: vec![false; n],
+            preview: false,
             diffs: Vec::new(),
             moved: Vec::new(),
             detect_moved: true,
@@ -820,6 +823,18 @@ impl BinaryView {
         self.run = None;
     }
 
+    /// Selects difference `n`, when it exists.
+    pub fn go_to_diff(&mut self, n: usize) {
+        if n < self.diffs.len() {
+            self.select(n);
+        }
+    }
+
+    /// The current difference and how many there are, for the status bar.
+    pub fn diff_position(&self) -> (Option<usize>, usize) {
+        (self.cur, self.diffs.len())
+    }
+
     /// Selects the next difference; false when there is none after the cursor.
     pub fn next_diff(&mut self) -> bool {
         let off = self.cursor.map(|c| c as i64).unwrap_or(-1);
@@ -925,7 +940,11 @@ impl BinaryView {
     fn edit_at(&mut self) -> Option<(usize, usize)> {
         let p = self.pane?;
         if self.read_only[p] {
-            self.status = tr("msg.readonly").into();
+            self.status = if self.preview {
+                tr("msg.preview_read_only").into()
+            } else {
+                tr("msg.readonly").into()
+            };
             return None;
         }
         let off = self.cursor.unwrap_or(0).min(self.data[p].len());
@@ -1096,7 +1115,11 @@ impl BinaryView {
 
     pub fn copy_range(&mut self, i: usize, from: usize, to: usize) {
         if self.read_only[to] {
-            self.status = tr("msg.readonly").into();
+            self.status = if self.preview {
+                tr("msg.preview_read_only").into()
+            } else {
+                tr("msg.readonly").into()
+            };
             return;
         }
         let r = self.diffs[i].clone();
@@ -1133,6 +1156,13 @@ impl BinaryView {
             (self.n() - 1, self.n() - 2)
         };
         if self.read_only[to] || self.diffs.is_empty() {
+            if self.read_only[to] {
+                self.status = if self.preview {
+                    tr("msg.preview_read_only").into()
+                } else {
+                    tr("msg.readonly").into()
+                };
+            }
             return;
         }
         let n = self.diffs.len();
@@ -1229,6 +1259,11 @@ impl BinaryView {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cfg: &Config, c: &Colors) {
+        if self.preview {
+            for ro in &mut self.read_only {
+                *ro = true;
+            }
+        }
         if self.bpl != cfg.binary_bytes_per_line.clamp(4, 64) {
             self.bpl = cfg.binary_bytes_per_line.clamp(4, 64);
         }
@@ -1498,35 +1533,38 @@ impl BinaryView {
                 hover: &path,
             };
             widgets::pane_header(ui, r, &header, |ui| {
-                let lock = if self.read_only[p] {
-                    Icon::Lock
-                } else {
-                    Icon::Unlock
-                };
-                let lock_tip = if self.read_only[p] {
-                    tr("tip.unlock_side")
-                } else {
-                    tr("tip.lock_side")
-                };
-                let toggled = widgets::toggle_button_named(
-                    ui,
-                    &mut self.read_only[p],
-                    Some(lock),
-                    "",
-                    tr("label.read_only"),
-                    lock_tip,
-                );
-                // A file out of an archive that cannot be written back stays locked: saving
-                // it would change nothing but a temporary copy.
-                if toggled.clicked()
-                    && !self.read_only[p]
-                    && self
-                        .paths
-                        .get(p)
-                        .is_some_and(|path| crate::core::archive::read_only_copy(path))
-                {
-                    self.read_only[p] = true;
-                    self.status = tr("msg.archive_copy_locked").to_string();
+                // A preview is read-only throughout: its header says so, with no lock to open.
+                if !self.preview {
+                    let lock = if self.read_only[p] {
+                        Icon::Lock
+                    } else {
+                        Icon::Unlock
+                    };
+                    let lock_tip = if self.read_only[p] {
+                        tr("tip.unlock_side")
+                    } else {
+                        tr("tip.lock_side")
+                    };
+                    let toggled = widgets::toggle_button_named(
+                        ui,
+                        &mut self.read_only[p],
+                        Some(lock),
+                        "",
+                        tr("label.read_only"),
+                        lock_tip,
+                    );
+                    // A file out of an archive that cannot be written back stays locked: saving
+                    // it would change nothing but a temporary copy.
+                    if toggled.clicked()
+                        && !self.read_only[p]
+                        && self
+                            .paths
+                            .get(p)
+                            .is_some_and(|path| crate::core::archive::read_only_copy(path))
+                    {
+                        self.read_only[p] = true;
+                        self.status = tr("msg.archive_copy_locked").to_string();
+                    }
                 }
                 widgets::chip(ui, &size, pal.text_dim, pal.control);
                 let access_key = if self.read_only[p] {
@@ -1540,7 +1578,9 @@ impl BinaryView {
                 } else {
                     access.color(pal.text_dim)
                 }))
-                .on_hover_text(if self.read_only[p] {
+                .on_hover_text(if self.preview {
+                    tr("msg.preview_read_only")
+                } else if self.read_only[p] {
                     tr("msg.readonly")
                 } else {
                     tr("tip.writable")

@@ -13,9 +13,12 @@ use crate::core::report::{
 };
 use crate::core::rules::{self, RuleDraft};
 use crate::core::text::{self, FileKind, TextDoc};
+use crate::core::unpacker;
 use crate::i18n::{tr, trf};
+use crate::ui::binary_view::BinaryView;
 use crate::ui::commands::Cmd;
 use crate::ui::file_dialog::Ask;
+use crate::ui::image_view::ImageView;
 use crate::ui::sync_dialog::SyncDialog;
 use crate::ui::text_view::TextView;
 use crate::ui::theme::{self, Colors};
@@ -68,6 +71,10 @@ pub enum FolderAction {
     AddRule(RuleDraft),
     /// Use the layout picked in the docked file compare.
     Layout(crate::config::TextLayout),
+    /// Moved-block detection picked in the docked binary compare.
+    BinaryMoved(bool),
+    /// Image view preferences picked in the docked image compare.
+    ImagePrefs(crate::config::ImageViewPrefs),
     /// Open the compare rules files in the options.
     EditRules,
     /// Open the compare options (what counts as a difference).
@@ -505,6 +512,10 @@ pub struct FolderView {
     rule_request: Option<RuleDraft>,
     /// A layout picked in the docked file compare, until the app takes it.
     layout_choice: Option<crate::config::TextLayout>,
+    /// Moved-block detection picked in the docked binary compare, until the app takes it.
+    moved_choice: Option<bool>,
+    /// Image view preferences picked in the docked image compare, until the app takes them.
+    image_prefs: Option<crate::config::ImageViewPrefs>,
     /// The HTML report asked for in the docked file compare, until the app takes it.
     file_report: Option<(String, report::ReportJob)>,
     /// Open compare options, asked from the docked file compare, until the app takes it.
@@ -641,18 +652,104 @@ const DOCK_MAX_BYTES: u64 = 8 << 20;
 /// moving through the list with the arrow keys does not load every file on the way.
 const DOCK_DELAY: Duration = Duration::from_millis(150);
 
+/// The docked file compare of one kind OxideMerge opens in a tab.
+enum DockView {
+    Text(Box<TextView>),
+    Binary(Box<BinaryView>),
+    Image(Box<ImageView>),
+}
+
+impl DockView {
+    fn diff_position(&self) -> (Option<usize>, usize) {
+        match self {
+            DockView::Text(v) => v.diff_position(),
+            DockView::Binary(v) => v.diff_position(),
+            DockView::Image(v) => v.diff_position(),
+        }
+    }
+
+    fn go_to_diff(&mut self, n: usize) {
+        match self {
+            DockView::Text(v) => v.go_to_diff(n),
+            DockView::Binary(v) => v.go_to_diff(n),
+            DockView::Image(v) => v.go_to_diff(n),
+        }
+    }
+
+    fn first_diff(&mut self) {
+        match self {
+            DockView::Text(v) => v.first_diff(),
+            DockView::Binary(v) => v.first_diff(),
+            DockView::Image(v) => v.first_diff(),
+        }
+    }
+
+    fn last_diff(&mut self) {
+        match self {
+            DockView::Text(v) => v.last_diff(),
+            DockView::Binary(v) => v.last_diff(),
+            DockView::Image(v) => v.last_diff(),
+        }
+    }
+
+    fn next_diff(&mut self, conflicts: bool) -> bool {
+        match self {
+            DockView::Text(v) => v.next_diff(conflicts),
+            DockView::Binary(v) if !conflicts => v.next_diff(),
+            DockView::Image(v) if !conflicts => v.next_diff(),
+            DockView::Binary(_) | DockView::Image(_) => false,
+        }
+    }
+
+    fn prev_diff(&mut self, conflicts: bool) -> bool {
+        match self {
+            DockView::Text(v) => v.prev_diff(conflicts),
+            DockView::Binary(v) if !conflicts => v.prev_diff(),
+            DockView::Image(v) if !conflicts => v.prev_diff(),
+            DockView::Binary(_) | DockView::Image(_) => false,
+        }
+    }
+
+    /// Open conflicts only exist in a text merge; binary and image have none.
+    fn edge_conflict(&mut self, first: bool) -> bool {
+        match self {
+            DockView::Text(v) => v.edge_conflict(first),
+            DockView::Binary(_) | DockView::Image(_) => false,
+        }
+    }
+
+    /// Keeps every side read-only for the preview: unlocking would only edit a temporary view.
+    fn lock_preview(&mut self) {
+        match self {
+            DockView::Text(_) => {}
+            DockView::Binary(v) => {
+                v.preview = true;
+                for ro in &mut v.read_only {
+                    *ro = true;
+                }
+            }
+            DockView::Image(v) => {
+                v.preview = true;
+                for ro in &mut v.read_only {
+                    *ro = true;
+                }
+            }
+        }
+    }
+}
+
 enum Dock {
     Waiting(Instant),
     Loading(std::sync::mpsc::Receiver<DockLoad>),
-    /// The compare, or `None` when the item is not a text file, with the files' modification
+    /// The compare, or `None` when the item cannot be previewed, with the files' modification
     /// times and when they were last checked, to load it again when a file is saved.
-    Ready(Option<Box<TextView>>, Vec<Option<SystemTime>>, Instant),
+    Ready(Option<DockView>, Vec<Option<SystemTime>>, Instant),
     /// The files could not be read.
     Failed(String),
 }
 
-/// The docked compare of a file, `None` when it is not a text file, or why it failed.
-type DockLoad = Result<Option<Box<TextView>>, String>;
+/// The docked compare of a file, `None` when it cannot be previewed, or why it failed.
+type DockLoad = Result<Option<DockView>, String>;
 
 /// Where the docked compare of the item it is loading opens: at its first or last difference,
 /// or the difference it showed before it was loaded again, then moved on by the next (+1) and
@@ -726,65 +823,102 @@ fn mtimes(it: &DirItem, roots: &[PathBuf]) -> Vec<Option<SystemTime>> {
         .collect()
 }
 
-/// Whether the docked file compare may show `it` as text, before reading it. A file missing
-/// on a side is not compared there.
+/// Whether the docked file compare may show `it`, before reading it. A file missing on a side
+/// is not compared there. Any format OxideMerge opens in a tab (text, binary, image) is allowed
+/// when every side is present and small enough.
 fn may_dock(it: &DirItem, n: usize) -> bool {
     !it.is_dir
-        && !it.binary
         && it.exists[..n].iter().all(|&e| e)
         && it.size[..n]
             .iter()
             .all(|s| s.unwrap_or(0) <= DOCK_MAX_BYTES)
 }
 
-/// The files of `it` for the docked compare: `None` when it is not a text file on every side,
-/// small enough to show.
+/// How the docked compare should open `it`: the same kinds a tab would use. Convertible
+/// documents (via the unpacker) stay text; image only when every present side is an image
+/// (a mixed pair falls back to binary so `ImageView::load` does not fail on a non-image side).
+fn dock_kind(it: &DirItem, roots: &[PathBuf], opts: &DiffOptions) -> FileKind {
+    let paths: Vec<PathBuf> = roots.iter().map(|r| it.path(r)).collect();
+    if paths.iter().any(|p| unpacker::find(opts, p).is_some()) {
+        return FileKind::Text;
+    }
+    let mut saw_image = false;
+    let mut saw_non_image = false;
+    let mut saw_binary = false;
+    for p in &paths {
+        match text::detect_kind(p) {
+            FileKind::Image => saw_image = true,
+            FileKind::Binary => {
+                saw_binary = true;
+                saw_non_image = true;
+            }
+            FileKind::Text | FileKind::Web => saw_non_image = true,
+        }
+    }
+    if saw_image && !saw_non_image {
+        FileKind::Image
+    } else if saw_binary || it.binary || (saw_image && saw_non_image) {
+        FileKind::Binary
+    } else {
+        FileKind::Text
+    }
+}
+
+/// The files of `it` for a docked text compare.
 fn load_dock_docs(
     it: &DirItem,
     roots: &[PathBuf],
     opts: &DiffOptions,
-) -> Result<Option<Vec<TextDoc>>, String> {
+) -> Result<Vec<TextDoc>, String> {
     let n = roots.len();
-    if !may_dock(it, n) {
-        return Ok(None);
-    }
     let mut docs = Vec::with_capacity(n);
     for (s, root) in roots.iter().enumerate() {
         // A missing side is not an empty document: there is nothing to compare it with.
         if !it.exists[s] {
-            return Ok(None);
+            return Err(tr("dock.load_failed").to_string());
         }
         let p = it.path(root);
-        // A picture or other binary file is compared in its own tab, not as text here.
-        if crate::core::unpacker::find(opts, &p).is_none()
-            && matches!(text::detect_kind(&p), FileKind::Binary | FileKind::Image)
-        {
-            return Ok(None);
-        }
-        let mut d = crate::core::unpacker::load_doc(&p, opts, None)
-            .map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut d = unpacker::load_doc(&p, opts, None).map_err(|e| format!("{}: {e}", p.display()))?;
         d.read_only = true;
         docs.push(d);
     }
-    Ok(Some(docs))
+    Ok(docs)
 }
 
-/// The read-only compare of `it` for the docked file compare, when it is a text file. It reads
-/// and diffs the files, so it runs on another thread.
+/// The read-only compare of `it` for the docked file compare. It reads and diffs the files, so
+/// it runs on another thread.
 fn load_dock_view(it: &DirItem, roots: &[PathBuf], cfg: &Config, dopts: &DiffOptions) -> DockLoad {
-    let Some(docs) = load_dock_docs(it, roots, dopts)? else {
+    let n = roots.len();
+    if !may_dock(it, n) {
         return Ok(None);
-    };
+    }
+    let paths: Vec<PathBuf> = roots.iter().map(|r| it.path(r)).collect();
     let cfg = Config {
         diff: dopts.clone(),
         ..cfg.clone()
     };
-    let mut v = TextView::new(docs, &cfg);
-    v.keys_enabled = false;
-    v.preview = true;
-    // Its drawer, in a shorter pane, is remembered apart from the text tabs'.
-    v.drawer_memory = "docked_text_drawer";
-    Ok(Some(Box::new(v)))
+    let mut view = match dock_kind(it, roots, dopts) {
+        FileKind::Image => {
+            let v = ImageView::load(paths, &cfg).map_err(|e| e.to_string())?;
+            DockView::Image(Box::new(v))
+        }
+        FileKind::Binary => {
+            let v = BinaryView::load(paths).map_err(|e| e.to_string())?;
+            DockView::Binary(Box::new(v))
+        }
+        // Local HTML and other text stay a text preview; web URL compares are opened in a tab.
+        FileKind::Text | FileKind::Web => {
+            let docs = load_dock_docs(it, roots, dopts)?;
+            let mut v = TextView::new(docs, &cfg);
+            v.keys_enabled = false;
+            v.preview = true;
+            // Its drawer, in a shorter pane, is remembered apart from the text tabs'.
+            v.drawer_memory = "docked_text_drawer";
+            DockView::Text(Box::new(v))
+        }
+    };
+    view.lock_preview();
+    Ok(Some(view))
 }
 
 /// Case-insensitive ordering without allocating lowercase copies.
@@ -1091,6 +1225,8 @@ impl FolderView {
             rule_names: Vec::new(),
             rule_request: None,
             layout_choice: None,
+            moved_choice: None,
+            image_prefs: None,
             file_report: None,
             open_compare_options: false,
             pending_diff: None,
@@ -1251,7 +1387,10 @@ impl FolderView {
     fn report_notes(&self, content: String, format: ReportFormat, cfg: &Config) -> String {
         let notes = self.report_review_notes(cfg);
         let content = crate::core::review::annotate_report(content, format, &notes);
-        if matches!(format, ReportFormat::Xml | ReportFormat::Text) {
+        if matches!(
+            format,
+            ReportFormat::Xml | ReportFormat::Text | ReportFormat::Html | ReportFormat::Slideshow
+        ) {
             if let Some(summary) = self.report_review_summary(cfg, self.items.iter()) {
                 return crate::core::review_state::annotate_report(content, format, &summary);
             }
@@ -2252,8 +2391,8 @@ impl FolderView {
             .copied()
     }
 
-    /// The docked file compare, when it shows the item under the cursor as text.
-    fn docked_text(&mut self) -> Option<&mut TextView> {
+    /// The docked file compare, when it shows the item under the cursor.
+    fn docked_view(&mut self) -> Option<&mut DockView> {
         let cur = self.cursor_item();
         match &mut self.dock {
             Some((i, Dock::Ready(Some(v), ..))) if Some(*i) == cur => Some(v),
@@ -2261,12 +2400,26 @@ impl FolderView {
         }
     }
 
+    /// The docked text compare, when the item under the cursor is previewed as text.
+    fn docked_text(&mut self) -> Option<&mut TextView> {
+        match self.docked_view() {
+            Some(DockView::Text(v)) => Some(v),
+            _ => None,
+        }
+    }
+
     /// What the file pane says when it is not showing a compare.
     fn dock_note(&self, i: usize) -> String {
-        if self.items[i].is_dir {
+        let it = &self.items[i];
+        if it.is_dir {
             tr("peek.folder").to_string()
         } else if self.missing_a_side(i) {
-            status_text(&self.items[i], self.n())
+            status_text(it, self.n())
+        } else if it.size[..self.n()]
+            .iter()
+            .any(|s| s.unwrap_or(0) > DOCK_MAX_BYTES)
+        {
+            tr("peek.too_large").to_string()
         } else {
             tr("dock.not_text").to_string()
         }
@@ -2302,7 +2455,7 @@ impl FolderView {
             self.step_file(forward, cfg);
             return;
         }
-        let moved = self.docked_text().is_some_and(|v| {
+        let moved = self.docked_view().is_some_and(|v| {
             if forward {
                 v.next_diff(false)
             } else {
@@ -2324,7 +2477,7 @@ impl FolderView {
                 self.dock_land = Some(Land::new(cur, first));
                 return;
             }
-            if let Some(v) = self.docked_text() {
+            if let Some(v) = self.docked_view() {
                 if first {
                     v.first_diff();
                 } else {
@@ -3329,8 +3482,10 @@ impl FolderView {
     }
 
     #[cfg(test)]
-    fn dock_view(&self, i: usize, cfg: &Config) -> Option<Box<TextView>> {
-        load_dock_view(&self.items[i], &self.roots, cfg, &self.dopts).unwrap()
+    fn dock_view(&self, i: usize, cfg: &Config) -> Option<DockView> {
+        load_dock_view(&self.items[i], &self.roots, cfg, &self.dopts)
+            .ok()
+            .flatten()
     }
 
     /// The item the docked file compare shows once loaded, and its current difference.
@@ -3523,7 +3678,7 @@ impl FolderView {
                 &mut toggle_max,
             );
             match &mut self.dock {
-                Some((_, Dock::Ready(Some(v), ..))) => {
+                Some((_, Dock::Ready(Some(DockView::Text(v)), ..))) => {
                     // Snapshot reviews keep the saved options; lock the docked chip too.
                     if let Some(opts) = &self.snapshot_options {
                         if !v.is_frozen() {
@@ -3564,6 +3719,23 @@ impl FolderView {
                         if std::mem::take(&mut v.open_compare_options) {
                             self.open_compare_options = true;
                         }
+                    }
+                }
+                Some((_, Dock::Ready(Some(DockView::Binary(v)), ..))) => {
+                    v.ui(ui, cfg, c);
+                    step = v.step_file.take();
+                    if let Some(layout) = v.layout_choice.take() {
+                        self.layout_choice = Some(layout);
+                    }
+                    if let Some(on) = v.moved_choice.take() {
+                        self.moved_choice = Some(on);
+                    }
+                }
+                Some((_, Dock::Ready(Some(DockView::Image(v)), ..))) => {
+                    v.ui(ui, cfg, c);
+                    step = v.step_file.take();
+                    if let Some(prefs) = v.prefs_choice.take() {
+                        self.image_prefs = Some(prefs);
                     }
                 }
                 Some((i, Dock::Failed(error))) => {
@@ -5281,6 +5453,8 @@ impl FolderView {
                 asked.then(|| self.open_action(i, None)).flatten()
             })
             .or_else(|| self.layout_choice.take().map(FolderAction::Layout))
+            .or_else(|| self.moved_choice.take().map(FolderAction::BinaryMoved))
+            .or_else(|| self.image_prefs.take().map(FolderAction::ImagePrefs))
             .or_else(|| {
                 self.file_report
                     .take()
@@ -6772,11 +6946,9 @@ mod tests {
             trf("status.only", &[("side", tr("side.left").into())])
         );
         assert!(v.dock_view(find(&v, "b.png"), &cfg).is_none());
-        // A picture on both sides is not read as text, even before it is marked binary.
+        // Corrupt image bytes fail to load as a preview (open the pair in a tab instead).
         let pic = find(&v, "pic.png");
-        v.items[pic].binary = false;
         assert!(v.dock_view(pic, &cfg).is_none());
-        assert_eq!(v.dock_note(pic), tr("dock.not_text"));
 
         v.select_rel("b.txt", &cfg);
         v.step_diff(true, &cfg);
@@ -6793,7 +6965,9 @@ mod tests {
         assert_eq!(at(&v).as_deref(), Some("a.txt"));
         assert_eq!(docked(&v).as_deref(), Some("a.txt"));
         // A docked compare remembers its drawer apart from the text tabs', in its shorter pane.
-        let text = v.dock_view(find(&v, "a.txt"), &cfg).unwrap();
+        let DockView::Text(text) = v.dock_view(find(&v, "a.txt"), &cfg).unwrap() else {
+            panic!("expected a text preview");
+        };
         let empty = || crate::core::text::TextDoc::from_text(None, "");
         let tab = TextView::new(vec![empty(), empty()], &cfg);
         assert_ne!(text.drawer_memory, tab.drawer_memory);
@@ -7143,7 +7317,15 @@ mod tests {
     fn steps_through_every_kind_of_file_and_files_changed_meanwhile() {
         let dir = tempfile::tempdir().unwrap();
         let far = |v: [&str; 3]| v.join(&format!("\n{}", "same\n".repeat(12))) + "\n";
-        let png = |shade: u8| [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, shade, 0, 0]].concat();
+        let png = |shade: u8| {
+            use image::ImageEncoder;
+            let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([shade, shade, shade, 255]));
+            let mut buf = Vec::new();
+            image::codecs::png::PngEncoder::new(&mut buf)
+                .write_image(img.as_raw(), 8, 8, image::ExtendedColorType::Rgba8)
+                .unwrap();
+            buf
+        };
         let files: [(&str, Vec<u8>, Vec<u8>); 7] = [
             ("added.txt", b"a\n".to_vec(), b"a\nb\n".to_vec()),
             ("bin.dat", vec![0, 1, 2], vec![0, 1, 3]),
@@ -7215,8 +7397,8 @@ mod tests {
             walk(&mut v),
             [
                 s("added.txt", Some(1)),
-                s("bin.dat", None),
-                s("img.png", None),
+                s("bin.dat", Some(1)),
+                s("img.png", Some(1)),
                 s("multi.txt", Some(1)),
                 s("multi.txt", Some(2)),
                 s("multi.txt", Some(3)),
@@ -7283,11 +7465,20 @@ mod tests {
         assert!(names.contains(&"data.csv") && names.contains(&"same.txt"));
 
         let find = |name: &str| v.items.iter().position(|it| it.name == name).unwrap();
-        let docked = v.dock_view(find("data.csv"), &cfg).expect("a text compare");
+        let DockView::Text(docked) = v.dock_view(find("data.csv"), &cfg).expect("a text compare")
+        else {
+            panic!("expected a text preview");
+        };
         assert_eq!(docked.n(), 2);
         assert!(!docked.keys_enabled);
-        assert!(v.dock_view(find("blob.bin"), &cfg).is_none());
-        assert!(v.dock_view(find("badge.png"), &cfg).is_none());
+        assert!(matches!(
+            v.dock_view(find("blob.bin"), &cfg),
+            Some(DockView::Binary(_))
+        ));
+        assert!(matches!(
+            v.dock_view(find("picture.png"), &cfg),
+            Some(DockView::Image(_))
+        ));
 
         let dest = tempfile::tempdir().unwrap();
         v.copy_to_folder(1, dest.path());

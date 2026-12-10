@@ -21,7 +21,14 @@ release on GitHub uses its section of this file as the release notes.
   *Read-only*, with *Open in tab* and *Maximize the preview* / *Show the list again*. Its share
   of the view is remembered, after a restart too, and kept when the window is resized. It also
   keeps its size from file to file: a document converted on loading, such as a .docx, no longer
-  shrinks it.
+  shrinks it. The pane previews text, binary and image files (the same kinds a tab would open),
+  up to 8 MiB per side; a larger file, a one-sided file or a folder is not loaded there. Binary
+  and image previews stay locked, with no unlock control.
+- HTML reports filter differences by kind, show a difference-distribution bar under the summary
+  cards when there are differences, and give each difference a stable `data-cid` fingerprint
+  (path, kind and line ranges) beside the usual ordinal anchors. When a review workspace is
+  present, the HTML includes aggregate review progress (*Remaining*, *Changed since review*, …)
+  without reviewer names or decision text.
 - Command palette entries *Show as text*, *Show as table*, *Show formatted*, *Show semantic
   report* and *Show as tree* switch a text compare to the views its files offer. They also work
   with `OXIDEMERGE_SCREENSHOT_COMMAND`, so documentation pictures can show those views.
@@ -50,8 +57,8 @@ release on GitHub uses its section of this file as the release notes.
 
 - The docked file compare is a read-only preview throughout: it no longer shows the copy, merge
   and edit buttons disabled, nor the read-only locks or the line-ending choice; the line ending
-  is shown as plain text. Asked to edit (a double-clicked cell), it says the preview is read-only
-  and that the file is edited in a tab, where before nothing happened.
+  is shown as plain text. Asked to edit (a double-clicked cell, or a binary/image edit), it says
+  the preview is read-only and that the file is edited in a tab, where before nothing happened.
 - A spreadsheet or other table in a short pane, such as the folder compare's preview, no longer
   runs over its sheet tabs and cell details: the table takes only the room left, and the cell
   details step aside when there is no room for them and some rows. The folder list and the XML
