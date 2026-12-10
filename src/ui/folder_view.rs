@@ -2912,12 +2912,13 @@ impl FolderView {
                     .auto_shrink([false, false])
                     .show_rows(ui, row_h, lines.len(), |ui, range| {
                         for (kind, text) in &lines[range] {
+                            let colors = crate::ui::theme::colors(ui.visuals().dark_mode);
                             let color = match kind {
                                 PeekKind::Plain => pal.text,
                                 PeekKind::Meta => pal.text_dim,
-                                PeekKind::Hunk => pal.accent,
-                                PeekKind::Add => pal.success,
-                                PeekKind::Del => pal.danger,
+                                PeekKind::Hunk => colors.modified,
+                                PeekKind::Add => colors.added_marker,
+                                PeekKind::Del => colors.removed_marker,
                             };
                             ui.add(
                                 egui::Label::new(
@@ -3566,10 +3567,8 @@ impl FolderView {
                     }
                 }
                 Some((i, Dock::Failed(error))) => {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(ui.available_height() / 3.0);
-                        ui.label(self.items[*i].rel_path());
-                        ui.colored_label(c.ui.warning, error.as_str());
+                    let path = self.items[*i].rel_path();
+                    widgets::error_state(ui, &path, Some(error.as_str()), |ui| {
                         ui.horizontal(|ui| {
                             retry = widgets::secondary_button(ui, tr("btn.retry")).clicked();
                             skip = widgets::secondary_button(ui, tr("btn.skip")).clicked();
@@ -3589,9 +3588,19 @@ impl FolderView {
                     } else {
                         tr("dock.hint").to_string()
                     };
-                    ui.centered_and_justified(|ui| {
-                        ui.label(egui::RichText::new(note).color(widgets::pal(ui).text_dim));
-                    });
+                    let mark = if comparing {
+                        widgets::StateMark::Spinner
+                    } else {
+                        widgets::StateMark::Icon(Icon::Compare)
+                    };
+                    widgets::empty_state(
+                        ui,
+                        mark,
+                        &note,
+                        None,
+                        widgets::pal(ui).text_dim,
+                        |_| {},
+                    );
                 }
             }
         });
@@ -4668,64 +4677,39 @@ impl FolderView {
         let default_filter = matches!(self.filter_spec.trim(), "" | "*.*" | "*");
         let mut action = None;
         if !self.search.trim().is_empty() {
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() * 0.3).max(24.0));
-                let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, theme::radius::XL, pal.control);
-                crate::ui::icons::paint(
-                    ui.painter(),
-                    rect.shrink(10.0),
-                    Icon::Search,
-                    pal.text_dim,
-                );
-                ui.add_space(10.0);
-                let query = self.search.trim().to_string();
-                ui.label(
-                    egui::RichText::new(trf("folder.no_match", &[("text", query)]))
-                        .font(theme::semibold(theme::size::subtitle())),
-                );
-                ui.add_space(12.0);
-                if widgets::secondary_button(ui, tr("btn.clear_search")).clicked() {
-                    self.search.clear();
-                    self.view_key = None;
-                    self.list_gen += 1;
-                }
-            });
+            let query = self.search.trim().to_string();
+            widgets::empty_state(
+                ui,
+                widgets::StateMark::Icon(Icon::Search),
+                &trf("folder.no_match", &[("text", query)]),
+                None,
+                pal.text,
+                |ui| {
+                    if widgets::secondary_button(ui, tr("btn.clear_search")).clicked() {
+                        self.search.clear();
+                        self.view_key = None;
+                        self.list_gen += 1;
+                    }
+                },
+            );
             return None;
         }
-        ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.3).max(24.0));
-            let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-            ui.painter()
-                .rect_filled(rect, theme::radius::XL, pal.control);
-            crate::ui::icons::paint(
-                ui.painter(),
-                rect.shrink(10.0),
-                if hidden { Icon::Filter } else { Icon::Folder },
-                pal.text_dim,
-            );
-            ui.add_space(10.0);
-            ui.label(
-                egui::RichText::new(if hidden {
-                    tr("folder.empty_hidden")
-                } else {
-                    tr("folder.empty_none")
-                })
-                .font(theme::semibold(theme::size::subtitle())),
-            );
-            if !hidden && !default_filter {
-                ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new(format!("{}  {}", tr("label.filter"), self.filter_spec))
-                        .color(pal.text_dim),
-                );
-            }
-            ui.add_space(12.0);
-            let mut sync = false;
-            // One button above the next, so each stays centered whatever its width.
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
+        let title = if hidden {
+            tr("folder.empty_hidden")
+        } else {
+            tr("folder.empty_none")
+        };
+        let detail = (!hidden && !default_filter)
+            .then(|| format!("{}  {}", tr("label.filter"), self.filter_spec));
+        let mut sync = false;
+        widgets::empty_state(
+            ui,
+            widgets::StateMark::Icon(if hidden { Icon::Filter } else { Icon::Folder }),
+            title,
+            detail.as_deref(),
+            pal.text,
+            |ui| {
+                // One button above the next, so each stays centered whatever its width.
                 if hidden {
                     if widgets::secondary_button(ui, tr("folder.empty_filters")).clicked() {
                         action = Some(FolderAction::ShowAll);
@@ -4748,11 +4732,11 @@ impl FolderView {
                 {
                     sync = true;
                 }
-            });
-            if sync {
-                self.request_sync();
-            }
-        });
+            },
+        );
+        if sync {
+            self.request_sync();
+        }
         action
     }
 

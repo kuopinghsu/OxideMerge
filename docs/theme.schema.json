@@ -227,6 +227,15 @@
             "removed_marker": {
               "$ref": "#/$defs/color"
             },
+            "modified": {
+              "$ref": "#/$defs/color"
+            },
+            "moved": {
+              "$ref": "#/$defs/color"
+            },
+            "unchanged": {
+              "$ref": "#/$defs/color"
+            },
             "gutter_background": {
               "$ref": "#/$defs/color"
             },

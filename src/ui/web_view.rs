@@ -404,19 +404,17 @@ impl WebView {
             return;
         }
         let pal = widgets::pal(ui);
-        ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.35).max(24.0));
-            if let Some(e) = &self.error {
-                ui.label(
-                    egui::RichText::new(e)
-                        .color(pal.danger)
-                        .size(crate::ui::theme::size::body()),
-                );
-            } else {
-                ui.spinner();
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(self.loading_text()).color(pal.text_dim));
-            }
-        });
+        if let Some(e) = &self.error {
+            widgets::error_state(ui, e, None, |_| {});
+        } else {
+            widgets::empty_state(
+                ui,
+                widgets::StateMark::Spinner,
+                &self.loading_text(),
+                None,
+                pal.text_dim,
+                |_| {},
+            );
+        }
     }
 }

@@ -75,7 +75,7 @@ pub const UI_KEYS: [&str; 37] = [
 ];
 
 /// The compare-view colors, by their key under `diff`, in the order of [`diff_slots`].
-pub const DIFF_KEYS: [&str; 32] = [
+pub const DIFF_KEYS: [&str; 35] = [
     "changed_line",
     "changed_line_current",
     "added_line",
@@ -96,6 +96,9 @@ pub const DIFF_KEYS: [&str; 32] = [
     "conflict_marker",
     "added_marker",
     "removed_marker",
+    "modified",
+    "moved",
+    "unchanged",
     "gutter_background",
     "gutter_text",
     "text",
@@ -156,7 +159,7 @@ pub fn ui_slots(p: &mut Palette) -> [&mut Color32; 37] {
 }
 
 /// The compare-view colors of `c`, in the order of [`DIFF_KEYS`].
-pub fn diff_slots(c: &mut Colors) -> [&mut Color32; 32] {
+pub fn diff_slots(c: &mut Colors) -> [&mut Color32; 35] {
     [
         &mut c.changed_line,
         &mut c.changed_line_current,
@@ -178,6 +181,9 @@ pub fn diff_slots(c: &mut Colors) -> [&mut Color32; 32] {
         &mut c.conflict_marker,
         &mut c.added_marker,
         &mut c.removed_marker,
+        &mut c.modified,
+        &mut c.moved,
+        &mut c.unchanged,
         &mut c.gutter_background,
         &mut c.gutter_text,
         &mut c.text,

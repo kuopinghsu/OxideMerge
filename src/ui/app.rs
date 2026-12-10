@@ -3030,22 +3030,11 @@ fn remote_notice(
         .id_salt("remote_notice")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() * 0.28).max(8.0));
-                match icon {
-                    Some(icon) => {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::Vec2::splat(28.0), Sense::hover());
-                        crate::ui::icons::paint(ui.painter(), rect, icon, color);
-                    }
-                    None => {
-                        ui.add(egui::Spinner::new().size(24.0));
-                    }
-                }
-                ui.add_space(8.0);
-                ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
-                more(ui);
-            });
+            let mark = match icon {
+                Some(icon) => widgets::StateMark::Icon(icon),
+                None => widgets::StateMark::Spinner,
+            };
+            widgets::empty_state(ui, mark, text, None, color, more);
         });
 }
 
@@ -9047,23 +9036,13 @@ impl OxideMergeApp {
         };
         let Some(result) = result else {
             let label = format!("{} @ {}", load.path.display(), load.rev);
-            let mut stop = false;
-            widgets::modal(ctx, egui::Id::unique("rev_load_dialog")).show(ctx, |ui| {
-                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
-                widgets::dialog_heading(ui, tr("open.title"));
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(trf("msg.reading_revision", &[("name", label)]));
-                });
-                widgets::dialog_footer(ui, |ui| {
-                    if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
-                        || ui.input(|i| i.key_pressed(Key::Escape))
-                    {
-                        stop = true;
-                    }
-                });
-            });
-            if stop {
+            if widgets::progress_modal(
+                ctx,
+                egui::Id::unique("rev_load_dialog"),
+                tr("open.title"),
+                &trf("msg.reading_revision", &[("name", label)]),
+                true,
+            ) {
                 load.cancel
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -11432,14 +11411,13 @@ impl OxideMergeApp {
             }
         };
         if !finished {
-            widgets::modal(ctx, egui::Id::unique("repack_dialog")).show(ctx, |ui| {
-                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
-                widgets::dialog_heading(ui, tr("open.title"));
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(trf("msg.archive_writing", &[("name", run.names.clone())]));
-                });
-            });
+            let _ = widgets::progress_modal(
+                ctx,
+                egui::Id::unique("repack_dialog"),
+                tr("open.title"),
+                &trf("msg.archive_writing", &[("name", run.names.clone())]),
+                false,
+            );
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             self.repack = Some(run);
             return;
@@ -11912,23 +11890,13 @@ impl OxideMergeApp {
             }
         };
         if !finished {
-            let mut stop = false;
-            widgets::modal(ctx, egui::Id::unique("reload_dialog")).show(ctx, |ui| {
-                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
-                widgets::dialog_heading(ui, tr("open.title"));
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(trf("msg.fetching_remote", &[("name", run.names.clone())]));
-                });
-                widgets::dialog_footer(ui, |ui| {
-                    if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
-                        || ui.input(|i| i.key_pressed(Key::Escape))
-                    {
-                        stop = true;
-                    }
-                });
-            });
-            if stop {
+            if widgets::progress_modal(
+                ctx,
+                egui::Id::unique("reload_dialog"),
+                tr("open.title"),
+                &trf("msg.fetching_remote", &[("name", run.names.clone())]),
+                true,
+            ) {
                 run.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -12138,23 +12106,13 @@ impl OxideMergeApp {
             self.push_toast(l, true, None);
         }
         if !finished {
-            let mut stop = false;
-            widgets::modal(ctx, egui::Id::unique("upload_dialog")).show(ctx, |ui| {
-                widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
-                widgets::dialog_heading(ui, tr("open.title"));
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(trf("msg.sftp_uploading", &[("name", run.names.clone())]));
-                });
-                widgets::dialog_footer(ui, |ui| {
-                    if widgets::secondary_button(ui, tr("btn.cancel")).clicked()
-                        || ui.input(|i| i.key_pressed(Key::Escape))
-                    {
-                        stop = true;
-                    }
-                });
-            });
-            if stop {
+            if widgets::progress_modal(
+                ctx,
+                egui::Id::unique("upload_dialog"),
+                tr("open.title"),
+                &trf("msg.sftp_uploading", &[("name", run.names.clone())]),
+                true,
+            ) {
                 run.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.upload_queue.clear();
             }

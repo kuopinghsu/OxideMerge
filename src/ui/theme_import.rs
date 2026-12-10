@@ -621,8 +621,19 @@ pub fn kde(text: &str) -> Option<Imported> {
     if let Some(c) = focus {
         let c = readable_on(view, over(c, view), 3.0);
         d.set(Diff, "change_marker", c);
+        d.set(Diff, "modified", c);
         d.set(Diff, "overview_viewport", c);
     }
+    // Moved is distinct from modified: a purple tint of the focus color when available.
+    if let Some(c) = focus {
+        let purple = mix(c, [0x96, 0x65, 0xCE, 255], 0.55);
+        d.set(Diff, "moved", readable_on(view, over(purple, view), 3.0));
+    }
+    d.set(
+        Diff,
+        "unchanged",
+        readable_on(view, mix(view, view_text, 0.45), 3.0),
+    );
     d.derive();
     let general = |key: &str| {
         text.lines()

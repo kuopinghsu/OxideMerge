@@ -36,9 +36,9 @@ impl<T: Send + 'static> Task<T> {
             .take()
             .unwrap()
             .join()
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("Analysis worker failed")));
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("{}", crate::i18n::tr("analysis.worker_failed"))));
         Some(if self.cancel.load(Ordering::Relaxed) {
-            Err(anyhow::anyhow!("Analysis cancelled"))
+            Err(anyhow::anyhow!("{}", crate::i18n::tr("analysis.cancelled")))
         } else {
             result
         })

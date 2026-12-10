@@ -1496,10 +1496,14 @@ impl DiffsView {
                 self.file_list(ui);
             });
         if self.cards.is_empty() {
-            ui.add_space(40.0);
-            ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(tr("diffs.empty")).color(pal(ui).text_dim));
-            });
+            widgets::empty_state(
+                ui,
+                widgets::StateMark::Icon(Icon::File),
+                tr("diffs.empty"),
+                None,
+                pal(ui).text_dim,
+                |_| {},
+            );
             return;
         }
         self.cards_ui(ui, cfg, colors);
@@ -1997,10 +2001,11 @@ impl DiffsView {
                 summary.append(&count, 0.0, TextFormat::simple(small.clone(), p.text_dim));
                 if n == 2 {
                     let st = d.stats;
+                    let colors = crate::ui::theme::colors(ui.visuals().dark_mode);
                     for (v, sign, color) in [
-                        (st.added, "+", p.success),
-                        (st.removed, "−", p.danger),
-                        (st.changed, "~", p.warning),
+                        (st.added, "+", colors.added_marker),
+                        (st.removed, "−", colors.removed_marker),
+                        (st.changed, "~", colors.modified),
                     ] {
                         if v > 0 {
                             summary.append(

@@ -150,6 +150,9 @@ The word colors are drawn on top of the line colors, so they need to stand out f
 | `conflict_marker`     | The same bars for conflicts.                                                                          |
 | `added_marker`        | The bars of lines only one side has, and of added lines in the inline view. Without it, `ui.success`. |
 | `removed_marker`      | The bars of removed lines in the inline view. Without it, `ui.danger`.                                |
+| `modified`            | Status color for changed values in the Semantic and Tree views.                                       |
+| `moved`               | Status color for relocated items in the Semantic and Tree views.                                      |
+| `unchanged`           | Status color for identical items in the Semantic and Tree views.                                      |
 | `overview_background` | The location pane beside the scroll bar, which shows where the differences are.                       |
 | `overview_viewport`   | The part of the location pane that is in view.                                                        |
 
@@ -283,6 +286,9 @@ Names used in the tables:
 | `diff.added_marker`                           | `positive`, at 3:1 on the view                       |                                                      |
 | `diff.removed_marker`                         | `negative`, at 3:1 on the view                       |                                                      |
 | `diff.change_marker`                          | `focus`                                              |                                                      |
+| `diff.modified`                               | `focus`                                              | Semantic/Tree “modified” status.                     |
+| `diff.moved`                                  | Mix of `focus` toward purple, at 3:1 on the view     | Semantic/Tree “moved” status.                        |
+| `diff.unchanged`                              | `mix(view, view_text, 0.45)`, at 3:1 on the view     | Semantic/Tree “unchanged” status.                    |
 | `diff.overview_viewport`                      | `focus`                                              |                                                      |
 | `diff.missing_line`                           | `mix(view, view_text, 0.05)`                         |                                                      |
 | `diff.missing_line_current`                   | `mix(diff.missing_line, diff.text, 0.05)`            |                                                      |

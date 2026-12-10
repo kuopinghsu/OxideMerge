@@ -1318,9 +1318,9 @@ fn cell_job(
 fn row_marker(m: &table_match::MatchedRow, c: &Colors) -> (String, String, Option<Color32>) {
     let (mark, key, fill) = match m.state {
         RowState::Identical => ("", None, None),
-        RowState::Added => ("+", Some("table.state_added"), Some(c.change_marker)),
-        RowState::Removed => ("−", Some("table.state_removed"), Some(c.change_marker)),
-        RowState::Modified => ("~", Some("table.state_modified"), Some(c.change_marker)),
+        RowState::Added => ("+", Some("table.state_added"), Some(c.added_marker)),
+        RowState::Removed => ("−", Some("table.state_removed"), Some(c.removed_marker)),
+        RowState::Modified => ("~", Some("table.state_modified"), Some(c.modified)),
         RowState::Ambiguous => ("?", Some("table.state_ambiguous"), Some(c.conflict_marker)),
     };
     let mut tips: Vec<&str> = Vec::new();
@@ -1336,7 +1336,7 @@ fn row_marker(m: &table_match::MatchedRow, c: &Colors) -> (String, String, Optio
     (
         mark,
         tips.join(" · "),
-        fill.or(m.moved.then_some(c.moved_line)),
+        fill.or(m.moved.then_some(c.moved)),
     )
 }
 
@@ -1720,12 +1720,13 @@ fn semantic_tree_ui(
     use crate::core::semantic::ChangeKind;
     for change in &node.changes {
         let pal = widgets::pal(ui);
+        let c = crate::ui::theme::colors(ui.visuals().dark_mode);
         let color = match change.kind {
-            ChangeKind::Added => pal.success,
-            ChangeKind::Removed => pal.danger,
-            ChangeKind::Modified => pal.accent,
+            ChangeKind::Added => c.added_marker,
+            ChangeKind::Removed => c.removed_marker,
+            ChangeKind::Modified => c.modified,
             ChangeKind::TypeChanged => pal.warning,
-            ChangeKind::Moved => pal.sides[1],
+            ChangeKind::Moved => c.moved,
         };
         let header = egui::RichText::new(change_label(change))
             .color(color)
@@ -9035,7 +9036,11 @@ impl TextView {
                         Align2::CENTER_CENTER,
                         sign,
                         font.clone(),
-                        if pane == 0 { c.ui.danger } else { c.ui.success },
+                        if pane == 0 {
+                            c.removed_marker
+                        } else {
+                            c.added_marker
+                        },
                     );
                     painter.galley(pos2(gutter.right() + 6.0, rect.top() + 1.0), galley, fg);
                     if cursor_at == Some(i) {
@@ -14004,20 +14009,32 @@ impl TextView {
             }
             Some((_, Err(error))) => {
                 let p = widgets::pal(ui);
-                ui.add_space(8.0);
                 if self.formatted.no_text {
-                    ui.horizontal_top(|ui| {
-                        widgets::inline_icon(ui, Icon::Help, p.text_dim);
-                        ui.add(egui::Label::new(error.as_str()).wrap());
-                    });
+                    widgets::empty_state(
+                        ui,
+                        widgets::StateMark::Icon(Icon::Help),
+                        error.as_str(),
+                        None,
+                        p.text,
+                        |ui| {
+                            if widgets::bar_secondary_button(ui, tr("analysis.text_fallback"))
+                                .clicked()
+                            {
+                                self.formatted_mode = false;
+                                self.formatted_active = false;
+                                ui.ctx().request_repaint();
+                            }
+                        },
+                    );
                 } else {
-                    ui.colored_label(p.danger, error.as_str());
-                }
-                ui.add_space(6.0);
-                if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked() {
-                    self.formatted_mode = false;
-                    self.formatted_active = false;
-                    ui.ctx().request_repaint();
+                    widgets::error_state(ui, error.as_str(), None, |ui| {
+                        if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked()
+                        {
+                            self.formatted_mode = false;
+                            self.formatted_active = false;
+                            ui.ctx().request_repaint();
+                        }
+                    });
                 }
             }
             None => {}
@@ -14092,13 +14109,16 @@ impl TextView {
         let result = match result {
             Ok(result) => result,
             Err(error) => {
-                ui.colored_label(widgets::pal(ui).danger, &error);
                 let mut retry = false;
-                ui.horizontal(|ui| {
-                    if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked() {
-                        self.tree_mode = false;
-                    }
-                    retry = widgets::bar_secondary_button(ui, tr("analysis.tree_retry")).clicked();
+                widgets::error_state(ui, &error, None, |ui| {
+                    ui.horizontal(|ui| {
+                        if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked()
+                        {
+                            self.tree_mode = false;
+                        }
+                        retry = widgets::bar_secondary_button(ui, tr("analysis.tree_retry"))
+                            .clicked();
+                    });
                 });
                 if !retry {
                     self.tree.cache = Some((generation, keys, Err(error)));
@@ -14163,39 +14183,40 @@ impl TextView {
     ) {
         use crate::core::semantic;
         if !report.errors.is_empty() {
-            for error in &report.errors {
-                ui.colored_label(widgets::pal(ui).danger, error);
-            }
-            if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked() {
-                self.semantic_mode = false;
-            }
+            let detail = report.errors.join("\n");
+            widgets::error_state(ui, &detail, None, |ui| {
+                if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked() {
+                    self.semantic_mode = false;
+                }
+            });
             return;
         }
         ui.horizontal_wrapped(|ui| {
             use super::xml_tree_view::filter_chip;
             let pal = widgets::pal(ui);
+            let c = crate::ui::theme::colors(ui.visuals().dark_mode);
             let all = self.semantic_filter.is_none();
             if filter_chip(ui, all, tr("analysis.all"), report.changes.len(), None).clicked() {
                 self.semantic_filter = None;
             }
             for (kind, key, dot) in [
-                (semantic::ChangeKind::Added, "analysis.added", pal.success),
+                (semantic::ChangeKind::Added, "analysis.added", c.added_marker),
                 (
                     semantic::ChangeKind::Removed,
                     "analysis.removed",
-                    pal.danger,
+                    c.removed_marker,
                 ),
                 (
                     semantic::ChangeKind::Modified,
                     "analysis.modified",
-                    pal.accent,
+                    c.modified,
                 ),
                 (
                     semantic::ChangeKind::TypeChanged,
                     "analysis.type_changed",
                     pal.warning,
                 ),
-                (semantic::ChangeKind::Moved, "analysis.moved", pal.sides[1]),
+                (semantic::ChangeKind::Moved, "analysis.moved", c.moved),
             ] {
                 let n = report.changes.iter().filter(|c| c.kind == kind).count();
                 let on = self.semantic_filter.as_ref() == Some(&kind);
@@ -14215,7 +14236,10 @@ impl TextView {
             ui.colored_label(widgets::pal(ui).warning, note);
         }
         if report.identical() {
-            ui.label(tr("analysis.semantic_identical"));
+            ui.label(
+                egui::RichText::new(tr("analysis.semantic_identical"))
+                    .color(crate::ui::theme::colors(ui.visuals().dark_mode).unchanged),
+            );
         }
         let filter = self.semantic_filter.clone();
         let shown: Vec<_> = report
@@ -14243,12 +14267,12 @@ impl TextView {
     ) {
         use crate::core::semantic::three_way::MergeState;
         if !report.errors.is_empty() {
-            for error in &report.errors {
-                ui.colored_label(widgets::pal(ui).danger, error);
-            }
-            if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked() {
-                self.semantic_mode = false;
-            }
+            let detail = report.errors.join("\n");
+            widgets::error_state(ui, &detail, None, |ui| {
+                if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked() {
+                    self.semantic_mode = false;
+                }
+            });
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -14288,7 +14312,10 @@ impl TextView {
             ui.colored_label(widgets::pal(ui).warning, note);
         }
         if report.identical() {
-            ui.label(tr("analysis.semantic_identical"));
+            ui.label(
+                egui::RichText::new(tr("analysis.semantic_identical"))
+                    .color(crate::ui::theme::colors(ui.visuals().dark_mode).unchanged),
+            );
         } else {
             ui.label(trf(
                 "analysis.three_way_summary",

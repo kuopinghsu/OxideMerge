@@ -39,10 +39,29 @@ fn pairs() -> Vec<(Slot, Vec<(Slot, f32)>)> {
         "conflict_line",
         "conflict_line_current",
         "moved_line",
+        "missing_line",
+        "missing_line_current",
+    ];
+    // Inline highlights and find/selection fills the text also sits on.
+    let text_fills = [
+        "changed_text",
+        "changed_text_current",
+        "added_text",
+        "removed_text",
+        "search_match",
+        "text_selection",
+        "text_occurrence",
     ];
     let on_lines = |min: f32| {
         let mut v = vec![((Diff, "text_background"), TEXT)];
         v.extend(lines.iter().map(|k| ((Diff, *k), min)));
+        v
+    };
+    // Body text needs AA on line fills; inline/search/selection tints are marks to show a
+    // change, so text is held only to mark contrast there (as for syntax on those fills).
+    let on_text_surfaces = |line_min: f32, fill_min: f32| {
+        let mut v = on_lines(line_min);
+        v.extend(text_fills.iter().map(|k| ((Diff, *k), fill_min)));
         v
     };
     let mut v = vec![
@@ -67,7 +86,7 @@ fn pairs() -> Vec<(Slot, Vec<(Slot, f32)>)> {
         ((Ui, "tooltip_text"), ui(&["tooltip_background"], TEXT)),
         ((Ui, "text_selected"), ui(&["item_selected"], TEXT)),
         ((Ui, "accent_text"), ui(&["accent"], TEXT)),
-        ((Diff, "text"), on_lines(TEXT)),
+        ((Diff, "text"), on_text_surfaces(TEXT, MARK)),
         (
             (Diff, "gutter_text"),
             // Line numbers and signs sit on the gutter. Ignored file content reuses this color
@@ -80,20 +99,45 @@ fn pairs() -> Vec<(Slot, Vec<(Slot, f32)>)> {
             ],
         ),
     ];
-    for key in [
-        "success",
-        "warning",
-        "danger",
-        "accent",
-        "focus",
-        "side_left",
-        "side_middle",
-        "side_right",
-    ] {
+    // Status chips and errors draw these as text on the page; marks on chrome use MARK.
+    for key in ["success", "warning", "danger"] {
+        let mut backs = ui(&["background", "view_background"], TEXT);
+        backs.extend(ui(&["frame_background"], MARK));
+        v.push(((Ui, key), backs));
+    }
+    for key in ["accent", "focus"] {
         v.push(((Ui, key), ui(&["background", "view_background"], MARK)));
     }
+    for key in ["side_left", "side_middle", "side_right"] {
+        v.push((
+            (Ui, key),
+            ui(
+                &["background", "view_background", "frame_background"],
+                MARK,
+            ),
+        ));
+    }
+    for key in [
+        "change_marker",
+        "conflict_marker",
+        "added_marker",
+        "removed_marker",
+        "modified",
+        "moved",
+        "unchanged",
+        "overview_viewport",
+    ] {
+        v.push((
+            (Diff, key),
+            vec![
+                ((Diff, "gutter_background"), MARK),
+                ((Diff, "overview_background"), MARK),
+                ((Diff, "text_background"), MARK),
+            ],
+        ));
+    }
     for key in SYNTAX_KEYS {
-        v.push(((Syntax, key), on_lines(MARK)));
+        v.push(((Syntax, key), on_text_surfaces(MARK, MARK)));
     }
     v
 }
@@ -181,6 +225,9 @@ pub(crate) fn syntax_backs(diff: &[Color32]) -> Vec<(Color32, f32)> {
 /// `code`, a color code is highlighted in, made as readable as [`issues`] asks on the text
 /// background and line colors of `diff` (in the order of `DIFF_KEYS`): darkened on a light
 /// appearance and lightened on a dark one, no further than needed, so it keeps its hue.
+/// One-shot helper for a single scope color; prefer [`syntax_backs`] + [`legible_on`] when many
+/// scopes share the same backgrounds.
+#[allow(dead_code)]
 pub fn legible_code(code: Color32, diff: &[Color32], dark: bool) -> Color32 {
     legible_on(code, &syntax_backs(diff), dark)
 }

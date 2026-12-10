@@ -2222,6 +2222,108 @@ pub fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
     state.store(ctx, id);
 }
 
+/// How an empty, loading or error panel marks itself above the title.
+#[derive(Clone, Copy)]
+pub enum StateMark {
+    Icon(Icon),
+    Spinner,
+}
+
+/// Centered empty / loading / notice panel: icon tile or spinner, title, optional detail, then
+/// `actions` (buttons, for example). Used wherever a view has nothing else to show.
+pub fn empty_state(
+    ui: &mut Ui,
+    mark: StateMark,
+    title: &str,
+    detail: Option<&str>,
+    title_color: Color32,
+    actions: impl FnOnce(&mut Ui),
+) {
+    let p = pal(ui);
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.3).max(24.0));
+        match mark {
+            StateMark::Icon(icon) => {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, theme::radius::XL, p.control);
+                icons::paint(ui.painter(), rect.shrink(10.0), icon, p.text_dim);
+            }
+            StateMark::Spinner => {
+                ui.add(egui::Spinner::new().size(24.0));
+            }
+        }
+        ui.add_space(10.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(title)
+                    .font(theme::semibold(theme::size::subtitle()))
+                    .color(title_color),
+            )
+            .wrap(),
+        );
+        if let Some(detail) = detail.filter(|d| !d.is_empty()) {
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(egui::RichText::new(detail).color(p.text_dim)).wrap(),
+            );
+        }
+        ui.add_space(12.0);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            actions(ui);
+        });
+    });
+}
+
+/// [`empty_state`] in the danger color with a warning icon.
+pub fn error_state(
+    ui: &mut Ui,
+    title: &str,
+    detail: Option<&str>,
+    actions: impl FnOnce(&mut Ui),
+) {
+    empty_state(
+        ui,
+        StateMark::Icon(Icon::Warning),
+        title,
+        detail,
+        pal(ui).danger,
+        actions,
+    )
+}
+
+/// Modal with a spinner and `message`. Returns true when Cancel or Escape was pressed (only if
+/// `cancellable`).
+pub fn progress_modal(
+    ctx: &egui::Context,
+    id: egui::Id,
+    title: &str,
+    message: &str,
+    cancellable: bool,
+) -> bool {
+    use crate::i18n::tr;
+    let mut stop = false;
+    modal(ctx, id).show(ctx, |ui| {
+        fixed_dialog(ui, dialog_size::FORM);
+        dialog_heading(ui, title);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(message);
+        });
+        if cancellable {
+            dialog_footer(ui, |ui| {
+                if secondary_button(ui, tr("btn.cancel")).clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    stop = true;
+                }
+            });
+        }
+    });
+    stop
+}
+
 /// Tinted strip under a toolbar announcing the state of the compare, e.g. that files are identical.
 pub fn info_bar(ui: &mut Ui, icon: Icon, text: &str, color: Color32) {
     let p = pal(ui);

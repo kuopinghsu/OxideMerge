@@ -503,8 +503,8 @@ fn base_palette(dark: bool) -> Palette {
             accent_hover: rgb(0x3F52CC),
             accent_pressed: rgb(0x3343AE),
             accent_text: rgb(0xFFFFFF),
-            success: rgb(0x1F9254),
-            warning: rgb(0xB7791F),
+            success: rgb(0x1D874E),
+            warning: rgb(0xA26B1C),
             danger: rgb(0xD63B3B),
             sides: [rgb(0x4E62E0), rgb(0x8E4EC6), rgb(0x0E8F7E)],
             folder_icon: rgb(0xE0A42E),
@@ -539,6 +539,10 @@ pub struct Colors {
     /// Bars of added and of removed lines.
     pub added_marker: Color32,
     pub removed_marker: Color32,
+    /// Status colors for semantic / tree / folder meaning: modified (~), moved (↕), unchanged (=).
+    pub modified: Color32,
+    pub moved: Color32,
+    pub unchanged: Color32,
     pub gutter_background: Color32,
     pub gutter_text: Color32,
     pub text: Color32,
@@ -599,6 +603,19 @@ fn colors_with(dark: bool, look: Look, custom: &Overrides) -> Colors {
         (plain.text, plain.text_background)
     };
     custom.apply_diff(&mut c);
+    // Status tokens added after older themes: a custom theme that omits them keeps the colors
+    // those views used before. The built-in theme keeps its own defaults.
+    if *custom != Overrides::NONE {
+        if !custom.sets_diff("modified") {
+            c.modified = c.change_marker;
+        }
+        if !custom.sets_diff("moved") {
+            c.moved = c.ui.sides[1];
+        }
+        if !custom.sets_diff("unchanged") {
+            c.unchanged = c.ui.text_dim;
+        }
+    }
     // A theme that colors the text or its background but not this highlight gets one made
     // for it, as the built-in one was not chosen to go with them.
     let sets_text_occurrence = custom.sets_diff("text_occurrence");
@@ -621,6 +638,9 @@ fn colors_with(dark: bool, look: Look, custom: &Overrides) -> Colors {
             &mut c.conflict_marker,
             &mut c.added_marker,
             &mut c.removed_marker,
+            &mut c.modified,
+            &mut c.moved,
+            &mut c.unchanged,
         ] {
             *col = more(*col, toward);
         }
@@ -902,6 +922,9 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
             conflict_marker: rgb(0xF2706A),
             added_marker: ui.success,
             removed_marker: ui.danger,
+            modified: rgb(0x6AA8E8),
+            moved: rgb(0xB48AE0),
+            unchanged: rgb(0x87909E),
             gutter_background: rgb(0x1B1C20),
             // Also paints ignored file content on ignored_line; needs text contrast there.
             gutter_text: rgb(0x888C94),
@@ -936,10 +959,13 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
             removed_line_current: rgb(0xFBD9D9),
             removed_text: rgb(0xF5B8B8),
             added_text: rgb(0xB5E3A0),
-            change_marker: rgb(0x619BE0),
+            change_marker: rgb(0x5A8FCF),
             conflict_marker: rgb(0xE05252),
             added_marker: ui.success,
             removed_marker: ui.danger,
+            modified: rgb(0x4788D4),
+            moved: rgb(0x9665CE),
+            unchanged: rgb(0x858E9C),
             gutter_background: rgb(0xF8F9FB),
             // Also paints ignored file content on ignored_line; needs text contrast there.
             gutter_text: rgb(0x6B717A),

@@ -360,7 +360,10 @@ impl XmlTreeView {
             ui.colored_label(widgets::pal(ui).warning, message);
         }
         if diff.identical() {
-            ui.label(tr("analysis.semantic_identical"));
+            ui.label(
+                egui::RichText::new(tr("analysis.semantic_identical"))
+                    .color(crate::ui::theme::colors(ui.visuals().dark_mode).unchanged),
+            );
         }
         // The tree is laid out before the details below it, so that Tab and screen readers
         // reach the rows before the details of the one selected.
@@ -525,20 +528,26 @@ impl XmlTreeView {
         ui.horizontal_wrapped(|ui| {
             let before = self.filter;
             let pal = widgets::pal(ui);
+            let colors = crate::ui::theme::colors(ui.visuals().dark_mode);
             let total = diff.targets.len();
             if filter_chip(ui, self.filter.is_none(), tr("analysis.all"), total, None).clicked() {
                 self.filter = None;
             }
             for (f, key, n, dot) in [
-                (Filter::Added, "analysis.added", c.added, pal.success),
-                (Filter::Removed, "analysis.removed", c.removed, pal.danger),
+                (Filter::Added, "analysis.added", c.added, colors.added_marker),
+                (
+                    Filter::Removed,
+                    "analysis.removed",
+                    c.removed,
+                    colors.removed_marker,
+                ),
                 (
                     Filter::Modified,
                     "analysis.modified",
                     c.modified,
-                    pal.accent,
+                    colors.modified,
                 ),
-                (Filter::Moved, "analysis.moved", c.moved, pal.sides[1]),
+                (Filter::Moved, "analysis.moved", c.moved, colors.moved),
                 (
                     Filter::Ambiguous,
                     "analysis.tree_ambiguous",
@@ -1734,6 +1743,7 @@ fn status_name(diff: &TreeDiff, r: usize) -> &'static str {
 fn status_symbol(diff: &TreeDiff, r: usize, ui: &Ui) -> (String, Color32) {
     let row = &diff.rows[r];
     let pal = widgets::pal(ui);
+    let colors = crate::ui::theme::colors(ui.visuals().dark_mode);
     let mut symbol = match row.kind {
         _ if row.within => String::new(),
         RowKind::Added => "+".into(),
@@ -1752,7 +1762,15 @@ fn status_symbol(diff: &TreeDiff, r: usize, ui: &Ui) -> (String, Color32) {
     let color = if row.ambiguous {
         pal.warning
     } else {
-        pal.text_dim
+        match row.kind {
+            _ if row.within => colors.unchanged,
+            RowKind::Added => colors.added_marker,
+            RowKind::Removed => colors.removed_marker,
+            RowKind::Modified => colors.modified,
+            RowKind::Same if row.moved.is_some() => colors.moved,
+            RowKind::Same if row.changes > 0 => colors.modified,
+            RowKind::Same => colors.unchanged,
+        }
     };
     (symbol, color)
 }

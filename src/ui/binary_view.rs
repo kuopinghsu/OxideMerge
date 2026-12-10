@@ -1474,60 +1474,85 @@ impl BinaryView {
             header_rect.bottom() - 0.5,
             Stroke::new(1.0_f32, pal.border),
         );
+        let active_side = self.cursor.map(|c| self.side_of(c));
         for p in 0..n {
             let r = Rect::from_min_size(
-                pos2(left + p as f32 * pane_w + 8.0, avail.top()),
-                vec2(pane_w - 16.0, header_h),
+                pos2(left + p as f32 * pane_w, avail.top()),
+                vec2(pane_w, header_h),
             );
             let path = self.paths[p].display().to_string();
-            let mut title = self.paths[p]
+            let name = self.paths[p]
                 .file_name()
                 .map(|f| f.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.clone());
-            if self.modified[p] {
-                title.push_str("  ●");
-            }
             let size = crate::core::report::fmt_size(Some(self.data[p].len() as u64));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
-                ui.horizontal_centered(|ui| {
-                    widgets::side_chip(ui, p, n);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let lock = if self.read_only[p] {
-                            Icon::Lock
-                        } else {
-                            Icon::Unlock
-                        };
-                        let toggled = widgets::toggle_icon_button(
-                            ui,
-                            &mut self.read_only[p],
-                            Some(lock),
-                            "",
-                            tr("label.read_only"),
-                        );
-                        // A file out of an archive that cannot be written back stays
-                        // locked: saving it would change nothing but a temporary copy.
-                        if toggled.clicked()
-                            && !self.read_only[p]
-                            && self
-                                .paths
-                                .get(p)
-                                .is_some_and(|path| crate::core::archive::read_only_copy(path))
-                        {
-                            self.read_only[p] = true;
-                            self.status = tr("msg.archive_copy_locked").to_string();
-                        }
-                        widgets::chip(ui, &size, pal.text_dim, pal.control);
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(title).font(
-                                    crate::ui::theme::semibold(crate::ui::theme::size::control()),
-                                ))
-                                .truncate(),
-                            )
-                            .on_hover_text(path);
-                        });
-                    });
+            let label = crate::core::report::side_name(p, n);
+            let modified = self.modified[p];
+            let header = widgets::PaneHeader {
+                side: p,
+                panes: n,
+                label,
+                active: active_side == Some(p),
+                name: &name,
+                dir: "",
+                hover: &path,
+            };
+            widgets::pane_header(ui, r, &header, |ui| {
+                let lock = if self.read_only[p] {
+                    Icon::Lock
+                } else {
+                    Icon::Unlock
+                };
+                let lock_tip = if self.read_only[p] {
+                    tr("tip.unlock_side")
+                } else {
+                    tr("tip.lock_side")
+                };
+                let toggled = widgets::toggle_button_named(
+                    ui,
+                    &mut self.read_only[p],
+                    Some(lock),
+                    "",
+                    tr("label.read_only"),
+                    lock_tip,
+                );
+                // A file out of an archive that cannot be written back stays locked: saving
+                // it would change nothing but a temporary copy.
+                if toggled.clicked()
+                    && !self.read_only[p]
+                    && self
+                        .paths
+                        .get(p)
+                        .is_some_and(|path| crate::core::archive::read_only_copy(path))
+                {
+                    self.read_only[p] = true;
+                    self.status = tr("msg.archive_copy_locked").to_string();
+                }
+                widgets::chip(ui, &size, pal.text_dim, pal.control);
+                let access_key = if self.read_only[p] {
+                    "label.read_only"
+                } else {
+                    "label.writable"
+                };
+                let access = egui::RichText::new(tr(access_key)).small();
+                ui.add(egui::Label::new(if self.read_only[p] {
+                    access.color(pal.warning)
+                } else {
+                    access.color(pal.text_dim)
+                }))
+                .on_hover_text(if self.read_only[p] {
+                    tr("msg.readonly")
+                } else {
+                    tr("tip.writable")
                 });
+                if modified {
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(tr("label.modified"))
+                            .small()
+                            .color(pal.accent),
+                    ))
+                    .on_hover_text(tr("tip.modified"));
+                }
             });
         }
 
