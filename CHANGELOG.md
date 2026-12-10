@@ -7,6 +7,11 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Added
 
+- `OXIDEMERGE_SCREENSHOT_COMMAND` takes several steps separated by `;`: commands, clicks on
+  widgets found by name (`click:`), a file selected in a folder compare (`select:`), typed words
+  (`type:`) and keys (`key:`), so documentation pictures can show panels and dialogs that no
+  single command opens. `make update-snapshots` uses those steps to refresh English and
+  Traditional Chinese user guide screenshots on macOS and Windows.
 - Folder list columns can be chosen in *View → Folder list → Columns* or by right-clicking a
   column heading: *Comparison result*, *Modified*, *Modified on each side* (a date column per side,
   the newer side's date in its color), *Sizes* and *Extension*. *Short sizes* writes sizes as
@@ -55,6 +60,23 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- Screen readers name the *Important path fragments* field of the baseline panel by its caption.
+- HTML reports have a cleaner summary: each card shows its total large with the label beneath,
+  and the difference distribution is a row per kind of difference, its bar as long as its share
+  of the largest. A folder report adds a *Change distribution*: the changed files counted by kind
+  of file (source code, configuration, documentation, data, images, folders, other files), sorted
+  by count with other files last.
+- Whatever has the keyboard focus is outlined in the focus color, egui's own buttons, menu titles
+  and check boxes too, which showed it only as faintly as the pointer over them. On macOS the
+  title bar is no longer a stop for Tab.
+- Small windows in long translations: the menu titles sit closer together rather than push the
+  last one out of the window; the folder toolbar's chips cut their values shorter rather than
+  take a second row; the merge bar shortens where the result is saved to (the full path is in
+  its tooltip); the table's view toggles take a row of their own rather than lie over the
+  filter chips; and a narrow pane's header shows whether it is read-only or writable as an icon
+  when the words don't fit beside the side's name.
+- With vertical tabs, the comparison's toolbars no longer run 8 points past the window's right
+  edge.
 - The docked file compare is a read-only preview throughout: it no longer shows the copy, merge
   and edit buttons disabled, nor the read-only locks or the line-ending choice; the line ending
   is shown as plain text. Asked to edit (a double-clicked cell, or a binary/image edit), it says

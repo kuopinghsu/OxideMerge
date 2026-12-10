@@ -254,6 +254,8 @@ jobs:
           fi
           cp "target/$TARGET/release-size/oxidemerge.exe" "$dir/"
           bash scripts/gui-smoke.sh "$dir/oxidemerge.exe" target/gui-smoke
+          OXIDEMERGE_DOC_IMAGE_DIR=target/guide-screenshots \
+            bash scripts/doc-screenshots.sh "$dir/oxidemerge.exe" docked p4-merge
 
       - name: Keep test output
         if: failure()
@@ -263,6 +265,7 @@ jobs:
           path: |
             target/gui-tests
             target/gui-smoke
+            target/guide-screenshots
           if-no-files-found: ignore
 
       - name: Package

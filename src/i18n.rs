@@ -215,12 +215,17 @@ pub fn current_language() -> &'static str {
 }
 
 pub fn tr(key: &'static str) -> &'static str {
+    translation(key).unwrap_or(key)
+}
+
+/// Resolves a translation key supplied at runtime.
+pub(crate) fn translation(key: &str) -> Option<&'static str> {
     if let Some((_, t)) = current() {
         if let Some(v) = t.get(key) {
-            return v;
+            return Some(v);
         }
     }
-    english().get(key).copied().unwrap_or(key)
+    english().get(key).copied()
 }
 
 /// The text of `key` in the current language first, then in every built-in language, each

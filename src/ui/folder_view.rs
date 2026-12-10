@@ -874,7 +874,8 @@ fn load_dock_docs(
             return Err(tr("dock.load_failed").to_string());
         }
         let p = it.path(root);
-        let mut d = unpacker::load_doc(&p, opts, None).map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut d =
+            unpacker::load_doc(&p, opts, None).map_err(|e| format!("{}: {e}", p.display()))?;
         d.read_only = true;
         docs.push(d);
     }
@@ -2605,6 +2606,16 @@ impl FolderView {
         self.open_action(i, None)
     }
 
+    /// Whether the file compare docked below the list is still being opened.
+    pub fn dock_loading(&self) -> bool {
+        matches!(self.dock, Some((_, Dock::Waiting(_) | Dock::Loading(_))))
+    }
+
+    /// Whether an item is at `rel`, relative to the compared folders.
+    pub fn has_rel(&self, rel: &str) -> bool {
+        self.items.iter().any(|it| it.rel_path() == rel)
+    }
+
     /// Selects file `rel` without opening it, as a tab of all differences moves to it.
     pub fn select_rel(&mut self, rel: &str, cfg: &Config) {
         if self
@@ -3770,14 +3781,7 @@ impl FolderView {
                     } else {
                         widgets::StateMark::Icon(Icon::Compare)
                     };
-                    widgets::empty_state(
-                        ui,
-                        mark,
-                        &note,
-                        None,
-                        widgets::pal(ui).text_dim,
-                        |_| {},
-                    );
+                    widgets::empty_state(ui, mark, &note, None, widgets::pal(ui).text_dim, |_| {});
                 }
             }
         });
@@ -4155,6 +4159,7 @@ impl FolderView {
                         openable: false,
                         filled: true,
                         quiet: copy.quiet,
+                        value_max: None,
                     },
                 )
                 .on_hover_text(&copy.tip);
@@ -4206,7 +4211,17 @@ impl FolderView {
             // The chips at the right end, as last measured, are left room: the groups that
             // would reach them go in the More menu. Where even that leaves too little, the
             // chips take a row of their own.
-            let right_id = self.id.with(("toolbar_right_width", compact));
+            // Where even the compact chips leave no room for the More button, their values are
+            // cut shorter and the search field narrows: decided from the chips' width as they
+            // are otherwise, so the choice does not swing from frame to frame.
+            let loose_id = self.id.with(("toolbar_right_width", compact, false));
+            let more = widgets::icon_button_size(ui).x + 8.0;
+            let tight = compact && ui.available_width() < more + measured(ui, loose_id) + 16.0;
+            let right_id = self.id.with(("toolbar_right_width", compact, tight));
+            let chip_opts = widgets::ChipOpts {
+                value_max: tight.then_some(72.0),
+                ..Default::default()
+            };
             let wrap = !widgets::toolbar_reserve(ui, measured(ui, right_id) + 16.0) && compact;
             let labelled = |ui: &mut Ui, icon: Icon, label: &str| {
                 if compact {
@@ -4361,7 +4376,7 @@ impl FolderView {
                 ui.end_row();
             }
             let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = if tight { 4.0 } else { 6.0 };
                 if !wrap {
                     let mut clip = ui.clip_rect();
                     clip.min.x = clip.min.x.max(left_end);
@@ -4375,7 +4390,13 @@ impl FolderView {
                     ui,
                     &mut self.search,
                     &key(tr("folder.search_hint"), Cmd::Find.key()),
-                    if compact { 120.0 } else { 170.0 },
+                    if tight {
+                        90.0
+                    } else if compact {
+                        120.0
+                    } else {
+                        170.0
+                    },
                     Some(widgets::icon_button_size(ui).y),
                 );
                 if std::mem::take(&mut self.focus_search) {
@@ -4393,12 +4414,13 @@ impl FolderView {
                 }
 
                 let method_id = self.id.with("method_popup");
-                let r = widgets::chip_button(
+                let r = widgets::chip_button_named(
                     ui,
                     Icon::Method,
                     tr("label.method"),
                     tr(self.fopts.method.key()),
                     !compact,
+                    chip_opts,
                 )
                 .on_hover_text(tr("tip.click_change"));
                 let frame = widgets::pick_frame(ui);
@@ -4444,9 +4466,15 @@ impl FolderView {
                 } else {
                     rules::display_name(&self.rules)
                 };
-                let r =
-                    widgets::chip_button(ui, Icon::Settings, tr("label.rules"), shown, !compact)
-                        .on_hover_text(tr("tip.rules"));
+                let r = widgets::chip_button_named(
+                    ui,
+                    Icon::Settings,
+                    tr("label.rules"),
+                    shown,
+                    !compact,
+                    chip_opts,
+                )
+                .on_hover_text(tr("tip.rules"));
                 if r.clicked() {
                     self.rule_names = rules::list().into_iter().map(|s| s.name).collect();
                 }
@@ -4494,12 +4522,13 @@ impl FolderView {
                 widgets::chip_open(ui, &r, shown.is_some());
 
                 let filter_id = self.id.with("filter_popup");
-                let r = widgets::chip_button(
+                let r = widgets::chip_button_named(
                     ui,
                     Icon::Filter,
                     tr("label.filter"),
                     &self.filter_spec,
                     !compact,
+                    chip_opts,
                 )
                 .on_hover_text(tr("tip.click_change"));
                 let opened = r.clicked();
@@ -4591,6 +4620,7 @@ impl FolderView {
                         openable: true,
                         filled: true,
                         quiet: profile.quiet,
+                        value_max: chip_opts.value_max,
                     },
                 );
                 let popup = egui::Popup::from_toggle_button_response(&chip)

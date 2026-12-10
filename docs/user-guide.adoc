@@ -3511,11 +3511,16 @@ browser, without OxideMerge.
 
 * Each difference appears as a card with line numbers, three lines of context and the changed words
   highlighted.
-* The report includes summary cards, a difference-distribution bar (added / removed / changed /
-  conflict shares, when the report has differences), an index, a side-by-side or unified view,
-  light and dark themes, filters and search. Folder reports filter files by status; text and folder
-  reports also filter differences by kind (added, removed, changed, conflict). The live count below
-  the chips is the filtered subset; the summary cards above stay the full totals.
+* The report includes summary cards (each total, with its label beneath), a difference
+  distribution (a row for each kind of difference, added, removed, changed or conflict, with a bar
+  as long as its share of the largest, when the report has differences), an index, a side-by-side
+  or unified view, light and dark themes, filters and search. Folder reports filter files by status.
+  Text and folder reports also filter differences by kind (added, removed, changed, conflict).
+  In a folder report, *Change distribution* groups files by extension or name. It counts items that
+  differ or appear on only one side, including source code, configuration, documentation, data
+  (tables, spreadsheets, logs), images and folders. The report sorts categories by count and puts
+  *Other files* last. The live count below the filters shows the filtered results. The summary
+  cards keep the full totals.
 * *Previous* and *Next* in the header, or kbd:[P] and kbd:[N], go to the previous and the next
   difference across files; a counter shows where you are, and the difference pulses briefly. A link
   to a difference, such as `report.html#f-3f9a0c12d4e7-d0`, opens its file and scrolls it into view

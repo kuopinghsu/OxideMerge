@@ -162,9 +162,10 @@ button:disabled{opacity:.45;cursor:default}button:disabled:hover{border-color:va
 .side b{display:inline-block;font-size:11px;text-transform:uppercase;letter-spacing:.05em;padding:1px 8px;border-radius:99px;background:var(--accent-bg);color:var(--acc-t);margin-bottom:4px}
 .side div{font-family:var(--mono);font-size:12.5px;word-break:break-all}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:16px}
-.stat{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow)}
-.stat .v{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}.stat .l{color:var(--dim);font-size:12.5px}
-.stat.ok .v{color:var(--ok)}.stat.warn .v{color:var(--warn)}.stat.bad .v{color:var(--bad)}.stat.uniq .v{color:var(--uniq)}.stat.acc .v{color:var(--accent)}
+.stat{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;box-shadow:var(--shadow)}
+.stat .v{font-size:28px;font-weight:700;line-height:1.2;font-variant-numeric:tabular-nums}.stat .l{color:var(--dim);font-size:14px;margin-top:8px}
+.stat.ok,.stat.warn,.stat.bad,.stat.uniq,.stat.acc{--dot:var(--accent)}.stat.ok{--dot:var(--ok)}.stat.warn{--dot:var(--warn)}.stat.bad{--dot:var(--bad)}.stat.uniq{--dot:var(--uniq)}
+.stat.ok .l::before,.stat.warn .l::before,.stat.bad .l::before,.stat.uniq .l::before,.stat.acc .l::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;vertical-align:1px;background:var(--dot)}
 .box{background:var(--surface);border:1px solid var(--border);border-radius:12px;margin-bottom:16px;box-shadow:var(--shadow);font-size:13px}
 .box>summary{padding:10px 14px;cursor:pointer;font-weight:600}
 .box h2{margin:0;font-size:13px;font-weight:600}
@@ -179,11 +180,15 @@ button:disabled{opacity:.45;cursor:default}button:disabled:hover{border-color:va
 .chip .n{opacity:.8;margin-left:4px;font-variant-numeric:tabular-nums}
 .count{color:var(--dim);font-size:13px;margin:0 0 12px}
 .count .filt{color:var(--warn-t)}
-.dist h2{padding:10px 14px 6px}
-.dist .bars{display:flex;height:12px;border-radius:6px;overflow:hidden;background:var(--surface2);margin:0 14px 10px}
-.dist .bars span{min-width:2px}.dist .bars .add{background:var(--ok)}.dist .bars .del{background:var(--bad)}.dist .bars .chg{background:var(--warn)}.dist .bars .conf{background:var(--bad)}.dist .bars .uniq{background:var(--uniq)}.dist .bars .acc{background:var(--accent)}
-.dist .leg{display:flex;flex-wrap:wrap;gap:8px 14px;margin:0;padding:0 14px 14px;list-style:none;font-size:12.5px;color:var(--dim)}
-.dist .leg b{color:var(--text);font-variant-numeric:tabular-nums}
+.dist h2{padding:14px 16px 6px;font-size:15px}
+.dist .rows{list-style:none;margin:0;padding:6px 16px 14px}
+.dist .rows li{display:grid;grid-template-columns:minmax(7em,11em) minmax(0,1fr) 3.5em;align-items:center;gap:16px;padding:6px 0;font-size:14px}
+.dist .rows .t{height:12px;border-radius:6px;background:var(--surface2);overflow:hidden}
+.dist .rows .t span{display:block;height:100%;border-radius:6px;min-width:6px;background:var(--bar,var(--accent))}
+.dist .rows .n{text-align:right;color:var(--dim);font-variant-numeric:tabular-nums}
+.dist .rows .lab{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dist .add{--bar:var(--ok)}.dist .del,.dist .conf{--bar:var(--bad)}.dist .chg{--bar:var(--warn)}.dist .uniq{--bar:var(--uniq)}.dist .acc{--bar:var(--accent)}
+.dist .g-src{--bar:#4788d4}.dist .g-cfg{--bar:#9665ce}.dist .g-doc{--bar:#26965a}.dist .g-data{--bar:#d39128}.dist .g-img{--bar:#d0558f}.dist .g-dir{--bar:#168f88}.dist .g-other{--bar:#87909e}
 .file{background:var(--surface);border:1px solid var(--border);border-radius:12px;margin-bottom:10px;box-shadow:var(--shadow);overflow:hidden;scroll-margin-top:var(--top,80px)}
 .file>summary,.file>.sum{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:10px 14px;list-style:none;cursor:pointer}
 .file>.sum{cursor:default}.file>summary::-webkit-details-marker{display:none}
@@ -2064,48 +2069,115 @@ fn change_id(path: &str, kclass: &str, ranges: &[Range<usize>]) -> String {
     format!("c-{:012x}", h >> 16)
 }
 
-/// A bar of how differences break down by kind, from the full totals (not the filtered view).
-/// Omitted when every part is zero. Always expanded: a collapsed `<details>` hid the bar itself.
+/// How differences break down by kind, from the full totals (not the filtered view): a row
+/// for each kind, its bar as long as its share of the largest. Omitted when every part is zero.
 fn distribution_html(out: &mut String, parts: &[(&str, usize, &str)]) {
-    let total: usize = parts.iter().map(|p| p.1).sum();
-    if total == 0 {
+    distribution_rows(out, tr("report.distribution"), parts);
+}
+
+/// A titled box of rows, one for each part with any: its name, a bar as long as its share of
+/// the largest part, and its count. Omitted when every part is zero.
+fn distribution_rows(out: &mut String, title: &str, parts: &[(&str, usize, &str)]) {
+    let most = parts.iter().map(|p| p.1).max().unwrap_or(0);
+    if most == 0 {
         return;
     }
     let _ = write!(
         out,
-        "<div class=\"box dist\"><h2>{}</h2><div class=\"bars\" role=\"img\" aria-label=\"{}\">",
-        esc(tr("report.distribution")),
-        esc(
-            &parts
-                .iter()
-                .filter(|(_, n, _)| *n > 0)
-                .map(|(_, n, label)| format!("{label}: {n}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
+        "<div class=\"box dist\"><h2>{}</h2><ul class=\"rows\" aria-label=\"{0}\">",
+        esc(title)
     );
     for (class, n, label) in parts {
         if *n == 0 {
             continue;
         }
+        // A tenth of a percent is fine enough for any bar, and keeps the page the same each time.
+        let share = (*n as f64 * 1000.0 / most as f64).round() / 10.0;
         let _ = write!(
             out,
-            "<span class=\"{class}\" style=\"flex:{n}\" title=\"{}\"></span>",
-            esc(&format!("{label}: {n}"))
-        );
-    }
-    out.push_str("</div><ul class=\"leg\">");
-    for (class, n, label) in parts {
-        if *n == 0 {
-            continue;
-        }
-        let _ = write!(
-            out,
-            "<li><span class=\"kind k-{class}\">{}</span> <b>{n}</b></li>",
-            esc(label)
+            "<li class=\"{class}\"><span class=\"lab\" title=\"{label}\">{label}</span>\
+             <span class=\"t\" aria-hidden=\"true\"><span style=\"width:{share}%\"></span></span>\
+             <span class=\"n\">{n}</span></li>",
+            label = esc(label)
         );
     }
     out.push_str("</ul></div>\n");
+}
+
+/// The kinds of file a folder report counts its changes by: class, words.
+const FILE_GROUPS: [(&str, &str); 7] = [
+    ("g-src", "report.group_source"),
+    ("g-cfg", "report.group_config"),
+    ("g-doc", "report.group_docs"),
+    ("g-data", "report.group_data"),
+    ("g-img", "report.group_images"),
+    ("g-dir", "report.group_folders"),
+    ("g-other", "report.group_other"),
+];
+
+/// Which of [`FILE_GROUPS`] a file named `name` belongs to, by its extension or, for files
+/// such as a Makefile, its name.
+fn file_group(name: &str, is_dir: bool) -> usize {
+    if is_dir {
+        return 5;
+    }
+    let lower = name.to_ascii_lowercase();
+    match lower.as_str() {
+        "makefile" | "dockerfile" | "cmakelists.txt" | "build" | "rakefile" | "gemfile" => {
+            return 1
+        }
+        "readme" | "license" | "licence" | "changelog" | "authors" | "notice" | "copying" => {
+            return 2
+        }
+        _ => {}
+    }
+    let ext = match lower.rsplit_once('.') {
+        // A leading dot names a file, as .gitignore, rather than an extension.
+        Some((stem, ext)) if !stem.is_empty() => ext,
+        Some((_, name)) => name,
+        None => "",
+    };
+    match ext {
+        "rs" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "cs" | "java" | "kt"
+        | "kts" | "go" | "py" | "pyi" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "rb"
+        | "php" | "swift" | "m" | "mm" | "scala" | "sh" | "bash" | "zsh" | "fish" | "ps1"
+        | "bat" | "cmd" | "sql" | "lua" | "pl" | "pm" | "r" | "dart" | "vue" | "svelte" | "css"
+        | "scss" | "sass" | "less" | "html" | "htm" | "ex" | "exs" | "erl" | "hs" | "ml" | "fs"
+        | "clj" | "zig" | "nim" | "jl" | "groovy" | "vb" | "asm" | "s" | "ipynb" => 0,
+        "json" | "jsonc" | "json5" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf"
+        | "config" | "xml" | "properties" | "env" | "plist" | "lock" | "gradle" | "cmake"
+        | "mk" | "editorconfig" | "gitignore" | "gitattributes" | "dockerignore" | "npmrc"
+        | "xsd" | "xsl" | "xslt" | "reg" | "desktop" | "service" => 1,
+        "md" | "markdown" | "rst" | "adoc" | "asciidoc" | "txt" | "text" | "pdf" | "doc"
+        | "docx" | "odt" | "rtf" | "tex" | "org" | "pptx" | "ppt" | "odp" | "epub" => 2,
+        "csv" | "tsv" | "xlsx" | "xlsm" | "xls" | "ods" | "parquet" | "db" | "sqlite"
+        | "sqlite3" | "ndjson" | "jsonl" | "log" => 3,
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "svg" | "webp" | "ico" | "tif" | "tiff"
+        | "heic" | "avif" | "psd" | "ppm" | "pgm" | "pbm" | "pnm" | "tga" | "jxl" | "dds"
+        | "exr" | "hdr" => 4,
+        _ => 6,
+    }
+}
+
+/// Changed files (different, or on one side only) counted by kind of file, most first and
+/// the other files last.
+fn group_parts(items: &[&DirItem]) -> Vec<(&'static str, usize, &'static str)> {
+    let mut counts = [0usize; FILE_GROUPS.len()];
+    for it in items {
+        if matches!(status_class(it.status), "different" | "unique") {
+            counts[file_group(&it.name, it.is_dir)] += 1;
+        }
+    }
+    let mut parts: Vec<_> = FILE_GROUPS
+        .iter()
+        .zip(counts)
+        .map(|(&(class, key), n)| (class, n, tr(key)))
+        .collect();
+    let other = parts.pop();
+    // Stable: equal counts keep the order above.
+    parts.sort_by_key(|p| std::cmp::Reverse(p.1));
+    parts.extend(other);
+    parts
 }
 
 /// Chips that filter differences by kind (`data-kind` on each `.hunk`).
@@ -2615,6 +2687,12 @@ fn folder_report_within(
         cards.push(("", total_ignored.to_string(), tr("report.ignored")));
     }
     stat_cards(&mut out, &cards);
+    // Which kinds of file changed, then which kinds of difference they hold.
+    distribution_rows(
+        &mut out,
+        tr("report.change_distribution"),
+        &group_parts(&listed),
+    );
     let parts = kind_parts(kind_tally);
     distribution_html(&mut out, &parts);
     let mut omissions = Vec::new();
@@ -3217,6 +3295,83 @@ mod tests {
         // The same path twice still gets two ids.
         let twice = file_anchors(&[refs[0], refs[0]]);
         assert_eq!(twice[1], format!("{}-2", twice[0]));
+    }
+
+    #[test]
+    fn files_are_grouped_by_kind_by_their_extension_or_name() {
+        let group = |name: &str| FILE_GROUPS[file_group(name, false)].0;
+        for (name, want) in [
+            ("main.rs", "g-src"),
+            ("App.TSX", "g-src"),
+            ("Cargo.toml", "g-cfg"),
+            ("settings.json", "g-cfg"),
+            (".gitignore", "g-cfg"),
+            ("Makefile", "g-cfg"),
+            ("README", "g-doc"),
+            ("guide.adoc", "g-doc"),
+            ("budget.xlsx", "g-data"),
+            ("logo.PNG", "g-img"),
+            ("frame.ppm", "g-img"),
+            ("archive.zip", "g-other"),
+            ("noext", "g-other"),
+        ] {
+            assert_eq!(group(name), want, "{name}");
+        }
+        assert_eq!(FILE_GROUPS[file_group("src", true)].0, "g-dir");
+    }
+
+    #[test]
+    fn a_folder_report_shows_which_kinds_of_file_changed_most_first() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let files = [
+            ("a.rs", "1\n", "2\n"),
+            ("b.rs", "1\n", "2\n"),
+            ("c.rs", "1\n", "2\n"),
+            ("conf.toml", "a=1\n", "a=2\n"),
+            ("same.md", "x\n", "x\n"),
+            ("blob.zip", "1", "2"),
+        ];
+        for (name, left, right) in files {
+            std::fs::write(a.path().join(name), left).unwrap();
+            std::fs::write(b.path().join(name), right).unwrap();
+        }
+        // On one side only: counted too.
+        std::fs::write(b.path().join("notes.md"), "new\n").unwrap();
+        let roots = vec![a.path().to_path_buf(), b.path().to_path_buf()];
+        let html = report(
+            &roots,
+            Some(&DiffOptions::default()),
+            &FolderReportInfo::default(),
+        );
+        let title = format!("<h2>{}</h2>", esc(tr("report.change_distribution")));
+        let at = html.find(&title).expect("the change distribution");
+        let section = &html[at..at + html[at..].find("</ul>").unwrap()];
+        let row = |class: &str, key: &'static str, n: usize| {
+            let label = esc(tr(key));
+            let start = format!(
+                "<li class=\"{class}\"><span class=\"lab\" title=\"{label}\">{label}</span>"
+            );
+            let i = section
+                .find(&start)
+                .unwrap_or_else(|| panic!("{class} in {section}"));
+            assert!(
+                section[i..].contains(&format!("<span class=\"n\">{n}</span>")),
+                "{section}"
+            );
+            i
+        };
+        // Most first, the longest bar full; the other files last; nothing for what is same.
+        let src = row("g-src", "report.group_source", 3);
+        let cfg = row("g-cfg", "report.group_config", 1);
+        let doc = row("g-doc", "report.group_docs", 1);
+        let other = row("g-other", "report.group_other", 1);
+        assert!(src < cfg && cfg < doc && doc < other, "{section}");
+        assert!(section.contains("width:100%"));
+        assert!(section.contains("width:33.3%"));
+        assert!(!section.contains("g-img"));
+        // Before the kinds of difference.
+        let kinds = format!("<h2>{}</h2>", esc(tr("report.distribution")));
+        assert!(html.find(&kinds).is_some_and(|k| k > at));
     }
 
     #[test]

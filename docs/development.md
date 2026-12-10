@@ -234,8 +234,38 @@ OXIDEMERGE_CONFIG_DIR=/tmp/shots OXIDEMERGE_SCREENSHOT=xml-tree.png \
   target/release/oxidemerge samples/xml/catalog-left.xml samples/xml/catalog-right.xml
 ```
 
-The window is 1280 × 820, so on a Retina display the picture is 2560 pixels wide; the pictures in
-`docs/images` are scaled to 1600 (`sips --resampleWidth 1600`).
+`OXIDEMERGE_SCREENSHOT_COMMAND` can also hold several steps separated by `;`, run in order, each
+once the window has settled after the one before:
+
+- a command's label key, as above;
+- `click:<name>`: a click on the topmost enabled widget of that name, found in the
+  accessibility tree. The name is a label key, such as `drawer.toggle` or `btn.edit`, read in the
+  window's language, or the words themselves. A widget whose name only starts with or contains
+  them is clicked when none has exactly that name, as a tree row named `<cat:catalog>`;
+- `select:<path>`: the file or folder at that path, relative to the compared folders, made the
+  folder compare's current item;
+- `type:<text>`: the words typed into the field a click went into;
+- `key:<name>`: a key pressed, named as egui names keys, such as `Escape` or `Enter`.
+
+A step that cannot be done within about two seconds ends the program without a picture and
+lists the names the window shows. For example, the review workspace of a folder compare:
+
+```bash
+OXIDEMERGE_SCREENSHOT=review.png \
+  OXIDEMERGE_SCREENSHOT_COMMAND='select:src/main.rs;click:drawer.toggle' \
+  target/release/oxidemerge samples/left samples/right
+```
+
+Run `make update-snapshots` from the repository root on macOS or in Git Bash on a Windows desktop
+with GNU Make installed. It builds the release binary and refreshes the English and Traditional
+Chinese user guide screenshots. Run `make update-snapshots ARGS="start text"` to refresh selected
+images in both languages. On Windows without GNU Make, run `cargo build --release`, then
+`bash scripts/doc-screenshots.sh target/release/oxidemerge.exe` from Git Bash. The three P4V
+pictures are taken by hand in Perforce.
+
+OxideMerge saves guide screenshots at 1600 pixels wide while preserving their aspect ratio.
+Direct captures with `OXIDEMERGE_SCREENSHOT` use the window's rendered size unless
+`OXIDEMERGE_SCREENSHOT_WIDTH` is set.
 
 On macOS the window buttons (close, minimize, zoom) are drawn by the system, not by the program, so
 they are drawn into the picture's empty top-left corner as it is saved. For pictures taken before

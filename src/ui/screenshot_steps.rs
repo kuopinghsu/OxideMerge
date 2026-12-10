@@ -1,0 +1,292 @@
+//! The steps `OXIDEMERGE_SCREENSHOT_COMMAND` runs before a documentation picture is taken:
+//! commands of the command palette, clicks on widgets found by their names, and files selected
+//! in a folder compare. They let a picture show a panel or a dialog no single command opens.
+
+use super::commands::{Cmd, PALETTE};
+use egui::{accesskit, Event, Pos2, Rect};
+use std::collections::VecDeque;
+
+/// One step before the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    /// A command of the command palette, named by its label key, such as `cmd.sync_folders`.
+    Run(Cmd),
+    /// `click:<name>`: a click on the topmost widget with that name. The name is a label key,
+    /// shown in the window's language, or the words themselves.
+    Click(String),
+    /// `select:<path>`: the file or folder at that path, relative to the compared folders, made
+    /// the folder compare's current item, its folders opened.
+    Select(String),
+    /// `type:<text>`: the text typed into the field that has the keyboard, such as one a click
+    /// went into.
+    Type(String),
+    /// `key:<name>`: a key pressed and let go, named as egui names keys: `Escape`, `Enter`,
+    /// `Tab`, `ArrowDown`.
+    Key(egui::Key),
+}
+
+/// The steps of `spec`, separated by `;`, or what is wrong with one of them.
+pub fn parse(spec: &str) -> Result<VecDeque<Step>, String> {
+    spec.split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if let Some(name) = s.strip_prefix("click:") {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err(format!("{s}: no name to click"));
+                }
+                // A label key reads in the window's language; anything else stays as written.
+                Ok(Step::Click(
+                    crate::i18n::translation(name).unwrap_or(name).to_string(),
+                ))
+            } else if let Some(name) = s.strip_prefix("key:") {
+                egui::Key::from_name(name.trim())
+                    .map(Step::Key)
+                    .ok_or_else(|| format!("{s}: no such key"))
+            } else if let Some(text) = s.strip_prefix("type:") {
+                Ok(Step::Type(text.to_string()))
+            } else if let Some(path) = s.strip_prefix("select:") {
+                let path = path.trim().trim_matches('/').replace('\\', "/");
+                if path.is_empty() {
+                    return Err(format!("{s}: no path to select"));
+                }
+                Ok(Step::Select(path))
+            } else {
+                PALETTE
+                    .iter()
+                    .find(|c| c.label() == s)
+                    .map(|c| Step::Run(*c))
+                    .ok_or_else(|| format!("{s}: no such command"))
+            }
+        })
+        .collect()
+}
+
+/// A widget of the last frame: its name, where it is, and whether it takes clicks.
+#[derive(Clone, Debug)]
+pub struct Named {
+    pub name: String,
+    pub rect: Rect,
+    pub enabled: bool,
+}
+
+/// Reads the widgets of each frame from its accessibility tree, and feeds the window the
+/// pointer events of a click, a frame apart, as a hand on the mouse would.
+#[derive(Default)]
+pub struct StepPlugin {
+    pub widgets: Vec<Named>,
+    events: VecDeque<Vec<Event>>,
+}
+
+impl StepPlugin {
+    /// The topmost widget that takes clicks named `name`, with or without the key that runs it ("Open  (⌘O)");
+    /// failing that, the topmost whose name starts with it, as a button that names what it
+    /// shows after its words, or holds it, as a row of a tree named by its state first.
+    pub fn find(&self, name: &str) -> Option<&Named> {
+        let topmost = || self.widgets.iter().rev().filter(|w| w.enabled);
+        topmost()
+            .find(|w| named(&w.name, name))
+            .or_else(|| topmost().find(|w| w.name.starts_with(name)))
+            .or_else(|| topmost().find(|w| w.name.contains(name)))
+    }
+
+    /// The names of the widgets shown, each once, to say what a click could have been on.
+    pub fn names(&self) -> Vec<&str> {
+        let mut seen = std::collections::HashSet::new();
+        self.widgets
+            .iter()
+            .map(|w| w.name.as_str())
+            .filter(|n| !n.trim().is_empty() && seen.insert(*n))
+            .collect()
+    }
+
+    /// Presses `key` and lets it go.
+    pub fn press(&mut self, key: egui::Key) {
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.events.push_back(vec![event(true)]);
+        self.events.push_back(vec![event(false)]);
+    }
+
+    /// Types `text` into the field that has the keyboard.
+    pub fn type_text(&mut self, text: &str) {
+        self.events.push_back(vec![Event::Text(text.to_string())]);
+    }
+
+    /// Clicks at `at`: the pointer moves there, presses, lets go and leaves the window, so that
+    /// nothing is drawn as hovered in the picture.
+    pub fn click(&mut self, at: Pos2) {
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.events.push_back(vec![Event::PointerMoved(at)]);
+        self.events.push_back(vec![button(true)]);
+        self.events.push_back(vec![button(false)]);
+        self.events.push_back(vec![Event::PointerGone]);
+    }
+
+    /// Whether events of a click are still to be given to the window.
+    pub fn clicking(&self) -> bool {
+        !self.events.is_empty()
+    }
+}
+
+/// Whether a widget's `label` is `name`, perhaps followed by its key in parentheses.
+fn named(label: &str, name: &str) -> bool {
+    label
+        .strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with("  ("))
+}
+
+impl egui::Plugin for StepPlugin {
+    fn debug_name(&self) -> &'static str {
+        "screenshot steps"
+    }
+
+    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(events) = self.events.pop_front() {
+            input.events.extend(events);
+        }
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if let Some(tree) = &output.platform_output.accesskit_update {
+            self.widgets = widgets_of(tree);
+        }
+    }
+}
+
+/// The named widgets of `tree`, drawn first first.
+fn widgets_of(tree: &accesskit::TreeUpdate) -> Vec<Named> {
+    let nodes: std::collections::HashMap<accesskit::NodeId, &accesskit::Node> =
+        tree.nodes.iter().map(|(id, n)| (*id, n)).collect();
+    let mut stack = vec![tree.tree.as_ref().map_or(tree.focus, |t| t.root)];
+    let mut out = Vec::new();
+    while let Some(id) = stack.pop() {
+        let Some(n) = nodes.get(&id) else { continue };
+        stack.extend(n.children().iter().rev());
+        // A combo box is named by the caption it is labelled by; plain text by its words.
+        let caption = n
+            .labelled_by()
+            .iter()
+            .find_map(|id| nodes.get(id).and_then(|c| c.label().or(c.value())));
+        let (Some(name), Some(b)) = (n.label().or(caption).or(n.value()), n.bounds()) else {
+            continue;
+        };
+        out.push(Named {
+            name: name.to_string(),
+            rect: Rect::from_min_max(
+                Pos2::new(b.x0 as f32, b.y0 as f32),
+                Pos2::new(b.x1 as f32, b.y1 as f32),
+            ),
+            enabled: !n.is_disabled(),
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_are_commands_clicks_and_selections() {
+        let steps = parse(" cmd.next_diff ; click:Edit;select:/src/main.rs;type:config;key:Escape")
+            .unwrap();
+        assert_eq!(
+            Vec::from(steps),
+            vec![
+                Step::Run(Cmd::NextDiff),
+                Step::Click("Edit".into()),
+                Step::Select("src/main.rs".into()),
+                Step::Type("config".into()),
+                Step::Key(egui::Key::Escape),
+            ]
+        );
+        // A label key is clicked by its words.
+        let key = "cmd.inline_view";
+        assert_eq!(
+            Vec::from(parse(&format!("click:{key}")).unwrap()),
+            vec![Step::Click(crate::i18n::tr(key).into())]
+        );
+        assert!(parse("cmd.nothing")
+            .unwrap_err()
+            .contains("no such command"));
+        assert!(parse("click: ").is_err());
+        assert!(parse("select:/").is_err());
+        assert!(parse("key:Nope").unwrap_err().contains("no such key"));
+        assert!(parse("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_click_moves_presses_lets_go_and_leaves() {
+        let mut p = StepPlugin::default();
+        p.click(Pos2::new(10.0, 20.0));
+        let mut raw = egui::RawInput::default();
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        while p.clicking() {
+            raw.events.clear();
+            egui::Plugin::input_hook(&mut p, &ctx, &mut raw);
+            seen.extend(raw.events.clone());
+        }
+        assert!(matches!(seen[0], Event::PointerMoved(_)));
+        assert!(matches!(
+            seen[1],
+            Event::PointerButton { pressed: true, .. }
+        ));
+        assert!(matches!(
+            seen[2],
+            Event::PointerButton { pressed: false, .. }
+        ));
+        assert!(matches!(seen[3], Event::PointerGone));
+        assert!(named("Open  (⌘O)", "Open") && named("Open", "Open") && !named("Opened", "Open"));
+    }
+
+    #[test]
+    fn a_name_is_found_whole_first_then_by_its_start() {
+        let w = |name: &str, x: f32| Named {
+            name: name.into(),
+            rect: Rect::from_min_size(Pos2::new(x, 0.0), egui::vec2(10.0, 10.0)),
+            enabled: true,
+        };
+        let p = StepPlugin {
+            widgets: vec![
+                w("Edit", 0.0),
+                w("View as collection <c:book> (4)", 50.0),
+                w("Edit", 100.0),
+                w(
+                    "Contains changes · 4 changes: <cat:catalog> | <c:catalog>",
+                    150.0,
+                ),
+            ],
+            events: VecDeque::new(),
+        };
+        // The topmost of two, drawn last.
+        assert_eq!(p.find("Edit").unwrap().rect.left(), 100.0);
+        assert_eq!(p.find("View as collection").unwrap().rect.left(), 50.0);
+        assert_eq!(p.find("<cat:catalog>").unwrap().rect.left(), 150.0);
+        assert!(p.find("Nothing").is_none());
+        // One that takes no clicks is passed over.
+        let mut p = p;
+        p.widgets[2].enabled = false;
+        assert_eq!(p.find("Edit").unwrap().rect.left(), 0.0);
+        assert_eq!(
+            p.names(),
+            vec![
+                "Edit",
+                "View as collection <c:book> (4)",
+                "Contains changes · 4 changes: <cat:catalog> | <c:catalog>"
+            ]
+        );
+    }
+}

@@ -12582,10 +12582,11 @@ fn controls_fit_scaled_and_narrow_windows() {
         ("fit_binary", compare(&[d.join("a.bin"), d.join("b.bin")])),
         ("fit_table", compare(&[d.join("a.csv"), d.join("b.csv")])),
     ];
-    // Window sizes in points with their scale: the default window at 100%, 150% and 200%,
-    // a smaller one at 150%, and the smallest window the app allows.
+    // Window sizes in points with their scale: the default window at 100%, 125%, 150% and
+    // 200%, a smaller one at 150%, and the smallest window the app allows.
     let sizes = [
         (egui::vec2(1280.0, 820.0), 1.0),
+        (egui::vec2(1280.0, 820.0), 1.25),
         (egui::vec2(1280.0, 820.0), 1.5),
         (egui::vec2(1280.0, 820.0), 2.0),
         (egui::vec2(960.0, 640.0), 1.5),
@@ -12682,15 +12683,49 @@ fn controls_fit_narrow_windows_in_every_language() {
         for (name, open) in views() {
             let mut gui = Gui::with_config(name, largest_default_config(&lang), open);
             gui.settle();
+            if name == "fit_lang_merge" {
+                // An unsaved result, whose header says so too: the most it holds.
+                text_view_mut(&mut gui).panes[1].doc.modified = true;
+                gui.frames(2);
+            }
             for size in sizes {
                 gui.screen = size;
                 gui.frames(4);
                 let view = format!("{lang} {name} {}x{}", size.x, size.y);
                 crowded_controls(&gui, &view, &mut found);
+                // Nor does a label lie over another, as words too long for their place would.
+                // Rows scrolled under the status bar are cut off there, not drawn over it.
+                let bar_top = gui.screen.y - theme::density::status_bar() - 1.0;
+                let labels: Vec<&Widget> = gui
+                    .widgets
+                    .iter()
+                    .filter(|w| {
+                        w.role == accesskit::Role::Label
+                            && w.rect.area() > 0.0
+                            && (w.rect.bottom() <= bar_top || w.rect.top() >= bar_top)
+                            // Past the window's foot: a row scrolled under the bar.
+                            && w.rect.bottom() <= gui.screen.y
+                    })
+                    .collect();
+                for (i, a) in labels.iter().enumerate() {
+                    for b in &labels[i + 1..] {
+                        let both = a.rect.intersect(b.rect);
+                        let nested = a.rect.contains_rect(b.rect) || b.rect.contains_rect(a.rect);
+                        if !nested && both.width() > 2.0 && both.height() > 2.0 {
+                            found.push(format!(
+                                "{view}: label {:?} at {:?} lies over {:?} at {:?}",
+                                a.label, a.rect, b.label, b.rect
+                            ));
+                        }
+                    }
+                }
                 widgets::WRAPPED_TOOLBARS.with_borrow_mut(|w| w.clear());
                 gui.frames(1);
                 widgets::WRAPPED_TOOLBARS.with_borrow(|w| {
-                    found.extend(w.iter().map(|r| format!("{view}: a toolbar wraps at {r:?}")))
+                    found.extend(
+                        w.iter()
+                            .map(|r| format!("{view}: a toolbar wraps at {r:?}")),
+                    )
                 });
             }
         }
@@ -15599,4 +15634,285 @@ fn the_docked_preview_keeps_its_size_from_file_to_file() {
         let top = gui.widget(tr("dock.title")).rect.top();
         assert!((top - sized).abs() < 1.0, "{shown:?}: {sized} then {top}");
     }
+}
+
+/// With 1, 5, 20 and 50 tabs, on the strip or in the list, in a wide and a narrow window: no
+/// tab is stretched past the widest a tab gets, none lies over another or the strip's
+/// controls, and the current one is in view.
+#[test]
+fn one_to_fifty_tabs_keep_their_widths_and_fit() {
+    use crate::ui::tabs::TAB_MAX;
+    let dir = tempfile::tempdir().unwrap();
+    let mut pairs = Vec::new();
+    for i in 0..50 {
+        let a = dir.path().join(format!("left_{i}.txt"));
+        let b = dir.path().join(format!("right_{i}.txt"));
+        std::fs::write(&a, "left\n").unwrap();
+        std::fs::write(&b, "right\n").unwrap();
+        pairs.push([a, b]);
+    }
+    let mut found = Vec::new();
+    for layout in [TabLayoutMode::Horizontal, TabLayoutMode::Vertical] {
+        let cfg = Config {
+            tab_layout: layout,
+            ..config()
+        };
+        let mut gui = Gui::with_config("tabs_1_to_50", cfg, compare(&pairs[0]));
+        gui.settle();
+        let mut open = 1;
+        for n in [1, 5, 20, 50] {
+            for pair in &pairs[open..n] {
+                gui.drop_files(pair);
+            }
+            open = n;
+            assert_eq!(gui.app.tabs.len(), n);
+            for size in [egui::vec2(1280.0, 820.0), egui::vec2(640.0, 400.0)] {
+                gui.screen = size;
+                gui.frames(24);
+                gui.settle();
+                let view = format!("{layout:?} {n} tabs {}x{}", size.x, size.y);
+                // The strip scrolls: what is in view lies between its arrows, when it has them;
+                // the rest is cut off at them.
+                let arrow = |key: &'static str| {
+                    gui.widgets
+                        .iter()
+                        .find(|w| w.role != accesskit::Role::TextRun && w.label == tr(key))
+                        .map(|w| w.rect)
+                };
+                let strip = match (arrow("tab.scroll_left"), arrow("tab.scroll_right")) {
+                    (Some(l), Some(r)) if layout == TabLayoutMode::Horizontal => {
+                        Some((l.right(), r.left(), l.top() - 6.0..=l.bottom() + 6.0))
+                    }
+                    _ => None,
+                };
+                // The list of tabs, in the column at the left, scrolls between its search
+                // field, or the arrow above it, and the arrow below it.
+                let search = arrow("tab.search");
+                let list = search.map(|s| {
+                    let top = arrow("tab.page_above").map_or(s.bottom(), |a| a.bottom());
+                    let bottom = arrow("tab.page_below").map_or(f32::INFINITY, |a| a.top());
+                    (s.left()..=s.right(), top, bottom)
+                });
+                let in_view = |w: &Widget| {
+                    let on_strip = strip.as_ref().is_none_or(|(l, r, row)| {
+                        !row.contains(&w.rect.center().y)
+                            || (w.rect.left() >= l - 1.0 && w.rect.right() <= r + 1.0)
+                            || w.label == tr("tab.scroll_left")
+                            || w.label == tr("tab.scroll_right")
+                            || w.rect.left() >= *r
+                    });
+                    let in_list = list.as_ref().is_none_or(|(x, top, bottom)| {
+                        // A tab, or its close button.
+                        let of_list = x.contains(&w.rect.center().x) && w.label.contains(" ↔ ");
+                        !of_list || (w.rect.top() >= top - 1.0 && w.rect.bottom() <= bottom + 1.0)
+                    });
+                    on_strip && in_list
+                };
+                let tabs: Vec<&Widget> = gui
+                    .widgets
+                    .iter()
+                    .filter(|w| {
+                        w.label.contains(" ↔ ")
+                            && !matches!(w.role, accesskit::Role::TextRun | accesskit::Role::Label)
+                            && w.rect.width() > 0.0
+                            && in_view(w)
+                    })
+                    .collect();
+                if layout == TabLayoutMode::Horizontal {
+                    for t in &tabs {
+                        if t.rect.width() > TAB_MAX + 1.0 {
+                            found.push(format!("{view}: {:?} is {} wide", t.label, t.rect.width()));
+                        }
+                    }
+                }
+                let active = gui.app.tabs[gui.app.active].title();
+                // A narrow window folds the list into a rail, leaving the comparison its room.
+                let rail = layout == TabLayoutMode::Vertical
+                    && crate::ui::tabs::sidebar_frame(
+                        gui.app.cfg.vertical_tab_width,
+                        false,
+                        gui.screen.x,
+                    )
+                    .show_rail;
+                if !rail && !tabs.iter().any(|t| t.label.contains(&active)) {
+                    found.push(format!("{view}: the current tab {active:?} is not in view"));
+                }
+                crowded_among(
+                    gui.controls.iter().filter(|w| in_view(w)),
+                    gui.screen.x,
+                    &view,
+                    &mut found,
+                );
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Keyboard alone: in each view, Tab reaches every enabled control of the toolbars above the
+/// files, and whatever has the focus shows it, outlined in the focus color.
+#[test]
+fn tab_reaches_every_toolbar_control_and_shows_where_the_focus_is() {
+    use accesskit::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "one\ntwo\nthree\n"),
+            ("base.txt", "one\n2\nthree\n"),
+            ("right/a.txt", "one\n2\n3\n"),
+            ("a.csv", "id,name\n1,one\n2,two\n"),
+            ("b.csv", "id,name\n1,one\n2,TWO\n"),
+            ("a.xml", "<r><a>1</a></r>\n"),
+            ("b.xml", "<r><a>2</a></r>\n"),
+        ],
+    );
+    std::fs::write(d.join("a.bin"), [0_u8; 64]).unwrap();
+    std::fs::write(d.join("b.bin"), [1_u8; 64]).unwrap();
+    let views: [(&'static str, Option<OpenRequest>); 7] = [
+        ("keys_start", None),
+        (
+            "keys_text",
+            compare(&[d.join("left/a.txt"), d.join("right/a.txt")]),
+        ),
+        (
+            "keys_merge",
+            compare(&[
+                d.join("left/a.txt"),
+                d.join("base.txt"),
+                d.join("right/a.txt"),
+            ]),
+        ),
+        ("keys_folders", compare(&[d.join("left"), d.join("right")])),
+        ("keys_binary", compare(&[d.join("a.bin"), d.join("b.bin")])),
+        ("keys_table", compare(&[d.join("a.csv"), d.join("b.csv")])),
+        ("keys_xml", compare(&[d.join("a.xml"), d.join("b.xml")])),
+    ];
+    let mut found = Vec::new();
+    for (name, open) in views {
+        let mut gui = Gui::start(name, open);
+        gui.settle();
+        let focus_color = theme::palette(gui.app.cfg.dark_mode).focus;
+        // The toolbars: the controls between the tab strip and the panes, or the start page's.
+        let toolbar = |w: &Widget| {
+            matches!(w.role, Role::Button | Role::CheckBox | Role::ComboBox)
+                && w.enabled
+                && w.rect.top() > 80.0
+                && w.rect.bottom() < 200.0
+                && w.rect.width() > 0.0
+        };
+        let wanted: Vec<String> = gui
+            .widgets
+            .iter()
+            .filter(|w| toolbar(w))
+            .map(|w| w.label.clone())
+            .collect();
+        let mut reached = std::collections::HashSet::new();
+        let mut first = None;
+        for _ in 0..250 {
+            gui.tab(false);
+            let Some(f) = gui.focus.clone() else { continue };
+            let step = (f.label.clone(), f.rect.min.x as i32, f.rect.min.y as i32);
+            if first.as_ref() == Some(&step) {
+                break;
+            }
+            first.get_or_insert(step);
+            reached.insert(f.label.clone());
+            if f.rect.width() > 0.0 && f.rect.height() > 0.0 && f.role != Role::TextInput {
+                // An outline around it, or around what it is part of, as a tab's goes round
+                // its close button too.
+                let ringed = gui.shapes_in(f.rect.expand(40.0)).iter().any(|s| match s {
+                    egui::Shape::Rect(r) => {
+                        r.stroke.color == focus_color
+                            && r.stroke.width >= 1.0
+                            && r.rect.expand(2.0).contains_rect(f.rect)
+                    }
+                    _ => false,
+                });
+                if !ringed {
+                    found.push(format!(
+                        "{name}: {:?} {:?} has the focus without showing it",
+                        f.role, f.label
+                    ));
+                }
+            }
+        }
+        for label in wanted {
+            if !reached.contains(&label) {
+                found.push(format!("{name}: Tab never reaches {label:?}"));
+            }
+        }
+    }
+    found.dedup();
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// The steps of a documentation picture run in the window as a hand would run them: a file
+/// selected, then a click found by its name in the accessibility tree, then words typed into
+/// the field the click went to.
+#[test]
+fn screenshot_steps_select_click_and_type_before_the_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/sub/c.txt", "a\n"),
+            ("right/sub/c.txt", "b\n"),
+            ("left/d.txt", "same\n"),
+            ("right/d.txt", "same\n"),
+        ],
+    );
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::start("screenshot_steps", compare_folders(&roots));
+    gui.settle();
+    let steps = "select:sub/c.txt;click:drawer.toggle;click:baseline.title;\
+                 click:baseline.important;type:config";
+    gui.app.screenshot = Some(Screenshot {
+        path: d.join("shot.png"),
+        width: None,
+        steps: crate::ui::screenshot_steps::parse(steps).unwrap(),
+        stepped_at: 0.0,
+        frames: 0,
+        taken: None,
+    });
+    let mut n = 0;
+    while gui
+        .app
+        .screenshot
+        .as_ref()
+        .is_some_and(|s| !s.steps.is_empty())
+    {
+        n += 1;
+        assert!(
+            n < 3000,
+            "steps left: {:?}",
+            gui.app.screenshot.as_ref().map(|s| &s.steps)
+        );
+        gui.frame();
+    }
+    // The picture waits for what the last step set going to come to rest.
+    gui.frames(10);
+    assert!(gui
+        .app
+        .screenshot
+        .as_ref()
+        .is_some_and(|s| s.taken.is_none()));
+    gui.frames(40);
+    let Content::Folder(v) = gui.app.tabs[0].content.view() else {
+        panic!("not a folder compare");
+    };
+    assert_eq!(
+        v.cursor_position().map(|c| c.0).as_deref(),
+        Some("sub/c.txt")
+    );
+    assert!(v.drawer_open && v.drawer_tab == crate::ui::folder_view::FolderPanel::Baselines);
+    assert_eq!(v.baseline_panel.important, "config");
+    // The picture is asked for once the steps are done.
+    assert!(gui
+        .app
+        .screenshot
+        .as_ref()
+        .is_some_and(|s| s.taken.is_some()));
 }

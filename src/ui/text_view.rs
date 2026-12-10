@@ -79,20 +79,49 @@ const SIGN_X: f32 = 10.0;
 /// not saved.
 fn pane_state(ui: &mut Ui, access_key: &'static str, modified: bool) {
     let pal = widgets::pal(ui);
-    let access = RichText::new(tr(access_key)).small();
     let read_only = access_key != "label.writable";
-    ui.add(egui::Label::new(if read_only {
-        access.color(pal.warning)
-    } else {
-        access.color(pal.text_dim)
-    }))
-    .on_hover_text(match access_key {
+    let color = if read_only { pal.warning } else { pal.text_dim };
+    let tip = match access_key {
         "label.read_only" => tr("msg.readonly"),
         "label.compare_only" => tr("tip.compare_only"),
         "label.read_only_disk" => tr("tip.read_only_disk"),
         _ => tr("tip.writable"),
-    });
+    };
+    let access = RichText::new(tr(access_key)).small().color(color);
+    let width = |ui: &Ui, text: &str| {
+        ui.painter()
+            .layout_no_wrap(
+                text.to_string(),
+                egui::TextStyle::Small.resolve(ui.style()),
+                color,
+            )
+            .size()
+            .x
+    };
+    let mut words = width(ui, tr(access_key));
     if modified {
+        words += width(ui, tr("label.modified")) + ui.spacing().item_spacing.x;
+    }
+    // In a narrow pane, words longer than the room left beside the side's name, as some
+    // translations are, give way to icons saying the same, by their tips and to a screen
+    // reader.
+    const NAME_ROOM: f32 = 40.0;
+    let narrow = words > ui.available_width() - NAME_ROOM;
+    if narrow {
+        let icon = if read_only { Icon::Lock } else { Icon::Unlock };
+        let r = widgets::small_icon(ui, icon, color);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tr(access_key)));
+        r.on_hover_text(format!("{}: {tip}", tr(access_key)));
+    } else {
+        ui.add(egui::Label::new(access)).on_hover_text(tip);
+    }
+    if modified && narrow {
+        // A dot, as an unsaved tab shows.
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 3.5, pal.accent);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tr("label.modified")));
+        r.on_hover_text(format!("{}: {}", tr("label.modified"), tr("tip.modified")));
+    } else if modified {
         ui.add(egui::Label::new(
             RichText::new(tr("label.modified"))
                 .small()
@@ -1333,11 +1362,7 @@ fn row_marker(m: &table_match::MatchedRow, c: &Colors) -> (String, String, Optio
         mark.push('↕');
         tips.push(tr("table.state_moved"));
     }
-    (
-        mark,
-        tips.join(" · "),
-        fill.or(m.moved.then_some(c.moved)),
-    )
+    (mark, tips.join(" · "), fill.or(m.moved.then_some(c.moved)))
 }
 
 /// The source of `dst` with the changed cells of record `s` of `src` copied into record `t`,
@@ -8325,6 +8350,7 @@ impl TextView {
                             openable: !frozen,
                             filled: false,
                             quiet: copy.quiet,
+                            value_max: None,
                         },
                     )
                 });
@@ -8711,21 +8737,39 @@ impl TextView {
                     .size()
                     .x
             };
-            let width = text_w(label) + 32.0 + text_w(&destination) + 12.0;
+            // The destination is cut short rather than wrap the bar (its tooltip has the path):
+            // the end asks for room for some of it, and takes what the row has left.
+            const SHORTEST: f32 = 60.0;
+            let destination_w = text_w(&destination);
+            let width = text_w(label) + 32.0 + destination_w.min(SHORTEST) + 12.0;
+            let on_row = ui.max_rect().right() - ui.cursor().min.x >= width;
+            let row_left = if on_row {
+                ui.cursor().min.x
+            } else {
+                ui.max_rect().left()
+            };
             widgets::toolbar_end(ui, width, |ui| {
                 ui.add_space(4.0);
                 let r = widgets::bar_button(ui, modified, None, label, left == 0)
                     .on_hover_text(Cmd::Save.tip_if(keys));
-                let shown = ui.add(
-                    egui::Label::new(RichText::new(&destination).font(font.clone()).color(
-                        if modified || file.is_none() {
-                            pal.warning
-                        } else {
-                            pal.text_dim
-                        },
-                    ))
-                    .truncate(),
-                );
+                let room = (ui.cursor().max.x - row_left - ui.spacing().item_spacing.x)
+                    .max(SHORTEST.min(destination_w));
+                let color = if modified || file.is_none() {
+                    pal.warning
+                } else {
+                    pal.text_dim
+                };
+                let shown = ui
+                    .scope(|ui| {
+                        ui.set_max_width(room);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&destination).font(font.clone()).color(color),
+                            )
+                            .truncate(),
+                        )
+                    })
+                    .inner;
                 if let Some(path) = &output {
                     shown.on_hover_text(path.display().to_string());
                 }
@@ -11751,8 +11795,9 @@ impl TextView {
                     self.table.filter = filter;
                 }
             }
-            // How the table is shown, not which rows: apart, at the far end of the row.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // How the table is shown, not which rows: apart, at the far end of the row, or of a
+            // row of its own when the chips leave too little room.
+            widgets::row_end(ui, self.id.with("table_view_toggles"), |ui| {
                 widgets::toggle_button(
                     ui,
                     &mut self.table.changed_only,
@@ -14128,8 +14173,8 @@ impl TextView {
                         {
                             self.tree_mode = false;
                         }
-                        retry = widgets::bar_secondary_button(ui, tr("analysis.tree_retry"))
-                            .clicked();
+                        retry =
+                            widgets::bar_secondary_button(ui, tr("analysis.tree_retry")).clicked();
                     });
                 });
                 if !retry {
@@ -14212,7 +14257,11 @@ impl TextView {
                 self.semantic_filter = None;
             }
             for (kind, key, dot) in [
-                (semantic::ChangeKind::Added, "analysis.added", c.added_marker),
+                (
+                    semantic::ChangeKind::Added,
+                    "analysis.added",
+                    c.added_marker,
+                ),
                 (
                     semantic::ChangeKind::Removed,
                     "analysis.removed",

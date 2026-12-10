@@ -3973,8 +3973,9 @@ pub struct OxideMergeApp {
     /// done, then close; and the frames drawn so far.
     smoke: Option<(PathBuf, u32)>,
     /// `OXIDEMERGE_SCREENSHOT`: where to save a picture of the window once its compares are done,
-    /// then close; with the command named by `OXIDEMERGE_SCREENSHOT_COMMAND` (its label key, such
-    /// as `cmd.sync_folders`) run first; and the frames drawn so far.
+    /// then close; with the steps of `OXIDEMERGE_SCREENSHOT_COMMAND` (commands by their label
+    /// keys, such as `cmd.sync_folders`, clicks and selections) run first; and the frames drawn
+    /// so far.
     screenshot: Option<Screenshot>,
 }
 
@@ -3990,7 +3991,11 @@ pub fn screenshot_failed() -> bool {
 /// A picture of the window asked for by `OXIDEMERGE_SCREENSHOT`.
 struct Screenshot {
     path: PathBuf,
-    command: Option<Cmd>,
+    width: Option<u32>,
+    steps: std::collections::VecDeque<super::screenshot_steps::Step>,
+    /// When the last step was done, so that what it set going, such as a list scrolling to
+    /// what it opened, has come to rest in the picture.
+    stepped_at: f64,
     frames: u32,
     /// Set once the picture is asked for; true when it has been saved.
     taken: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -6303,15 +6308,23 @@ impl OxideMergeApp {
                 .filter(|p| !p.is_empty())
                 .map(|p| Screenshot {
                     path: PathBuf::from(p),
-                    command: std::env::var("OXIDEMERGE_SCREENSHOT_COMMAND")
+                    width: std::env::var("OXIDEMERGE_SCREENSHOT_WIDTH")
                         .ok()
-                        .and_then(|k| {
-                            let cmd = commands::PALETTE.iter().find(|c| c.label() == k);
-                            if cmd.is_none() {
-                                eprintln!("OXIDEMERGE_SCREENSHOT_COMMAND={k}: no such command");
-                            }
-                            cmd.copied()
-                        }),
+                        .and_then(|width| width.parse().ok())
+                        .filter(|&width| width > 0),
+                    steps: std::env::var("OXIDEMERGE_SCREENSHOT_COMMAND")
+                        .ok()
+                        .and_then(|spec| {
+                            super::screenshot_steps::parse(&spec)
+                                .map_err(|e| {
+                                    eprintln!("OXIDEMERGE_SCREENSHOT_COMMAND: {e}");
+                                    SCREENSHOT_FAILED
+                                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                                })
+                                .ok()
+                        })
+                        .unwrap_or_default(),
+                    stepped_at: 0.0,
                     frames: 0,
                     taken: None,
                 }),
@@ -13175,10 +13188,11 @@ impl OxideMergeApp {
         let mut m = self.menus();
         if cfg!(target_os = "macos") {
             // The menu bar is the title bar: its empty parts move and zoom the window.
+            // Not a stop for Tab: it is only where the window is dragged from.
             let bar = ui.interact(
                 ui.max_rect().expand2(vec2(10.0, 5.0)),
                 ui.scope_id().with("title_bar"),
-                Sense::click_and_drag(),
+                Sense::CLICK | Sense::DRAG,
             );
             bar.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TitleBar, true, "OxideMerge"));
             if bar.drag_started_by(egui::PointerButton::Primary) {
@@ -13205,7 +13219,7 @@ impl OxideMergeApp {
             let mut brand = logo.rect;
             // Narrow windows give the name's room to the menus and icons.
             let menu_font = egui::TextStyle::Button.resolve(ui.style());
-            let menu_width: f32 = MENUS
+            let titles: f32 = MENUS
                 .iter()
                 .map(|key| {
                     ui.fonts_mut(|f| {
@@ -13216,10 +13230,22 @@ impl OxideMergeApp {
                         )
                         .size()
                         .x
-                    }) + 2.0 * ui.spacing().button_padding.x
-                        + ui.spacing().item_spacing.x
+                    })
                 })
                 .sum();
+            let spaced = |ui: &egui::Ui| {
+                titles
+                    + MENUS.len() as f32
+                        * (2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x)
+            };
+            // Long titles in a narrow window sit closer together, so that the last one, Help
+            // in most languages, stays in the window.
+            // The logo is laid out already; the 12 points are the gap after it.
+            if ui.available_width() < spaced(ui) + 12.0 {
+                ui.spacing_mut().button_padding.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 2.0;
+            }
+            let menu_width = spaced(ui);
             let brand_width = ui.fonts_mut(|f| {
                 f.layout_no_wrap(
                     "OxideMerge".into(),
@@ -19033,8 +19059,6 @@ impl eframe::App for OxideMergeApp {
                         self.invalidate_tab_reveal();
                         ui.data_mut(|d| d.insert_temp(rail_id, frame.show_rail));
                     }
-                    let split_w = if frame.show_rail { 0.0 } else { 6.0 };
-                    let content_w = (window_w - frame.width - split_w).max(0.0);
                     ui.horizontal_top(|ui| {
                         let (side_rect, _) =
                             ui.allocate_exact_size(vec2(frame.width, h), Sense::hover());
@@ -19052,6 +19076,8 @@ impl eframe::App for OxideMergeApp {
                         if !frame.show_rail {
                             self.tab_splitter(ui, h, tabs_at.width);
                         }
+                        // What the list, its splitter and the gaps between them leave.
+                        let content_w = ui.available_width().max(0.0);
                         let (content_rect, _) =
                             ui.allocate_exact_size(vec2(content_w, h), Sense::hover());
                         let mut content = ui.new_child(
@@ -19319,6 +19345,8 @@ impl eframe::App for OxideMergeApp {
                 }
             }
         }
+        // Whatever has the keyboard is outlined, whatever drew it.
+        widgets::paint_focus(ctx);
         self.smoke_report(ctx);
         self.take_screenshot(ctx);
         // Every pass: multi-pass layout keeps the pass-0 start and finalizes on
@@ -19390,8 +19418,83 @@ impl OxideMergeApp {
                 .any(|t| matches!(t.content.outcome(), Some(Outcome::Busy)))
     }
 
-    /// For documentation pictures: once compares are done (or after about a minute), runs the
-    /// asked-for command, lets the window settle, saves a picture of it and closes it.
+    /// Runs one step of `OXIDEMERGE_SCREENSHOT_COMMAND`; false while it cannot be run yet, as
+    /// when the widget to click is not drawn yet. A step that never can be ends the program
+    /// without a picture.
+    fn screenshot_step(
+        &mut self,
+        step: &super::screenshot_steps::Step,
+        ctx: &egui::Context,
+    ) -> bool {
+        use super::screenshot_steps::{Step, StepPlugin};
+        let frames = self.screenshot.as_ref().map_or(0, |s| s.frames);
+        let done = match step {
+            Step::Run(cmd) => {
+                self.run(*cmd, ctx);
+                true
+            }
+            Step::Click(name) => ctx
+                .with_plugin(|p: &mut StepPlugin| {
+                    // The last click is still being given to the window.
+                    if p.clicking() {
+                        return false;
+                    }
+                    match p.find(name).map(|w| w.rect.center()) {
+                        Some(at) => {
+                            p.click(at);
+                            true
+                        }
+                        None => false,
+                    }
+                })
+                .unwrap_or(false),
+            Step::Type(text) => ctx
+                .with_plugin(|p: &mut StepPlugin| {
+                    let ready = !p.clicking();
+                    if ready {
+                        p.type_text(text);
+                    }
+                    ready
+                })
+                .unwrap_or(false),
+            Step::Key(key) => ctx
+                .with_plugin(|p: &mut StepPlugin| {
+                    let ready = !p.clicking();
+                    if ready {
+                        p.press(*key);
+                    }
+                    ready
+                })
+                .unwrap_or(false),
+            Step::Select(path) => {
+                let cfg = &self.cfg;
+                match self.tabs.get_mut(self.active).map(|t| t.content.view_mut()) {
+                    Some(Content::Folder(f)) if f.has_rel(path) => {
+                        f.select_rel(path, cfg);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+        };
+        // Two seconds or so at 60 frames a second, after the window has settled.
+        if !done && frames > 120 {
+            eprintln!("OXIDEMERGE_SCREENSHOT_COMMAND: {step:?} could not be done");
+            if matches!(step, Step::Click(_)) {
+                let names = ctx
+                    .with_plugin(|p: &mut StepPlugin| p.names().join("\n  "))
+                    .unwrap_or_default();
+                eprintln!("names shown:\n  {names}");
+            }
+            SCREENSHOT_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.screenshot = None;
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        done
+    }
+
+    /// Runs the documentation screenshot steps, waits for the window to settle and saves it.
     fn take_screenshot(&mut self, ctx: &egui::Context) {
         // A command such as synchronizing opens a dialog that works out what it shows in the
         // background; the picture is of what it shows once it has.
@@ -19399,12 +19502,26 @@ impl OxideMergeApp {
             || self
                 .tabs
                 .iter()
-                .any(|t| matches!(t.content.view(), Content::Folder(f) if f.sync_settling()));
+                .any(|t| matches!(t.content.view(), Content::Folder(f) if f.sync_settling() || f.dock_loading()));
         let Some(shot) = &mut self.screenshot else {
             return;
         };
+        if SCREENSHOT_FAILED.load(std::sync::atomic::Ordering::Relaxed) && shot.taken.is_none() {
+            self.screenshot = None;
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         shot.frames += 1;
         ctx.request_repaint();
+        if shot.steps.iter().any(|s| {
+            use super::screenshot_steps::Step;
+            matches!(s, Step::Click(_) | Step::Type(_) | Step::Key(_))
+        }) {
+            // Clicks find their widgets by name, in the accessibility tree.
+            ctx.enable_accesskit();
+            ctx.plugin_or_default::<super::screenshot_steps::StepPlugin>();
+        }
         if let Some(saved) = &shot.taken {
             let saved = saved.load(std::sync::atomic::Ordering::Acquire);
             if saved || shot.frames > 600 {
@@ -19421,10 +19538,19 @@ impl OxideMergeApp {
         if shot.frames < 10 || (busy && shot.frames < 3600) {
             return;
         }
-        if let Some(cmd) = shot.command.take() {
-            // Counted again from here, so what the command opens is drawn and done first.
-            shot.frames = 0;
-            self.run(cmd, ctx);
+        // Scrolling and opening animate for a few tenths of a second.
+        if shot.steps.is_empty() && ctx.input(|i| i.time) - shot.stepped_at < 0.6 {
+            return;
+        }
+        if let Some(step) = shot.steps.front().cloned() {
+            if self.screenshot_step(&step, ctx) {
+                if let Some(shot) = &mut self.screenshot {
+                    shot.steps.pop_front();
+                    shot.stepped_at = ctx.input(|i| i.time);
+                    // Counted again from here, so what the step opens is drawn and done first.
+                    shot.frames = 0;
+                }
+            }
             return;
         }
         let saved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -19432,6 +19558,7 @@ impl OxideMergeApp {
         // Counted again from here, so the time allowed for saving is not spent waiting.
         shot.frames = 0;
         let path = shot.path.clone();
+        let width = shot.width;
         let ppp = ctx.pixels_per_point();
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
             egui::ScreenshotCallback::new(move |img| {
@@ -19443,6 +19570,17 @@ impl OxideMergeApp {
                         // leaves for them: the picture would have an empty corner.
                         if cfg!(target_os = "macos") {
                             paint_window_buttons(&mut i, ppp);
+                        }
+                        if let Some(width) = width.filter(|&width| width != i.width()) {
+                            let height = (f64::from(i.height()) * f64::from(width)
+                                / f64::from(i.width()))
+                            .round() as u32;
+                            i = image::imageops::resize(
+                                &i,
+                                width,
+                                height.max(1),
+                                image::imageops::FilterType::Lanczos3,
+                            );
                         }
                         i.save(&path).map_err(|e| e.to_string())
                     })

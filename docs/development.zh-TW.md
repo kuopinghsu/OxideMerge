@@ -217,8 +217,35 @@ OXIDEMERGE_CONFIG_DIR=/tmp/shots OXIDEMERGE_SCREENSHOT=xml-tree.png \
   target/release/oxidemerge samples/xml/catalog-left.xml samples/xml/catalog-right.xml
 ```
 
-視窗大小為 1280 × 820，在 Retina 螢幕上圖片寬 2560 像素；`docs/images` 中的圖片會縮成 1600
-像素寬（`sips --resampleWidth 1600`）。
+`OXIDEMERGE_SCREENSHOT_COMMAND` 也可以放入以 `;` 分隔的多個步驟，依序執行，每一步都等視窗在前一步後
+穩定下來才開始：
+
+- 命令的標籤鍵，同上；
+- `click:<名稱>`：在無障礙樹中找到該名稱最上層、可用的元件並點一下。名稱可以是標籤鍵（例如
+  `drawer.toggle` 或 `btn.edit`，依視窗的語言讀取），也可以是文字本身。沒有名稱完全相同的元件時，
+  會點名稱以它開頭或包含它的元件，例如名為 `<cat:catalog>` 的樹狀列；
+- `select:<路徑>`：將比較資料夾中該相對路徑的檔案或資料夾設為資料夾比較的目前項目；
+- `type:<文字>`：在點選的欄位中輸入文字；
+- `key:<名稱>`：按一下按鍵，名稱依 egui 的命名，例如 `Escape` 或 `Enter`。
+
+某一步在約兩秒內無法完成時，程式會不儲存圖片就結束，並列出視窗中顯示的名稱。例如，資料夾比較的
+審閱工作區：
+
+```bash
+OXIDEMERGE_SCREENSHOT=review.png \
+  OXIDEMERGE_SCREENSHOT_COMMAND='select:src/main.rs;click:drawer.toggle' \
+  target/release/oxidemerge samples/left samples/right
+```
+
+在 macOS 上，或在已安裝 GNU Make 的 Windows 桌面上開啟 Git Bash，從儲存庫根目錄執行
+`make update-snapshots`，即可建置發行版並更新英文與繁體中文使用手冊的畫面截圖。
+若只要更新兩種語言的指定圖片，請執行 `make update-snapshots ARGS="start text"`。
+若 Windows 未安裝 GNU Make，請在 Git Bash 執行 `cargo build --release`，再執行
+`bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`。三張 P4V 圖片需在 Perforce 中手動擷取。
+
+OxideMerge 會將使用手冊的截圖儲存為 1600 像素寬，並維持原始長寬比。直接使用
+`OXIDEMERGE_SCREENSHOT` 擷取時，預設採用視窗實際繪製的大小，也可用
+`OXIDEMERGE_SCREENSHOT_WIDTH` 指定圖片寬度。
 
 在 macOS 上，視窗按鈕（關閉、縮到最小、放大）是系統畫的，不是程式畫的，所以儲存圖片時會補畫在左上角
 留給它們的空白處。在這之前擷取的圖片，可以執行

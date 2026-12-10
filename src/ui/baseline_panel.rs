@@ -54,7 +54,7 @@ fn summarize(
 pub struct BaselinePanel {
     specs: [String; 2],
     pub open: bool,
-    important: String,
+    pub(crate) important: String,
     impact_enabled: bool,
     job: Option<Task<ResultSet>>,
     result: Option<std::sync::Arc<ResultSet>>,
@@ -194,12 +194,14 @@ impl BaselinePanel {
             changed |=
                 widgets::checkbox(ui, &mut self.impact_enabled, tr("impact.title")).changed();
             ui.horizontal(|ui| {
-                ui.label(tr("baseline.important"));
+                let caption = ui.label(tr("baseline.important"));
                 changed |= ui
                     .add(
                         egui::TextEdit::singleline(&mut self.important)
                             .desired_width(f32::INFINITY),
                     )
+                    // A screen reader names the field by its caption.
+                    .labelled_by(caption.id)
                     .changed();
             });
             if changed {

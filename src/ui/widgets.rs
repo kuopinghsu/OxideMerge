@@ -122,9 +122,17 @@ pub fn typing(ctx: &egui::Context) -> bool {
         .is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
 }
 
+fn ring_drawn_id() -> egui::Id {
+    egui::Id::unique("oxidemerge_focus_ring_drawn")
+}
+
 /// Focus-colored outline around a widget that has keyboard focus (focus only moves with Tab).
 pub fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, radius: u8) {
     if resp.has_focus() {
+        // Drawn here, to this widget's shape: [`paint_focus`] leaves it be.
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(ring_drawn_id(), (resp.id, pass)));
         ui.painter().rect_stroke(
             rect.expand(1.5),
             radius as f32 + 1.5,
@@ -132,6 +140,39 @@ pub fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, radius: u8) {
             StrokeKind::Outside,
         );
     }
+}
+
+/// Outlines the widget with the keyboard focus in the focus color, at the end of a frame, for
+/// those that do not draw a [`focus_ring`] of their own: egui's buttons, menu titles and
+/// check boxes show it only as they show the pointer over them. Text fields show it by their
+/// cursor and border.
+pub fn paint_focus(ctx: &egui::Context) {
+    let Some(id) = ctx.memory(|m| m.focused()) else {
+        return;
+    };
+    let drawn = ctx.data(|d| d.get_temp::<(egui::Id, u64)>(ring_drawn_id()));
+    if drawn == Some((id, ctx.cumulative_pass_nr()))
+        || egui::text_edit::TextEditState::load(ctx, id).is_some()
+    {
+        return;
+    }
+    let Some(r) = ctx.read_response(id) else {
+        return;
+    };
+    // A popup that just closed keeps the focus for a frame, on a layer no longer shown.
+    if !r.rect.is_positive() || !ctx.memory(|m| m.areas().is_visible(&r.layer_id)) {
+        return;
+    }
+    let color = theme::palette(ctx.global_style().visuals.dark_mode).focus;
+    // Cut off where the widget is, as a list scrolled under its edge cuts it.
+    ctx.layer_painter(r.layer_id)
+        .with_clip_rect(r.interact_rect.expand(4.0))
+        .rect_stroke(
+            r.rect.expand(1.5),
+            theme::radius::SM as f32 + 1.5,
+            Stroke::new(2.0_f32, color),
+            StrokeKind::Outside,
+        );
 }
 
 /// The fill of a raised control: rest, under the pointer or pressed.
@@ -1034,6 +1075,26 @@ pub fn toolbar_reserve(ui: &Ui, width: f32) -> bool {
     fits
 }
 
+/// Lays out `add` at the right end of a `horizontal_wrapped` row, or on a row of its own when
+/// what is already on the row leaves it too little room, rather than over it. Its width is
+/// remembered under `id` from the frame before.
+pub fn row_end<R>(ui: &mut Ui, id: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let width: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let on_row = ui.cursor().min.x > ui.max_rect().min.x + 1.0;
+    // In a wrapped row, what is left of it is what lies right of the cursor.
+    let left = ui.max_rect().right() - ui.cursor().min.x;
+    if on_row && left < width + ui.spacing().item_spacing.x {
+        ui.end_row();
+    }
+    let r = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let r = add(ui);
+        (r, ui.min_rect().width())
+    });
+    let (r, used) = r.inner;
+    ui.data_mut(|d| d.insert_temp(id, used));
+    r
+}
+
 /// Whether `ui` is on the row of a [`toolbar`] being laid out, rather than in a popup opened
 /// from it.
 fn in_toolbar(ui: &Ui) -> bool {
@@ -1852,6 +1913,8 @@ pub struct ChipOpts<'a> {
     pub filled: bool,
     /// Dim the value (neutral states such as "Defaults").
     pub quiet: bool,
+    /// The widest the value is shown, cut short beyond: for a row short of room.
+    pub value_max: Option<f32>,
 }
 
 impl Default for ChipOpts<'_> {
@@ -1861,6 +1924,7 @@ impl Default for ChipOpts<'_> {
             openable: true,
             filled: true,
             quiet: false,
+            value_max: None,
         }
     }
 }
@@ -1906,7 +1970,8 @@ pub fn chip_button_named(
         p.text_dim,
     );
     const VALUE_MAX: f32 = 260.0;
-    let value_g = elided_galley(ui, value, value_font, VALUE_MAX, value_color);
+    let value_max = opts.value_max.unwrap_or(VALUE_MAX).min(VALUE_MAX);
+    let value_g = elided_galley(ui, value, value_font, value_max, value_color);
     // Match neighbouring toolbar icon buttons when this chip sits in an outlined group.
     let icon_w = if opts.filled {
         theme::icon_px(14.0)
@@ -2245,8 +2310,7 @@ pub fn empty_state(
         match mark {
             StateMark::Icon(icon) => {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, theme::radius::XL, p.control);
+                ui.painter().rect_filled(rect, theme::radius::XL, p.control);
                 icons::paint(ui.painter(), rect.shrink(10.0), icon, p.text_dim);
             }
             StateMark::Spinner => {
@@ -2264,9 +2328,7 @@ pub fn empty_state(
         );
         if let Some(detail) = detail.filter(|d| !d.is_empty()) {
             ui.add_space(2.0);
-            ui.add(
-                egui::Label::new(egui::RichText::new(detail).color(p.text_dim)).wrap(),
-            );
+            ui.add(egui::Label::new(egui::RichText::new(detail).color(p.text_dim)).wrap());
         }
         ui.add_space(12.0);
         ui.scope(|ui| {
@@ -2277,12 +2339,7 @@ pub fn empty_state(
 }
 
 /// [`empty_state`] in the danger color with a warning icon.
-pub fn error_state(
-    ui: &mut Ui,
-    title: &str,
-    detail: Option<&str>,
-    actions: impl FnOnce(&mut Ui),
-) {
+pub fn error_state(ui: &mut Ui, title: &str, detail: Option<&str>, actions: impl FnOnce(&mut Ui)) {
     empty_state(
         ui,
         StateMark::Icon(Icon::Warning),
