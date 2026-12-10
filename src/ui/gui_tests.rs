@@ -15861,7 +15861,9 @@ fn screenshot_steps_select_click_and_type_before_the_picture() {
         width: None,
         steps: crate::ui::screenshot_steps::parse(steps).unwrap(),
         stepped_at: 0.0,
+        started: std::time::Instant::now(),
         frames: 0,
+        tried: 0,
         taken: None,
     });
     let mut n = 0;
@@ -15902,4 +15904,59 @@ fn screenshot_steps_select_click_and_type_before_the_picture() {
         .screenshot
         .as_ref()
         .is_some_and(|s| s.taken.is_some()));
+}
+
+/// A click needs several frames to finish. Time spent settling or waiting for a load is
+/// counted in `frames`, not in the per-step timeout: otherwise the first click after a long
+/// wait would fail before it was ever tried.
+#[test]
+fn screenshot_click_still_runs_after_a_long_settle() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "a\n"),
+            ("right/a.txt", "b\n"),
+        ],
+    );
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::start("screenshot_click_after_settle", compare_folders(&roots));
+    gui.settle();
+    assert!(gui.shows(tr("drawer.toggle")));
+    gui.app.screenshot = Some(Screenshot {
+        path: d.join("shot.png"),
+        width: None,
+        steps: crate::ui::screenshot_steps::parse("click:drawer.toggle").unwrap(),
+        stepped_at: 0.0,
+        started: std::time::Instant::now(),
+        // Past the old `frames > 120` timeout, as after a slow first compare or dock load.
+        frames: 500,
+        tried: 0,
+        taken: None,
+    });
+    let mut n = 0;
+    while gui
+        .app
+        .screenshot
+        .as_ref()
+        .is_some_and(|s| !s.steps.is_empty())
+    {
+        n += 1;
+        assert!(
+            n < 200,
+            "click never finished; steps left: {:?}",
+            gui.app.screenshot.as_ref().map(|s| &s.steps)
+        );
+        gui.frame();
+        assert!(
+            !crate::ui::app::screenshot_failed(),
+            "click timed out using settle frames instead of try frames"
+        );
+    }
+    assert!(!crate::ui::app::screenshot_failed());
+    let Content::Folder(v) = gui.app.tabs[0].content.view() else {
+        panic!("not a folder compare");
+    };
+    assert!(v.drawer_open);
 }

@@ -3980,6 +3980,9 @@ pub struct OxideMergeApp {
     /// keys, such as `cmd.sync_folders`, clicks and selections) run first; and the frames drawn
     /// so far.
     screenshot: Option<Screenshot>,
+    /// When a documentation screenshot asked the window to close: if the close is cancelled or
+    /// ignored (seen on Windows), the process still ends shortly after.
+    screenshot_closing: Option<std::time::Instant>,
 }
 
 /// Set when the picture `OXIDEMERGE_SCREENSHOT` asks for was not saved.
@@ -3999,10 +4002,21 @@ struct Screenshot {
     /// When the last step was done, so that what it set going, such as a list scrolling to
     /// what it opened, has come to rest in the picture.
     stepped_at: f64,
+    /// When this capture started, for a wall-clock deadline independent of frame rate.
+    started: std::time::Instant,
+    /// Frames since the last successful step or start: settle delay and busy waits.
     frames: u32,
+    /// Frames spent trying the current step after the window was ready. Separate from
+    /// [`Self::frames`] so a long first load or dock preview does not burn the step timeout.
+    tried: u32,
     /// Set once the picture is asked for; true when it has been saved.
     taken: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
+
+/// Wall-clock limit for one `OXIDEMERGE_SCREENSHOT` run, under the script's 120s kill.
+const SCREENSHOT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(100);
+/// After the picture is done, how long to wait for a normal close before ending the process.
+const SCREENSHOT_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The close, minimize and zoom buttons of a macOS window, as the system draws them: their
 /// fill and their rim. Measured on macOS 26, where they are 14 points across, 23 apart, with
@@ -6346,9 +6360,12 @@ impl OxideMergeApp {
                         })
                         .unwrap_or_default(),
                     stepped_at: 0.0,
+                    started: std::time::Instant::now(),
                     frames: 0,
+                    tried: 0,
                     taken: None,
                 }),
+            screenshot_closing: None,
         };
         app.text_layout = (app.cfg.collapse_unchanged, app.cfg.word_wrap);
         crate::core::fsutil::set_backup(app.cfg.backup_on_save);
@@ -18902,18 +18919,30 @@ impl eframe::App for OxideMergeApp {
                 .iter()
                 .any(|t| matches!(t.content.view(), Content::Folder(f) if f.syncing()));
         // Quitting (⌘Q, the Dock, logging out) turns into a close request, which a sync
-        // refuses below and unsaved changes ask about.
+        // refuses below and unsaved changes ask about. Automated screenshot/smoke closes set
+        // `allow_close` and must not be cancelled, or the process can sit open forever.
         #[cfg(target_os = "macos")]
-        crate::ui::macos::set_guarded((unsaved && !self.allow_close) || syncing);
-        if ctx.input(|i| i.viewport().close_requested()) && syncing {
+        crate::ui::macos::set_guarded((unsaved && !self.allow_close) || (syncing && !self.allow_close));
+        if ctx.input(|i| i.viewport().close_requested()) && syncing && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_queue.clear();
-            self.allow_close = false;
             self.notify(tr("folder_sync.wait_to_close"));
         } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && unsaved {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_queue.clear();
             self.prompt = Some(Prompt::Exit);
+        }
+        if let Some(at) = self.screenshot_closing {
+            if at.elapsed() >= SCREENSHOT_CLOSE_GRACE {
+                // Close was ignored or cancelled; documentation captures must still end.
+                // Tests drive the window without a real OS close, so they must not exit the process.
+                if cfg!(test) {
+                    self.screenshot_closing = None;
+                } else {
+                    std::process::exit(if screenshot_failed() { 2 } else { 0 });
+                }
+            }
+            ctx.request_repaint();
         }
 
         let focused = ctx.input(|i| i.focused);
@@ -19447,7 +19476,7 @@ impl OxideMergeApp {
         ctx: &egui::Context,
     ) -> bool {
         use super::screenshot_steps::{Step, StepPlugin};
-        let frames = self.screenshot.as_ref().map_or(0, |s| s.frames);
+        let tried = self.screenshot.as_ref().map_or(0, |s| s.tried);
         let done = match step {
             Step::Run(cmd) => {
                 self.run(*cmd, ctx);
@@ -19482,8 +19511,8 @@ impl OxideMergeApp {
                 }
             }
         };
-        // Two seconds or so at 60 frames a second, after the window has settled.
-        if !done && frames > 120 {
+        // Two seconds or so at 60 frames a second of trying this step, not of earlier waits.
+        if !done && tried > 120 {
             eprintln!("OXIDEMERGE_SCREENSHOT_COMMAND: {step:?} could not be done");
             if matches!(step, Step::Click(_)) {
                 let names = ctx
@@ -19492,11 +19521,19 @@ impl OxideMergeApp {
                 eprintln!("names shown:\n  {names}");
             }
             SCREENSHOT_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
-            self.screenshot = None;
-            self.allow_close = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.finish_screenshot(ctx);
         }
         done
+    }
+
+    /// Ends a documentation screenshot: ask the window to close, and remember when, so a
+    /// cancelled or ignored close still ends the process.
+    fn finish_screenshot(&mut self, ctx: &egui::Context) {
+        self.screenshot = None;
+        self.allow_close = true;
+        self.screenshot_closing = Some(std::time::Instant::now());
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        ctx.request_repaint();
     }
 
     /// Runs the documentation screenshot steps, waits for the window to settle and saves it.
@@ -19511,10 +19548,18 @@ impl OxideMergeApp {
         let Some(shot) = &mut self.screenshot else {
             return;
         };
+        if shot.started.elapsed() >= SCREENSHOT_DEADLINE {
+            eprintln!(
+                "{}: timed out after {}s",
+                shot.path.display(),
+                shot.started.elapsed().as_secs()
+            );
+            SCREENSHOT_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.finish_screenshot(ctx);
+            return;
+        }
         if SCREENSHOT_FAILED.load(std::sync::atomic::Ordering::Relaxed) && shot.taken.is_none() {
-            self.screenshot = None;
-            self.allow_close = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.finish_screenshot(ctx);
             return;
         }
         shot.frames += 1;
@@ -19534,9 +19579,7 @@ impl OxideMergeApp {
                     eprintln!("{}: the window gave no picture", shot.path.display());
                     SCREENSHOT_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-                self.screenshot = None;
-                self.allow_close = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.finish_screenshot(ctx);
             }
             return;
         }
@@ -19548,12 +19591,14 @@ impl OxideMergeApp {
             return;
         }
         if let Some(step) = shot.steps.front().cloned() {
+            shot.tried = shot.tried.saturating_add(1);
             if self.screenshot_step(&step, ctx) {
                 if let Some(shot) = &mut self.screenshot {
                     shot.steps.pop_front();
                     shot.stepped_at = ctx.input(|i| i.time);
                     // Counted again from here, so what the step opens is drawn and done first.
                     shot.frames = 0;
+                    shot.tried = 0;
                 }
             }
             return;
@@ -19562,6 +19607,7 @@ impl OxideMergeApp {
         shot.taken = Some(saved.clone());
         // Counted again from here, so the time allowed for saving is not spent waiting.
         shot.frames = 0;
+        shot.tried = 0;
         let path = shot.path.clone();
         let width = shot.width;
         let ppp = ctx.pixels_per_point();

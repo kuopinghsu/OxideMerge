@@ -263,8 +263,11 @@ selected images in both languages. The command validates the requested names bef
 replaces the guide images after all requested captures succeed. On Linux without a display, the
 script starts Xvfb (install `xvfb` or `xorg-x11-server-Xvfb`) and uses Mesa software rendering. On
 Windows without GNU Make, run `cargo build --release`, then
-`bash scripts/doc-screenshots.sh target/release/oxidemerge.exe` from Git Bash. The three P4V
-pictures are taken by hand in Perforce.
+`bash scripts/doc-screenshots.sh target/release/oxidemerge.exe` from Git Bash. A capture that does
+not finish within about two minutes is ended with `taskkill` on Windows (Git Bash cannot
+`SIGKILL` a native `.exe`) and with `kill -KILL` elsewhere; the program also ends itself after a
+wall-clock deadline if the window close is ignored. The three P4V pictures are taken by hand in
+Perforce.
 
 OxideMerge saves guide screenshots at 1600 pixels wide while preserving their aspect ratio.
 Direct captures with `OXIDEMERGE_SCREENSHOT` use the window's rendered size unless

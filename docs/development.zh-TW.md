@@ -243,7 +243,9 @@ OXIDEMERGE_SCREENSHOT=review.png \
 指令會先檢查指定的圖片名稱，等所有截圖都成功後才替換手冊中的圖片。
 在沒有顯示器的 Linux 上，腳本會啟動 Xvfb（請安裝 `xvfb` 或 `xorg-x11-server-Xvfb`），並使用 Mesa
 軟體繪製。若 Windows 未安裝 GNU Make，請在 Git Bash 執行 `cargo build --release`，再執行
-`bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`。三張 P4V 圖片需在 Perforce 中手動擷取。
+`bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`。若單次擷取超過約兩分鐘仍未結束，
+Windows 會以 `taskkill` 結束行程（Git Bash 無法對原生 `.exe` 送出 `SIGKILL`），其他平台則用
+`kill -KILL`；若視窗關閉被忽略，程式也會依牆上時間期限自行結束。三張 P4V 圖片需在 Perforce 中手動擷取。
 
 OxideMerge 會將使用手冊的截圖儲存為 1600 像素寬，並維持原始長寬比。直接使用
 `OXIDEMERGE_SCREENSHOT` 擷取時，預設採用視窗實際繪製的大小，也可用

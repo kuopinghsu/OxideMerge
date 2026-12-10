@@ -2064,8 +2064,9 @@ fn main() -> ExitCode {
         viewport,
         #[cfg(target_os = "linux")]
         event_loop_builder: wslg_event_loop_builder(),
-        // Automated window checks leave the user's window size and place alone.
-        persist_window: std::env::var_os("OXIDEMERGE_SMOKE_REPORT").is_none(),
+        // Automated window checks and documentation pictures leave the user's window alone.
+        persist_window: std::env::var_os("OXIDEMERGE_SMOKE_REPORT").is_none()
+            && std::env::var_os("OXIDEMERGE_SCREENSHOT").is_none(),
         // A settings folder of its own keeps the window state there too.
         persistence_path: config::config_dir_overridden()
             .then(config::config_dir)

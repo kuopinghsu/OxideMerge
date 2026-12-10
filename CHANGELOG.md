@@ -58,6 +58,13 @@ release on GitHub uses its section of this file as the release notes.
 - The merge bar names the file *Save result* writes to, with its whole path on hover, and says
   when the result is not saved, or that *Save result* will ask where to save it.
 
+### Fixed
+
+- `make update-snapshots` on Windows no longer hangs after a 120-second capture timeout: Git Bash
+  cannot `SIGKILL` a native `oxidemerge.exe`, so the script ends it with `taskkill`, and a
+  documentation screenshot that cannot close the window still exits on a wall-clock deadline.
+  MSYS no longer rewrites `OXIDEMERGE_SCREENSHOT_COMMAND` paths such as `select:src/...`.
+
 ### Changed
 
 - Screen readers name the *Important path fragments* field of the baseline panel by its caption.

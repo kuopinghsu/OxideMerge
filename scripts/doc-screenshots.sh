@@ -71,10 +71,48 @@ fi
 native_work=$work
 if [ -n "$exe" ]; then
   native_work=$(cygpath -am "$work")
-  # The app receives native paths for absolute arguments and keeps the screenshot steps verbatim.
+  # The app receives native paths for absolute arguments and keeps the screenshot steps verbatim
+  # (including `select:src/...` and `click:...` values that look like Unix paths to MSYS).
   export MSYS2_ARG_CONV_EXCL='*'
-  export MSYS2_ENV_CONV_EXCL='OXIDEMERGE_CONFIG_DIR;OXIDEMERGE_SCREENSHOT'
+  export MSYS2_ENV_CONV_EXCL='OXIDEMERGE_CONFIG_DIR;OXIDEMERGE_SCREENSHOT;OXIDEMERGE_SCREENSHOT_COMMAND;OXIDEMERGE_SCREENSHOT_WIDTH'
 fi
+
+# Whether a background OxideMerge started from this shell is still alive.
+pid_alive() {
+  kill -0 "$1" 2>/dev/null
+}
+
+# End a hung capture. Git Bash cannot SIGKILL a native Win32 process; taskkill can.
+# Use single-slash options: MSYS2_ARG_CONV_EXCL='*' is set for the whole script, so
+# `//F` is not rewritten to `/F` and taskkill would reject it.
+stop_pid() {
+  local pid=$1 winpid=
+  if [ -n "$exe" ]; then
+    if [ -r "/proc/$pid/winpid" ]; then
+      winpid=$(tr -d '[:space:]' <"/proc/$pid/winpid")
+    else
+      winpid=$(ps -p "$pid" -o winpid= 2>/dev/null | tr -d '[:space:]')
+    fi
+    # Only the Windows PID: the MSYS $! value is not a Win32 PID and must not be
+    # passed to taskkill (/T would kill an unrelated process tree if one matched).
+    if [ -n "$winpid" ]; then
+      taskkill /F /T /PID "$winpid" >/dev/null 2>&1 || true
+    fi
+  else
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  # Reap without blocking forever if the kill did not take (seen on Windows).
+  local i
+  for i in $(seq 20); do
+    pid_alive "$pid" || break
+    sleep 0.25
+  done
+  if pid_alive "$pid"; then
+    return 1
+  fi
+  wait "$pid" 2>/dev/null || true
+  return 0
+}
 p4demo=$work/p4demo
 mkdir -p "$p4demo"
 printf '# Server settings\nhost = localhost\nport = 8080\ntimeout = 30\nlog_level = info\n' \
@@ -109,14 +147,15 @@ shot() {
       OXIDEMERGE_SCREENSHOT=$native_work/$name-$lang.png OXIDEMERGE_SCREENSHOT_WIDTH=1600 \
       OXIDEMERGE_SCREENSHOT_COMMAND=$steps "$bin" "$@" >/dev/null 2>"$log" &
     local pid=$! deadline=$((SECONDS + 120))
-    while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
+    while pid_alive "$pid" && [ "$SECONDS" -lt "$deadline" ]; do
       sleep 0.25
     done
-    if kill -0 "$pid" 2>/dev/null; then
-      kill -KILL "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
+    if pid_alive "$pid"; then
       echo "FAILED $lang/$name: OxideMerge did not finish after 120 seconds. Check the desktop session." >&2
       cat "$log" >&2
+      if ! stop_pid "$pid"; then
+        echo "FAILED $lang/$name: process $pid is still running after kill; end oxidemerge.exe in Task Manager if needed." >&2
+      fi
       exit 1
     fi
     wait "$pid" || status=$?
