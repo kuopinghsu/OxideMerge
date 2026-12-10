@@ -305,7 +305,9 @@ addEventListener('beforeprint',()=>{printing=true;$('.stat .v[data-v]').forEach(
 addEventListener('afterprint',()=>{if(opened)printed().forEach((d,i)=>d.open=opened[i]);opened=null});
 let status='all',kind='all',mode='path',toc;
 const q=id('q'),qm=id('qm'),count=id('count'),files=$('.file[data-status]'),words=new Map();
-function text(h){let t=words.get(h);if(t==null){t=all(h,'table.s2 tr:not(.more)>td:not(.n)').map(c=>c.textContent).join('\n').toLowerCase();words.set(h,t)}return t}
+function text(h){let t=words.get(h);if(t==null){const cells=all(h,'table.s2 tr:not(.more)>td:not(.n)');
+// Summary list items have no tables: search their heading/position text instead.
+t=(cells.length?cells.map(c=>c.textContent).join('\n'):(h.querySelector('.hh')||h).textContent).toLowerCase();words.set(h,t)}return t}
 function tocLink(x){if(!toc)toc=new Map($('.toc a').map(a=>[a.getAttribute('href').slice(1),a]));return toc.get(x)}
 function kindOk(h){return kind==='all'||h.dataset.kind===kind}
 function markChips(sel,key,val){$(sel).forEach(c=>{const on=c.dataset[key]===val;c.classList.toggle('on',on);c.setAttribute('aria-pressed',on)})}
@@ -411,20 +413,31 @@ pub(crate) fn kind(result: &DiffResult, b: usize) -> (&'static str, &'static str
     }
 }
 
-/// How many non-ignored differences fall into each CSS kind (`add` / `del` / `chg` / `conf`).
-fn kind_counts(result: &DiffResult) -> [usize; 4] {
+fn kind_slot(class: &str) -> usize {
+    match class {
+        "add" => 0,
+        "del" => 1,
+        "conf" => 3,
+        _ => 2,
+    }
+}
+
+fn tally_kind(counts: &mut [usize; 4], result: &DiffResult, b: usize) {
+    if result.blocks.get(b).is_some_and(|blk| blk.ignored) {
+        return;
+    }
+    counts[kind_slot(kind(result, b).0)] += 1;
+}
+
+/// How many of the given blocks fall into each CSS kind (`add` / `del` / `chg` / `conf`).
+/// Pass only the hunks actually emitted so chips match filterable `.hunk` nodes.
+fn kind_counts_blocks(
+    result: &DiffResult,
+    blocks: impl IntoIterator<Item = usize>,
+) -> [usize; 4] {
     let mut counts = [0usize; 4];
-    for b in 0..result.blocks.len() {
-        if result.blocks[b].ignored {
-            continue;
-        }
-        let i = match kind(result, b).0 {
-            "add" => 0,
-            "del" => 1,
-            "conf" => 3,
-            _ => 2,
-        };
-        counts[i] += 1;
+    for b in blocks {
+        tally_kind(&mut counts, result, b);
     }
     counts
 }
@@ -1534,7 +1547,8 @@ pub fn text_report(
     sides(&mut out, titles);
     rules_note(&mut out, rules);
     let s = result.stats();
-    let kinds = kind_counts(result);
+    // Chips and the distribution bar match filterable `.hunk` nodes, not blocks left out.
+    let kinds = kind_counts_blocks(result, list.iter().take(listed).map(|(b, _)| *b));
     let parts = kind_parts(kinds);
     let mut cards = vec![("acc", total.to_string(), tr("report.differences"))];
     if n == 2 {
@@ -2428,10 +2442,6 @@ fn folder_report_within(
             let list = hunks(result);
             total = list.len();
             any_hunks = true;
-            let kc = kind_counts(result);
-            for (i, n) in kc.into_iter().enumerate() {
-                kind_tally[i] += n;
-            }
             if n == 2 {
                 stat_badges(&mut badges, &result.stats());
             } else {
@@ -2481,6 +2491,8 @@ fn folder_report_within(
                 }
                 budget -= cost;
                 rendered += 1;
+                // Only rendered hunks are filterable; leave left-out blocks out of the chips.
+                tally_kind(&mut kind_tally, result, h.0);
                 let mut extra = block_extra(&reads, docs, result, h.0, &records);
                 extra.path = rel.clone();
                 if hunk_html(
@@ -3054,6 +3066,14 @@ mod tests {
             "{shown}"
         );
         assert!(html.contains(&card(3 * 2000 - shown, "report.blocks_left_out")));
+        // Kind chips match the filterable hunks on the page, not the left-out blocks.
+        assert!(
+            html.contains(&format!(
+                "data-kind=\"all\" onclick=\"oxmKind(this)\">{}<span class=\"n\">{shown}</span>",
+                esc(tr("report.all"))
+            )),
+            "chip total {shown}"
+        );
         let limit = trf(
             "report.omit_limit",
             &[
@@ -3213,6 +3233,15 @@ mod tests {
         );
         assert_eq!(html.matches("<li id=\"d").count(), REPORT_ROWS);
         assert!(!html.contains(&format!("<li id=\"d{REPORT_ROWS}\">")));
+        // Chips count listed summary rows, not the five differences left out.
+        assert!(html.contains(&format!(
+            "data-kind=\"all\" onclick=\"oxmKind(this)\">{}<span class=\"n\">{REPORT_ROWS}</span>",
+            esc(tr("report.all"))
+        )));
+        assert!(!html.contains(&format!(
+            "data-kind=\"all\" onclick=\"oxmKind(this)\">{}<span class=\"n\">{total}</span>",
+            esc(tr("report.all"))
+        )));
         let listed = trf(
             "report.omit_detail_summary",
             &[("n", REPORT_ROWS.to_string())],
@@ -3925,6 +3954,8 @@ mod tests {
         assert!(html.contains(&esc(tr("opt.ignore_case"))));
         assert!(html.contains(&esc(tr("report.scope_text"))));
         assert!(html.contains("id=\"count\""));
+        // Content search falls back to the hunk's own text when there is no table (summary lists).
+        assert!(html.contains("cells.length?cells.map"));
         // Ordinal anchors remain for existing bookmarks.
         assert!(html.contains("id=\"d0\""));
     }

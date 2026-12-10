@@ -256,13 +256,15 @@ OXIDEMERGE_SCREENSHOT=review.png \
   target/release/oxidemerge samples/left samples/right
 ```
 
-Run `make update-snapshots` from the repository root on macOS or in Git Bash on a Windows desktop
-with GNU Make installed. It builds the release binary and refreshes the English and Traditional
-Chinese user guide screenshots. Run `make update-snapshots ARGS="start text"` to refresh selected
-images in both languages. The command validates the requested names before capturing and replaces
-the guide images after all requested captures succeed. On Windows without GNU Make, run
-`cargo build --release`, then `bash scripts/doc-screenshots.sh target/release/oxidemerge.exe` from
-Git Bash. The three P4V pictures are taken by hand in Perforce.
+Run `make update-snapshots` from the repository root on macOS, Linux, or in Git Bash on a Windows
+desktop with GNU Make installed. It builds the release binary and refreshes the English and
+Traditional Chinese user guide screenshots. Run `make update-snapshots ARGS="start text"` to refresh
+selected images in both languages. The command validates the requested names before capturing and
+replaces the guide images after all requested captures succeed. On Linux without a display, the
+script starts Xvfb (install `xvfb` or `xorg-x11-server-Xvfb`) and uses Mesa software rendering. On
+Windows without GNU Make, run `cargo build --release`, then
+`bash scripts/doc-screenshots.sh target/release/oxidemerge.exe` from Git Bash. The three P4V
+pictures are taken by hand in Perforce.
 
 OxideMerge saves guide screenshots at 1600 pixels wide while preserving their aspect ratio.
 Direct captures with `OXIDEMERGE_SCREENSHOT` use the window's rendered size unless

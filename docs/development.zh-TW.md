@@ -237,11 +237,12 @@ OXIDEMERGE_SCREENSHOT=review.png \
   target/release/oxidemerge samples/left samples/right
 ```
 
-在 macOS 上，或在已安裝 GNU Make 的 Windows 桌面上開啟 Git Bash，從儲存庫根目錄執行
+在 macOS、Linux，或在已安裝 GNU Make 的 Windows 桌面上開啟 Git Bash，從儲存庫根目錄執行
 `make update-snapshots`，即可建置發行版並更新英文與繁體中文使用手冊的畫面截圖。
 若只要更新兩種語言的指定圖片，請執行 `make update-snapshots ARGS="start text"`。
 指令會先檢查指定的圖片名稱，等所有截圖都成功後才替換手冊中的圖片。
-若 Windows 未安裝 GNU Make，請在 Git Bash 執行 `cargo build --release`，再執行
+在沒有顯示器的 Linux 上，腳本會啟動 Xvfb（請安裝 `xvfb` 或 `xorg-x11-server-Xvfb`），並使用 Mesa
+軟體繪製。若 Windows 未安裝 GNU Make，請在 Git Bash 執行 `cargo build --release`，再執行
 `bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`。三張 P4V 圖片需在 Perforce 中手動擷取。
 
 OxideMerge 會將使用手冊的截圖儲存為 1600 像素寬，並維持原始長寬比。直接使用

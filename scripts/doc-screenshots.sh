@@ -5,8 +5,9 @@
 #   scripts/doc-screenshots.sh [PATH/TO/oxidemerge] [NAME...]
 #
 # With names (start, text, folder, ...) only those pictures are taken. Run it from the project
-# folder on macOS or from Git Bash on Windows after `cargo build --release`. The program
-# captures the window and saves it at 1600 pixels wide.
+# folder on macOS, Linux, or from Git Bash on Windows after `cargo build --release`. The program
+# captures the window and saves it at 1600 pixels wide. On Linux without a display, an Xvfb
+# session is started (install `xvfb` / `xorg-x11-server-Xvfb`) with Mesa software rendering.
 # The steps of OXIDEMERGE_SCREENSHOT_COMMAND set up what each picture shows; see "Window tests"
 # in docs/development.md. The three P4V pictures are of Perforce's own program and are not
 # taken here.
@@ -24,7 +25,49 @@ output=${OXIDEMERGE_DOC_IMAGE_DIR:-docs/images}
 
 # Keep generated fixture paths out of the home folder shown in the screenshots.
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+xvfb=
+cleanup() {
+  [ -z "$xvfb" ] || kill "$xvfb" 2>/dev/null || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+# Headless Linux: own X display, software GL (same approach as gui-smoke / CI).
+if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+  if ! command -v Xvfb >/dev/null; then
+    echo "no DISPLAY/WAYLAND_DISPLAY and no Xvfb: install xvfb (Debian/Ubuntu) or xorg-x11-server-Xvfb (Fedora/RHEL)" >&2
+    exit 2
+  fi
+  for attempt in 1 2; do
+    : >"$work/display"
+    Xvfb -displayfd 3 -screen 0 1600x1000x24 -nolisten tcp 3>"$work/display" 2>>"$work/xvfb.log" &
+    xvfb=$!
+    for _ in $(seq 300); do
+      [ -s "$work/display" ] && break
+      kill -0 "$xvfb" 2>/dev/null || break
+      sleep 0.2
+    done
+    [ -s "$work/display" ] && break
+    if kill -0 "$xvfb" 2>/dev/null; then
+      echo "Xvfb named no display within a minute (attempt $attempt)" >&2
+      kill "$xvfb" 2>/dev/null || true
+    else
+      status=0
+      wait "$xvfb" 2>/dev/null || status=$?
+      echo "Xvfb ended with status $status before naming a display (attempt $attempt)" >&2
+    fi
+    xvfb=
+  done
+  if [ ! -s "$work/display" ]; then
+    echo "Xvfb did not start" >&2
+    cat "$work/xvfb.log" >&2 || true
+    exit 1
+  fi
+  export DISPLAY=:$(tr -d '[:space:]' <"$work/display")
+  export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
+  export GALLIUM_DRIVER="${GALLIUM_DRIVER:-llvmpipe}"
+fi
+
 native_work=$work
 if [ -n "$exe" ]; then
   native_work=$(cygpath -am "$work")
