@@ -1300,8 +1300,8 @@ fn copied_rules(done: &rules::Imported, added_key: &'static str) -> (String, boo
 
 /// The compare rules files in the options: which one is used by default, and editing them.
 fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
-    ui.label(egui::RichText::new(tr("opt.rules_hint")).small());
-    ui.small(tr("rules.persistence_hint"));
+    widgets::dialog_hint(ui, tr("opt.rules_hint"));
+    widgets::dialog_hint(ui, tr("rules.persistence_hint"));
     let mut edit: Option<Option<RuleSet>> = None;
     let mut delete: Option<RuleSet> = None;
     let mut import: Vec<PathBuf> = Vec::new();
@@ -1511,12 +1511,15 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
     let mut cancel = false;
     let mut edited = false;
     if let Some(e) = &mut d.rule_edit {
-        ui.add_space(6.0);
+        ui.add_space(theme::space::SM as f32);
         let editor = egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             egui::Grid::new("rule_edit_grid")
                 .num_columns(2)
-                .spacing([12.0, 6.0])
+                .spacing([
+                    theme::space::MD as f32,
+                    theme::space::SM as f32,
+                ])
                 .show(ui, |ui| {
                     ui.label(tr("col.name"));
                     ui.horizontal(|ui| {
@@ -1527,7 +1530,7 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
                         if saved != e.name.trim() {
                             ui.label(
                                 egui::RichText::new(trf("rules.saved_as", &[("name", saved)]))
-                                    .small()
+                                    .size(theme::size::small())
                                     .color(pal(ui).warning),
                             );
                         }
@@ -1547,8 +1550,8 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
                         hint: &'static str,
                         text: &mut String,
                         rows| {
-                ui.label(egui::RichText::new(tr(title)).strong());
-                ui.label(egui::RichText::new(tr(hint)).small());
+                widgets::dialog_subheading(ui, tr(title));
+                widgets::dialog_hint(ui, tr(hint));
                 ui.add(
                     egui::TextEdit::multiline(text)
                         .code_editor()
@@ -6112,9 +6115,12 @@ fn overflow_fade_hit(
     resp.clicked()
 }
 
+/// Size of [`tab_layout_preview`]: matched to the radio row so the choice stays one baseline.
+const TAB_LAYOUT_PREVIEW: egui::Vec2 = vec2(44.0, 22.0);
+
 /// A small picture of a horizontal strip or a left-hand list.
 fn tab_layout_preview(ui: &mut egui::Ui, vertical: bool) {
-    let (rect, _) = ui.allocate_exact_size(vec2(56.0, 34.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(TAB_LAYOUT_PREVIEW, Sense::hover());
     let p = pal(ui);
     ui.painter()
         .rect_filled(rect, theme::radius::SM, p.bar_background);
@@ -6127,12 +6133,12 @@ fn tab_layout_preview(ui: &mut egui::Ui, vertical: bool) {
     let painter = ui.painter();
     if vertical {
         let current = egui::Rect::from_min_max(
-            rect.min + vec2(4.0, 5.0),
-            egui::pos2(rect.left() + 22.0, rect.top() + 16.0),
+            rect.min + vec2(3.0, 3.0),
+            egui::pos2(rect.left() + 17.0, rect.top() + 10.0),
         );
         let rest = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + 4.0, rect.top() + 18.0),
-            egui::pos2(rect.left() + 22.0, rect.bottom() - 4.0),
+            egui::pos2(rect.left() + 3.0, rect.top() + 12.0),
+            egui::pos2(rect.left() + 17.0, rect.bottom() - 3.0),
         );
         painter.rect_filled(current, theme::radius::XS, p.background);
         painter.vline(
@@ -6143,12 +6149,12 @@ fn tab_layout_preview(ui: &mut egui::Ui, vertical: bool) {
         painter.rect_filled(rest, theme::radius::XS, p.control);
     } else {
         let current = egui::Rect::from_min_max(
-            rect.min + vec2(4.0, 6.0),
-            egui::pos2(rect.left() + 28.0, rect.top() + 18.0),
+            rect.min + vec2(3.0, 4.0),
+            egui::pos2(rect.left() + 22.0, rect.top() + 12.0),
         );
         let rest = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + 31.0, rect.top() + 6.0),
-            egui::pos2(rect.right() - 4.0, rect.top() + 18.0),
+            egui::pos2(rect.left() + 25.0, rect.top() + 4.0),
+            egui::pos2(rect.right() - 3.0, rect.top() + 12.0),
         );
         painter.rect_filled(current, theme::radius::XS, p.background);
         painter.hline(
@@ -6158,6 +6164,21 @@ fn tab_layout_preview(ui: &mut egui::Ui, vertical: bool) {
         );
         painter.rect_filled(rest, theme::radius::XS, p.control);
     }
+}
+
+/// One tab-layout radio and its preview, centered on a shared row height.
+fn tab_layout_choice(ui: &mut egui::Ui, current: &mut TabLayoutMode, mode: TabLayoutMode) {
+    let height = TAB_LAYOUT_PREVIEW.y.max(ui.spacing().interact_size.y);
+    ui.horizontal(|ui| {
+        // Reserve the row height first: a plain `horizontal` grows only downward when the
+        // preview is taller than the radio, so the mark and label sit above the picture.
+        ui.allocate_exact_size(vec2(0.0, height), Sense::hover());
+        ui.spacing_mut().item_spacing.x = theme::space::SM as f32;
+        // Body text, matching other Options radios (view layout, whitespace).
+        widgets::radio_value(ui, current, mode, tr(mode.label_key()))
+            .on_hover_text(tr(mode.description_key()));
+        tab_layout_preview(ui, mode == TabLayoutMode::Vertical);
+    });
 }
 
 impl OxideMergeApp {
@@ -17241,6 +17262,7 @@ impl OxideMergeApp {
                                     let c = &mut d.cfg;
                                     egui::CollapsingHeader::new(tr("opt.section_appearance"))
                                         .default_open(true)
+                                        .icon(widgets::collapse_chevron)
                                         .show(ui, |ui| {
                                             egui::ComboBox::from_label(tr("menu.language"))
                                                 .icon(widgets::combo_chevron)
@@ -17324,28 +17346,22 @@ impl OxideMergeApp {
                                         });
                                     egui::CollapsingHeader::new(tr("opt.section_tabs"))
                                         .default_open(true)
+                                        .icon(widgets::collapse_chevron)
                                         .show(ui, |ui| {
                                             // Label on its own row so long translations do not
                                             // push the dialog past the minimum window.
                                             widgets::dialog_subheading(ui, tr("tab.layout"));
                                             ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing.x =
+                                                    theme::space::LG as f32;
                                                 for mode in TabLayoutMode::ALL {
-                                                    ui.horizontal(|ui| {
-                                                        widgets::radio_value(
-                                                            ui,
-                                                            &mut c.tab_layout,
-                                                            mode,
-                                                            tr(mode.label_key()),
-                                                        )
-                                                        .on_hover_text(tr(mode.description_key()));
-                                                        tab_layout_preview(
-                                                            ui,
-                                                            mode == TabLayoutMode::Vertical,
-                                                        );
-                                                    });
+                                                    tab_layout_choice(ui, &mut c.tab_layout, mode);
                                                 }
                                             });
-                                            ui.small(tr(c.tab_layout.description_key()));
+                                            widgets::dialog_hint(
+                                                ui,
+                                                tr(c.tab_layout.description_key()),
+                                            );
                                             if c.tab_layout == TabLayoutMode::Vertical {
                                                 let mut width = c.vertical_tab_width.round() as i32;
                                                 let range = VERTICAL_TAB_MIN as i32
@@ -17365,6 +17381,7 @@ impl OxideMergeApp {
                                         });
                                     egui::CollapsingHeader::new(tr("opt.section_editor"))
                                         .default_open(true)
+                                        .icon(widgets::collapse_chevron)
                                         .show(ui, |ui| {
                                             widgets::slider(
                                                 ui,
@@ -17381,7 +17398,7 @@ impl OxideMergeApp {
                                                     tr(layout.key()),
                                                 );
                                             }
-                                            ui.small(tr("view.layout_help"));
+                                            widgets::dialog_hint(ui, tr("view.layout_help"));
                                             widgets::checkbox(
                                                 ui,
                                                 &mut c.show_line_numbers,
@@ -17469,6 +17486,7 @@ impl OxideMergeApp {
                                         });
                                     egui::CollapsingHeader::new(tr("opt.section_session"))
                                         .default_open(true)
+                                        .icon(widgets::collapse_chevron)
                                         .show(ui, |ui| {
                                             widgets::checkbox(
                                                 ui,
@@ -17695,7 +17713,7 @@ impl OxideMergeApp {
                                     )
                                     .on_hover_text(tr("opt.extract_documents_hint"));
                                     ui.separator();
-                                    ui.label(tr("opt.unpackers_hint"));
+                                    widgets::dialog_hint(ui, tr("opt.unpackers_hint"));
                                     ui.horizontal_wrapped(|ui| {
                                         for (name, preset) in Unpacker::presets() {
                                             if widgets::bar_secondary_button(ui, name).clicked() {
