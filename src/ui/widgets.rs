@@ -786,6 +786,9 @@ pub fn segmented_tips<T: PartialEq + Copy>(
         .inner_margin(Margin::symmetric(theme::space::XXS, pad as i8))
         .show(ui, |ui| {
             ui.set_height(segment_h);
+            // Seed the horizontal row with the segment height so its default control
+            // height cannot shift compact toolbar segments below the row's center.
+            ui.spacing_mut().interact_size.y = segment_h;
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.horizontal(|ui| {
                 ui.set_height(segment_h);
