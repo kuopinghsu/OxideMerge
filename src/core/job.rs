@@ -207,6 +207,17 @@ impl JobFile {
             .filter(|p| !resolved(p).starts_with(&base))
             .collect()
     }
+
+    /// Preview every job (validate + resolve paths; do not run).
+    pub fn preview(&self, dir: &Path) -> Result<String, String> {
+        let mut blocks = Vec::new();
+        for (i, job) in self.jobs.iter().enumerate() {
+            let label = job.label(i);
+            let body = job.preview(dir)?;
+            blocks.push(format!("[{}] {label}\n{body}", i + 1));
+        }
+        Ok(blocks.join("\n\n"))
+    }
 }
 
 impl JobFile {
@@ -252,6 +263,61 @@ impl Job {
     /// Checks the job, as running it would, without running it.
     pub fn validate(&self) -> Result<(), String> {
         self.check()
+    }
+
+    /// Whether running this job needs `--yes` (sync apply, or outputs outside `dir`).
+    pub fn needs_yes(&self, dir: &Path) -> bool {
+        (matches!(self.kind, JobKind::Sync) && self.apply)
+            || JobFile {
+                version: JOB_VERSION,
+                continue_on_error: false,
+                jobs: vec![self.clone()],
+            }
+            .outputs_outside(dir)
+            .into_iter()
+            .next()
+            .is_some()
+    }
+
+    /// Human-readable preview of resolved inputs, kind, rules and outputs (no compare run).
+    pub fn preview(&self, dir: &Path) -> Result<String, String> {
+        self.check()?;
+        let name = self.name.as_deref().unwrap_or("(unnamed)");
+        let mut lines = vec![
+            format!("name: {name}"),
+            format!("kind: {}", self.kind.key()),
+        ];
+        let paths = self.paths(dir);
+        if !paths.is_empty() {
+            lines.push(format!(
+                "inputs: {}",
+                paths
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if let Some(r) = &self.rules {
+            lines.push(format!("rules: {r}"));
+        }
+        if let Some(f) = &self.filter {
+            lines.push(format!("filter: {f}"));
+        }
+        let outs = self.outputs(dir);
+        if !outs.is_empty() {
+            lines.push(format!(
+                "outputs: {}",
+                outs.iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if self.needs_yes(dir) {
+            lines.push("requires: --yes".into());
+        }
+        Ok(lines.join("\n"))
     }
 
     /// Checks the job and turns it into command-line options, with its paths made relative
@@ -841,6 +907,27 @@ mod tests {
         assert!(
             JobFile::parse(r#"{"version": 0, "jobs": [{"left": "a", "right": "b"}]}"#).is_err()
         );
+    }
+
+    #[test]
+    fn preview_lists_resolved_inputs_and_marks_when_yes_is_required() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = JobFile::parse(include_str!("../../samples/jobs/compare-releases.oxjob")).unwrap();
+        let text = file.preview(dir.path()).unwrap();
+        assert!(text.contains("compare two releases"));
+        assert!(text.contains("kind: compare"));
+        assert!(text.contains("release-old"));
+        assert!(text.contains("release-diff.html"));
+        let sync = Job {
+            kind: JobKind::Sync,
+            source: Some("a".into()),
+            destination: Some("b".into()),
+            mode: Some("mirror".into()),
+            apply: true,
+            ..Default::default()
+        };
+        assert!(sync.needs_yes(dir.path()));
+        assert!(sync.preview(dir.path()).unwrap().contains("requires: --yes"));
     }
 
     #[test]

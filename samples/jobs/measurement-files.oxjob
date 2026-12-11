@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "jobs": [
+    {
+      "name": "compare measurement files",
+      "kind": "compare",
+      "left": "measure-a.csv",
+      "right": "measure-b.csv",
+      "structured": true,
+      "numeric_tolerance": 0.01,
+      "report": "measure-diff.html"
+    }
+  ]
+}

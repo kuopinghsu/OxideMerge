@@ -102,6 +102,38 @@ impl RuleSet {
         opts.substitutions_enabled = !opts.substitutions.is_empty();
         opts.block_filters_enabled = !opts.block_filters.is_empty();
     }
+
+    /// A copy with a unique name under the same folder (`Name copy`, then `Name copy 2`, …).
+    /// The file is not written until [`RuleSet::save`].
+    pub fn duplicate(&self) -> RuleSet {
+        let dir = self
+            .path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let base = format!("{} copy", self.name);
+        let mut n = 0u32;
+        loop {
+            let name = if n == 0 {
+                base.clone()
+            } else {
+                format!("{base} {n}")
+            };
+            let fresh = RuleSet::new(&dir, &name);
+            if !fresh.path.exists() {
+                return RuleSet {
+                    name: fresh.name,
+                    path: fresh.path,
+                    description: self.description.clone(),
+                    ignore_lines: self.ignore_lines.clone(),
+                    substitutions: self.substitutions.clone(),
+                    ignore_blocks: self.ignore_blocks.clone(),
+                };
+            }
+            n += 1;
+        }
+    }
 }
 
 /// The kinds of rules, for adding one.
@@ -774,6 +806,23 @@ mod tests {
         assert_eq!(o.block_filters, [("BEGIN".to_string(), "END".to_string())]);
         let none = options_with(&base, None);
         assert!(!none.block_filters_enabled && none.line_filters.is_empty());
+    }
+
+    #[test]
+    fn duplicate_keeps_rules_under_a_new_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut set = RuleSet::new(tmp.path(), "Logs");
+        set.ignore_lines = vec!["^#".into()];
+        set.description = "build noise".into();
+        set.save().unwrap();
+        let copy = set.duplicate();
+        assert_eq!(copy.name, "Logs copy");
+        assert_eq!(copy.ignore_lines, set.ignore_lines);
+        assert_eq!(copy.description, set.description);
+        assert_ne!(copy.path, set.path);
+        copy.save().unwrap();
+        let again = set.duplicate();
+        assert_eq!(again.name, "Logs copy 1");
     }
 
     #[test]

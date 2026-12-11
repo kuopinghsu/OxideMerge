@@ -291,7 +291,7 @@ fn prune(dir: &Path, own: &str) {
 }
 
 /// A snapshot left behind by a program that did not close normally.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Found {
     pub path: PathBuf,
     /// The snapshot, or why it cannot be used: unreadable, or made by a later version.
@@ -336,8 +336,17 @@ pub fn remove(path: &Path) {
 /// Deletes a snapshot and its lock file: discarded, restored, or this run's own at a normal
 /// exit, once its lock is let go.
 pub fn forget(path: &Path) {
-    let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_file(lock_path(path));
+    let _ = try_forget(path);
+}
+
+/// Deletes recovery material and returns any error to the caller.
+pub fn try_forget(path: &Path) -> std::io::Result<()> {
+    let remove = |path: &Path| match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    };
+    remove(path)?;
+    remove(&lock_path(path))
 }
 
 /// Deletes every snapshot of a program no longer running, for recovery turned off: unsaved

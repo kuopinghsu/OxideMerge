@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "jobs": [
+    {
+      "name": "verify configuration changes",
+      "kind": "compare",
+      "left": "config-a",
+      "right": "config-b",
+      "rules": "Default",
+      "ignore_blank": true,
+      "ignore_eol": true,
+      "report": "config-diff.html"
+    }
+  ]
+}

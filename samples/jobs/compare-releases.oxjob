@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "jobs": [
+    {
+      "name": "compare two releases",
+      "kind": "compare",
+      "left": "release-old",
+      "right": "release-new",
+      "recursive": true,
+      "report": "release-diff.html"
+    }
+  ]
+}

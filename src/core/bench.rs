@@ -680,6 +680,28 @@ pub fn rss_mib() -> Option<f64> {
     Some(kib / 1024.0)
 }
 
+/// User + system CPU time of this process in milliseconds (`getrusage`); `None` where that
+/// call is unavailable.
+pub fn process_cpu_ms() -> Option<f64> {
+    #[cfg(unix)]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        // SAFETY: usage points to writable storage for a rusage.
+        let ok = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+        if ok != 0 {
+            return None;
+        }
+        // SAFETY: getrusage initializes the output on success.
+        let usage = unsafe { usage.assume_init() };
+        let tv = |t: libc::timeval| t.tv_sec as f64 * 1_000.0 + t.tv_usec as f64 / 1_000.0;
+        Some(tv(usage.ru_utime) + tv(usage.ru_stime))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
 /// Optional local profiling, kept off during ordinary benchmarks.
 pub fn profile(phase: &str, detail: impl FnOnce() -> String) {
     let Ok(path) = std::env::var("OXIDEMERGE_BENCH_PROFILE") else {
@@ -1089,18 +1111,21 @@ fn machine() -> String {
         .map_or("unknown".into(), |b| format!("{} GB", b >> 30));
     let threads = std::thread::available_parallelism().map_or(0, |n| n.get());
     let rev = command_line("git", &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
-    let dirty = command_line("git", &["status", "--porcelain", "--untracked-files=no"])
+    let dirty = command_line("git", &["status", "--porcelain"])
         .map_or("", |_| " with uncommitted changes");
+    let rustc = command_line("rustc", &["--version"]).unwrap_or_else(|| "rustc unknown".into());
+    let build = env("OXIDEMERGE_BENCH_BUILD").unwrap_or_else(|| {
+        if cfg!(debug_assertions) {
+            "debug".into()
+        } else {
+            "release".into()
+        }
+    });
     format!(
-        "{} {}, {cpu}, {threads} threads, {memory} memory; OxideMerge {} ({rev}{dirty}), {} build",
+        "{} {}, {cpu}, {threads} threads, {memory} memory; OxideMerge {} ({rev}{dirty}), {build} build, {rustc}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         env!("CARGO_PKG_VERSION"),
-        if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        },
     )
 }
 

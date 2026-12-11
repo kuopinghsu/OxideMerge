@@ -3,8 +3,10 @@ pub mod archive;
 pub(crate) mod bench;
 pub mod binary;
 pub mod cancel;
+pub mod change_explorer;
 pub mod comments;
 pub mod conflict;
+pub mod diagnostics;
 pub mod diff;
 pub mod edit;
 pub mod extract;
@@ -25,6 +27,7 @@ pub mod pdf_report;
 pub mod prettify;
 pub mod problem;
 pub mod project;
+pub mod operation_history;
 pub mod recovery;
 #[cfg(test)]
 mod regress;

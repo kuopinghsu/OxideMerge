@@ -189,13 +189,12 @@ fn compressed_within(path: &Path) -> Option<(Kind, u64)> {
         if rest.starts_with(&[0x1f, 0x8b, 0x08]) && gzip_tar(path, off as u64) {
             return Some((Kind::TarGz, off as u64));
         }
-        if rest.starts_with(b"PK\x03\x04")
+        if (rest.starts_with(b"PK\x03\x04")
             || rest.starts_with(b"PK\x05\x06")
-            || rest.starts_with(b"PK\x07\x08")
+            || rest.starts_with(b"PK\x07\x08"))
+            && zip_at(path, off as u64)
         {
-            if zip_at(path, off as u64) {
-                return Some((Kind::Zip, off as u64));
-            }
+            return Some((Kind::Zip, off as u64));
         }
     }
     None
