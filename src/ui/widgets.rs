@@ -3349,12 +3349,17 @@ pub fn dialog_note_row(ui: &mut Ui, icon: Icon, color: Color32, add: impl FnOnce
 /// Right-aligned dialog button row, with room above the buttons. In a bottom-up layout that
 /// room is added after the row, so it stays above the buttons instead of under them.
 /// Long translations wrap to another line instead of running past the dialog's left edge.
+/// The footer only grows with its rows: it must not take the rest of a bottom-up dialog
+/// (that would leave the buttons floating mid-panel and starve the list above).
 pub fn dialog_footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let bottom_up = ui.layout().main_dir() == egui::Direction::BottomUp;
     if !bottom_up {
         ui.add_space(theme::space::CONTROL as f32);
     }
-    ui.with_layout(
+    let width = ui.available_width();
+    let row = ui.spacing().interact_size.y;
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, row),
         egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
         |ui| {
             ui.spacing_mut().item_spacing.x = theme::space::MD as f32;
