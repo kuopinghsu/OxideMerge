@@ -7598,23 +7598,24 @@ fn open_tabs_distinguishes_comparisons_with_matching_relative_paths() {
     let second = pair("project-b/settings");
     let mut gui = Gui::start("tab_project_labels", compare(&first));
     gui.drop_files(&second);
-    // The strip keeps the shared filename only; Open tabs adds the parent path.
-    assert!(
-        gui.widgets
-            .iter()
-            .filter(|w| w.label == "config.toml" || w.label.starts_with("config.toml  ("))
-            .count()
-            >= 2,
-        "strip shows the filename\n{}",
-        gui.describe()
-    );
-    gui.click(tr("tab.switcher"));
+    // Strip paints the shared filename; AccessKit keeps the parent path when names collide.
+    // Open tabs shows the same disambiguated label.
     let label = |project: &str| {
         format!(
             "config.toml · {}",
             Path::new(project).join("settings").display()
         )
     };
+    assert!(
+        gui.widgets
+            .iter()
+            .filter(|w| w.label == label("project-a") || w.label == label("project-b"))
+            .count()
+            >= 2,
+        "strip announces each tab with its parent path\n{}",
+        gui.describe()
+    );
+    gui.click(tr("tab.switcher"));
     assert!(gui.shows(&label("project-b")));
     gui.click(&label("project-a"));
     assert_eq!(gui.app.active, 0);
@@ -16346,8 +16347,24 @@ fn a_spreadsheet_in_a_short_preview_keeps_its_table_above_the_details_and_sheet_
         details.is_some()
     };
     assert!(!check(&gui), "the details leave the rows no room");
-    // Maximized, there is room for both.
-    gui.click(tr("dock.maximize"));
+    // Maximized, there is room for both. Double-click the path (no separate maximize button).
+    let path = gui
+        .widgets
+        .iter()
+        .filter(|w| w.label == "budget.xlsx")
+        .map(|w| w.rect)
+        .max_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("dock path")
+        .center();
+    for pressed in [true, false, true, false] {
+        gui.events.push(Event::PointerButton {
+            pos: path,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        gui.frame();
+    }
     gui.frames(6);
     assert!(check(&gui), "the details show where there is room");
     // Asked to edit a cell, it says where the file can be edited: it has no lock to open.

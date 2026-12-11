@@ -602,6 +602,14 @@ const MAX_DIFF_TABS: usize = 30;
 /// The share of the folder view the docked file compare takes until it is resized.
 pub(crate) const DOCK_RATIO: f32 = 0.45;
 
+/// Out-params of [`dock_header`]: which strip actions the caller should take after the frame.
+struct DockHeaderOut<'a> {
+    open_tab: &'a mut bool,
+    toggle_max: &'a mut bool,
+    prev: &'a mut bool,
+    next: &'a mut bool,
+}
+
 /// Scan strip above the docked preview: relative path, difference counter, previous / next, and
 /// open in a full tab. Editing and deeper views stay in that tab so the list stays high-density.
 fn dock_header(
@@ -610,10 +618,7 @@ fn dock_header(
     diff: Option<(Option<usize>, usize)>,
     can_open: bool,
     maximized: bool,
-    open_tab: &mut bool,
-    toggle_max: &mut bool,
-    prev: &mut bool,
-    next: &mut bool,
+    out: DockHeaderOut<'_>,
 ) {
     let p = widgets::pal(ui);
     let strip = egui::Frame::new()
@@ -633,13 +638,13 @@ fn dock_header(
                     )
                     .clicked()
                     {
-                        *open_tab = true;
+                        *out.open_tab = true;
                     }
                     // Only while maximized: the scan layout keeps the list visible otherwise.
                     if maximized
                         && widgets::icon_button(ui, Icon::Restore, tr("dock.restore")).clicked()
                     {
-                        *toggle_max = true;
+                        *out.toggle_max = true;
                     }
                     if let Some((pos, total)) = diff {
                         let can_step = total > 0;
@@ -651,7 +656,7 @@ fn dock_header(
                         )
                         .clicked()
                         {
-                            *next = true;
+                            *out.next = true;
                         }
                         if widgets::icon_button_enabled(
                             ui,
@@ -661,7 +666,7 @@ fn dock_header(
                         )
                         .clicked()
                         {
-                            *prev = true;
+                            *out.prev = true;
                         }
                         let counter = match pos {
                             Some(n) => format!("{} / {total}", n + 1),
@@ -692,7 +697,7 @@ fn dock_header(
                     );
                     // Double-click the path to give the preview the whole view (or the list back).
                     if path_resp.double_clicked() {
-                        *toggle_max = true;
+                        *out.toggle_max = true;
                     }
                     path_resp.on_hover_text(if maximized {
                         tr("dock.restore")
@@ -4062,10 +4067,12 @@ impl FolderView {
                 dock_diff,
                 can_open,
                 maximized,
-                &mut open_tab,
-                &mut toggle_max,
-                &mut header_prev,
-                &mut header_next,
+                DockHeaderOut {
+                    open_tab: &mut open_tab,
+                    toggle_max: &mut toggle_max,
+                    prev: &mut header_prev,
+                    next: &mut header_next,
+                },
             );
             match &mut self.dock {
                 Some((_, Dock::Ready(Some(DockView::Text(v)), ..))) => {

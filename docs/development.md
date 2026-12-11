@@ -346,10 +346,14 @@ abandoned session snapshots (`src/core/operation_history.rs`). See `src/perf_mon
 
 To check Linux from any computer with Docker, including a Mac, run `scripts/docker-test.sh` (or
 `make docker-test`). [docker/Dockerfile](../docker/Dockerfile) defines the container. It runs
-Clippy, the full test suite, a release build, and the command-line and window checks on Xvfb,
-building the tests for release as continuous integration does. The tests run as an ordinary user.
-The container also starts real servers ([docker/servers.sh](../docker/servers.sh)), has Subversion
-and Mercurial installed, and runs the tests that a normal `cargo test` run skips:
+Clippy (`-D warnings`), the full test suite, a release build, and the command-line and window checks
+on Xvfb, building the tests for **release** as continuous integration does. That is not the same as
+`make test` on a host desktop: `make test` is a **debug** build and does not run Clippy, and a Plasma
+or GNOME session can use different fonts, DPI and scaling than the container's Debian Bookworm +
+Noto + Xvfb setup, so layout-sensitive GUI tests can fail on one and pass on the other. The tests
+run as an ordinary user. The container also starts real servers
+([docker/servers.sh](../docker/servers.sh)), has Subversion and Mercurial installed, and runs the
+tests that a normal `cargo test` run skips:
 
 - OpenSSH: sign-in with keys, passphrases, host certificates, jump hosts and a `ProxyCommand`, and
   keyboard-interactive sign-in through PAM.
