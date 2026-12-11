@@ -4,19 +4,26 @@
 //! cargo test --release --bin oxidemerge bench -- --ignored --nocapture --test-threads 1
 //! ```
 //!
-//! Each workload runs three times, each time in a test process of its own, so that its peak
-//! memory can be measured (with `/usr/bin/time` where there is one). Inputs are generated once
-//! into `target/bench-data`; results are printed and written to `target/bench/results.md`.
+//! Each workload runs several times, each time in a test process of its own, so that its peak
+//! memory can be measured (with `/usr/bin/time` where there is one). The median is reported,
+//! with the fastest and slowest run beside it. Inputs are generated once into `target/bench-data`;
+//! results are printed and written to `target/bench/results.md`.
 //!
 //! - `OXIDEMERGE_BENCH_LARGE=1` adds 100 MB inputs, `=2` also a 1 GB binary compare and a
 //!   synchronization of 2 GB files, `=3` 500 MB and 1 GB text compares.
 //! - `OXIDEMERGE_BENCH_ONLY=text,folder` runs the workloads whose names contain one of these.
-//! - `OXIDEMERGE_BENCH_RUNS=<n>` sets the number of runs (the median time is reported).
-//! - `OXIDEMERGE_BENCH_SAVE=<file>` saves the results as a baseline (after the comparison
-//!   below has passed, so it can name the same file), and
-//!   `OXIDEMERGE_BENCH_BASELINE=<file>` fails when a workload that took at least 50 ms in the
-//!   baseline is now slower by more than `OXIDEMERGE_BENCH_TOLERANCE` (default 1.5) times.
-//!   Baselines only compare runs on the same machine.
+//! - `OXIDEMERGE_BENCH_RUNS=<n>` sets the number of measured runs (default 3; `make bench` uses 5).
+//! - `OXIDEMERGE_BENCH_WARMUP=<n>` runs the workload that many extra times first and drops them,
+//!   so the measured runs are not the cold one (`make bench` uses 1).
+//! - `OXIDEMERGE_BENCH_SAVE=<file>` writes the measured times to that file, after a short header
+//!   naming the machine, the commit, the compiler and the run, and the `make bench` lines that
+//!   compare or replace that file. Lines starting with `#` are that header, not timings. It runs
+//!   after the comparison below, so the same path can be passed to both and a failing comparison
+//!   leaves the file unchanged.
+//! - `OXIDEMERGE_BENCH_BASELINE=<file>` reads that file and fails when a workload that took at
+//!   least 50 ms in the baseline is now slower by more than `OXIDEMERGE_BENCH_TOLERANCE`
+//!   (default 1.5) times. It does not write the file. Baselines only compare runs on the same
+//!   machine.
 
 use super::diff::{self, DiffOptions};
 use super::filter::FileFilter;
@@ -671,6 +678,12 @@ fn mixed_files(dir: &Path) {
 
 /// The resident memory of this process in MiB, as `ps` reports it; `None` where there is no
 /// `ps` (Windows).
+#[cfg(not(unix))]
+pub fn rss_mib() -> Option<f64> {
+    None
+}
+
+#[cfg(unix)]
 pub fn rss_mib() -> Option<f64> {
     let out = Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
@@ -708,11 +721,8 @@ pub fn profile(phase: &str, detail: impl FnOnce() -> String) {
         return;
     };
     use std::io::Write;
-    let rss = Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()
-        .ok()
-        .map(|v| String::from_utf8_lossy(&v.stdout).trim().to_string())
+    let rss = rss_mib()
+        .map(|mib| format!("{:.0}", mib * 1024.0))
         .unwrap_or_default();
     if let Ok(mut log) = std::fs::OpenOptions::new()
         .create(true)
@@ -1004,7 +1014,11 @@ fn workload() {
 struct Measured {
     name: &'static str,
     what: &'static str,
+    /// Median of the measured runs.
     seconds: f64,
+    /// Fastest and slowest measured run. Equal to `seconds` when there is one run.
+    low: f64,
+    high: f64,
     peak_mb: Option<f64>,
     detail: String,
 }
@@ -1021,7 +1035,8 @@ fn peak_mb(stderr: &str) -> Option<f64> {
     })
 }
 
-fn measure(w: &Workload, runs: usize) -> Measured {
+/// One measured process. Warmup runs use the same path and are discarded by the caller.
+fn run_once(w: &Workload) -> (f64, Option<f64>, String) {
     let exe = std::env::current_exe().unwrap();
     let args = [
         "core::bench::workload",
@@ -1035,31 +1050,43 @@ fn measure(w: &Workload, runs: usize) -> Measured {
     } else {
         "-v"
     };
-    let mut times = Vec::new();
+    let mut cmd = if time.is_file() {
+        let mut c = Command::new(time);
+        c.arg(flag).arg(&exe);
+        c
+    } else {
+        Command::new(&exe)
+    };
+    let out = cmd
+        .args(args)
+        .env("OXIDEMERGE_BENCH_RUN", w.name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let line = stdout
+        .lines()
+        .find_map(|l| Some(l.split_once("BENCH ")?.1))
+        .unwrap_or_else(|| panic!("{}: no result\n{stdout}\n{stderr}", w.name));
+    let (secs, rest) = line.split_once(' ').unwrap();
+    (
+        secs.parse::<f64>().unwrap(),
+        peak_mb(&stderr),
+        rest.to_string(),
+    )
+}
+
+fn measure(w: &Workload, runs: usize, warmup: usize) -> Measured {
+    for _ in 0..warmup {
+        let _ = run_once(w);
+    }
+    let mut times = Vec::with_capacity(runs);
     let (mut peak, mut detail) = (None::<f64>, String::new());
-    for _ in 0..runs {
-        let mut cmd = if time.is_file() {
-            let mut c = Command::new(time);
-            c.arg(flag).arg(&exe);
-            c
-        } else {
-            Command::new(&exe)
-        };
-        let out = cmd
-            .args(args)
-            .env("OXIDEMERGE_BENCH_RUN", w.name)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let line = stdout
-            .lines()
-            .find_map(|l| Some(l.split_once("BENCH ")?.1))
-            .unwrap_or_else(|| panic!("{}: no result\n{stdout}\n{stderr}", w.name));
-        let (secs, rest) = line.split_once(' ').unwrap();
-        times.push(secs.parse::<f64>().unwrap());
-        detail = rest.to_string();
-        if let Some(mb) = peak_mb(&stderr) {
+    for _ in 0..runs.max(1) {
+        let (secs, mb, rest) = run_once(w);
+        times.push(secs);
+        detail = rest;
+        if let Some(mb) = mb {
             peak = Some(peak.map_or(mb, |p| p.max(mb)));
         }
     }
@@ -1068,8 +1095,18 @@ fn measure(w: &Workload, runs: usize) -> Measured {
         name: w.name,
         what: w.what,
         seconds: times[times.len() / 2],
+        low: times[0],
+        high: *times.last().unwrap(),
         peak_mb: peak,
         detail,
+    }
+}
+
+fn format_time(m: &Measured, runs: usize) -> String {
+    if runs <= 1 {
+        format!("{:.3} s", m.seconds)
+    } else {
+        format!("{:.3} s ({:.3}–{:.3})", m.seconds, m.low, m.high)
     }
 }
 
@@ -1079,54 +1116,225 @@ fn command_line(cmd: &str, args: &[&str]) -> Option<String> {
     (out.status.success() && !s.is_empty()).then_some(s)
 }
 
-fn machine() -> String {
-    let cpu = command_line("sysctl", &["-n", "machdep.cpu.brand_string"])
-        .or_else(|| {
-            std::fs::read_to_string("/proc/cpuinfo")
-                .ok()?
-                .lines()
-                .find_map(|l| {
-                    Some(
-                        l.strip_prefix("model name")?
-                            .split(':')
-                            .nth(1)?
-                            .trim()
-                            .to_string(),
-                    )
-                })
-        })
+/// Stdout of a successful command, including an empty one. [`command_line`] drops empty
+/// output, which is how a clean git tree reports itself.
+fn command_ok(cmd: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(cmd).args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn cpu_name() -> String {
+    let raw = command_line("sysctl", &["-n", "machdep.cpu.brand_string"])
+        .or_else(linux_cpu)
+        .or_else(windows_cpu)
         .or_else(|| env("PROCESSOR_IDENTIFIER"))
         .unwrap_or_else(|| "unknown CPU".into());
-    let memory = command_line("sysctl", &["-n", "hw.memsize"])
-        .and_then(|b| b.parse::<u64>().ok())
-        .or_else(|| {
-            std::fs::read_to_string("/proc/meminfo")
-                .ok()?
-                .lines()
-                .find_map(|l| {
-                    let kb = l.strip_prefix("MemTotal:")?.trim().strip_suffix("kB")?;
-                    kb.trim().parse::<u64>().ok().map(|kb| kb * 1024)
-                })
+    raw.replace("(R)", "")
+        .replace("(TM)", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn linux_cpu() -> Option<String> {
+    std::fs::read_to_string("/proc/cpuinfo")
+        .ok()?
+        .lines()
+        .find_map(|l| {
+            Some(
+                l.strip_prefix("model name")?
+                    .split(':')
+                    .nth(1)?
+                    .trim()
+                    .to_string(),
+            )
         })
-        .map_or("unknown".into(), |b| format!("{} GB", b >> 30));
-    let threads = std::thread::available_parallelism().map_or(0, |n| n.get());
-    let rev = command_line("git", &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
-    let dirty = command_line("git", &["status", "--porcelain"])
-        .map_or("", |_| " with uncommitted changes");
-    let rustc = command_line("rustc", &["--version"]).unwrap_or_else(|| "rustc unknown".into());
-    let build = env("OXIDEMERGE_BENCH_BUILD").unwrap_or_else(|| {
+}
+
+fn windows_cpu() -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let out = command_line(
+        "reg",
+        &[
+            "query",
+            r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            "/v",
+            "ProcessorNameString",
+        ],
+    )?;
+    out.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix("ProcessorNameString")?.trim();
+        let value = rest.strip_prefix("REG_SZ")?.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    })
+}
+
+fn memory_bytes() -> Option<u64> {
+    command_line("sysctl", &["-n", "hw.memsize"])
+        .and_then(|b| b.parse().ok())
+        .or_else(linux_memory)
+        .or_else(windows_memory)
+}
+
+fn linux_memory() -> Option<u64> {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()?
+        .lines()
+        .find_map(|l| {
+            let kb = l.strip_prefix("MemTotal:")?.trim().strip_suffix("kB")?;
+            kb.trim().parse::<u64>().ok().map(|kb| kb * 1024)
+        })
+}
+
+fn windows_memory() -> Option<u64> {
+    if !cfg!(windows) {
+        return None;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetPhysicallyInstalledSystemMemory(total_kb: *mut u64) -> i32;
+    }
+    let mut kb = 0u64;
+    // SAFETY: `kb` is a live slot and the call only writes that integer.
+    let ok = unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) };
+    (ok != 0 && kb > 0).then_some(kb.saturating_mul(1024))
+}
+
+fn memory_label() -> String {
+    memory_bytes().map_or_else(|| "unknown".into(), |b| format!("{} GB", b >> 30))
+}
+
+fn build_name() -> String {
+    env("OXIDEMERGE_BENCH_BUILD").unwrap_or_else(|| {
         if cfg!(debug_assertions) {
             "debug".into()
         } else {
             "release".into()
         }
-    });
+    })
+}
+
+fn git_rev() -> String {
+    command_line("git", &["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into())
+}
+
+fn git_dirty() -> bool {
+    command_ok("git", &["status", "--porcelain"]).is_some_and(|s| !s.is_empty())
+}
+
+fn rustc_short() -> String {
+    let full = command_line("rustc", &["--version"]).unwrap_or_else(|| "unknown".into());
+    full.split_whitespace()
+        .nth(1)
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+fn machine() -> String {
+    let cpu = cpu_name();
+    let memory = memory_label();
+    let threads = std::thread::available_parallelism().map_or(0, |n| n.get());
+    let rev = git_rev();
+    let dirty = if git_dirty() {
+        " with uncommitted changes"
+    } else {
+        ""
+    };
+    let rustc = command_line("rustc", &["--version"]).unwrap_or_else(|| "rustc unknown".into());
+    let build = build_name();
     format!(
         "{} {}, {cpu}, {threads} threads, {memory} memory; OxideMerge {} ({rev}{dirty}), {build} build, {rustc}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         env!("CARGO_PKG_VERSION"),
     )
+}
+
+/// One `name seconds` line, or nothing when the line is a header note or blank.
+fn baseline_sample(line: &str) -> Option<(&str, f64)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let (name, secs) = line.split_once(' ')?;
+    let secs = secs.trim().parse().ok()?;
+    Some((name, secs))
+}
+
+struct BaselineHeader {
+    cpu: String,
+    os: &'static str,
+    arch: &'static str,
+    threads: usize,
+    memory: String,
+    build: String,
+    date: String,
+    version: &'static str,
+    commit: String,
+    dirty: bool,
+    rustc: String,
+    large: String,
+    only: Option<String>,
+    runs: usize,
+    warmup: usize,
+    path: String,
+}
+
+fn format_baseline(h: &BaselineHeader, rows: &[(&str, f64)]) -> String {
+    let dirty = if h.dirty { ", dirty" } else { "" };
+    let mut run = format!("LARGE={}, RUNS={}", h.large, h.runs);
+    if h.warmup > 0 {
+        let _ = write!(run, ", WARMUP={}", h.warmup);
+    }
+    if let Some(only) = h.only.as_deref().filter(|s| !s.is_empty()) {
+        let _ = write!(run, ", ONLY={only}");
+    }
+    let path = h.path.replace('\\', "/");
+    let mut out = format!(
+        "# OxideMerge compare-engine baseline: {cpu}, {os} {arch}, {threads} threads, {memory} memory, {build}, {date}.\n\
+         # OxideMerge {version} (commit {commit}{dirty}; rustc {rustc}; {run}).\n\
+         # Compare: make bench BASELINE={path}\n\
+         # That reads this file and does not rewrite it. To replace it: make bench SAVE={path}\n",
+        cpu = h.cpu,
+        os = h.os,
+        arch = h.arch,
+        threads = h.threads,
+        memory = h.memory,
+        build = h.build,
+        date = h.date,
+        version = h.version,
+        commit = h.commit,
+        rustc = h.rustc,
+    );
+    for (name, secs) in rows {
+        let _ = writeln!(out, "{name} {secs:.4}");
+    }
+    out
+}
+
+fn baseline_header(path: &str, runs: usize, warmup: usize) -> BaselineHeader {
+    BaselineHeader {
+        cpu: cpu_name(),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        threads: std::thread::available_parallelism().map_or(0, |n| n.get()),
+        memory: memory_label(),
+        build: build_name(),
+        date: chrono::Local::now().format("%Y-%m-%d").to_string(),
+        version: env!("CARGO_PKG_VERSION"),
+        commit: git_rev(),
+        dirty: git_dirty(),
+        rustc: rustc_short(),
+        large: env("OXIDEMERGE_BENCH_LARGE").unwrap_or_else(|| "0".into()),
+        only: env("OXIDEMERGE_BENCH_ONLY"),
+        runs,
+        warmup,
+        path: path.to_string(),
+    }
 }
 
 #[test]
@@ -1137,6 +1345,7 @@ fn benchmarks() {
     }
     let level: u8 = env("OXIDEMERGE_BENCH_LARGE").map_or(0, |l| l.parse().unwrap());
     let runs: usize = env("OXIDEMERGE_BENCH_RUNS").map_or(3, |r| r.parse().unwrap());
+    let warmup: usize = env("OXIDEMERGE_BENCH_WARMUP").map_or(0, |w| w.parse().unwrap());
     let only = env("OXIDEMERGE_BENCH_ONLY");
     let picked = WORKLOADS.iter().filter(|w| {
         w.level <= level
@@ -1158,20 +1367,38 @@ fn benchmarks() {
             (w.make)(&dir);
             std::fs::write(&done, "").unwrap();
         }
-        let m = measure(w, runs);
-        eprintln!("bench: {} {:.3} s, {}", m.name, m.seconds, m.detail);
+        let m = measure(w, runs, warmup);
+        eprintln!("bench: {} {}, {}", m.name, format_time(&m, runs), m.detail);
         results.push(m);
     }
 
     let mut md = format!("Measured on {}.\n\n", machine());
-    md.push_str("| Workload | Input | Time (median) | Peak memory | Result |\n");
+    let _ = writeln!(
+        md,
+        "Median of {runs} run{}.{} The range in parentheses is the fastest and slowest measured run.",
+        if runs == 1 { "" } else { "s" },
+        if warmup == 0 {
+            String::new()
+        } else {
+            format!(
+                " {warmup} warmup run{} {} not counted.",
+                if warmup == 1 { "" } else { "s" },
+                if warmup == 1 { "was" } else { "were" }
+            )
+        }
+    );
+    md.push('\n');
+    md.push_str("| Workload | Input | Time (median, min–max) | Peak memory | Result |\n");
     md.push_str("| --- | --- | ---: | ---: | --- |\n");
     for m in &results {
         let peak = m.peak_mb.map_or("-".into(), |mb| format!("{mb:.0} MB"));
         let _ = writeln!(
             md,
-            "| {} | {} | {:.3} s | {peak} | {} |",
-            m.name, m.what, m.seconds, m.detail
+            "| {} | {} | {} | {peak} | {} |",
+            m.name,
+            m.what,
+            format_time(m, runs),
+            m.detail
         );
     }
     println!("\n{md}");
@@ -1184,9 +1411,8 @@ fn benchmarks() {
         let baseline = std::fs::read_to_string(&path).unwrap();
         let slower: Vec<String> = baseline
             .lines()
-            .filter_map(|l| {
-                let (name, secs) = l.split_once(' ')?;
-                let before: f64 = secs.trim().parse().ok()?;
+            .filter_map(baseline_sample)
+            .filter_map(|(name, before)| {
                 let now = results.iter().find(|m| m.name == name)?.seconds;
                 (before >= 0.05 && now > before * tolerance)
                     .then(|| format!("{name}: {before:.3} s -> {now:.3} s"))
@@ -1199,10 +1425,72 @@ fn benchmarks() {
         );
     }
     if let Some(path) = env("OXIDEMERGE_BENCH_SAVE") {
-        let lines: String = results
-            .iter()
-            .map(|m| format!("{} {:.4}\n", m.name, m.seconds))
-            .collect();
-        std::fs::write(path, lines).unwrap();
+        let rows: Vec<(&str, f64)> = results.iter().map(|m| (m.name, m.seconds)).collect();
+        let text = format_baseline(&baseline_header(&path, runs, warmup), &rows);
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod baseline_file {
+    use super::{baseline_sample, format_baseline, BaselineHeader};
+
+    fn header() -> BaselineHeader {
+        BaselineHeader {
+            cpu: "12th Gen Intel Core i9-12900KF".into(),
+            os: "windows",
+            arch: "x86_64",
+            threads: 24,
+            memory: "32 GB".into(),
+            build: "release-size".into(),
+            date: "2026-12-11".into(),
+            version: "0.9.12",
+            commit: "366dac5".into(),
+            dirty: true,
+            rustc: "1.100.1".into(),
+            large: "0".into(),
+            only: None,
+            runs: 5,
+            warmup: 1,
+            path: "docs/bench-baseline-windows.txt".into(),
+        }
+    }
+
+    #[test]
+    fn baseline_header_names_the_machine_and_the_run() {
+        let text = format_baseline(&header(), &[("text-10mb", 0.0926)]);
+        assert_eq!(
+            text,
+            "\
+# OxideMerge compare-engine baseline: 12th Gen Intel Core i9-12900KF, windows x86_64, 24 threads, 32 GB memory, release-size, 2026-12-11.
+# OxideMerge 0.9.12 (commit 366dac5, dirty; rustc 1.100.1; LARGE=0, RUNS=5, WARMUP=1).
+# Compare: make bench BASELINE=docs/bench-baseline-windows.txt
+# That reads this file and does not rewrite it. To replace it: make bench SAVE=docs/bench-baseline-windows.txt
+text-10mb 0.0926
+"
+        );
+        let timings: Vec<_> = text.lines().filter_map(baseline_sample).collect();
+        assert_eq!(timings, vec![("text-10mb", 0.0926)]);
+    }
+
+    #[test]
+    fn baseline_header_records_a_partial_run_and_keeps_windows_paths() {
+        let mut h = header();
+        h.dirty = false;
+        h.commit = "5f0c0e1".into();
+        h.warmup = 0;
+        h.runs = 3;
+        h.only = Some("text".into());
+        h.path = r"docs\bench-baseline-macos.txt".into();
+        let text = format_baseline(&h, &[]);
+        assert!(text.contains(
+            "OxideMerge 0.9.12 (commit 5f0c0e1; rustc 1.100.1; LARGE=0, RUNS=3, ONLY=text)."
+        ));
+        assert!(!text.contains("WARMUP"));
+        assert!(!text.contains("dirty"));
+        assert!(text.contains("BASELINE=docs/bench-baseline-macos.txt"));
+        assert!(text.contains("SAVE=docs/bench-baseline-macos.txt"));
+        assert_eq!(baseline_sample("# note 1.5"), None);
+        assert_eq!(baseline_sample("   "), None);
     }
 }

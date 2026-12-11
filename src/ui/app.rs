@@ -4072,6 +4072,131 @@ pub struct OxideMergeApp {
     screenshot_closing: Option<std::time::Instant>,
 }
 
+/// Size and corner from `--geometry`, reapplied after the saved placement is
+/// restored. `left` is how many kept frames may still move the window.
+struct WindowPin {
+    pos: Option<egui::Pos2>,
+    size: Option<egui::Vec2>,
+    /// Kept frames so far. The first report can match and then the system moves
+    /// the window, so a match counts only after a few asks.
+    sent: u8,
+    /// Matching kept frames in a row, after those first asks.
+    matched: u8,
+    /// The latest pass already saw the requested placement. Only a kept frame counts it.
+    holding: bool,
+    left: u8,
+}
+
+static WINDOW_PIN: std::sync::Mutex<Option<WindowPin>> = std::sync::Mutex::new(None);
+
+/// Remember a `--geometry` size and corner. The first kept frames put the window
+/// back there, because the saved placement is applied as the window is created
+/// and Windows can ignore the corner given at creation.
+pub fn request_window_pin(pos: Option<egui::Pos2>, size: Option<[f32; 2]>) {
+    if pos.is_none() && size.is_none() {
+        return;
+    }
+    *WINDOW_PIN.lock().unwrap() = Some(WindowPin {
+        pos,
+        size: size.map(|[w, h]| egui::vec2(w, h)),
+        sent: 0,
+        matched: 0,
+        holding: false,
+        left: 8,
+    });
+}
+
+fn near(got: f32, want: f32) -> bool {
+    (got - want).abs() <= 2.0
+}
+
+fn push_window_pin(ctx: &egui::Context) {
+    let (pos, size, sent, left) = {
+        let slot = WINDOW_PIN.lock().unwrap();
+        let Some(pin) = slot.as_ref() else {
+            return;
+        };
+        (pin.pos, pin.size, pin.sent, pin.left)
+    };
+    if left == 0 {
+        return;
+    }
+    let (outer, inner, monitor, minimized, maximized, fullscreen) = ctx.input(|i| {
+        let view = i.viewport();
+        (
+            view.outer_rect,
+            view.inner_rect,
+            view.monitor_size,
+            view.minimized,
+            view.maximized,
+            view.fullscreen,
+        )
+    });
+    // Ask for a size the window can actually take. The font's minimum and the
+    // monitor otherwise reject it, and the next ask fights that rejection.
+    let size = size.map(|want| crate::ui::theme::clamp_window_size(want, monitor));
+    let pos_ok = pos.is_none_or(|want| {
+        outer.is_some_and(|rect| near(rect.min.x, want.x) && near(rect.min.y, want.y))
+    });
+    let size_ok = size.is_none_or(|want| {
+        inner.is_some_and(|rect| near(rect.width(), want.x) && near(rect.height(), want.y))
+    });
+    // One matching frame is not enough: Windows can report the requested corner
+    // and then move the window. Two kept frames in a row, after the first asks, is.
+    // A discarded layout pass must not count, so this only marks the pass.
+    if sent >= 3 && pos_ok && size_ok {
+        if let Some(pin) = WINDOW_PIN.lock().unwrap().as_mut() {
+            pin.holding = true;
+        }
+        return;
+    }
+    if let Some(pin) = WINDOW_PIN.lock().unwrap().as_mut() {
+        pin.holding = false;
+        pin.matched = 0;
+    }
+    // Minimized, maximized, and full-screen windows ignore a size and corner.
+    if minimized == Some(true) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    }
+    if fullscreen == Some(true) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+    }
+    if maximized == Some(true) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+    }
+    if let Some(size) = size {
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    }
+    if let Some(pos) = pos {
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+    }
+}
+
+fn note_window_pin_frame(ctx: &egui::Context) {
+    // A layout pass that egui throws away is not a new frame. Counting it would
+    // spend the pin before the window had been shown.
+    if ctx.will_discard() {
+        return;
+    }
+    let mut slot = WINDOW_PIN.lock().unwrap();
+    let Some(pin) = slot.as_mut() else {
+        return;
+    };
+    if pin.left == 0 {
+        return;
+    }
+    if pin.holding {
+        pin.holding = false;
+        pin.matched = pin.matched.saturating_add(1);
+        if pin.matched >= 2 {
+            pin.left = 0;
+            return;
+        }
+    }
+    pin.sent = pin.sent.saturating_add(1);
+    pin.left -= 1;
+}
+
 /// Set when the picture `OXIDEMERGE_SCREENSHOT` asks for was not saved.
 static SCREENSHOT_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -19629,6 +19754,7 @@ impl eframe::App for OxideMergeApp {
     }
 
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        push_window_pin(root.ctx());
         // Drawn in software, a window may have no vsync (Mesa before 21 cannot set it), and an
         // animation such as a spinner, which asks for the next frame at once, would then draw
         // as fast as the processor allows. Frames are kept apart there, and further apart on a
@@ -20312,6 +20438,7 @@ impl eframe::App for OxideMergeApp {
         // the next frame_begin (or exit flush). Defer the 1s summary while egui
         // will discard this pass so section stats stay in one window.
         crate::perf_monitor::frame_end(!ctx.will_discard());
+        note_window_pin_frame(ctx);
     }
 }
 

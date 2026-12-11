@@ -65,7 +65,7 @@ for scenario in "${scenarios[@]}"; do
   echo "ui-test-baselines: $platform/$scenario"
   if ! OXIDEMERGE_CONFIG_DIR=$work/cfg-$scenario \
     "$bin" --ui-test --scenario "$scenario" --theme light --lang en \
-    --window-size 1280x800 --screenshot "$actual"; then
+    --geometry 1280x800+100+100 --screenshot "$actual"; then
     echo "ui-test-baselines: $scenario: capture failed" >&2
     failed=1
     continue

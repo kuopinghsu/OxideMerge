@@ -1260,8 +1260,112 @@ fn under(root: &Path, rel: &str) -> PathBuf {
     p
 }
 
+/// How many threads read metadata and fingerprints while a plan is built. The same cap as a
+/// folder compare: past eight, more threads add little and cost more.
+fn io_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+}
+
+fn par_map<T, R>(items: &[T], f: &(impl Fn(&T) -> R + Sync)) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+{
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let workers = io_workers().min(n);
+    let chunk = n.div_ceil(workers);
+    std::thread::scope(|scope| {
+        let mut joins = Vec::with_capacity(workers);
+        for (w, part) in items.chunks(chunk).enumerate() {
+            let start = w * chunk;
+            joins.push(scope.spawn(move || {
+                part.iter()
+                    .enumerate()
+                    .map(|(i, item)| (start + i, f(item)))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let mut slots: Vec<Option<R>> = Vec::with_capacity(n);
+        slots.resize_with(n, || None);
+        for join in joins {
+            for (i, value) in join.join().unwrap() {
+                slots[i] = Some(value);
+            }
+        }
+        slots.into_iter().map(|v| v.unwrap()).collect()
+    })
+}
+
+fn kind_at(meta: &HashMap<PathBuf, Precondition>, path: &Path) -> Kind {
+    meta.get(path)
+        .map(|found| found.kind)
+        .unwrap_or_else(|| Precondition::read(path, false).kind)
+}
+
+/// Metadata of both sides, read together. The plan used to stat each file as it reached it.
+fn prefetch_meta(
+    items: &[DirItem],
+    roots: &[PathBuf],
+    source: usize,
+    dest: usize,
+) -> HashMap<PathBuf, Precondition> {
+    let paths: Vec<PathBuf> = items
+        .iter()
+        .flat_map(|it| {
+            let rel = it.rel_path();
+            [under(&roots[source], &rel), under(&roots[dest], &rel)]
+        })
+        .collect();
+    let found = par_map(&paths, &|path| Precondition::read(path, false));
+    paths.into_iter().zip(found).collect()
+}
+
+/// Files the plan will fingerprint, from the compare: a copy, a delete, or a pair whose
+/// bytes may differ. The plan still hashes anything this misses when it reaches that file.
+fn prefetch_hashes(
+    items: &[DirItem],
+    roots: &[PathBuf],
+    source: usize,
+    dest: usize,
+    policy: SyncPolicy,
+    stop: &AtomicBool,
+) -> HashMap<PathBuf, Precondition> {
+    let mut paths = Vec::new();
+    for it in items {
+        if it.is_dir {
+            continue;
+        }
+        let rel = it.rel_path();
+        let sp = under(&roots[source], &rel);
+        let dp = under(&roots[dest], &rel);
+        let (on_s, on_d) = (it.exists[source], it.exists[dest]);
+        if on_s && on_d {
+            let same = it.status == CmpStatus::Identical
+                && it.size[source] == it.size[dest]
+                && it.mtime[source] == it.mtime[dest];
+            if !same {
+                paths.push(sp);
+                paths.push(dp);
+            }
+        } else if on_s {
+            paths.push(sp);
+        } else if on_d && policy.mode != SyncMode::Update {
+            paths.push(dp);
+        }
+    }
+    let found = par_map(&paths, &|path| Precondition::read_until(path, true, stop));
+    paths.into_iter().zip(found).collect()
+}
+
 /// Plans the synchronization of the two compared folders. Reads the files the plan would
-/// touch to fingerprint them, and writes nothing.
+/// touch to fingerprint them, and writes nothing. The metadata and the fingerprints are
+/// read on several threads; the plan itself stays in path order.
 pub fn plan(
     items: &[DirItem],
     roots: &[PathBuf],
@@ -1281,6 +1385,14 @@ pub fn plan(
     }
     let (s, d) = (policy.source(), policy.destination());
     let copy_links = scope.copy_links && cfg!(unix);
+    if stop.load(Ordering::Relaxed) {
+        return Err(tr("folder_sync.err_stopped").to_string());
+    }
+    let meta = prefetch_meta(items, roots, s, d);
+    let hashed = prefetch_hashes(items, roots, s, d, policy, stop);
+    if stop.load(Ordering::Relaxed) {
+        return Err(tr("folder_sync.err_stopped").to_string());
+    }
     // Two source names one destination may take for the same one.
     let mut folded: HashMap<(String, String), Vec<usize>> = HashMap::new();
     for (i, it) in items.iter().enumerate().filter(|(_, it)| it.exists[s]) {
@@ -1313,10 +1425,7 @@ pub fn plan(
             continue;
         }
         let (sp, dp) = (under(&roots[s], &rel), under(&roots[d], &rel));
-        let (ks, kd) = (
-            Precondition::read(&sp, false).kind,
-            Precondition::read(&dp, false).kind,
-        );
+        let (ks, kd) = (kind_at(&meta, &sp), kind_at(&meta, &dp));
         // A file whose name the two sides spell differently only in case or Unicode form,
         // which a file system ignoring those takes for one name, with the same contents on
         // both: a mirror renames it. Planned once, as the copy and the deletion of a rename.
@@ -1448,7 +1557,12 @@ pub fn plan(
             ));
             continue;
         }
-        let fingerprint = |p: &Path| Precondition::read_until(p, true, stop);
+        let fingerprint = |p: &Path| {
+            hashed
+                .get(p)
+                .cloned()
+                .unwrap_or_else(|| Precondition::read_until(p, true, stop))
+        };
         if link {
             // Nothing is ever planned under a link.
             cut.insert(i);

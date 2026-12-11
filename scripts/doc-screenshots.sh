@@ -200,7 +200,7 @@ shot() {
     # A merge closed without saving ends with 1, as p4 expects: the picture says how it went.
     OXIDEMERGE_CONFIG_DIR="$native_work/$name-$lang" \
       OXIDEMERGE_SCREENSHOT="$native_work/$name-$lang.png" OXIDEMERGE_SCREENSHOT_WIDTH=1600 \
-      OXIDEMERGE_SCREENSHOT_COMMAND="$steps" "$bin" "$@" >/dev/null 2>"$log" &
+      OXIDEMERGE_SCREENSHOT_COMMAND="$steps" "$bin" --geometry 1280x820+100+100 "$@" >/dev/null 2>"$log" &
     local pid=$! deadline=$((SECONDS + 120))
     while pid_alive "$pid" && [ "$SECONDS" -lt "$deadline" ]; do
       sleep 0.25

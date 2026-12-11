@@ -201,7 +201,8 @@ OXIDEMERGE_TEST_CASES=20000 cargo test --release regress
 （以及 Linux／macOS 上的當機復原）。相同主要模式的無顯示覆蓋在
 `primary_comparison_modes_open_with_a_clear_outcome`，並隨 `cargo test`／`make ci` 一併執行。
 Linux 沒有顯示環境時，會自動啟動 Xvfb。設定 `OXIDEMERGE_SMOKE_REPORT=<file>` 後，程式會在比較完成時，
-將分頁與訊息寫入該檔案，然後關閉。
+將分頁與訊息寫入該檔案，然後關閉。這些檢查、`--ui-test`（含 `make ui-baselines`）與
+`make update-snapshots` 會傳入 `--geometry`，讓視窗每次都以相同大小與外框位置開啟。視窗每次出現在不同位置時，對齊像素格的方式不同，同一段文字的反鋸齒也會不同。`--geometry` 使用 X11 形式：`1280x800` 設定內框大小，`+100+100` 設定外框左上角（從螢幕左上算起），`1280x800+100+100` 則兩者都設定。`-geometry` 與 `-geometry=WIDTHxHEIGHT+X+Y` 是同一個選項。未加此參數時，一般啟動仍會還原上次的位置。加上之後，這次執行會採用該大小與位置（蓋過已儲存的位置），且不會寫入下次啟動。`--window-size` 可與只有位置的值（例如 `+100+100`）併用；兩者都指定大小時，程式會停止。指令稿使用 `1280x820+100+100`，UI 基準圖則維持 `1280x800+100+100`。
 
 若要以固定主題、語系與視窗大小開啟具名的樣本情境（開發用測試框架），請使用 `--ui-test`。
 未設定 `OXIDEMERGE_CONFIG_DIR` 時會隔離到暫存設定目錄，從 `samples/` 開啟樣本，並可用
@@ -209,7 +210,7 @@ Linux 沒有顯示環境時，會自動啟動 Xvfb。設定 `OXIDEMERGE_SMOKE_RE
 
 ```bash
 oxidemerge --ui-test --scenario text-compare --theme light \
-  --lang zh-TW --window-size 1280x800 --screenshot /tmp/text.png
+  --lang zh-TW --geometry 1280x800+100+100 --screenshot /tmp/text.png
 ```
 
 情境：`start`、`text-compare`、`three-way`、`folder`、`identical`、`table`、`binary`、`xml`、
@@ -240,7 +241,8 @@ oxidemerge --diff-screenshots actual.png tests/fixtures/ui-baselines/macos/text-
 ```bash
 OXIDEMERGE_CONFIG_DIR=/tmp/shots OXIDEMERGE_SCREENSHOT=xml-tree.png \
   OXIDEMERGE_SCREENSHOT_COMMAND=cmd.view_tree \
-  target/release/oxidemerge samples/xml/catalog-left.xml samples/xml/catalog-right.xml
+  target/release/oxidemerge --geometry 1280x820+100+100 \
+  samples/xml/catalog-left.xml samples/xml/catalog-right.xml
 ```
 
 `OXIDEMERGE_SCREENSHOT_COMMAND` 也可以放入以 `;` 分隔的多個步驟，依序執行，每一步都等視窗在前一步後
@@ -260,7 +262,7 @@ OXIDEMERGE_CONFIG_DIR=/tmp/shots OXIDEMERGE_SCREENSHOT=xml-tree.png \
 ```bash
 OXIDEMERGE_SCREENSHOT=review.png \
   OXIDEMERGE_SCREENSHOT_COMMAND='select:src/main.rs;click:drawer.toggle' \
-  target/release/oxidemerge samples/left samples/right
+  target/release/oxidemerge --geometry 1280x820+100+100 samples/left samples/right
 ```
 
 在 macOS、Linux，或在 Windows（Git Bash，或 PowerShell／cmd；後者的 `bash` 通常是 WSL）上，
@@ -337,7 +339,7 @@ Cargo 以離線方式執行，使用已下載到 `~/.cargo/registry` 的套件�
 
 效能測試不包含在 `cargo test` 中。請執行 `make bench`（套件用的 `release-size` 設定檔）或
 `make bench-quick`（`--release`），或參閱 [效能測試說明](benchmarks.md)（英文）了解方法、變數與參考
-結果。輸出寫入 `target/bench/`。文字檢視工作負載在計時階段後會附帶 idle CPU 取樣。
+結果。輸出寫入 `target/bench/`。`SAVE=path` 會寫入基準，並附上機器、commit 與本次執行的設定；`BASELINE=path` 只與基準比較，不會改寫該檔。文字檢視工作負載在計時階段後會附帶 idle CPU 取樣。
 
 ## 持續整合
 

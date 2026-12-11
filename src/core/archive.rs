@@ -650,7 +650,9 @@ fn extract(
             &mut flate2::read::MultiGzDecoder::new(Shifted::new(open()?, skip)),
             &|| {
                 first_whole(&|f| {
-                    Ok(Box::new(flate2::read::GzDecoder::new(Shifted::new(f, skip))))
+                    Ok(Box::new(flate2::read::GzDecoder::new(Shifted::new(
+                        f, skip,
+                    ))))
                 })
             },
         ),

@@ -86,6 +86,118 @@ impl Scenario {
     }
 }
 
+/// Inner size and outer corner from an X11-style geometry string.
+///
+/// `1280x800` sets the size, `+100+100` sets the outer corner, and
+/// `1280x800+100+100` sets both. Offsets are from the top left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowGeometry {
+    pub size: Option<[f32; 2]>,
+    pub position: Option<egui::Pos2>,
+}
+
+/// Parse `1280x800+100+100`, `1280x800`, or `+100+100`.
+pub fn parse_geometry(spec: &str) -> Result<WindowGeometry, String> {
+    let raw = spec.trim().strip_prefix('=').unwrap_or(spec.trim()).trim();
+    let spec = raw.replace('×', "x");
+    if spec.is_empty() {
+        return Err(geometry_error(raw));
+    }
+    let (size_src, pos_src) = match spec.as_bytes().first() {
+        Some(b'+' | b'-') => (None, Some(spec.as_str())),
+        _ => {
+            let x_at = spec
+                .find(['x', 'X'])
+                .ok_or_else(|| geometry_error(&spec))?;
+            let width = spec[..x_at].trim();
+            let after = spec[x_at + 1..].trim_start();
+            let height_len = leading_number(after).ok_or_else(|| geometry_error(&spec))?;
+            let (height, rest) = after.split_at(height_len);
+            let size = format!("{width}x{height}");
+            let rest = rest.trim();
+            if rest.is_empty() {
+                (Some(size), None)
+            } else {
+                (Some(size), Some(rest))
+            }
+        }
+    };
+    let size = size_src
+        .map(|s| {
+            parse_window_size(&s).map_err(|e| {
+                let e = e.replace("--window-size", "--geometry");
+                if e.starts_with("--geometry") {
+                    e
+                } else {
+                    format!("--geometry: {e}")
+                }
+            })
+        })
+        .transpose()?;
+    let position = pos_src.map(parse_corner).transpose()?;
+    if size.is_none() && position.is_none() {
+        return Err(geometry_error(&spec));
+    }
+    Ok(WindowGeometry { size, position })
+}
+
+fn geometry_error(spec: &str) -> String {
+    format!(
+        "--geometry expects WIDTHxHEIGHT+X+Y, for example 1280x800+100+100, got {spec:?}"
+    )
+}
+
+fn leading_number(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i < b.len() && b[i] == b'.' {
+        let dot = i;
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == dot + 1 {
+            return None;
+        }
+    }
+    (i > 0).then_some(i)
+}
+
+fn parse_corner(s: &str) -> Result<egui::Pos2, String> {
+    let s = s.trim();
+    // A minus offset in X11 is measured from the far edge. That needs the
+    // screen size, so only +X+Y, from the top left, is accepted.
+    if s.contains('-') {
+        return Err(
+            "--geometry position is +X+Y, the outer corner from the top left".to_string(),
+        );
+    }
+    let (x, rest) = signed_number(s).ok_or_else(|| geometry_error(s))?;
+    let (y, rest) = signed_number(rest).ok_or_else(|| geometry_error(s))?;
+    if !rest.trim().is_empty() || !x.is_finite() || !y.is_finite() {
+        return Err(
+            "--geometry position is +X+Y, the outer corner from the top left".to_string(),
+        );
+    }
+    Ok(egui::pos2(x, y))
+}
+
+fn signed_number(s: &str) -> Option<(f32, &str)> {
+    let s = s.trim_start();
+    let sign = *s.as_bytes().first()?;
+    if sign != b'+' && sign != b'-' {
+        return None;
+    }
+    let digits = s[1..].trim_start();
+    let n = leading_number(digits)?;
+    let value: f32 = digits[..n].parse().ok()?;
+    let value = if sign == b'-' { -value } else { value };
+    Some((value, &digits[n..]))
+}
+
 /// Parse `1280x800` / `1280×800` into logical inner size.
 pub fn parse_window_size(s: &str) -> Result<[f32; 2], String> {
     let s = s.trim().replace('×', "x");
@@ -100,8 +212,15 @@ pub fn parse_window_size(s: &str) -> Result<[f32; 2], String> {
         .trim()
         .parse()
         .map_err(|_| format!("invalid window height in {s:?}"))?;
-    if !(width >= 200.0 && height >= 200.0 && width.is_finite() && height.is_finite()) {
+    if !width.is_finite() || !height.is_finite() {
         return Err(format!("--window-size out of range: {s:?}"));
+    }
+    let min = crate::ui::theme::MIN_WINDOW;
+    if width < min.x || height < min.y {
+        return Err(format!(
+            "--window-size is smaller than the minimum {:.0}x{:.0}: {s:?}",
+            min.x, min.y
+        ));
     }
     Ok([width, height])
 }
@@ -277,7 +396,37 @@ mod tests {
         assert_eq!(parse_window_size("1280x800").unwrap(), [1280.0, 800.0]);
         assert_eq!(parse_window_size("900×600").unwrap(), [900.0, 600.0]);
         assert!(parse_window_size("10x10").is_err());
+        assert!(parse_window_size("400x300").is_err());
         assert!(parse_window_size("wide").is_err());
+    }
+
+    #[test]
+    fn geometry_parses_size_and_corner() {
+        let both = parse_geometry("1280x800+100+100").unwrap();
+        assert_eq!(both.size, Some([1280.0, 800.0]));
+        assert_eq!(both.position, Some(egui::pos2(100.0, 100.0)));
+        let sized = parse_geometry("=900×600").unwrap();
+        assert_eq!(sized.size, Some([900.0, 600.0]));
+        assert_eq!(sized.position, None);
+        let placed = parse_geometry("+0+100").unwrap();
+        assert_eq!(placed.size, None);
+        assert_eq!(placed.position, Some(egui::pos2(0.0, 100.0)));
+        let spaced = parse_geometry("1280X800 +0+0").unwrap();
+        assert_eq!(spaced.size, Some([1280.0, 800.0]));
+        assert_eq!(spaced.position, Some(egui::pos2(0.0, 0.0)));
+        let gaps = parse_geometry("1280 x 800 + 10 + 20").unwrap();
+        assert_eq!(gaps.size, Some([1280.0, 800.0]));
+        assert_eq!(gaps.position, Some(egui::pos2(10.0, 20.0)));
+        assert!(parse_geometry("1280x800+100").is_err());
+        assert_eq!(
+            parse_geometry("+10 +20").unwrap().position,
+            Some(egui::pos2(10.0, 20.0))
+        );
+        assert!(parse_geometry("10x10+100+100").is_err());
+        assert!(parse_geometry("400x300+100+100").is_err());
+        assert!(parse_geometry("-10+100").is_err());
+        assert!(parse_geometry("+100-0").is_err());
+        assert!(parse_geometry("wide").is_err());
     }
 
     #[test]

@@ -23,7 +23,11 @@ comparable with each other as hardware: compare a machine with itself over time.
 
 The Windows column is one run, of the source of the `v0.9.9` tag (its build reports 0.9.10, from the
 version bump not yet committed), with other programs open but idle. text-100mb is the median of nine
-runs: three gave 1.627 s, from something else on the machine, and nine gave 0.811 s.
+runs: three gave 1.627 s, from something else on the machine, and nine gave 0.811 s. The time gate
+for default workloads (`LARGE=0`) uses
+[`docs/bench-baseline-windows.txt`](bench-baseline-windows.txt), the median of three runs on
+2026-12-11 (OxideMerge 0.9.12 at `366dac5`, dirty tree). That pass did not re-run the large inputs,
+so the tables below stay the 2026-11-18 column.
 
 The Linux column is one pass of the workloads, three runs each, on an otherwise idle virtual machine.
 text-view-10mb, xml-tree-view-12k and sync-preview-20k are the median of five runs made again
@@ -136,9 +140,10 @@ next change, drawn, takes 1.66 ms (Windows: 220, 7, 0.35, 1–2 and 1.84 ms; mac
 | binary-moved-firmware | 0.001 s | 0.001 s, 13 MB | 0.001 s, 8 MB | 18 moved blocks, 4,014 matched bytes |
 | image-4k | 0.135 s | 0.163 s, 140 MB | 0.082 s, 112 MB | 82,116 pixels differ |
 
-On Windows, image-4k takes 0.109 s in the quick `--release` build: the size-tuned profile the
-packages use costs it about 25%. On Linux it went from 0.125 s with the old `--release` profile to
-0.163 s with `release-size`, about 30% (see
+On Windows, image-4k took 0.109 s in the quick `--release` build and 0.135 s with `release-size`
+when every crate used `opt-level = "s"`, about 25%. `image`, `png`, `fdeflate` and `miniz_oxide`
+are now built at `opt-level = 3` in that profile. On Linux the same whole-profile change went
+from 0.125 s to 0.163 s, about 30% (see
 [Executable size](#executable-size-and-the-release-profile-2026-11-16)).
 
 ### Folders and synchronization
@@ -161,7 +166,7 @@ baseline made on that machine (see [Baselines](#baselines)).
 
 | Gate | Limit | macOS | Windows | Linux |
 | --- | --- | --- | --- | --- |
-| Time of each workload (text-cancel left out) | at most 1.25 × the machine's baseline | [`docs/bench-baseline-macos.txt`](bench-baseline-macos.txt) (default workloads, 2026-12-11) | — | — |
+| Time of each workload (text-cancel left out) | at most 1.25 × the machine's baseline | [`docs/bench-baseline-macos.txt`](bench-baseline-macos.txt) (default workloads, 2026-12-11) | [`docs/bench-baseline-windows.txt`](bench-baseline-windows.txt) (default workloads, 2026-12-11) | — |
 | Peak of text-100mb / 500mb / 1gb | 610 / 2,930 / 5,990 MB | pass: 558 / 2,765 / 5,648 | not measured | pass: 538 / 2,562 / 5,233 |
 | Peak of text-view-100mb / 500mb / 1gb | 745 / 3,780 / 7,720 MB | pass: 686 / 3,530 / 7,182 | not measured | pass: 694 / 3,225 / 6,495 |
 | First frame | 100 ms at 100 MB, 500 ms at 1 GiB | pass: 22 / 184 ms | pass: 58 / 474 ms (606 ms in the quick build) | **over at 1 GiB**: 70 / 1,064 ms |
@@ -298,10 +303,10 @@ except where noted:
 | sync-preview-20k | 2.348 s | 2.375 s |
 
 - With the size-tuned profile, every workload is within run-to-run variation of the quick one,
-  except image-4k, 25% slower, from decoding and comparing the images at the smaller optimization
-  level. Building the `image` crates with `opt-level = 3` should win that back; it was not measured.
-  The 1 GiB frame times differ between the two builds, but they move by as much between two runs of
-  the same build.
+  except image-4k, which was 25% slower while the image crates were also built at `opt-level = "s"`.
+  `image`, `png`, `fdeflate` and `miniz_oxide` are now built at `opt-level = 3` in `release-size`.
+  The table above is from before that. The 1 GiB frame times differ between the two builds, but
+  they move by as much between two runs of the same build.
 - `panic = "abort"` was not tried: *Cancel* stops a job by unwinding out of it (`core::cancel`),
   which aborting would turn into a crash.
 - Where the size goes (the old profile's linker map): of 34.3 MB of code, OxideMerge's own crate
@@ -314,6 +319,32 @@ except where noted:
 
 The measurements that changed the results above, newest first. Each was made on one machine, before
 and after the change, with the same inputs.
+
+- **2026-12-11, sync plan reads and image decoding:** a mirror plan stats both sides and
+  fingerprints the files it would copy, replace or delete on up to eight threads, in the same
+  order as before. A `--release` check of sync-preview-20k on this PC, three runs after one
+  warmup, was 1.703 s (1.657–1.722 s), plan 1359 ms, with the same 198 copies and 220 replaces.
+  The previous `release-size` run on this PC planned in 2194 ms (2.519 s overall). `release-size`
+  now builds `image`, `png`, `fdeflate` and `miniz_oxide` at `opt-level = 3`, which is the 4K
+  image compare the size setting had slowed by about 25%. The tables above are from before either
+  change.
+
+- **2026-12-11, steadier `make bench` and a cheaper Windows folder listing:** `make bench` now
+  discards one warmup run and reports the median of five, with the fastest and slowest beside it.
+  `cargo test` without `OXIDEMERGE_BENCH_RUNS` / `OXIDEMERGE_BENCH_WARMUP` is unchanged (three runs,
+  no warmup). On Windows a folder listing takes size, write time and attributes from the directory
+  enumeration instead of a separate metadata call per file, and a directory's files are queued in
+  batches. Names that are ASCII are case-folded without the Unicode path. The results tables on
+  this page were not re-measured for that listing. A `--release` check of folder-small-files on
+  this PC, five runs after one warmup, was 0.346 s (0.335–2.982 s), with the same 220 differ and
+  198 unique. That median sits next to the previous 0.326 s `release-size` figure; one of the five
+  runs took 2.982 s, which is why the range is written beside the median.
+
+- **2026-12-11, Windows default-workload baseline:** the i9-12900KF `LARGE=0` medians from
+  `target/bench/results.md` (OxideMerge 0.9.12 at `366dac5`, dirty tree, `release-size`, rustc
+  1.100.0, three runs) were saved as
+  [`docs/bench-baseline-windows.txt`](bench-baseline-windows.txt) for the time gate. The Windows
+  results column on this page is still the 2026-11-18 pass; the large inputs were not re-run.
 
 - **2026-12-11, macOS default workloads refreshed:** the M5 Max `LARGE=0` column was rewritten from
   `target/bench/results.md` (OxideMerge 0.9.12 at `5f0c0e1`, dirty tree, `release-size`, rustc
@@ -392,8 +423,9 @@ metadata next to the results:
 make bench              # release-size (same profile as packages); slow first build
 make bench-quick        # --release; faster to build for local before/after checks
 make bench LARGE=1 ONLY=text RUNS=5
-make bench-quick SAVE=/tmp/base.txt
-make bench-quick BASELINE=/tmp/base.txt
+make bench-quick SAVE=/tmp/base.txt       # write a baseline
+make bench-quick BASELINE=/tmp/base.txt   # compare only; the file is not changed
+make bench RUNS=3 WARMUP=0   # the older median of three, with no warmup
 ```
 
 Or call the script / cargo test directly:
@@ -406,12 +438,13 @@ cargo test --release --bin oxidemerge bench -- --ignored --nocapture --test-thre
 The inputs are made once into `target/bench-data`: about 1 GB on disk, 1.3 GB with
 `OXIDEMERGE_BENCH_LARGE=1`, and about 14 GB with `=2`, of which 10 GiB are the five 2 GiB files of
 sync-apply-large, which also needs about 10 GiB more free space while it runs. `=3` adds about 2 GB
-for the 1 GB text pair and 1 GB for the 500 MB one. Each workload runs three times, each in a
-process of its own; the median time and the highest peak memory are printed and written to
-`target/bench/results.md`, with the machine, the commit and the build. `scripts/bench-baseline.sh`
-also copies a stamped `results-*.md` and `host-*.txt` under `target/bench/`. Text view stages
-also report a quiet-window **idle cpu** sample (process CPU over ~250 ms with no further work;
-`n/a` where `getrusage` is unavailable).
+for the 1 GB text pair and 1 GB for the 500 MB one. `make bench` runs each workload once to warm
+the file cache and then five times, each in a process of its own, and reports the median with the
+fastest and slowest run. `cargo test` without those variables still uses three measured runs and no
+warmup. The highest peak memory is printed and written to `target/bench/results.md`, with the
+machine, the commit and the build. `scripts/bench-baseline.sh` also copies a stamped `results-*.md`
+and `host-*.txt` under `target/bench/`. Text view stages also report a quiet-window **idle cpu**
+sample (process CPU over ~250 ms with no further work; `n/a` where `getrusage` is unavailable).
 
 `--release` / `make bench-quick` is the quick development profile. To measure the build the packages
 ship, use `make bench` or `--profile release-size` (a clean build of it takes about 17 minutes); the
@@ -421,9 +454,10 @@ results on this page are of that build on Windows.
 | --- | --- |
 | `OXIDEMERGE_BENCH_LARGE=1` | Adds the 100 MB text and binary compares; `=2` also a 1 GB binary compare and the synchronization of 2 GB files; `=3` also the 500 MB and 1 GB text inputs |
 | `OXIDEMERGE_BENCH_ONLY=text,folder` | Runs only the workloads whose names contain one of these |
-| `OXIDEMERGE_BENCH_RUNS=5` | Number of runs per workload (default 3) |
-| `OXIDEMERGE_BENCH_SAVE=base.txt` | Saves the times as a baseline |
-| `OXIDEMERGE_BENCH_BASELINE=base.txt` | Fails if a workload that took at least 50 ms is now more than `OXIDEMERGE_BENCH_TOLERANCE` (default 1.5) times slower |
+| `OXIDEMERGE_BENCH_RUNS=5` | Measured runs per workload. The harness default is 3; `make bench` passes 5 |
+| `OXIDEMERGE_BENCH_WARMUP=1` | Uncounted runs before the measured ones, so the first sample is not cold. `make bench` passes 1; the harness default is 0 |
+| `OXIDEMERGE_BENCH_SAVE=base.txt` | Replaces that file with a baseline: a `#` header (machine, memory, commit, compiler, `LARGE`, `RUNS`, and `WARMUP` when any runs were discarded) and one `name seconds` line per workload. `make bench SAVE=path` sets it. A `#` line is a note, not a timing |
+| `OXIDEMERGE_BENCH_BASELINE=base.txt` | Reads that file and fails the run if a workload that took at least 50 ms is now more than `OXIDEMERGE_BENCH_TOLERANCE` (default 1.5) times slower. It does not write the file. A run inside the limit prints nothing about the comparison; the times still go to `target/bench/results.md`. `make bench BASELINE=path` sets it |
 | `OXIDEMERGE_BENCH_PROFILE=file.log` | Records line lengths, capacities and resident memory at each stage of loading and comparing; it adds overhead, so leave it off for timing |
 
 On WSL, keep the virtual machine busy between the build and the runs, or run each pass twice: when
@@ -451,11 +485,27 @@ OXIDEMERGE_BENCH_ONLY=binary-moved OXIDEMERGE_BENCH_RUNS=9 \
 
 ### Baselines
 
-A baseline only means something on the machine that made it. The M5 Max default-workload times from
-2026-12-11 are in [`docs/bench-baseline-macos.txt`](bench-baseline-macos.txt):
+A baseline only means something on the machine that made it. Default-workload times from
+2026-12-11 are in [`docs/bench-baseline-macos.txt`](bench-baseline-macos.txt) (Apple M5 Max) and
+[`docs/bench-baseline-windows.txt`](bench-baseline-windows.txt) (Intel Core i9-12900KF).
+
+`BASELINE` reads a file and compares. It does not rewrite it. A run that stays within the limit
+prints nothing about the comparison; the new times are still in `target/bench/results.md`.
 
 ```sh
 make bench BASELINE=docs/bench-baseline-macos.txt
+make bench BASELINE=docs/bench-baseline-windows.txt
+```
+
+`SAVE` is what writes a baseline. It replaces the file. The new file starts with the machine, the
+commit and the run, then one `name seconds` line per workload. `WARMUP` is written when warmup
+runs were discarded, and `ONLY` when the run was not the full set. A line that starts with `#` is
+a note, so an older file with a shorter header still compares. Pass both to compare first and
+write only when the run stays within the limit; a failing comparison leaves the file as it was.
+
+```sh
+make bench SAVE=docs/bench-baseline-windows.txt
+make bench SAVE=docs/bench-baseline-windows.txt BASELINE=docs/bench-baseline-windows.txt
 ```
 
 Save one before a change and compare after it:

@@ -20,6 +20,9 @@ bash scripts/ui-test-baselines.sh target/release/oxidemerge
 oxidemerge --diff-screenshots actual.png tests/fixtures/ui-baselines/macos/text-compare.png
 ```
 
+The capture script passes `--geometry 1280x800+100+100`, so the window size and outer
+corner stay the same and text antialiasing does not change between runs.
+
 Default tolerance: sizes must match; at most 0.2% of pixels may differ; mean absolute
 channel delta ≤ 3. Override with `--diff-tolerance-ratio` / `--diff-tolerance-mean`.
 

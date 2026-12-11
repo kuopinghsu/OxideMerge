@@ -356,9 +356,15 @@ struct Cli {
     /// Appearance for `--ui-test`: system, light or dark
     #[arg(long, value_enum, requires = "ui_test")]
     theme: Option<ThemeArg>,
-    /// Logical window size for `--ui-test`, as WIDTHxHEIGHT (for example 1280x800)
+    /// Logical window size for `--ui-test`, as WIDTHxHEIGHT (for example 1280x800).
+    /// `--geometry` sets the size and the corner together.
     #[arg(long, value_name = "SIZE", requires = "ui_test")]
     window_size: Option<String>,
+    /// X11-style window geometry: `WIDTHxHEIGHT`, `+X+Y`, or `WIDTHxHEIGHT+X+Y`.
+    /// The size is the inner window. `+X+Y` is the outer corner from the top left,
+    /// for example `1280x800+100+100`. `-geometry` is the same option.
+    #[arg(long, value_name = "GEOM")]
+    geometry: Option<String>,
     /// Save a window picture after the scenario settles, then exit (sets `OXIDEMERGE_SCREENSHOT`)
     #[arg(long, value_name = "FILE", requires = "ui_test")]
     screenshot: Option<PathBuf>,
@@ -383,8 +389,21 @@ enum ThemeArg {
 
 /// Translates WinMerge style "/switch" arguments into the equivalent long options.
 fn winmerge_args() -> Vec<String> {
+    normalize_launch_args(std::env::args())
+}
+
+fn normalize_launch_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut out = Vec::new();
-    for a in std::env::args() {
+    for a in args {
+        if a == "-geometry" {
+            out.push("--geometry".to_string());
+            continue;
+        }
+        if let Some(value) = a.strip_prefix("-geometry=") {
+            out.push("--geometry".to_string());
+            out.push(value.to_string());
+            continue;
+        }
         if cfg!(windows) && a.starts_with('/') && a.len() > 1 && !a[1..].contains(['/', '\\', ':'])
         {
             let sw = a[1..].to_ascii_lowercase();
@@ -1901,6 +1920,23 @@ fn main() -> ExitCode {
         cli.paths.clone()
     };
     let mut window_size = [1280.0_f32, 820.0];
+    let mut window_pos = None;
+    let mut geometry_set_size = false;
+    if let Some(spec) = &cli.geometry {
+        match ui_test::parse_geometry(spec) {
+            Ok(geom) => {
+                if let Some(size) = geom.size {
+                    window_size = size;
+                    geometry_set_size = true;
+                }
+                window_pos = geom.position;
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     if cli.ui_test {
         if let Err(e) = ui_test::ensure_isolated_config_dir() {
             eprintln!("error: {e}");
@@ -1913,6 +1949,10 @@ fn main() -> ExitCode {
             }
         }
         if let Some(size) = &cli.window_size {
+            if geometry_set_size {
+                eprintln!("error: --geometry and --window-size both set the window size");
+                return ExitCode::from(2);
+            }
             match ui_test::parse_window_size(size) {
                 Ok(sz) => window_size = sz,
                 Err(e) => {
@@ -2212,12 +2252,24 @@ fn main() -> ExitCode {
             .with_titlebar_shown(false)
             .with_title_shown(false);
     }
+    if let Some(pos) = window_pos {
+        viewport = viewport.with_position(pos);
+    }
+    let size_requested = geometry_set_size || cli.window_size.is_some();
+    if window_pos.is_some() || size_requested {
+        // A saved placement is restored as the window is created, and on Windows the
+        // corner given at creation is sometimes ignored. The first frames put the
+        // requested size and corner back. `--geometry` does not store them.
+        ui::app::request_window_pin(window_pos, size_requested.then_some(window_size));
+    }
     let options = eframe::NativeOptions {
         viewport,
         #[cfg(target_os = "linux")]
         event_loop_builder: wslg_event_loop_builder(),
-        // Automated window checks and documentation pictures leave the user's window alone.
-        persist_window: std::env::var_os("OXIDEMERGE_SMOKE_REPORT").is_none()
+        // Automated window checks, documentation pictures, and an explicit
+        // --geometry leave the user's saved window placement alone.
+        persist_window: cli.geometry.is_none()
+            && std::env::var_os("OXIDEMERGE_SMOKE_REPORT").is_none()
             && std::env::var_os("OXIDEMERGE_SCREENSHOT").is_none(),
         // A settings folder of its own keeps the window state there too.
         persistence_path: config::config_dir_overridden()
@@ -2302,6 +2354,24 @@ fn wslg_event_loop_builder() -> Option<eframe::EventLoopBuilderHook> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_flag_accepts_one_dash_and_an_equals_value() {
+        let args = normalize_launch_args([
+            "oxidemerge".into(),
+            "-geometry=1280x800+100+100".into(),
+            "left".into(),
+        ]);
+        assert_eq!(
+            args,
+            [
+                "oxidemerge",
+                "--geometry",
+                "1280x800+100+100",
+                "left"
+            ]
+        );
+    }
 
     #[test]
     fn missing_display_libs_hint_names_the_libraries_and_packages() {

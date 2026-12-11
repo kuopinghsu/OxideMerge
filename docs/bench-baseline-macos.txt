@@ -1,6 +1,7 @@
 # OxideMerge compare-engine baseline: Apple M5 Max, release-size, 2026-12-11.
 # From target/bench/results.md (commit 5f0c0e1, dirty; rustc 1.100.1; LARGE=0, RUNS=3).
-# Use: OXIDEMERGE_BENCH_BASELINE=docs/bench-baseline-macos.txt make bench
+# Compare: make bench BASELINE=docs/bench-baseline-macos.txt
+# That reads this file and does not rewrite it. To replace it: make bench SAVE=docs/bench-baseline-macos.txt
 text-10mb 0.0470
 text-repeated 0.0160
 text-view-10mb 0.4650

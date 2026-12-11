@@ -3,8 +3,12 @@
 # target/bench/. Prefer `make bench` (release-size, as packages ship) or `make bench-quick`
 # (--release, faster to build). See docs/benchmarks.md.
 #
-#   scripts/bench-baseline.sh [--quick] [--large N] [--only LIST] [--runs N] [--save PATH] [--baseline PATH]
+#   scripts/bench-baseline.sh [--quick] [--large N] [--only LIST] [--runs N] [--warmup N] [--save PATH] [--baseline PATH]
 #
+# Defaults are 5 measured runs after 1 warmup run, which is not counted. Pass --runs 3 --warmup 0
+# for the older single-median-of-three timing.
+#
+# --save PATH writes a baseline, including the machine, commit and run. --baseline PATH compares and does not change that file.
 # Environment: OXIDEMERGE_BENCH_* as documented in docs/benchmarks.md. Arguments override.
 set -euo pipefail
 
@@ -16,6 +20,7 @@ build_name=release-size
 large=
 only=
 runs=
+warmup=
 save=
 baseline=
 
@@ -25,6 +30,7 @@ while [ $# -gt 0 ]; do
     --large) large=$2; shift 2 ;;
     --only) only=$2; shift 2 ;;
     --runs) runs=$2; shift 2 ;;
+    --warmup) warmup=$2; shift 2 ;;
     --save) save=$2; shift 2 ;;
     --baseline) baseline=$2; shift 2 ;;
     -h|--help)
@@ -42,6 +48,9 @@ out=$root/target/bench
 mkdir -p "$out"
 stamp=$(date -u +%Y-%m-%dT%H%M%SZ 2>/dev/null || date +%Y-%m-%dT%H%M%SZ)
 meta=$out/host-$stamp.txt
+# Resolved here, not in the pipeline below: that brace runs in a subshell.
+runs=${runs:-${OXIDEMERGE_BENCH_RUNS:-5}}
+warmup=${warmup:-${OXIDEMERGE_BENCH_WARMUP:-1}}
 
 {
   echo "timestamp_utc=$stamp"
@@ -67,13 +76,15 @@ meta=$out/host-$stamp.txt
   echo "profile=$build_name"
   echo "large=${large:-${OXIDEMERGE_BENCH_LARGE:-0}}"
   echo "only=${only:-${OXIDEMERGE_BENCH_ONLY:-}}"
-  echo "runs=${runs:-${OXIDEMERGE_BENCH_RUNS:-3}}"
+  echo "runs=$runs"
+  echo "warmup=$warmup"
 } | tee "$meta"
 
 export OXIDEMERGE_BENCH_BUILD=$build_name
 [ -n "$large" ] && export OXIDEMERGE_BENCH_LARGE=$large
 [ -n "$only" ] && export OXIDEMERGE_BENCH_ONLY=$only
-[ -n "$runs" ] && export OXIDEMERGE_BENCH_RUNS=$runs
+export OXIDEMERGE_BENCH_RUNS=$runs
+export OXIDEMERGE_BENCH_WARMUP=$warmup
 [ -n "$save" ] && export OXIDEMERGE_BENCH_SAVE=$save
 [ -n "$baseline" ] && export OXIDEMERGE_BENCH_BASELINE=$baseline
 

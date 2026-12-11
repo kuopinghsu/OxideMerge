@@ -75,6 +75,9 @@ printf 'same\n' > right/same.txt
 printf 'left\n' > left/changed.txt
 printf 'right\n' > right/changed.txt
 export OXIDEMERGE_CONFIG_DIR=$work/config
+# Same inner size as a normal launch, with a fixed outer corner. A window that
+# opens somewhere else each time antialiases text differently.
+geometry=(--geometry 1280x820+100+100)
 
 screenshot() {
   local png=$artifacts/$1.png
@@ -103,7 +106,7 @@ check() {
   shift
   local report=$artifacts/$name.report log=$artifacts/$name.log status=0
   rm -f "$report"
-  OXIDEMERGE_SMOKE_REPORT=$report "$bin" --lang en "$@" >"$log" 2>&1 &
+  OXIDEMERGE_SMOKE_REPORT=$report "$bin" "${geometry[@]}" --lang en "$@" >"$log" 2>&1 &
   local pid=$! waited=0
   while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 120 ]; do
     sleep 1
@@ -169,7 +172,7 @@ crash_recovery() {
   local config=$work/crash-config log=$artifacts/crash.log report=$artifacts/crash.report
   mkdir -p "$config"
   echo '{"recovery": true}' >"$config/config.json"
-  OXIDEMERGE_CONFIG_DIR=$config "$bin" --lang en files/a.txt files/b.txt >"$log" 2>&1 &
+  OXIDEMERGE_CONFIG_DIR=$config "$bin" "${geometry[@]}" --lang en files/a.txt files/b.txt >"$log" 2>&1 &
   local pid=$! waited=0 snapshot=
   while [ "$waited" -lt 60 ] && kill -0 "$pid" 2>/dev/null; do
     snapshot=$(ls "$config"/recovery/session-*.json 2>/dev/null | head -n 1 || true)
@@ -198,7 +201,7 @@ crash_recovery() {
   fi
   # As if the crash were minutes ago, so no running program could still be writing it.
   perl -e 'my $t = time - 600; utime($t, $t, @ARGV) or die' "$snapshot"
-  OXIDEMERGE_CONFIG_DIR=$config OXIDEMERGE_SMOKE_REPORT=$report "$bin" --lang en >>"$log" 2>&1 || true
+  OXIDEMERGE_CONFIG_DIR=$config OXIDEMERGE_SMOKE_REPORT=$report "$bin" "${geometry[@]}" --lang en >>"$log" 2>&1 || true
   if ! grep -qE '^recovery offered \| .*a\.txt ↔ .*b\.txt' "$report" 2>/dev/null; then
     echo "gui-smoke: crash: the next start did not offer the snapshot"
     sed 's/^/    /' "$report" 2>/dev/null || true

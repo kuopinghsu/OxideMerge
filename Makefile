@@ -74,7 +74,9 @@ OxideMerge $(VERSION) - make targets
   ci-baselines      Same as ui-baselines
   bench             Compare-engine benchmarks (release-size); see docs/benchmarks.md
   bench-quick       Same benches with --release (faster to build, not package timing)
-                    Pass LARGE=1|2|3 ONLY=text RUNS=5 SAVE=path BASELINE=path
+                    Pass LARGE=1|2|3 ONLY=text RUNS=5 WARMUP=1
+                    SAVE=path writes a baseline with the machine and run; BASELINE=path only compares
+                    Default is 5 measured runs after 1 uncounted warmup (RUNS=3 WARMUP=0 for the old timing)
   docker-test       Check Linux in a Docker container, with real test servers
   check             Type-check all targets
   check-platforms   Type-check for Windows, macOS and Linux
@@ -164,6 +166,7 @@ ci-baselines: ui-baselines
 BENCH_ARGS = $(if $(LARGE),--large "$(LARGE)") \
              $(if $(ONLY),--only "$(ONLY)") \
              $(if $(RUNS),--runs "$(RUNS)") \
+             $(if $(WARMUP),--warmup "$(WARMUP)") \
              $(if $(SAVE),--save "$(SAVE)") \
              $(if $(BASELINE),--baseline "$(BASELINE)")
 
@@ -337,9 +340,8 @@ update-snapshots: release
 	"$(HOST_BASH)" scripts/doc-screenshots.sh "$(RELEASE_BIN)" $(ARGS)
 
 clean:
-	$(CARGO) clean
 ifeq ($(OS),Windows_NT)
-	powershell -NoProfile -Command "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist"
+	powershell -NoProfile -Command "foreach ($$p in '$(TARGET_DIR)', 'dist') { if (Test-Path -LiteralPath $$p) { Remove-Item -LiteralPath $$p -Recurse -Force } }"
 else
-	rm -rf dist
+	rm -rf '$(TARGET_DIR)' dist
 endif

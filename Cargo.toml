@@ -115,13 +115,25 @@ strip = true
 # Tuned for size, for the packages CI builds: `cargo build --profile release-size` (`make
 # opt-size`), into `target/release-size/`. On Windows this takes the program from 55.3 MB to
 # 44.2 MB, and the benchmarks in `src/core/bench.rs` run as fast as with `opt-level = 3` and
-# thin LTO, within noise, except a 4K image compare (0.11 s to 0.14 s), but it builds much
-# more slowly.
+# thin LTO, within noise, but it builds much more slowly. Image decoding stays at
+# `opt-level = 3`: the size setting made a 4K compare about 25% slower (0.11 s to 0.14 s).
 [profile.release-size]
 inherits = "release"
 opt-level = "s"
 lto = "fat"
 codegen-units = 1
+
+[profile.release-size.package.image]
+opt-level = 3
+
+[profile.release-size.package.png]
+opt-level = 3
+
+[profile.release-size.package.fdeflate]
+opt-level = 3
+
+[profile.release-size.package.miniz_oxide]
+opt-level = 3
 
 [profile.dev.package."*"]
 opt-level = 2

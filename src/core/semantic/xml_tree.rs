@@ -117,6 +117,8 @@ pub struct XmlDoc {
     pub top: Vec<usize>,
     /// A JSON, YAML or TOML document.
     pub values: bool,
+    /// One-based positions for XML siblings with the same name and kind; zero for unique names.
+    path_positions: std::sync::OnceLock<Vec<usize>>,
 }
 
 impl XmlDoc {
@@ -366,6 +368,44 @@ impl XmlDoc {
         half(0) << 64 | half(1)
     }
 
+    fn path_positions(&self) -> &[usize] {
+        self.path_positions.get_or_init(|| {
+            let mut positions = vec![0; self.nodes.len()];
+            let mut siblings = HashMap::new();
+            for list in std::iter::once(&self.top).chain(self.nodes.iter().map(|n| &n.children)) {
+                if list.len() < 2 {
+                    continue;
+                }
+                siblings.clear();
+                for &id in list {
+                    let node = &self.nodes[id];
+                    let (first, count) = siblings.entry((node.kind, node.name.as_str())).or_insert((id, 0));
+                    *count += 1;
+                    if *count > 1 {
+                        positions[*first] = 1;
+                        positions[id] = *count;
+                    }
+                }
+            }
+            positions
+        })
+    }
+
+    fn xml_path_step(&self, id: usize) -> String {
+        let node = &self.nodes[id];
+        let test = match node.kind {
+            XKind::Element => node.display.as_str(),
+            XKind::Text => "text()",
+            XKind::Comment => "comment()",
+            XKind::Pi => "processing-instruction()",
+            XKind::Object | XKind::Array | XKind::Value => unreachable!("an XML node"),
+        };
+        match self.path_positions()[id] {
+            0 => test.to_owned(),
+            n => format!("{test}[{n}]"),
+        }
+    }
+
     /// `/catalog/book[2]/@id`: names as written, with a position where a parent has several
     /// children of the same name.
     pub fn path(&self, id: usize, attr: Option<usize>) -> String {
@@ -386,33 +426,7 @@ impl XmlDoc {
         let mut at = Some(id);
         while let Some(i) = at {
             let node = &self.nodes[i];
-            let siblings = match node.parent {
-                Some(p) => &self.nodes[p].children,
-                None => &self.top,
-            };
-            let same = |&&s: &&usize| {
-                let other = &self.nodes[s];
-                other.kind == node.kind && other.name == node.name
-            };
-            let test = match node.kind {
-                XKind::Element => node.display.clone(),
-                XKind::Text => "text()".into(),
-                XKind::Comment => "comment()".into(),
-                XKind::Pi => "processing-instruction()".into(),
-                XKind::Object | XKind::Array | XKind::Value => unreachable!("an XML node"),
-            };
-            let count = siblings.iter().filter(same).count();
-            steps.push(if count > 1 {
-                let n = siblings
-                    .iter()
-                    .take_while(|&&s| s != i)
-                    .filter(same)
-                    .count()
-                    + 1;
-                format!("{test}[{n}]")
-            } else {
-                test
-            });
+            steps.push(self.xml_path_step(i));
             at = node.parent;
         }
         steps.reverse();
@@ -438,39 +452,9 @@ impl XmlDoc {
             }
             return out;
         }
-        let name = |parent: &str, list: &[usize], out: &mut Vec<String>| {
-            let key = |id: usize| (self.nodes[id].kind, self.nodes[id].name.as_str());
-            let mut total: HashMap<(XKind, &str), usize> = HashMap::new();
-            for &id in list {
-                *total.entry(key(id)).or_default() += 1;
-            }
-            let mut seen: HashMap<(XKind, &str), usize> = HashMap::new();
-            for &id in list {
-                let node = &self.nodes[id];
-                let test = match node.kind {
-                    XKind::Element => node.display.as_str(),
-                    XKind::Text => "text()",
-                    XKind::Comment => "comment()",
-                    XKind::Pi => "processing-instruction()",
-                    XKind::Object | XKind::Array | XKind::Value => unreachable!("an XML node"),
-                };
-                let n = seen.entry(key(id)).or_default();
-                *n += 1;
-                out[id] = if total[&key(id)] > 1 {
-                    format!("{parent}/{test}[{n}]")
-                } else {
-                    format!("{parent}/{test}")
-                };
-            }
-        };
-        name("", &self.top, &mut out);
-        // ids are given parents first, so a parent's path is known before its children's
-        for id in 0..self.nodes.len() {
-            if !self.nodes[id].children.is_empty() {
-                let parent = std::mem::take(&mut out[id]);
-                name(&parent, &self.nodes[id].children, &mut out);
-                out[id] = parent;
-            }
+        for (id, node) in self.nodes.iter().enumerate() {
+            let parent = node.parent.map_or("", |p| out[p].as_str());
+            out[id] = format!("{parent}/{}", self.xml_path_step(id));
         }
         out
     }

@@ -217,7 +217,17 @@ crash recovery on Linux and macOS). Headless coverage of the same primary modes 
 `primary_comparison_modes_open_with_a_clear_outcome` and runs as part of `cargo test` / `make ci`.
 On Linux without a display, the script starts Xvfb. If you set
 `OXIDEMERGE_SMOKE_REPORT=<file>`, the program writes its tabs and messages to that file after the
-comparison, and then closes.
+comparison, and then closes. These checks, `--ui-test` (including `make ui-baselines`) and
+`make update-snapshots` pass `--geometry` so the window opens at the same size and outer
+corner every run. A window that opens in a different place each time sits on a different
+pixel grid, and the same text is antialiased differently. `--geometry` takes an X11-style
+value: `1280x800` sets the inner size, `+100+100` sets the outer corner from the top left,
+and `1280x800+100+100` sets both. `-geometry` and `-geometry=WIDTHxHEIGHT+X+Y` are the
+same option. Without it, a launch restores the saved position. With it, that size and
+corner are used for this run, over the saved placement, and are not stored for the next
+launch. `--window-size` may be combined with a position-only value such as `+100+100`;
+when both set a size, the program stops. The scripts use `1280x820+100+100`, except UI
+baselines, which keep `1280x800+100+100`.
 
 For a single named sample scenario with a fixed theme, locale and window size (developer harness),
 use `--ui-test`. It isolates settings under a temporary `OXIDEMERGE_CONFIG_DIR` when unset, opens
@@ -226,7 +236,7 @@ fixtures from `samples/`, and can save a picture via `--screenshot` (the same pa
 
 ```bash
 oxidemerge --ui-test --scenario text-compare --theme light \
-  --lang en --window-size 1280x800 --screenshot /tmp/text.png
+  --lang en --geometry 1280x800+100+100 --screenshot /tmp/text.png
 ```
 
 Scenarios: `start`, `text-compare`, `three-way`, `folder`, `identical`, `table`, `binary`, `xml`,
@@ -258,7 +268,8 @@ for the light pictures of the guide, whatever the system's appearance. For examp
 ```bash
 OXIDEMERGE_CONFIG_DIR=/tmp/shots OXIDEMERGE_SCREENSHOT=xml-tree.png \
   OXIDEMERGE_SCREENSHOT_COMMAND=cmd.view_tree \
-  target/release/oxidemerge samples/xml/catalog-left.xml samples/xml/catalog-right.xml
+  target/release/oxidemerge --geometry 1280x820+100+100 \
+  samples/xml/catalog-left.xml samples/xml/catalog-right.xml
 ```
 
 `OXIDEMERGE_SCREENSHOT_COMMAND` can also hold several steps separated by `;`, run in order, each
@@ -280,7 +291,7 @@ lists the names the window shows. For example, the review workspace of a folder 
 ```bash
 OXIDEMERGE_SCREENSHOT=review.png \
   OXIDEMERGE_SCREENSHOT_COMMAND='select:src/main.rs;click:drawer.toggle' \
-  target/release/oxidemerge samples/left samples/right
+  target/release/oxidemerge --geometry 1280x820+100+100 samples/left samples/right
 ```
 
 Run `make update-snapshots` from the repository root on macOS, Linux, or on Windows (Git Bash, or
@@ -372,7 +383,9 @@ number.
 
 Benchmarks are not part of `cargo test`. Run `make bench` (package `release-size` profile) or
 `make bench-quick` (`--release`), or see [Benchmarks](benchmarks.md) for the method, variables and
-reference results. Output lands in `target/bench/`. Text-view workloads include an idle-CPU sample
+reference results. Output lands in `target/bench/`. `SAVE=path` writes a baseline, including the
+machine, commit and run; `BASELINE=path` compares with one and does not change that file.
+Text-view workloads include an idle-CPU sample
 after the timed stages.
 
 ## Continuous integration

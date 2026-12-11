@@ -4030,11 +4030,12 @@ impl TextView {
         if !conflicts_only && self.positional_merge_table() {
             return self.step_table_difference(true);
         }
-        let row = self.cursor_row;
-        let found = self
-            .significant()
-            .filter(|&b| !conflicts_only || self.is_open_conflict(b))
-            .find(|&b| row.is_none_or(|r| self.diff.blocks[b].first_row > r));
+        let blocks = &self.diff.blocks;
+        let start = self.cursor_row.map_or(0, |row| {
+            blocks.partition_point(|block| block.first_row <= row)
+        });
+        let found = (start..blocks.len())
+            .find(|&b| !blocks[b].ignored && (!conflicts_only || self.is_open_conflict(b)));
         if let Some(b) = found {
             self.select_block(b);
         }
@@ -4061,11 +4062,11 @@ impl TextView {
         }
         let row = self.cursor_row.unwrap_or(self.diff.rows.len());
         let containing = self.diff.rows.get(row).and_then(|r| r.block());
-        let found = self
-            .significant()
-            .filter(|&b| !conflicts_only || self.is_open_conflict(b))
-            .filter(|&b| self.diff.blocks[b].first_row < row && Some(b) != containing)
-            .last();
+        let blocks = &self.diff.blocks;
+        let end = blocks.partition_point(|block| block.first_row < row);
+        let found = (0..end).rev().find(|&b| {
+            Some(b) != containing && !blocks[b].ignored && (!conflicts_only || self.is_open_conflict(b))
+        });
         if let Some(b) = found {
             self.select_block(b);
         }

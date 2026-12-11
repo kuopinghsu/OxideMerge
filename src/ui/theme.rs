@@ -121,6 +121,21 @@ pub fn min_window_on(monitor: Option<egui::Vec2>) -> egui::Vec2 {
     grown.min(room).max(MIN_WINDOW)
 }
 
+/// `want`, raised to [`min_window_on`] and kept on `monitor`.
+///
+/// A requested size below the font's minimum, or larger than the screen, is one the
+/// window will not take. Asking for it again fights the size the window actually has.
+/// Until the monitor is known, only [`MIN_WINDOW`] applies, so the request is not grown
+/// past a screen that has not been measured.
+pub fn clamp_window_size(want: egui::Vec2, monitor: Option<egui::Vec2>) -> egui::Vec2 {
+    let Some(monitor) = monitor.filter(|m| m.x > 0.0 && m.y > 0.0) else {
+        return want.max(MIN_WINDOW);
+    };
+    let min = min_window_on(Some(monitor));
+    let room = (monitor - egui::vec2(MIN_WINDOW_MARGIN, 2.0 * MIN_WINDOW_MARGIN)).max(min);
+    want.max(min).min(room)
+}
+
 /// Room left around the smallest window for the title bar and the desktop's panels.
 const MIN_WINDOW_MARGIN: f32 = 48.0;
 
@@ -1291,6 +1306,21 @@ pub fn list_states(v: &mut egui::Visuals, p: &Palette) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamp_window_size_keeps_a_request_the_window_can_take() {
+        let small = egui::vec2(100.0, 100.0);
+        assert_eq!(clamp_window_size(small, None), MIN_WINDOW);
+        let asked = egui::vec2(1280.0, 820.0);
+        assert_eq!(clamp_window_size(asked, None), asked);
+        let monitor = Some(egui::vec2(1920.0, 1080.0));
+        assert_eq!(clamp_window_size(small, monitor), MIN_WINDOW);
+        assert_eq!(clamp_window_size(asked, monitor), asked);
+        assert_eq!(
+            clamp_window_size(egui::vec2(4000.0, 3000.0), monitor),
+            egui::vec2(1872.0, 984.0)
+        );
+    }
 
     #[test]
     fn tooltips_take_the_tooltip_colors_inside_their_shadowed_frame() {

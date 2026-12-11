@@ -1,0 +1,30 @@
+# OxideMerge compare-engine baseline: 12th Gen Intel Core i9-12900KF, windows x86_64, 24 threads, 32 GB memory, release-size, 2026-12-11.
+# OxideMerge 0.9.12 (commit 366dac5, dirty; rustc 1.100.1; LARGE=0, RUNS=5, WARMUP=1).
+# Compare: make bench BASELINE=docs/bench-baseline-windows.txt
+# That reads this file and does not rewrite it. To replace it: make bench SAVE=docs/bench-baseline-windows.txt
+text-10mb 0.0922
+text-repeated 0.0411
+text-view-10mb 0.7120
+table-10k 0.0195
+table-10k-position 0.0246
+table-100k 0.2794
+table-100k-position 0.3486
+table-cancel-1m 0.9296
+xml-tree-12k 0.2331
+xml-tree-12k-keyed 0.2636
+xml-tree-view-12k 0.6300
+xml-semantic-12k 0.1611
+merge3-10mb 0.2844
+binary-10mb 0.0068
+binary-moved-unrelated 0.0485
+binary-moved-swap 0.0139
+binary-moved-large 0.1870
+binary-moved-short-shift 0.0076
+binary-moved-wide-shift 0.0025
+binary-moved-firmware 0.0012
+image-4k 0.1243
+folder-small-files 0.3064
+sync-preview-20k 1.5539
+folder-navigation-20k 0.3970
+folder-large-files 0.0318
+folder-mixed 0.0486

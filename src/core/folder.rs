@@ -205,14 +205,24 @@ struct Queue {
 }
 
 impl Queue {
-    fn push(&self, job: (usize, DirItem)) {
-        self.state.lock().unwrap().0.push_back(job);
-        self.ready.notify_one();
-    }
-
     fn close(&self) {
         self.state.lock().unwrap().1 = true;
         self.ready.notify_all();
+    }
+
+    /// Queues every file from one listing under one lock. Wakes every worker when more
+    /// than one is waiting, so they share the batch instead of taking it one wakeup at a time.
+    fn push_many(&self, jobs: Vec<(usize, DirItem)>) {
+        let n = jobs.len();
+        if n == 0 {
+            return;
+        }
+        self.state.lock().unwrap().0.extend(jobs);
+        if n == 1 {
+            self.ready.notify_one();
+        } else {
+            self.ready.notify_all();
+        }
     }
 
     /// Next file, or `None` once the queue is closed and empty.
@@ -256,8 +266,58 @@ pub(super) fn is_hidden(e: &std::fs::DirEntry) -> bool {
 /// a failed undo.
 pub const UNDO_PREFIX: &str = ".oxidemerge-undo-";
 
+/// How many files to publish at once. A live view still sees the first files while the
+/// rest of a large directory is listed, without a lock for every file.
+const LIST_BATCH: usize = 64;
+
+/// Items and files gathered from one directory, published together.
+#[derive(Default)]
+struct Listed {
+    items: Vec<DirItem>,
+    jobs: Vec<(usize, DirItem)>,
+}
+
+impl Listed {
+    fn full(&self) -> bool {
+        self.jobs.len() >= LIST_BATCH || self.items.len() >= LIST_BATCH
+    }
+
+    /// The view receives the items before any of their files is queued, so a result cannot
+    /// arrive for a row the view has not seen.
+    fn flush(&mut self, progress: &Progress, queue: &Queue) {
+        if progress.live && !self.items.is_empty() {
+            progress
+                .updates
+                .lock()
+                .unwrap()
+                .items
+                .append(&mut self.items);
+        } else {
+            self.items.clear();
+        }
+        if self.jobs.is_empty() {
+            return;
+        }
+        progress.total.fetch_add(self.jobs.len(), Ordering::Relaxed);
+        queue.push_many(std::mem::take(&mut self.jobs));
+    }
+}
+
 /// The entries of `dir`, the top of a compared folder when `top`.
 fn list_dir(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Entry>> {
+    #[cfg(windows)]
+    {
+        list_dir_windows(dir, skip_hidden, top)
+    }
+    #[cfg(not(windows))]
+    {
+        list_dir_portable(dir, skip_hidden, top)
+    }
+}
+
+/// Directory listing through `read_dir`. Each entry's metadata is a separate call.
+#[cfg(not(windows))]
+fn list_dir_portable(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Entry>> {
     let rd = std::fs::read_dir(dir)?;
     let mut v = Vec::new();
     for e in rd {
@@ -296,6 +356,141 @@ fn list_dir(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Ent
             size: if md.is_dir() { 0 } else { md.len() },
             mtime: md.modified().ok(),
         });
+    }
+    Ok(v)
+}
+
+/// Directory listing from `FindFirstFileEx`. The enumeration already carries the size, the
+/// write time and the attributes, so an ordinary file or folder costs no further call.
+/// A reparse point (a link or a junction) still goes through `metadata`, which is what
+/// decides whether it is compared as the file it points at.
+#[cfg(windows)]
+fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Entry>> {
+    use std::time::{Duration, SystemTime};
+    use windows_sys::Win32::Foundation::{
+        GetLastError, ERROR_NO_MORE_FILES, FILETIME, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
+        FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+        FILE_ATTRIBUTE_REPARSE_POINT, FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
+    };
+
+    /// Name-surrogate reparse tag, the bit Rust uses to treat a directory entry as a link.
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+
+    fn filetime_to_system(ft: FILETIME) -> Option<SystemTime> {
+        let ticks = ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
+        if ticks == 0 {
+            return None;
+        }
+        const TICKS_PER_SEC: u64 = 10_000_000;
+        // Seconds from 1601-01-01 to 1970-01-01.
+        const UNIX_EPOCH_SECS: u64 = 11_644_473_600;
+        let secs = ticks / TICKS_PER_SEC;
+        let nanos = ((ticks % TICKS_PER_SEC) * 100) as u32;
+        secs.checked_sub(UNIX_EPOCH_SECS)
+            .map(|secs| SystemTime::UNIX_EPOCH + Duration::new(secs, nanos))
+    }
+
+    fn decode_name(buf: &[u16]) -> std::io::Result<Option<String>> {
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let raw = &buf[..end];
+        if raw.is_empty() || raw == [u16::from(b'.')] || raw == [u16::from(b'.'), u16::from(b'.')] {
+            return Ok(None);
+        }
+        String::from_utf16(raw).map(Some).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("cannot represent filename as Unicode: {raw:?}"),
+            )
+        })
+    }
+
+    fn from_reparse(dir: &Path, name: String) -> std::io::Result<Entry> {
+        let path = dir.join(&name);
+        let md = std::fs::symlink_metadata(&path)?;
+        if md.file_type().is_symlink() {
+            let target = std::fs::metadata(&path).ok().filter(|t| t.is_file());
+            return Ok(Entry {
+                name,
+                is_dir: false,
+                special: target.is_none(),
+                size: target.as_ref().map_or(0, |t| t.len()),
+                mtime: target.and_then(|t| t.modified().ok()),
+            });
+        }
+        Ok(Entry {
+            name,
+            is_dir: md.is_dir(),
+            special: !md.is_dir() && !md.is_file(),
+            size: if md.is_dir() { 0 } else { md.len() },
+            mtime: md.modified().ok(),
+        })
+    }
+
+    struct Find(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for Find {
+        fn drop(&mut self) {
+            // SAFETY: the handle was opened by FindFirstFileExW and is not the invalid sentinel.
+            unsafe { FindClose(self.0) };
+        }
+    }
+
+    let pattern = super::fsutil::windows_path(&dir.join("*"));
+    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    // SAFETY: `pattern` is NUL-terminated and outlives the call; `data` is a writable record
+    // of the size the call fills. FindExInfoBasic skips the short name, which is not used.
+    let handle = unsafe {
+        FindFirstFileExW(
+            pattern.as_ptr(),
+            FindExInfoBasic,
+            &mut data as *mut WIN32_FIND_DATAW as *mut _,
+            FindExSearchNameMatch,
+            std::ptr::null(),
+            FIND_FIRST_EX_LARGE_FETCH,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        // SAFETY: the call just failed, so the last error belongs to it.
+        let err = unsafe { GetLastError() };
+        return Err(std::io::Error::from_raw_os_error(err as i32));
+    }
+    let find = Find(handle);
+    let mut v = Vec::new();
+    loop {
+        let attrs = data.dwFileAttributes;
+        let tag = data.dwReserved0;
+        if let Some(name) = decode_name(&data.cFileName)? {
+            let reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+            let is_dir =
+                attrs & FILE_ATTRIBUTE_DIRECTORY != 0 && !(reparse && tag & NAME_SURROGATE != 0);
+            let hidden = name.starts_with('.') || attrs & FILE_ATTRIBUTE_HIDDEN != 0;
+            let undo = top && name.starts_with(UNDO_PREFIX) && is_dir;
+            if (skip_hidden && hidden) || undo {
+                // Skipped before any further call.
+            } else if reparse {
+                v.push(from_reparse(dir, name)?);
+            } else {
+                let size = ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64;
+                v.push(Entry {
+                    name,
+                    is_dir,
+                    special: !is_dir && attrs & FILE_ATTRIBUTE_DEVICE != 0,
+                    size: if is_dir { 0 } else { size },
+                    mtime: filetime_to_system(data.ftLastWriteTime),
+                });
+            }
+        }
+        // SAFETY: `find.0` is an open search and `data` is the record it writes.
+        if unsafe { FindNextFileW(find.0, &mut data) } == 0 {
+            // SAFETY: FindNextFileW just failed, so the last error belongs to it.
+            let err = unsafe { GetLastError() };
+            if err == ERROR_NO_MORE_FILES {
+                break;
+            }
+            return Err(std::io::Error::from_raw_os_error(err as i32));
+        }
     }
     Ok(v)
 }
@@ -345,7 +540,13 @@ impl NameFold {
             Cow::Borrowed(name)
         };
         if self.case {
-            name.to_lowercase()
+            // ASCII lowercase matches Unicode lowercase for these bytes, and a folder
+            // compare folds every name. The Unicode path stays for anything else.
+            if name.is_ascii() {
+                name.to_ascii_lowercase()
+            } else {
+                name.to_lowercase()
+            }
         } else {
             name.into_owned()
         }
@@ -706,6 +907,7 @@ impl<'a> Scanner<'a> {
             }
         }
         *self.progress.current.lock().unwrap() = rel.to_string();
+        let mut listed = Listed::default();
         for (_, item) in merged {
             let rel_path = item.rel_path();
             let keep = if item.is_dir {
@@ -735,21 +937,21 @@ impl<'a> Scanner<'a> {
                 item.status = CmpStatus::Pending;
             }
             // A live view must get the item before any worker can report its result.
+            // The batch is flushed before the file is queued; see `Listed::flush`.
             if self.progress.live {
-                self.progress
-                    .updates
-                    .lock()
-                    .unwrap()
-                    .items
-                    .push(item.clone());
+                listed.items.push(item.clone());
             }
             if queue {
-                self.progress.total.fetch_add(1, Ordering::Relaxed);
-                walk.queue.push((idx, item.clone()));
+                listed.jobs.push((idx, item.clone()));
             }
             let (is_dir, exists) = (item.is_dir, item.exists);
+            let descend =
+                is_dir && self.fopts.recursive && (all || self.fopts.include_unique_subfolders);
             items.push(item);
-            if is_dir && self.fopts.recursive && (all || self.fopts.include_unique_subfolders) {
+            if descend || listed.full() {
+                listed.flush(&self.progress, walk.queue);
+            }
+            if descend {
                 // A folder on another volume than its parent (one mounted there) may match
                 // names otherwise: worked out again for what is inside it.
                 // Where names are never matched otherwise, there is nothing to work out.
@@ -782,6 +984,7 @@ impl<'a> Scanner<'a> {
                 }
             }
         }
+        listed.flush(&self.progress, walk.queue);
     }
 
     /// Marks a folder as fully scanned; `aggregate` derives its status from the children.
@@ -1528,6 +1731,49 @@ mod tests {
             let e = entry(name);
             assert!(!e.is_dir && e.special, "{name}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_listing_reads_size_and_time_from_the_enumeration_and_skips_hidden_names() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            SetFileAttributesW, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        std::fs::write(&path, b"abc").unwrap();
+        std::fs::write(dir.path().join(".secret"), b"hidden").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let md = std::fs::metadata(&path).unwrap();
+        let entries = list_dir(dir.path(), false, true).unwrap();
+        let entry = |name: &str| entries.iter().find(|e| e.name == name).unwrap();
+        let note = entry("note.txt");
+        assert!(!note.is_dir && !note.special);
+        assert_eq!(note.size, 3);
+        assert_eq!(note.mtime, md.modified().ok());
+        assert!(entry("sub").is_dir);
+        assert_eq!(entry(".secret").size, 6);
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: `wide` is NUL-terminated and outlives the call.
+        assert_ne!(
+            unsafe {
+                SetFileAttributesW(
+                    wide.as_ptr(),
+                    FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_ARCHIVE,
+                )
+            },
+            0
+        );
+        let skipped = list_dir(dir.path(), true, false).unwrap();
+        assert!(skipped
+            .iter()
+            .all(|e| e.name != "note.txt" && e.name != ".secret"));
+        assert!(skipped.iter().any(|e| e.name == "sub"));
+        let kept = list_dir(dir.path(), false, false).unwrap();
+        assert!(kept.iter().any(|e| e.name == "note.txt"));
     }
 
     #[test]
