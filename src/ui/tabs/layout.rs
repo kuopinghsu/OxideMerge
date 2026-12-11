@@ -11,10 +11,11 @@ pub const TAB_GAP: f32 = 4.0;
 /// Smallest regular tab. Below this the strip scrolls instead of shrinking.
 pub const TAB_MIN: f32 = 96.0;
 /// Largest regular tab. Extra name width is truncated, never stretched past this.
-/// Sized for a brief basename (or `a ↔ b`); folder detail lives in the tooltip.
+/// Sized for a brief basename (or `a ↔ b`); folder detail lives in the tooltip / Open tabs.
 pub const TAB_MAX: f32 = 200.0;
-/// Room kept for a two-pane comparison before the sidebar is narrowed or collapsed.
-const MIN_COMPARE_WIDTH: f32 = 480.0;
+/// Room kept for a two-pane comparison before the sidebar is narrowed or collapsed,
+/// and before the right drawer overlays the comparison instead of pushing it.
+pub const MIN_COMPARE_WIDTH: f32 = 480.0;
 /// Splitter between the sidebar and the comparison when the list is expanded.
 const SIDEBAR_SPLITTER: f32 = 6.0;
 

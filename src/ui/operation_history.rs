@@ -19,11 +19,12 @@ pub enum HistoryFilter {
     Failed,
 }
 
-/// Confirm before discarding recovery material.
+/// Confirm before discarding recovery material or applying a sync undo (writes).
 #[derive(Clone)]
 enum Confirm {
     DiscardSync(Unfinished),
     DiscardSession(PathBuf),
+    RecoverSync(Unfinished),
 }
 
 /// Background undo of a sync journal.
@@ -141,6 +142,19 @@ impl OperationHistoryDialog {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let failed_n = self
+                        .rows
+                        .iter()
+                        .filter(|r| r.state == OpState::Failed)
+                        .count();
+                    if failed_n > 0
+                        && ui
+                            .add_enabled(!self.busy(), egui::Button::new(tr("op_history.clear_failed")))
+                            .on_hover_text(tr("op_history.clear_failed_tip"))
+                            .clicked()
+                    {
+                        self.clear_failed();
+                    }
                     if ui.button(tr("op_history.refresh")).clicked() && !self.busy() {
                         self.refresh();
                         self.result = None;
@@ -195,6 +209,33 @@ impl OperationHistoryDialog {
                     ui.weak(tr("op_history.recovery_available"));
                 } else {
                     ui.weak(tr("op_history.recovery_unavailable"));
+                }
+            }
+            if let Some(i) = self.selected {
+                if let Some(row) = self.rows.get(i) {
+                    let preview = match row.kind {
+                        OpKind::Session => row
+                            .session
+                            .as_ref()
+                            .map(operation_history::session_preview)
+                            .unwrap_or_default(),
+                        OpKind::FolderSync => row
+                            .sync
+                            .as_ref()
+                            .map(operation_history::sync_preview)
+                            .unwrap_or_default(),
+                    };
+                    if !preview.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(tr("op_history.preview"));
+                        egui::ScrollArea::vertical()
+                            .max_height(120.0)
+                            .show(ui, |ui| {
+                                for line in &preview {
+                                    ui.weak(line);
+                                }
+                            });
+                    }
                 }
             }
 
@@ -255,10 +296,20 @@ impl OperationHistoryDialog {
             match &confirm {
                 Confirm::DiscardSync(_) => tr("op_history.discard_sync_warn"),
                 Confirm::DiscardSession(_) => tr("op_history.discard_session_warn"),
+                Confirm::RecoverSync(_) => tr("op_history.recover_sync_warn"),
             },
         );
         ui.horizontal(|ui| {
-            if widgets::danger_button(ui, tr("op_history.discard_confirm")).clicked() {
+            let confirm_label = match &confirm {
+                Confirm::RecoverSync(_) => tr("op_history.recover_confirm"),
+                _ => tr("op_history.discard_confirm"),
+            };
+            let go = if matches!(confirm, Confirm::RecoverSync(_)) {
+                widgets::primary_button(ui, confirm_label).clicked()
+            } else {
+                widgets::danger_button(ui, confirm_label).clicked()
+            };
+            if go {
                 match confirm {
                     Confirm::DiscardSync(u) => self.start_discard_sync(u),
                     Confirm::DiscardSession(path) => {
@@ -268,6 +319,7 @@ impl OperationHistoryDialog {
                         });
                         self.refresh();
                     }
+                    Confirm::RecoverSync(u) => self.start_recover_sync(u),
                 }
                 self.confirm = None;
             }
@@ -293,9 +345,8 @@ impl OperationHistoryDialog {
         match row.kind {
             OpKind::FolderSync => {
                 let Some(u) = row.sync else { return };
-                let handle = std::thread::spawn(move || Ok(folder_sync::recover(&u)));
-                self.result = None;
-                self.job = Some(SyncJob { handle, undo: true });
+                // Sync undo writes to destinations; require an explicit confirm after preview.
+                self.confirm = Some(Confirm::RecoverSync(u));
             }
             OpKind::Session => {
                 if let Some(found) = row.session.filter(|f| f.snapshot.is_ok()) {
@@ -303,6 +354,35 @@ impl OperationHistoryDialog {
                 }
             }
         }
+    }
+
+    fn start_recover_sync(&mut self, u: Unfinished) {
+        let handle = std::thread::spawn(move || Ok(folder_sync::recover(&u)));
+        self.result = None;
+        self.job = Some(SyncJob { handle, undo: true });
+    }
+
+    /// Removes unreadable session snapshots only; never discards valid recovery journals.
+    fn clear_failed(&mut self) {
+        let mut removed = 0;
+        let mut errors = Vec::new();
+        for row in self.rows.iter().filter(|r| r.state == OpState::Failed) {
+            if let Some(path) = &row.session_path {
+                match recovery::try_forget(path) {
+                    Ok(()) => removed += 1,
+                    Err(e) => errors.push(e.to_string()),
+                }
+            }
+        }
+        self.result = Some(if !errors.is_empty() {
+            (errors.join("\n"), true)
+        } else {
+            (
+                trf("op_history.cleared_failed", &[("n", removed.to_string())]),
+                false,
+            )
+        });
+        self.refresh();
     }
 
     fn start_discard_sync(&mut self, u: Unfinished) {

@@ -713,6 +713,15 @@ impl BinaryView {
         )
     }
 
+    /// Drops location-pane marks rebuilt when the tab is drawn again. Keeps bytes, diffs,
+    /// undo, scroll and cursor.
+    pub(crate) fn release_recomputable_caches(&mut self) {
+        self.marks.clear();
+        self.marks_base = 0;
+        self.marks_key = None;
+        self.marks_cur = None;
+    }
+
     /// Brings the cached location-pane marks up to date: moved blocks shaded, then the changed
     /// bytes, then those of the current difference in the accent color, painted last. Only
     /// the last part is rebuilt when just the current difference changes, so moving between
@@ -911,6 +920,56 @@ impl BinaryView {
         self.hit = None;
         self.nibble = None;
         self.run = None;
+    }
+
+    /// Applies a shareable binary range location (scrolls to `start`).
+    pub fn apply_change_location(
+        &mut self,
+        loc: &crate::core::change_explorer::ChangeLocation,
+    ) -> Result<(), &'static str> {
+        use crate::core::change_explorer::ChangeLocation;
+        match loc {
+            ChangeLocation::BinaryRange { start, end, .. } => {
+                if *end < *start {
+                    return Err("msg.change_location_not_found");
+                }
+                let max = self.data.iter().map(|d| d.len()).max().unwrap_or(0) as u64;
+                if *start > max {
+                    return Err("msg.change_location_stale");
+                }
+                self.go_to(*start as usize);
+                if *end > *start {
+                    let end = (*end as usize).min(max as usize);
+                    self.hit = Some((self.pane.unwrap_or(0), *start as usize..end));
+                }
+                Ok(())
+            }
+            _ => Err("msg.change_location_wrong_file"),
+        }
+    }
+
+    /// Cursor (or current difference) as a shareable binary range, when a relative file name is known.
+    pub fn change_location(&self, file: String) -> Option<crate::core::change_explorer::ChangeLocation> {
+        let start = self.cursor.or_else(|| {
+            self.cur
+                .and_then(|i| self.diffs.get(i))
+                .map(|r| r.start)
+        })? as u64;
+        let end = self
+            .hit
+            .as_ref()
+            .map(|(_, r)| r.end as u64)
+            .or_else(|| {
+                self.cur
+                    .and_then(|i| self.diffs.get(i))
+                    .map(|r| r.end as u64)
+            })
+            .unwrap_or(start.saturating_add(1));
+        Some(crate::core::change_explorer::ChangeLocation::BinaryRange {
+            file,
+            start,
+            end: end.max(start),
+        })
     }
 
     /// Moves the cursor to `off`, at most just past the last byte of the side being edited (or
@@ -1305,6 +1364,8 @@ impl BinaryView {
                     ));
             }
         }
+        // A folder docked preview uses the strip above for path / count / prev / next.
+        if !self.preview {
         widgets::toolbar(ui, |ui| {
             let pal = widgets::pal(ui);
             let key = widgets::with_key;
@@ -1448,6 +1509,7 @@ impl BinaryView {
                 }
             }
         });
+        }
         self.align();
         if self.find.open {
             self.find_bar(ui);
@@ -1805,6 +1867,11 @@ impl BinaryView {
 
     /// Cursor keys, and typing, deleting and pasting bytes on the side being edited.
     fn handle_keys(&mut self, ui: &Ui) {
+        // A folder docked preview leaves Up/Down (and Page/Home/End) to the folder list, as a
+        // text preview does with `keys_enabled = false`. Editing the hex view is for a tab.
+        if self.preview {
+            return;
+        }
         let ctx = ui.ctx();
         if widgets::typing(ctx)
             // Toolbar controls own their keyboard input: Space on the moved-block checkbox
@@ -1992,11 +2059,18 @@ impl BinaryView {
             });
         });
         if go {
-            match binary::parse_offset(&g) {
-                // within the side being edited, or just past its end where typing adds bytes
-                Some(off) if self.pane.is_some() => self.move_cursor(off),
-                Some(off) => self.go_to(off),
-                None => self.status = trf("msg.not_found", &[("text", g)]),
+            if let Ok(loc) = crate::core::change_explorer::parse_location(g.trim()) {
+                match self.apply_change_location(&loc) {
+                    Ok(()) => {}
+                    Err(key) => self.status = crate::i18n::tr(key).to_string(),
+                }
+            } else {
+                match binary::parse_offset(&g) {
+                    // within the side being edited, or just past its end where typing adds bytes
+                    Some(off) if self.pane.is_some() => self.move_cursor(off),
+                    Some(off) => self.go_to(off),
+                    None => self.status = trf("msg.not_found", &[("text", g)]),
+                }
             }
         } else if open {
             self.goto = Some(g);

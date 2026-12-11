@@ -779,6 +779,9 @@ pub struct Config {
     /// program runs, to offer them again after it ends without closing normally (see
     /// [`crate::core::recovery`]).
     pub recovery: bool,
+    /// How many abandoned session snapshots to keep on disk (1–50; default
+    /// [`crate::core::recovery::KEEP`]).
+    pub recovery_keep: usize,
     /// Text compares fold long runs of unchanged lines.
     pub collapse_unchanged: bool,
     /// Text compares wrap long lines instead of scrolling sideways.
@@ -871,6 +874,7 @@ impl Default for Config {
             web_mode: WebMode::Markdown,
             restore_session: true,
             recovery: false,
+            recovery_keep: crate::core::recovery::KEEP,
             collapse_unchanged: false,
             word_wrap: false,
             backup_on_save: false,

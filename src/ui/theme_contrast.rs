@@ -122,9 +122,6 @@ fn pairs() -> Vec<(Slot, Vec<(Slot, f32)>)> {
         "conflict_marker",
         "added_marker",
         "removed_marker",
-        "modified",
-        "moved",
-        "unchanged",
         "overview_viewport",
     ] {
         v.push((
@@ -133,6 +130,18 @@ fn pairs() -> Vec<(Slot, Vec<(Slot, f32)>)> {
                 ((Diff, "gutter_background"), MARK),
                 ((Diff, "overview_background"), MARK),
                 ((Diff, "text_background"), MARK),
+            ],
+        ));
+    }
+    // Semantic / tree status labels (modified, moved, identical) are body text on the
+    // compare surface, not gutter marks: they need AA text contrast.
+    for key in ["modified", "moved", "unchanged"] {
+        v.push((
+            (Diff, key),
+            vec![
+                ((Diff, "text_background"), TEXT),
+                ((Ui, "view_background"), TEXT),
+                ((Ui, "background"), TEXT),
             ],
         ));
     }

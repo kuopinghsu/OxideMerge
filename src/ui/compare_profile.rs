@@ -1,5 +1,6 @@
 //! Short label of the active compare options, for the toolbar chip.
 
+use crate::core::compare_presets::ComparePreset;
 use crate::core::diff::{DiffAlgorithm, DiffOptions, InlineMode, WhitespaceMode};
 use crate::i18n::{tr, trf};
 use crate::ui::widgets;
@@ -14,14 +15,41 @@ pub struct ChipCopy {
     pub quiet: bool,
 }
 
-/// Chip label, tooltip, and a11y name for `opts`.
-pub fn chip_copy(opts: &DiffOptions, frozen: bool) -> ChipCopy {
-    let parts = parts(opts);
-    let quiet = parts.is_empty();
+/// Chip label, tooltip, and a11y name for `opts`, naming the active compare-rules file when one
+/// is selected.
+///
+/// The rules name stays visible in the summary even when other option deltas would otherwise
+/// collapse to `Custom (N)`.
+pub fn chip_copy_with_rules(
+    opts: &DiffOptions,
+    frozen: bool,
+    rules: Option<&str>,
+) -> ChipCopy {
+    let opt_parts = parts(opts);
+    let rules_label = rules
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(|name| trf("compare.profile_rules", &[("name", name.to_string())]));
+    let quiet = opt_parts.is_empty() && rules_label.is_none();
+    let summary = match (&rules_label, opt_parts.len()) {
+        (None, _) => summary_from(&opt_parts),
+        (Some(rules), 0) => rules.clone(),
+        (Some(rules), 1) => format!("{rules} · {}", opt_parts[0]),
+        (Some(rules), n) => {
+            format!(
+                "{rules} · {}",
+                trf("compare.profile_custom", &[("n", n.to_string())])
+            )
+        }
+    };
+    let mut tip_parts = opt_parts.clone();
+    if let Some(rules) = &rules_label {
+        tip_parts.insert(0, rules.clone());
+    }
     ChipCopy {
-        summary: summary_from(&parts),
-        tip: tip_from(&parts, frozen),
-        a11y: a11y_from(&parts, frozen),
+        summary,
+        tip: tip_from(&tip_parts, frozen),
+        a11y: a11y_from(&tip_parts, frozen),
         quiet,
     }
 }
@@ -54,9 +82,16 @@ pub fn apply_menu_fields(dst: &mut DiffOptions, src: &DiffOptions) {
     dst.detect_moved = src.detect_moved;
 }
 
+/// Chip menu fields, including numeric tolerance used by presets.
+pub fn apply_profile_fields(dst: &mut DiffOptions, src: &DiffOptions) {
+    apply_menu_fields(dst, src);
+    dst.numeric_tolerance_enabled = src.numeric_tolerance_enabled;
+    dst.numeric_tolerance = src.numeric_tolerance;
+}
+
 /// Restore pulldown fields to factory defaults without touching filters / extras.
 pub fn reset_menu_fields(opts: &mut DiffOptions) {
-    apply_menu_fields(opts, &DiffOptions::default());
+    apply_profile_fields(opts, &DiffOptions::default());
 }
 
 /// True when the chip would show the quiet "Defaults" label (no deltas from factory defaults).
@@ -113,8 +148,29 @@ pub fn menu(ui: &mut Ui, opts: &mut DiffOptions) -> MenuOutcome {
         more_label.as_str(),
     ];
     let width = widgets::pick_width(ui, labels, 220.0, 360.0);
-    let can_reset = !menu_parts(opts).is_empty();
+    let can_reset =
+        !menu_parts(opts).is_empty() || ComparePreset::active(opts) != Some(ComparePreset::SourceCode);
     widgets::pick_list(ui, width, |ui| {
+        widgets::submenu(ui, tr("compare.menu_presets"), |ui| {
+            for preset in ComparePreset::ALL {
+                let on = preset.matches(opts);
+                let tip = tr(preset.tip_key()).to_string();
+                let tip = if let Some(rules) = preset.default_rules_note() {
+                    format!("{tip}\n{}", tr(rules))
+                } else {
+                    tip
+                };
+                if widgets::pick_radio(ui, on, tr(preset.label_key()))
+                    .on_hover_text(tip)
+                    .clicked()
+                    && !on
+                {
+                    preset.apply(opts);
+                    out.changed = true;
+                }
+            }
+        });
+        widgets::pick_sep(ui);
         widgets::pick_caption(ui, tr("opt.whitespace"));
         for (mode, key) in [
             (WhitespaceMode::Compare, "opt.ws_compare"),
@@ -354,9 +410,27 @@ mod tests {
         assert!(parts(&opts).is_empty(), "{:?}", parts(&opts));
         assert!(is_default(&opts));
         assert_eq!(summary(&opts), tr("compare.profile_default"));
-        let copy = chip_copy(&opts, false);
+        let copy = chip_copy_with_rules(&opts, false, None);
         assert!(copy.quiet);
         assert_eq!(copy.summary, tr("compare.profile_default"));
+        let with_rules = chip_copy_with_rules(&opts, false, Some("Build logs"));
+        assert!(!with_rules.quiet);
+        assert!(
+            with_rules.summary.contains("Build logs"),
+            "rules name stays in summary: {}",
+            with_rules.summary
+        );
+        let custom = DiffOptions {
+            ignore_case: true,
+            ignore_blank_lines: true,
+            ..Default::default()
+        };
+        let both = chip_copy_with_rules(&custom, false, Some("Build logs"));
+        assert!(
+            both.summary.contains("Build logs") && both.summary.contains("Custom"),
+            "rules prefix kept with Custom (N): {}",
+            both.summary
+        );
     }
 
     #[test]
@@ -453,7 +527,7 @@ mod tests {
         };
         assert_eq!(summary(&opts), tr("compare.profile_case"));
         assert!(!is_default(&opts));
-        assert!(!chip_copy(&opts, false).quiet);
+        assert!(!chip_copy_with_rules(&opts, false, None).quiet);
     }
 
     #[test]

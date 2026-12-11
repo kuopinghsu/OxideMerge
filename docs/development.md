@@ -211,10 +211,37 @@ OXIDEMERGE_TEST_CASES=20000 cargo test --release regress
 ### Window tests
 
 To test with real program windows, run `make gui-smoke` or
-`scripts/gui-smoke.sh path/to/oxidemerge`. The script checks two-file, three-file and folder
-comparisons. On Linux without a display, it starts Xvfb. If you set
+`scripts/gui-smoke.sh path/to/oxidemerge`. The script checks the start page, two-file text,
+three-file merge, folders, identical text, table (CSV), binary, XML and image comparisons (plus
+crash recovery on Linux and macOS). Headless coverage of the same primary modes is in
+`primary_comparison_modes_open_with_a_clear_outcome` and runs as part of `cargo test` / `make ci`.
+On Linux without a display, the script starts Xvfb. If you set
 `OXIDEMERGE_SMOKE_REPORT=<file>`, the program writes its tabs and messages to that file after the
 comparison, and then closes.
+
+For a single named sample scenario with a fixed theme, locale and window size (developer harness),
+use `--ui-test`. It isolates settings under a temporary `OXIDEMERGE_CONFIG_DIR` when unset, opens
+fixtures from `samples/`, and can save a picture via `--screenshot` (the same path as
+`OXIDEMERGE_SCREENSHOT`):
+
+```bash
+oxidemerge --ui-test --scenario text-compare --theme light \
+  --lang en --window-size 1280x800 --screenshot /tmp/text.png
+```
+
+Scenarios: `start`, `text-compare`, `three-way`, `folder`, `identical`, `table`, `binary`, `xml`,
+`image`. Extra paths on the command line replace the scenario fixtures.
+
+To compare a capture against a per-platform baseline (without opening the GUI):
+
+```bash
+oxidemerge --diff-screenshots actual.png tests/fixtures/ui-baselines/macos/text-compare.png
+```
+
+`make ui-baselines` runs every scenario (or `ARGS="text-compare folder"`) and compares;  
+`make ui-baselines UPDATE=1` writes `tests/fixtures/ui-baselines/<platform>/<scenario>.png`.
+Default tolerance is tight (sizes must match; ≤0.2% differing pixels; mean |Δ| ≤ 3). See
+`tests/fixtures/ui-baselines/README.md`.
 
 On Linux and macOS the script also checks crash recovery with a real process: it starts the program
 with recovery turned on, waits for the first snapshot, ends the program with `kill -9`, and checks
@@ -285,7 +312,7 @@ To see where time goes, build with `PERF_LOG=1` (`make release PERF_LOG=1`, `mak
 or `make appimage PERF_LOG=1`) and set `OXIDEMERGE_PERF_LOG=1` (stderr) or
 `OXIDEMERGE_PERF_LOG=/path/to/file` (append). The log is left out of the program unless `PERF_LOG=1`
 was set for that build. `0` / `false` / `no` also stay off at run time. About once a second the program
-writes `perf frame_ms avg=… min=… max=… p95=… fps=… n=…` and, for each kind of work,
+writes `perf frame_ms avg=… min=… max=… p50=… p95=… p99=… fps=… n=…` and, for each kind of work,
 `perf section=… avg_ms=… max_ms=… n=… bytes=…`. Anything that takes 20ms or more is also written
 on its own line, `perf op=… ms=… bytes=… mib_s=…`, with the fields that explain it. A line with
 `total=1` is a whole step. The section summary and the other lines are the parts of those steps,
@@ -307,8 +334,13 @@ steps together, and `diff.rediff` (`total=1`) is the compute plus the work after
 `roots`, `items`) for the scan, and `folder.compare.file` (`total=1`, `path`, `method`, `bytes`)
 for each file that takes 20ms or more. Those file lines overlap when several workers run. A folder
 merge logs `folder.merge` (`total=1`, `steps`, `done`). A frame's time spans every egui layout pass
-in that visual frame. See
-`src/perf_monitor.rs`.
+in that visual frame. Switching away from a tab drops recomputable layout, inline/highlight,
+texture and mark caches on the inactive tab so large multi-tab sessions stay lighter; documents,
+diffs, undo and navigation state stay. Tools → Comparison diagnostics explains raw bytes,
+encodings, line endings, effective rules and ignored vs effective differences for a text
+compare, with optional Table/Tree/source rows (`src/core/diagnostics.rs`; see the user guide
+section *Comparison diagnostics*). Tools → Operation History lists unfinished sync journals and
+abandoned session snapshots (`src/core/operation_history.rs`). See `src/perf_monitor.rs`.
 
 ### Docker test environment
 
@@ -334,8 +366,10 @@ number.
 
 ### Benchmarks
 
-Benchmarks are not part of `cargo test`. For the commands, the method and the reference results, see
-[Benchmarks](benchmarks.md).
+Benchmarks are not part of `cargo test`. Run `make bench` (package `release-size` profile) or
+`make bench-quick` (`--release`), or see [Benchmarks](benchmarks.md) for the method, variables and
+reference results. Output lands in `target/bench/`. Text-view workloads include an idle-CPU sample
+after the timed stages.
 
 ## Continuous integration
 

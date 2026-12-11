@@ -619,20 +619,21 @@ pub fn kde(text: &str) -> Option<Imported> {
         d.set(Diff, "removed_marker", c);
     }
     if let Some(c) = focus {
-        let c = readable_on(view, over(c, view), 3.0);
-        d.set(Diff, "change_marker", c);
-        d.set(Diff, "modified", c);
-        d.set(Diff, "overview_viewport", c);
+        // Bars and overview chrome: mark contrast. Status labels read as body text: AA text.
+        let mark = readable_on(view, over(c, view), 3.0);
+        d.set(Diff, "change_marker", mark);
+        d.set(Diff, "overview_viewport", mark);
+        d.set(Diff, "modified", readable_on(view, over(c, view), 4.5));
     }
     // Moved is distinct from modified: a purple tint of the focus color when available.
     if let Some(c) = focus {
         let purple = mix(c, [0x96, 0x65, 0xCE, 255], 0.55);
-        d.set(Diff, "moved", readable_on(view, over(purple, view), 3.0));
+        d.set(Diff, "moved", readable_on(view, over(purple, view), 4.5));
     }
     d.set(
         Diff,
         "unchanged",
-        readable_on(view, mix(view, view_text, 0.45), 3.0),
+        readable_on(view, mix(view, view_text, 0.45), 4.5),
     );
     d.derive();
     let general = |key: &str| {
@@ -889,6 +890,15 @@ LookAndFeelPackage=org.kde.breezedark.desktop
                 crate::ui::theme::contrast_ratio(c.text, bg) >= 4.5,
                 "{bg:?}"
             );
+        }
+        // Status labels are body text: AA text contrast on the view (not only mark 3:1).
+        for (name, ink) in [
+            ("modified", c.modified),
+            ("moved", c.moved),
+            ("unchanged", c.unchanged),
+        ] {
+            let r = crate::ui::theme::contrast_ratio(ink, c.text_background);
+            assert!(r >= 4.5, "{name} {ink:?} on {:?}: {r:.2}:1", c.text_background);
         }
         // A light scheme goes to the light appearance.
         let light = BREEZE_DARK

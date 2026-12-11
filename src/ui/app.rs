@@ -130,6 +130,24 @@ impl Content {
             Content::Diffs(v) => Some(v.outcome()),
         }
     }
+
+    /// Drops layout, texture and other caches that can be rebuilt when the tab is drawn again.
+    /// Keeps documents, diffs, undo, scroll, caret and other navigation/edit state.
+    fn release_recomputable_caches(&mut self) {
+        match self {
+            Content::Folder(v) => v.release_recomputable_caches(),
+            Content::Text(v) => v.release_recomputable_caches(),
+            Content::Binary(v) => v.release_recomputable_caches(),
+            Content::Image(v) => v.release_recomputable_caches(),
+            Content::Web(v) => {
+                if let Some(inner) = v.inner.as_mut() {
+                    inner.release_recomputable_caches();
+                }
+            }
+            Content::Diffs(v) => v.release_recomputable_caches(),
+            Content::RemoteFolder(_) => {}
+        }
+    }
 }
 
 pub struct Tab {
@@ -1275,8 +1293,15 @@ fn import_rules(files: &[PathBuf]) -> (String, bool) {
     let Some(dir) = rules::dir() else {
         return (tr("msg.no_config").into(), true);
     };
+    let dirs = rules::dirs();
+    // Preview first: refuse a write when nothing would be added or already present
+    // (every file failed schema/parse), and surface rename-on-conflict names via import.
+    let preview = rules::preview_import(&dir, files, &dirs);
+    if preview.added.is_empty() && preview.present.is_empty() {
+        return copied_rules(&preview, "rules.imported");
+    }
     copied_rules(
-        &rules::import_into(&dir, files, &rules::dirs()),
+        &rules::import_into(&dir, files, &dirs),
         "rules.imported",
     )
 }
@@ -1304,15 +1329,16 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
     widgets::dialog_hint(ui, tr("rules.persistence_hint"));
     let mut edit: Option<Option<RuleSet>> = None;
     let mut delete: Option<RuleSet> = None;
+    let mut duplicate: Option<RuleSet> = None;
     let mut import: Vec<PathBuf> = Vec::new();
     // `Some(None)` exports every rules file.
     let mut export: Option<Option<RuleSet>> = None;
     // Long names and descriptions wrap or are shortened, rather than widening the dialog
     // past a small window.
-    // The name and the description share what the Edit and Delete buttons leave.
-    let text_width = ((ui.available_width() - 200.0) / 2.0).clamp(120.0, 220.0);
+    // The name and the description share what Edit / Duplicate / Delete leave (long locales).
+    let text_width = ((ui.available_width() - 280.0) / 2.0).clamp(80.0, 200.0);
     egui::Grid::new("rules_grid")
-        .num_columns(4)
+        .num_columns(5)
         .max_col_width(text_width)
         .striped(true)
         .show(ui, |ui| {
@@ -1345,6 +1371,9 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
                 // Small buttons inside the list, as the Filters dialog's are.
                 if widgets::compact_toggle_button(ui, editing, tr("btn.edit")).clicked() {
                     edit = Some(Some(set.clone()));
+                }
+                if widgets::compact_button(ui, tr("rules.duplicate")).clicked() {
+                    duplicate = Some(set.clone());
                 }
                 let confirming = d.rule_delete.as_deref() == Some(set.name.as_str());
                 let label = tr(if confirming {
@@ -1412,9 +1441,25 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
         }
     });
     // Another action disarms a delete waiting to be confirmed, and replaces an earlier note.
-    if edit.is_some() || !import.is_empty() || export.is_some() {
+    if edit.is_some() || duplicate.is_some() || !import.is_empty() || export.is_some() {
         d.rule_delete = None;
         d.rule_note = None;
+    }
+    if let Some(set) = duplicate {
+        let copy = set.duplicate();
+        match copy.save() {
+            Ok(()) => {
+                d.cfg.rules = copy.name.clone();
+                d.rule_sets = rules::list();
+                d.rule_note = Some(trf("rules.duplicated", &[("name", copy.name.clone())]));
+                d.rule_error = None;
+                d.rules_touched = true;
+            }
+            Err(e) => {
+                d.rule_error = Some(e.to_string());
+                d.rule_note = None;
+            }
+        }
     }
     if !import.is_empty() {
         let (msg, failed) = import_rules(&import);
@@ -1649,6 +1694,7 @@ const OPT_SEARCH_EXTRA: &[(&str, &str)] = &[
     ("opt.extract_documents", "opt.extract_documents_hint"),
     ("opt.highlight_limit", "opt.highlight_limit_tip"),
     ("opt.recovery", "opt.recovery_tip"),
+    ("opt.recovery_keep", "opt.recovery_keep_tip"),
     ("theme.kde", "theme.kde_tip"),
     ("theme.edit", "theme.edit_tip"),
     ("tab.layout_horizontal", "tab.layout_horizontal_desc"),
@@ -1823,6 +1869,8 @@ impl RuleEdit {
             .filter(|(_, end)| !end.is_empty())
             .map(|(start, end)| rules::Block { start, end })
             .collect();
+        // Keep optional compare options from the file; the text editor does not edit them.
+        set.compare = self.original.as_ref().and_then(|o| o.compare.clone());
         set
     }
 }
@@ -1846,6 +1894,12 @@ fn open_folder(dir: &Path) -> Result<(), String> {
 struct StatsDialog {
     columns: Vec<String>,
     rows: Vec<(String, Vec<String>)>,
+}
+
+/// Tools → Comparison diagnostics: key/value explanation for the active text compare.
+struct DiagnosticsDialog {
+    rows: Vec<(String, String)>,
+    summary: String,
 }
 
 type CommitsRx = std::sync::mpsc::Receiver<Vec<(String, String)>>;
@@ -3665,6 +3719,19 @@ struct FromFolder {
     review: crate::core::review_state::Decision,
 }
 
+/// Whether opening a folder file should force the hunk-review drawer open (already reviewed).
+fn review_drawer_for(d: &crate::core::review_state::Decision) -> bool {
+    use crate::core::review_state::State;
+    !matches!(d.state, State::Unreviewed)
+        || d.stale
+        || d.current_hunk.is_some()
+        || !d.hunks.is_empty()
+        || !d.comment.is_empty()
+        || !d.rationale.is_empty()
+        || !d.tags.is_empty()
+        || !d.reviewer.is_empty()
+}
+
 /// Files together at least this large are compared on another thread, with a *Cancel*
 /// button, instead of holding the window still while they load.
 const BACKGROUND_OPEN_BYTES: u64 = 32 << 20;
@@ -3734,7 +3801,9 @@ struct RecoveryOffer {
     /// For each of `found`, each of its tabs and each of its files: whether the file changed
     /// since. Found out once, not on every frame the dialog is drawn.
     changed: Vec<Vec<Vec<bool>>>,
-    /// Whether the dialog lists what each snapshot holds.
+    /// For each of `found`, each of its tabs: whether the user wants it restored.
+    selected: Vec<Vec<bool>>,
+    /// Whether the dialog lists paths and fingerprints in full.
     inspect: bool,
 }
 
@@ -3747,11 +3816,24 @@ impl RecoveryOffer {
                 Err(_) => Vec::new(),
             })
             .collect();
+        // Usable tabs start selected; corrupt snapshots have nothing to pick.
+        let selected = found
+            .iter()
+            .map(|f| match &f.snapshot {
+                Ok(s) => vec![true; s.tabs.len()],
+                Err(_) => Vec::new(),
+            })
+            .collect();
         RecoveryOffer {
             found,
             changed,
+            selected,
             inspect: false,
         }
+    }
+
+    fn selected_count(&self) -> usize {
+        self.selected.iter().flatten().filter(|&&s| s).count()
     }
 }
 
@@ -3804,6 +3886,8 @@ pub struct OxideMergeApp {
     baseline_start: Box<super::baseline_panel::BaselinePanel>,
     /// Folder synchronizations that did not finish, found at startup.
     sync_recovery: Option<super::sync_dialog::Recovery>,
+    /// Tools → Operation History (unfinished syncs and abandoned session snapshots).
+    operation_history: Option<super::operation_history::OperationHistoryDialog>,
     cfg: Config,
     saved_cfg: Config,
     /// The config with the options of the command line, and as loaded without them.
@@ -3827,6 +3911,7 @@ pub struct OxideMergeApp {
     rule_dlg: Option<RuleDialog>,
     patch_dlg: Option<PatchDialog>,
     stats_dlg: Option<StatsDialog>,
+    diagnostics_dlg: Option<DiagnosticsDialog>,
     save_job: Option<crate::ui::job_dialog::SaveJob>,
     run_job: Option<crate::ui::job_dialog::RunJob>,
     git_dlg: Option<GitDialog>,
@@ -3895,6 +3980,8 @@ pub struct OxideMergeApp {
     help: bool,
     /// Searchable tab switcher overlay.
     switch_tabs: bool,
+    /// Focus to restore when the switcher closes without activating a tab.
+    switcher_prior_focus: Option<egui::Id>,
     /// Hide location pane and tighten chrome while comparing.
     focus_diff: bool,
     /// Location pane setting restored when leaving focus mode.
@@ -4389,6 +4476,8 @@ impl Menus {
                 Text | Binary | Image,
             ) => true,
             (GotoLine, Text) => !self.no_lines,
+            (GotoLine, Folder | Diffs) => true,
+            (CopyChangeLocation, Text | Folder | Diffs | Binary) => true,
             (
                 Redo | Find | FindNext | FindPrev | GotoLine | CopyAllRight | CopyAllLeft,
                 Text | Binary,
@@ -4412,7 +4501,9 @@ impl Menus {
             (Patch, Folder) => self.sides == 2 && !self.folder_busy,
             (SyncFolders, Folder) => self.sides == 2 && !self.folder_busy && !self.folder_job,
             (Patch, Text) => self.sides == 2,
-            (HtmlReport | Slideshow | ExportPdf | Print | Statistics, Text) => true,
+            (HtmlReport | Slideshow | ExportPdf | Print | Statistics | ComparisonDiagnostics, Text) => {
+                true
+            }
             (Refresh, Text | Folder | RemoteFolder | Web) => true,
             (NextDiff | PrevDiff | FirstDiff | LastDiff, Web) => self.formatted,
             (AllDiffs, Folder) => !self.folder_busy,
@@ -4426,7 +4517,7 @@ impl Menus {
                 | GitCompare | ApplyPatch | Options | CompareOptions | Filters | EditRules
                 | EditTheme | Help | Palette | Exit | ZoomIn | ZoomOut | ZoomReset | ToggleCollapse
                 | ToggleWrap | CloseTabAt(_) | CloseOtherTabs(_) | CloseTabsToRight(_)
-                | SaveWorkspace,
+                | SaveWorkspace | OperationHistory,
                 _,
             ) => true,
             (ManageWorkspaces | OpenWorkspace(_), _) => self.has_workspaces,
@@ -4518,6 +4609,7 @@ fn edit_menu(ui: &mut egui::Ui, m: &mut Menus) {
         Cmd::FindNext,
         Cmd::FindPrev,
         Cmd::GotoLine,
+        Cmd::CopyChangeLocation,
     ] {
         m.item(ui, c);
     }
@@ -5391,20 +5483,31 @@ struct TabOutcome {
 struct TabFace {
     index: usize,
     id: u64,
-    /// Brief basename shown on the strip / list (one line).
+    /// Brief basename on the strip / list (one line). Same-named tabs stay a filename only.
     name: String,
     modified: bool,
     pinned: bool,
     icon: Icon,
-    /// Open-tabs / a11y label, including folder context when tabs collide.
+    /// Open-tabs / a11y / hover: [`Self::name`], plus a short parent path only when tabs
+    /// would otherwise look the same.
     row_label: String,
     /// Comparison kind, shown beside the name in the switcher.
     kind: String,
+    /// Compact status for the switcher (read-only, rules, conflicts, review).
+    status: String,
     accessible: String,
     /// Full paths for Copy Path; kept separate from [`Self::tooltip`].
     paths: Vec<String>,
     tooltip: String,
     haystack: String,
+}
+
+/// Activate, pin or close from the searchable open-tabs overview.
+#[derive(Default)]
+struct OpenTabsAction {
+    activate: Option<usize>,
+    pin: Option<usize>,
+    close: Option<usize>,
 }
 
 /// The layout the window should draw. While Options is open this is the draft,
@@ -5424,6 +5527,42 @@ fn tab_kind_label(content: &Content) -> String {
         Content::Web(_) => tr("kind.web").into(),
         Content::Diffs(_) => tr("cmd.all_diffs").into(),
     }
+}
+
+/// `(read_only, rules name, conflicts left, review done/total)` for the open-tabs overview.
+type TabOverviewMeta = (bool, Option<String>, Option<usize>, Option<(usize, usize)>);
+
+/// Compact status chips for the open-tabs overview (searchable, no live buffers).
+fn tab_overview_status(
+    read_only: bool,
+    rules: Option<&str>,
+    conflicts: Option<usize>,
+    review: Option<(usize, usize)>,
+) -> String {
+    let mut bits = Vec::new();
+    if read_only {
+        bits.push(tr("label.read_only").to_string());
+    }
+    if let Some(name) = rules.filter(|n| !n.is_empty()) {
+        bits.push(name.to_string());
+    }
+    if let Some(n) = conflicts {
+        bits.push(if n == 1 {
+            trf("merge.conflicts_left_one", &[("n", "1".into())])
+        } else {
+            trf("merge.conflicts_left", &[("n", n.to_string())])
+        });
+    }
+    if let Some((done, total)) = review {
+        bits.push(trf(
+            "workspace.reviewed_of",
+            &[
+                ("done", done.to_string()),
+                ("total", total.to_string()),
+            ],
+        ));
+    }
+    bits.join(" · ")
 }
 
 fn tab_text_width(ui: &egui::Ui, text: &str, font: &FontId) -> f32 {
@@ -6243,6 +6382,7 @@ impl OxideMergeApp {
         let mut app = OxideMergeApp {
             baseline_start: Default::default(),
             sync_recovery: Some(super::sync_dialog::Recovery::all()).filter(|r| !r.is_empty()),
+            operation_history: None,
             saved_cfg: cfg.clone(),
             cli_options: (cfg != stored).then(|| (cfg.clone(), stored)),
             cfg,
@@ -6258,6 +6398,7 @@ impl OxideMergeApp {
             options_dlg: None,
             patch_dlg: None,
             stats_dlg: None,
+            diagnostics_dlg: None,
             save_job: None,
             run_job: None,
             git_dlg: None,
@@ -6297,6 +6438,7 @@ impl OxideMergeApp {
             about: false,
             help: false,
             switch_tabs: false,
+            switcher_prior_focus: None,
             focus_diff: false,
             focus_diff_restore_location: None,
             named_filters: filter::load_all_filters(),
@@ -6519,9 +6661,25 @@ impl OxideMergeApp {
             if i == self.active {
                 active = tabs.len();
             }
-            let (unsaved, block, caret, bookmarks) = match &t.content {
-                Content::Text(v) => (
-                    v.panes
+            let mut recovered = recovery::RecoveredTab {
+                tab,
+                // Read by the thread that writes the snapshot.
+                sources: Vec::new(),
+                ..Default::default()
+            };
+            match &t.content {
+                Content::Text(v) => {
+                    use crate::ui::text_view::ViewMode;
+                    recovered.view = match v.view_mode() {
+                        ViewMode::Text => None,
+                        ViewMode::Table => Some("table".into()),
+                        ViewMode::Formatted => Some("formatted".into()),
+                        ViewMode::Semantic => Some("semantic".into()),
+                        ViewMode::Tree => Some("tree".into()),
+                    };
+                    recovered.resolved_conflicts = v.resolved_conflict_blocks();
+                    recovered.unsaved = v
+                        .panes
                         .iter()
                         .map(|p| {
                             if !p.doc.modified {
@@ -6535,25 +6693,41 @@ impl OxideMergeApp {
                                 None
                             }
                         })
-                        .collect(),
-                    v.cur_block,
-                    v.caret_line(),
-                    v.bookmarks
+                        .collect();
+                    recovered.block = v.cur_block;
+                    recovered.caret = v.caret_line();
+                    recovered.bookmarks = v
+                        .bookmarks
                         .iter()
                         .map(|b| b.iter().map(|(l, n)| (*l, n.clone())).collect())
-                        .collect(),
-                ),
-                _ => (Vec::new(), None, None, Vec::new()),
-            };
-            tabs.push(recovery::RecoveredTab {
-                tab,
-                // Read by the thread that writes the snapshot.
-                sources: Vec::new(),
-                unsaved,
-                block,
-                caret,
-                bookmarks,
-            });
+                        .collect();
+                    recovered.read_only = v.panes.iter().map(|p| p.doc.read_only).collect();
+                    let (scroll, hscroll) = v.scroll_offset();
+                    if scroll > 0.0 {
+                        recovered.scroll = Some(scroll);
+                    }
+                    if hscroll != 0.0 {
+                        recovered.hscroll = Some(hscroll);
+                    }
+                    recovered.expanded_folds = v.expanded_folds();
+                }
+                Content::Binary(v) => {
+                    recovered.read_only = v.read_only.clone();
+                }
+                Content::Image(v) => {
+                    recovered.read_only = v.read_only.clone();
+                }
+                Content::Folder(v) => {
+                    recovered.filter = Some(v.filter_spec.clone()).filter(|f| !f.is_empty());
+                    recovered.expanded_paths = v.expanded_paths();
+                    if (v.dock_ratio - crate::ui::folder_view::DOCK_RATIO).abs() > 0.01 {
+                        recovered.dock_ratio = Some(v.dock_ratio);
+                    }
+                    recovered.dock_max = v.dock_max;
+                }
+                _ => {}
+            }
+            tabs.push(recovered);
         }
         recovery::Snapshot::new(tabs, active, left_out)
     }
@@ -6619,6 +6793,7 @@ impl OxideMergeApp {
         if wake {
             ctx.request_repaint_after(every);
         }
+        self.recovery_writer.keep = self.cfg.recovery_keep.clamp(1, 50);
         self.recovery_writer
             .write(dir, self.recovery_name.clone(), snapshot);
     }
@@ -6637,6 +6812,7 @@ impl OxideMergeApp {
             self.recovery_lock = recovery::lock(&dir, &self.recovery_name);
         }
         self.recovery_at = Some(std::time::Instant::now());
+        self.recovery_writer.keep = self.cfg.recovery_keep.clamp(1, 50);
         self.recovery_writer
             .write_now(dir, self.recovery_name.clone(), snapshot)
     }
@@ -6663,16 +6839,17 @@ impl OxideMergeApp {
         let mut changed_files = Vec::new();
         let mut failed = 0;
         let mut kept = 0;
+        let mut inspect = 0;
         let mut first = None;
+        // Recovered buffer vs current disk for sides that changed and had unsaved text.
+        let mut vs_disk: Vec<(PathBuf, String, String)> = Vec::new();
         for (i, r) in snapshot.tabs.iter().enumerate() {
-            let found = changed.get(i).cloned();
-            for (p, c) in r
-                .tab
-                .paths
-                .iter()
-                .zip(found.unwrap_or_else(|| r.changed_sources()))
-            {
-                if c {
+            let found = changed
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| r.changed_sources());
+            for (p, c) in r.tab.paths.iter().zip(&found) {
+                if *c {
                     changed_files.push(p.clone());
                 }
             }
@@ -6708,35 +6885,126 @@ impl OxideMergeApp {
             if i == snapshot.active || first.is_none() {
                 first = Some(self.tabs[at].id);
             }
-            if let Content::Text(v) = &mut self.tabs[at].content {
-                let mut edited = false;
-                for (pane, text) in v.panes.iter_mut().zip(&r.unsaved) {
-                    let Some(text) = text else { continue };
-                    let fresh = crate::core::text::TextDoc::from_text(None, text);
-                    let doc = &mut pane.doc;
-                    doc.lines = fresh.lines;
-                    doc.eol = fresh.eol;
-                    doc.mixed_eol = fresh.mixed_eol;
-                    doc.original_eols = fresh.original_eols;
-                    doc.final_newline = fresh.final_newline;
-                    doc.preserve_eols = false;
-                    doc.modified = true;
-                    edited = true;
+            let mut refresh_folder = false;
+            match &mut self.tabs[at].content {
+                Content::Text(v) => {
+                    let mut edited = false;
+                    for (pane_i, (pane, text)) in v.panes.iter_mut().zip(&r.unsaved).enumerate() {
+                        let Some(text) = text else { continue };
+                        // Source changed under us: leave the disk pane alone and open an
+                        // inspect compare instead of silently overwriting with recovered text.
+                        if found.get(pane_i).copied().unwrap_or(false) {
+                            if let Some(path) = paths.get(pane_i) {
+                                let name = r
+                                    .tab
+                                    .paths
+                                    .get(pane_i)
+                                    .cloned()
+                                    .unwrap_or_else(|| path.display().to_string());
+                                vs_disk.push((path.clone(), text.clone(), name));
+                            }
+                            continue;
+                        }
+                        let fresh = crate::core::text::TextDoc::from_text(None, text);
+                        let doc = &mut pane.doc;
+                        doc.lines = fresh.lines;
+                        doc.eol = fresh.eol;
+                        doc.mixed_eol = fresh.mixed_eol;
+                        doc.original_eols = fresh.original_eols;
+                        doc.final_newline = fresh.final_newline;
+                        doc.preserve_eols = false;
+                        doc.modified = true;
+                        edited = true;
+                    }
+                    if edited {
+                        v.rediff();
+                    }
+                    for (pane, &ro) in v.panes.iter_mut().zip(&r.read_only) {
+                        pane.doc.read_only = ro;
+                    }
+                    if let Some(b) = r.block.filter(|&b| b < v.diff.blocks.len()) {
+                        v.cur_block = Some(b);
+                    }
+                    for (p, marks) in r.bookmarks.iter().enumerate().take(v.bookmarks.len()) {
+                        let len = v.panes[p].doc.lines.len();
+                        v.bookmarks[p] = marks.iter().filter(|(l, _)| *l < len).cloned().collect();
+                    }
+                    if let Some((p, line)) = r.caret {
+                        v.set_caret_line(p, line);
+                    }
+                    // Scroll beyond the caret: apply after caret so it is not overwritten.
+                    match (r.scroll, r.hscroll) {
+                        (Some(scroll), hscroll) => {
+                            v.set_scroll_offset(scroll, hscroll.unwrap_or(0.0));
+                        }
+                        (None, Some(hscroll)) => {
+                            let (scroll, _) = v.scroll_offset();
+                            v.set_scroll_offset(scroll, hscroll);
+                        }
+                        (None, None) => {}
+                    }
+                    if !r.expanded_folds.is_empty() {
+                        v.restore_expanded_folds(&r.expanded_folds);
+                    }
+                    for &b in &r.resolved_conflicts {
+                        v.restore_resolved(b);
+                    }
+                    if let Some(mode) = r.view.as_deref() {
+                        use crate::ui::text_view::ViewMode;
+                        let mode = match mode {
+                            "table" => Some(ViewMode::Table),
+                            "formatted" => Some(ViewMode::Formatted),
+                            "semantic" => Some(ViewMode::Semantic),
+                            "tree" => Some(ViewMode::Tree),
+                            _ => None,
+                        };
+                        if let Some(mode) = mode {
+                            v.show_view(mode);
+                        }
+                    }
                 }
-                if edited {
-                    v.rediff();
+                Content::Binary(v) => {
+                    for (i, &ro) in r.read_only.iter().enumerate().take(v.read_only.len()) {
+                        v.read_only[i] = ro;
+                    }
                 }
-                if let Some(b) = r.block.filter(|&b| b < v.diff.blocks.len()) {
-                    v.cur_block = Some(b);
+                Content::Image(v) => {
+                    for (i, &ro) in r.read_only.iter().enumerate().take(v.read_only.len()) {
+                        v.read_only[i] = ro;
+                    }
                 }
-                for (p, marks) in r.bookmarks.iter().enumerate().take(v.bookmarks.len()) {
-                    let len = v.panes[p].doc.lines.len();
-                    v.bookmarks[p] = marks.iter().filter(|(l, _)| *l < len).cloned().collect();
+                Content::Folder(v) => {
+                    if let Some(filter) = &r.filter {
+                        if v.filter_spec != *filter {
+                            v.filter_spec = filter.clone();
+                            refresh_folder = true;
+                        }
+                    }
+                    v.dock_max = r.dock_max;
+                    if let Some(ratio) = r.dock_ratio {
+                        v.set_dock_ratio(ratio);
+                    }
+                    if !r.expanded_paths.is_empty() {
+                        v.restore_expanded_paths(&r.expanded_paths);
+                    }
                 }
-                if let Some((p, line)) = r.caret {
-                    v.set_caret_line(p, line);
+                _ => {}
+            }
+            if refresh_folder {
+                let cfg = self.cfg.clone();
+                let named = self.named_filters.clone();
+                let paths = r.expanded_paths.clone();
+                if let Content::Folder(v) = &mut self.tabs[at].content {
+                    v.refresh(&cfg, &named);
+                    if !paths.is_empty() {
+                        v.restore_expanded_paths(&paths);
+                    }
                 }
             }
+        }
+        for (path, text, name) in vs_disk {
+            self.open_recovered_vs_disk(&path, &text, &name);
+            inspect += 1;
         }
         if let Some(a) = first.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
             self.active = a;
@@ -6753,6 +7021,13 @@ impl OxideMergeApp {
             msg.push(' ');
             msg.push_str(&trf("recovery.kept", &[("n", kept.to_string())]));
         }
+        if inspect > 0 {
+            msg.push(' ');
+            msg.push_str(&trf(
+                "recovery.inspect_opened",
+                &[("n", inspect.to_string())],
+            ));
+        }
         if !changed_files.is_empty() {
             msg.push(' ');
             msg.push_str(&trf(
@@ -6760,7 +7035,35 @@ impl OxideMergeApp {
                 &[("files", changed_files.join(", "))],
             ));
         }
-        self.push_toast(msg, !changed_files.is_empty() || failed > 0, None);
+        self.push_toast(msg, !changed_files.is_empty() || failed > 0 || inspect > 0, None);
+    }
+
+    /// Opens recovered buffer vs the file on disk so a changed source is inspected, not overwritten.
+    fn open_recovered_vs_disk(&mut self, path: &Path, recovered: &str, name: &str) {
+        let mut left = TextDoc::from_text(None, recovered);
+        left.modified = true;
+        left.description = Some(format!("{} — {name}", tr("recovery.recovered_side")));
+        let right = match text::load_doc(path, None) {
+            Ok(mut d) => {
+                d.read_only = true;
+                d.description = Some(format!("{} — {name}", tr("recovery.on_disk")));
+                d
+            }
+            Err(_) => {
+                let mut d = blank_doc();
+                d.description = Some(format!("{} — {name}", tr("recovery.on_disk")));
+                d.read_only = true;
+                d
+            }
+        };
+        let mut v = TextView::new(vec![left, right], &self.cfg);
+        if let Some(pane) = v.panes.get_mut(1) {
+            pane.doc.read_only = true;
+        }
+        self.push_tab(Content::Text(v), Vec::new());
+        if let Some(t) = self.tabs.last_mut() {
+            t.no_recovery = true;
+        }
     }
 
     /// Opens the unsaved text of `r`, whose files cannot be opened, in a new text compare: each
@@ -6792,8 +7095,8 @@ impl OxideMergeApp {
         self.tabs.last_mut().unwrap().recovered = Some(r.tab.clone());
     }
 
-    /// The prompt for snapshots left behind: *Restore*, *Show details* (what each holds and
-    /// which files changed since), *Discard* (deleted), or *Later* (kept for the next start).
+    /// The prompt for snapshots left behind: pick comparisons to restore, *Restore selected*,
+    /// *Show details*, *Start fresh* (discard snapshots), or *Later* (kept for the next start).
     fn recovery_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut offer) = self.recovery_offer.take() else {
             return;
@@ -6813,6 +7116,7 @@ impl OxideMergeApp {
             .flatten()
             .filter(|&&c| c)
             .count();
+        let selected_n = offer.selected_count();
         let modal = widgets::modal(ctx, egui::Id::unique("recovery_dialog")).show(ctx, |ui| {
             widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
             widgets::dialog_heading(ui, tr("recovery.title"));
@@ -6832,49 +7136,80 @@ impl OxideMergeApp {
                 );
             }
             ui.weak(tr("recovery.never_saved"));
-            if offer.inspect {
-                egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        for (f, changed) in offer.found.iter().zip(&offer.changed) {
+            egui::ScrollArea::vertical()
+                .max_height(280.0)
+                .show(ui, |ui| {
+                    for (fi, f) in offer.found.iter().enumerate() {
+                        if offer.inspect {
                             ui.separator();
                             ui.monospace(f.path.display().to_string());
-                            match &f.snapshot {
-                                Err(e) => {
-                                    ui.colored_label(ui.visuals().error_fg_color, e);
+                        }
+                        match &f.snapshot {
+                            Err(e) => {
+                                ui.colored_label(ui.visuals().error_fg_color, e);
+                            }
+                            Ok(s) => {
+                                for (ti, t) in s.tabs.iter().enumerate() {
+                                    let title = t.tab.paths.join(" ↔ ");
+                                    let unsaved_n = t.unsaved.iter().flatten().count();
+                                    let file_changed = offer
+                                        .changed
+                                        .get(fi)
+                                        .and_then(|c| c.get(ti))
+                                        .is_some_and(|c| c.iter().any(|&x| x));
+                                    let mut note = String::new();
+                                    if unsaved_n > 0 {
+                                        note.push_str(tr("recovery.item_unsaved"));
+                                    }
+                                    if file_changed {
+                                        if !note.is_empty() {
+                                            note.push_str(" — ");
+                                        }
+                                        note.push_str(tr("recovery.item_source_changed"));
+                                    }
+                                    ui.horizontal(|ui| {
+                                        if let Some(sel) =
+                                            offer.selected.get_mut(fi).and_then(|s| s.get_mut(ti))
+                                        {
+                                            ui.checkbox(sel, "");
+                                        }
+                                        ui.vertical(|ui| {
+                                            ui.label(&title);
+                                            if !note.is_empty() {
+                                                ui.weak(&note);
+                                            }
+                                            if offer.inspect {
+                                                let changed = offer
+                                                    .changed
+                                                    .get(fi)
+                                                    .and_then(|c| c.get(ti))
+                                                    .cloned()
+                                                    .unwrap_or_default();
+                                                for (p, c) in t.tab.paths.iter().zip(&changed) {
+                                                    let line = if *c {
+                                                        format!("{p}  ⚠ {}", tr("recovery.changed"))
+                                                    } else {
+                                                        p.clone()
+                                                    };
+                                                    ui.weak(line);
+                                                }
+                                            }
+                                        });
+                                    });
                                 }
-                                Ok(s) => {
-                                    for (t, changed) in s.tabs.iter().zip(changed) {
-                                        for (p, c) in t.tab.paths.iter().zip(changed) {
-                                            let note = if *c {
-                                                format!("{p}  ⚠ {}", tr("recovery.changed"))
-                                            } else {
-                                                p.clone()
-                                            };
-                                            ui.label(note);
-                                        }
-                                        let n = t.unsaved.iter().flatten().count();
-                                        if n > 0 {
-                                            ui.weak(trf(
-                                                "recovery.sides_unsaved",
-                                                &[("n", n.to_string())],
-                                            ));
-                                        }
-                                    }
-                                    if s.left_out > 0 {
-                                        ui.weak(trf(
-                                            "recovery.left_out",
-                                            &[("n", s.left_out.to_string())],
-                                        ));
-                                    }
+                                if offer.inspect && s.left_out > 0 {
+                                    ui.weak(trf(
+                                        "recovery.left_out",
+                                        &[("n", s.left_out.to_string())],
+                                    ));
                                 }
                             }
                         }
-                    });
-            }
+                    }
+                });
             widgets::dialog_footer(ui, |ui| {
-                ui.add_enabled_ui(!usable.is_empty(), |ui| {
-                    if widgets::primary_button(ui, tr("recovery.restore")).clicked() {
+                ui.add_enabled_ui(!usable.is_empty() && selected_n > 0, |ui| {
+                    if widgets::primary_button(ui, tr("recovery.restore_selected")).clicked() {
                         restore = true;
                     }
                 });
@@ -6886,7 +7221,7 @@ impl OxideMergeApp {
                 if widgets::secondary_button(ui, inspect).clicked() {
                     offer.inspect = !offer.inspect;
                 }
-                if widgets::danger_button(ui, tr("recovery.discard")).clicked() {
+                if widgets::danger_button(ui, tr("recovery.start_fresh")).clicked() {
                     discard = true;
                 }
                 if widgets::secondary_button(ui, tr("recovery.later")).clicked()
@@ -6897,20 +7232,52 @@ impl OxideMergeApp {
             });
         });
         if restore {
-            for (f, changed) in offer.found.iter().zip(&offer.changed) {
-                if let Ok(s) = &f.snapshot {
-                    self.restore_snapshot(s, changed);
+            for ((f, changed), pick) in offer
+                .found
+                .iter()
+                .zip(&offer.changed)
+                .zip(&offer.selected)
+            {
+                let Ok(s) = &f.snapshot else { continue };
+                let kept: Vec<usize> = pick
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, on)| **on)
+                    .map(|(i, _)| i)
+                    .collect();
+                if kept.is_empty() {
+                    continue;
                 }
+                let tabs: Vec<_> = kept.iter().map(|&i| s.tabs[i].clone()).collect();
+                let ch: Vec<_> = kept
+                    .iter()
+                    .map(|&i| changed.get(i).cloned().unwrap_or_default())
+                    .collect();
+                let active = kept
+                    .iter()
+                    .position(|&i| i == s.active)
+                    .unwrap_or(0);
+                let filtered = recovery::Snapshot {
+                    version: s.version,
+                    saved: s.saved.clone(),
+                    tabs,
+                    active,
+                    left_out: s.left_out,
+                };
+                self.restore_snapshot(&filtered, &ch);
             }
             // The restored text is this run's to keep now: in its snapshot before the ones it
-            // came from are deleted, and those stay if it cannot be written.
+            // came from are deleted, and those stay if it cannot be written. When recovery is
+            // off, write_recovery_now is a no-op Ok and the abandoned snapshots are still cleared.
             match self.write_recovery_now() {
                 Ok(()) => {
                     for f in offer.found.iter().filter(|f| f.snapshot.is_ok()) {
                         recovery::forget(&f.path);
                     }
                 }
-                Err(e) => self.error(trf("recovery.not_written", &[("error", format!("{e:#}"))])),
+                Err(e) => {
+                    self.error(trf("recovery.not_written", &[("error", format!("{e:#}"))]))
+                }
             }
         } else if discard {
             for f in &offer.found {
@@ -9035,8 +9402,14 @@ impl OxideMergeApp {
                     if let Some(from) = o.from_folder {
                         let t = self.tabs.last_mut().unwrap();
                         if let Content::Text(view) = t.content.view_mut() {
+                            let show_review = review_drawer_for(&from.review);
                             view.review_decision = Some(Box::new(from.review));
                             view.restore_review_cursor();
+                            // Open the hunk review panel only when inspecting a reviewed file.
+                            if show_review {
+                                view.drawer_open = true;
+                                view.drawer_tab = crate::ui::text_view::TextPanel::Review;
+                            }
                         }
                         t.origin = Some(from.origin);
                         t.temps.extend(from.temps);
@@ -10168,7 +10541,7 @@ impl OxideMergeApp {
     /// Write chip-menu compare fields into settings and rescan other folder tabs.
     /// The active folder already applied the edit locally and started its own rescan.
     fn apply_chip_diff_options(&mut self, opts: &crate::core::diff::DiffOptions) {
-        crate::ui::compare_profile::apply_menu_fields(&mut self.cfg.diff, opts);
+        crate::ui::compare_profile::apply_profile_fields(&mut self.cfg.diff, opts);
         let active = self.active;
         let cfg = self.cfg.clone();
         for (i, t) in self.tabs.iter_mut().enumerate() {
@@ -10765,7 +11138,7 @@ impl OxideMergeApp {
             }
             Cmd::SwitchTabs => {
                 if self.tabs.len() > 1 {
-                    self.switch_tabs = true;
+                    self.open_switch_tabs(ctx);
                 }
             }
             Cmd::FocusDiff => self.toggle_focus_diff(),
@@ -10813,6 +11186,11 @@ impl OxideMergeApp {
             Cmd::Print => self.save_pdf(true),
             Cmd::SaveComparison => self.save_comparison(),
             Cmd::Statistics => self.show_statistics(),
+            Cmd::ComparisonDiagnostics => self.show_comparison_diagnostics(),
+            Cmd::CopyChangeLocation => self.copy_change_location(ctx),
+            Cmd::OperationHistory => {
+                self.operation_history = Some(super::operation_history::OperationHistoryDialog::open());
+            }
             Cmd::OpenRemote => {
                 if self.open_dlg.is_none() {
                     let mut d = self.new_open_dialog(None);
@@ -10981,6 +11359,7 @@ impl OxideMergeApp {
                         }
                         Cmd::Refresh => v.refresh(&cfg, &named),
                         Cmd::Find => v.focus_search(),
+                        Cmd::GotoLine => v.open_goto_location(),
                         Cmd::CopyRight => v.copy_selected(true, &cfg),
                         Cmd::CopyLeft => v.copy_selected(false, &cfg),
                         Cmd::AutoMerge => v.request_merge(),
@@ -11002,6 +11381,7 @@ impl OxideMergeApp {
                         }
                         Cmd::Undo => v.undo(),
                         Cmd::Find => v.focus_search(),
+                        Cmd::GotoLine => v.open_goto_location(),
                         Cmd::Refresh => v.refresh(&cfg),
                         Cmd::NextDiff => v.step(true),
                         Cmd::PrevDiff => v.step(false),
@@ -12456,8 +12836,20 @@ impl OxideMergeApp {
         let Some(Content::Folder(view)) = self.tabs.get(self.active).map(|t| &t.content) else {
             return;
         };
+        let title = view
+            .review_export_size_hint(selected_only)
+            .map(|bytes| {
+                crate::i18n::trf(
+                    "review.save_with_estimate",
+                    &[(
+                        "size",
+                        crate::core::report::fmt_size(Some(bytes)),
+                    )],
+                )
+            })
+            .unwrap_or_else(|| tr("review.save").to_string());
         let Some(mut path) = rfd::FileDialog::new()
-            .set_title(tr("review.save"))
+            .set_title(&title)
             .add_filter(tr("review.label"), &[crate::core::review::EXT])
             .set_file_name(format!("review.{}", crate::core::review::EXT))
             .ask_save()
@@ -12509,6 +12901,235 @@ impl OxideMergeApp {
                 None
             }
         };
+    }
+
+    /// Relative change location for the active tab selection, if one can be named safely.
+    fn current_change_location(&self) -> Option<crate::core::change_explorer::ChangeLocation> {
+        use crate::core::change_explorer::ChangeLocation;
+        let tab = self.tabs.get(self.active)?;
+        match tab.content.view() {
+            Content::Text(v) => {
+                // Prefer the folder-relative path when this tab was opened from a folder
+                // compare; otherwise a basename that both folder and text Go to can match.
+                let file = tab
+                    .origin
+                    .as_ref()
+                    .map(|o| o.rel.replace('\\', "/"))
+                    .or_else(|| {
+                        tab.folder_item
+                            .as_ref()
+                            .map(|(_, rel)| rel.replace('\\', "/"))
+                    })
+                    .or_else(|| {
+                        tab.source
+                            .first()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .or_else(|| {
+                                v.panes.iter().find_map(|p| {
+                                    p.doc.path.as_ref().and_then(|path| {
+                                        path.file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                    })
+                                })
+                            })
+                    })
+                    .filter(|s| !s.is_empty())?;
+                if let Some(loc) = v.structured_or_table_location(file.clone()) {
+                    return Some(loc);
+                }
+                Some(match v.cur_block {
+                    Some(block) => ChangeLocation::TextHunk { file, block },
+                    None => ChangeLocation::FolderFile { file },
+                })
+            }
+            Content::Folder(v) => {
+                let file = v.selected_rel_path()?;
+                Some(match v.docked_block() {
+                    Some(block) => ChangeLocation::TextHunk { file, block },
+                    None => ChangeLocation::FolderFile { file },
+                })
+            }
+            Content::Diffs(v) => {
+                let (f, h) = v.current_change_anchor()?;
+                let file = v.file_rel(f)?;
+                Some(match v.block_at(f, h) {
+                    Some(block) => ChangeLocation::TextHunk { file, block },
+                    None => ChangeLocation::FolderFile { file },
+                })
+            }
+            Content::Binary(v) => {
+                let file = tab
+                    .origin
+                    .as_ref()
+                    .map(|o| o.rel.replace('\\', "/"))
+                    .or_else(|| {
+                        tab.folder_item
+                            .as_ref()
+                            .map(|(_, rel)| rel.replace('\\', "/"))
+                    })
+                    .or_else(|| {
+                        tab.source
+                            .first()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                    })
+                    .filter(|s| !s.is_empty())?;
+                v.change_location(file)
+            }
+            _ => None,
+        }
+    }
+
+    fn copy_change_location(&mut self, ctx: &egui::Context) {
+        match self.current_change_location() {
+            Some(loc) => {
+                ctx.copy_text(crate::core::change_explorer::encode_location(&loc));
+                self.push_toast(tr("msg.change_location_copied").into(), false, None);
+            }
+            None => {
+                self.push_toast(tr("msg.change_location_unavailable").into(), true, None);
+            }
+        }
+    }
+
+    fn show_comparison_diagnostics(&mut self) {
+        use crate::core::diagnostics::{DiagnosticResult, RawEquality};
+        self.diagnostics_dlg = match self.tabs.get(self.active).map(|t| t.content.view()) {
+            Some(Content::Text(v)) => {
+                let (d, rules) = v.comparison_diagnostics();
+                let raw = match d.raw_bytes {
+                    RawEquality::Equal => tr("diagnostics.equal"),
+                    RawEquality::Different => tr("diagnostics.different"),
+                    RawEquality::Unavailable => tr("diagnostics.unavailable"),
+                };
+                let result = match d.result {
+                    DiagnosticResult::Identical => tr("diagnostics.result_identical"),
+                    DiagnosticResult::IdenticalAfterIgnore => {
+                        tr("diagnostics.result_identical_ignored")
+                    }
+                    DiagnosticResult::Different => tr("diagnostics.result_different"),
+                };
+                let rules_text = if rules.is_empty() {
+                    tr("diagnostics.defaults").to_string()
+                } else {
+                    rules.join("; ")
+                };
+                let ignored = trf(
+                    "diagnostics.ignored_value",
+                    &[
+                        ("blocks", d.ignored_blocks.to_string()),
+                        ("lines", d.ignored_lines.to_string()),
+                    ],
+                );
+                let mut rows = vec![
+                    (tr("diagnostics.raw_bytes").to_string(), raw.to_string()),
+                    (
+                        tr("diagnostics.encodings").to_string(),
+                        d.encodings.join(" / "),
+                    ),
+                    (
+                        tr("diagnostics.line_endings").to_string(),
+                        d.line_endings.join(" / "),
+                    ),
+                    (tr("diagnostics.effective_rules").to_string(), rules_text),
+                    (tr("diagnostics.ignored_blocks").to_string(), ignored),
+                    (
+                        tr("diagnostics.effective_differences").to_string(),
+                        d.effective_differences.to_string(),
+                    ),
+                    (tr("diagnostics.result").to_string(), result.to_string()),
+                ];
+                for note in &d.notes {
+                    rows.push((tr("diagnostics.note").to_string(), tr(note).to_string()));
+                }
+                for extra in &d.extras {
+                    rows.push((tr(extra.label).to_string(), extra.value.clone()));
+                }
+                // Clipboard must match the dialog (localized), not English keys from summary_text.
+                let summary = rows
+                    .iter()
+                    .map(|(k, v)| format!("{k}\t{v}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Some(DiagnosticsDialog { rows, summary })
+            }
+            _ => {
+                self.error(tr("msg.diagnostics_unavailable"));
+                None
+            }
+        };
+    }
+
+    fn diagnostics_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = &self.diagnostics_dlg else {
+            return;
+        };
+        let mut keep = true;
+        let modal = widgets::modal(ctx, egui::Id::unique("diagnostics_dialog")).show(ctx, |ui| {
+            fn cell(ui: &mut egui::Ui, width: f32, text: egui::RichText) {
+                let height = ui.spacing().interact_size.y.max(22.0);
+                ui.allocate_ui_with_layout(
+                    vec2(width, height),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(width);
+                        ui.add(egui::Label::new(text).truncate());
+                    },
+                );
+            }
+            widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
+            if widgets::dialog_title_info(ui, &plain(tr("menu.comparison_diagnostics"))) {
+                keep = false;
+            }
+            widgets::dialog_hint(ui, tr("diagnostics.hint"));
+            ui.add_space(widgets::SECTION_GAP);
+            let p = pal(ui);
+            let avail = ui.available_width();
+            let label_w = (avail * 0.38).max(140.0);
+            let val_w = (avail - label_w - 16.0).max(120.0);
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(avail);
+                    egui::Grid::new("diagnostics_grid")
+                        .num_columns(2)
+                        .striped(true)
+                        .spacing([16.0, 8.0])
+                        .show(ui, |ui| {
+                            for (label, value) in &d.rows {
+                                let highlight = label == tr("diagnostics.result");
+                                let name = if highlight {
+                                    egui::RichText::new(label)
+                                        .font(theme::semibold(theme::size::control()))
+                                } else {
+                                    egui::RichText::new(label)
+                                };
+                                cell(ui, label_w, name);
+                                let mut num = egui::RichText::new(value);
+                                if highlight {
+                                    num = num.color(p.accent).strong();
+                                }
+                                cell(ui, val_w, num);
+                                ui.end_row();
+                            }
+                        });
+                });
+            widgets::dialog_footer(ui, |ui| {
+                if widgets::secondary_button(ui, tr("btn.close")).clicked()
+                    || ui.input(|i| i.key_pressed(Key::Escape))
+                {
+                    keep = false;
+                }
+                if widgets::secondary_button(ui, tr("btn.copy")).clicked() {
+                    ui.ctx().copy_text(d.summary.clone());
+                }
+            });
+        });
+        if !keep || modal.should_close() {
+            self.diagnostics_dlg = None;
+        }
     }
 
     /// Offers the active folder comparison to save as a job file.
@@ -13083,6 +13704,7 @@ impl OxideMergeApp {
         let going = match self.tabs.get(self.active).map(|t| t.content.view()) {
             Some(Content::Text(v)) => v.goto.is_some(),
             Some(Content::Binary(v)) => v.goto.is_some(),
+            Some(Content::Folder(v)) => v.has_dialog(),
             _ => false,
         };
         let typing = going
@@ -13771,6 +14393,8 @@ impl OxideMergeApp {
     fn tools_menu(&mut self, ui: &mut egui::Ui, m: &mut Menus) {
         m.item(ui, Cmd::Filters);
         m.item(ui, Cmd::Statistics);
+        m.item(ui, Cmd::ComparisonDiagnostics);
+        m.item(ui, Cmd::OperationHistory);
         ui.separator();
         let [add, remove, added, removed] = SHELL_KEYS;
         let registered = crate::shell::is_registered();
@@ -13838,6 +14462,9 @@ impl OxideMergeApp {
             return;
         }
         if self.active != index {
+            if let Some(prev) = self.tabs.get_mut(self.active) {
+                prev.content.release_recomputable_caches();
+            }
             self.active = index;
         }
         self.invalidate_tab_reveal();
@@ -13932,8 +14559,14 @@ impl OxideMergeApp {
         if self.tabs.len() > count {
             if let Some(t) = self.tabs.last_mut() {
                 if let Content::Text(view) = t.content.view_mut() {
+                    let show_review = review_drawer_for(&from.review);
                     view.review_decision = Some(Box::new(from.review));
                     view.restore_review_cursor();
+                    // Only open the hunk review drawer when the file already has review work.
+                    if show_review {
+                        view.drawer_open = true;
+                        view.drawer_tab = crate::ui::text_view::TextPanel::Review;
+                    }
                 }
                 t.origin = Some(from.origin);
                 t.temps = from.temps;
@@ -14094,6 +14727,12 @@ impl OxideMergeApp {
     }
 
     fn tab_faces(&self) -> Vec<TabFace> {
+        self.build_tab_faces(false)
+    }
+
+    /// Lightweight open-tab faces. When `with_review`, include folder review progress
+    /// (only for the switcher; vertical/horizontal lists skip that scan).
+    fn build_tab_faces(&self, with_review: bool) -> Vec<TabFace> {
         let sources: Vec<Vec<PathBuf>> = self.tabs.iter().map(Tab::paths).collect();
         let titles: Vec<String> = self.tabs.iter().map(Tab::title).collect();
         let labels: Vec<(String, Option<String>)> = titles
@@ -14124,13 +14763,17 @@ impl OxideMergeApp {
                     .iter()
                     .map(|path| tabs::safe_tab_path(path))
                     .collect();
-                // Strip/list show `name` alone (basename). Open-tabs / hover use
-                // the fuller label with folder context when tabs would collide.
+                // Strip/list show `name` alone. Open-tabs / hover add a short parent path
+                // when another open tab would look the same.
                 let row_label = match &context {
                     Some(ctx) => format!("{name} · {ctx}"),
                     None => name.clone(),
                 };
                 let modified = tab.is_modified();
+                let kind = tab_kind_label(&tab.content);
+                let (read_only, rules, conflicts, review) =
+                    self.tab_overview_meta(index, tab, with_review);
+                let status = tab_overview_status(read_only, rules.as_deref(), conflicts, review);
                 let mut accessible = row_label.clone();
                 if tab.pinned {
                     accessible = format!("{accessible} · {}", tr("tab.pinned"));
@@ -14138,7 +14781,9 @@ impl OxideMergeApp {
                 if modified {
                     accessible = format!("{accessible} · {}", tr("dlg.unsaved"));
                 }
-                let kind = tab_kind_label(&tab.content);
+                if !status.is_empty() {
+                    accessible = format!("{accessible} · {status}");
+                }
                 let tooltip = {
                     let mut lines = Vec::new();
                     if row_label != name {
@@ -14149,13 +14794,19 @@ impl OxideMergeApp {
                     if !paths.is_empty() {
                         lines.extend(paths.iter().cloned());
                     }
+                    if !status.is_empty() {
+                        lines.push(status.clone());
+                    }
                     if lines.is_empty() {
                         title.clone()
                     } else {
                         lines.join("\n")
                     }
                 };
-                let haystack = format!("{title}\n{row_label}\n{kind}\n{}", paths.join("\n"));
+                let haystack = format!(
+                    "{title}\n{row_label}\n{kind}\n{status}\n{}",
+                    paths.join("\n")
+                );
                 TabFace {
                     index,
                     id: tab.id,
@@ -14165,6 +14816,7 @@ impl OxideMergeApp {
                     icon: tab.icon(),
                     row_label,
                     kind,
+                    status,
                     accessible,
                     paths,
                     tooltip,
@@ -14174,11 +14826,45 @@ impl OxideMergeApp {
             .collect()
     }
 
-    /// Searchable list of open comparisons. Returns the tab to activate.
+    /// Cheap per-tab status for the workspace overview: no recompare, no screenshots.
+    fn tab_overview_meta(
+        &self,
+        index: usize,
+        tab: &Tab,
+        with_review: bool,
+    ) -> TabOverviewMeta {
+        let read_only = match &tab.content {
+            Content::Text(v) => v.panes.iter().any(|p| p.doc.read_only),
+            Content::Binary(v) => v.read_only.iter().any(|&r| r),
+            Content::Image(v) => v.read_only.iter().any(|&r| r),
+            Content::Folder(v) => v.read_only.iter().any(|&r| r),
+            Content::Diffs(v) => v.any_read_only(),
+            Content::Web(_) | Content::RemoteFolder(_) => false,
+        };
+        let rules = self
+            .tab_rules(index)
+            .filter(|r| !r.trim().is_empty())
+            .map(|r| rules::display_name(&r).to_string());
+        let conflicts = match &tab.content {
+            Content::Text(v) if v.panes.len() >= 3 => Some(v.conflicts_left()),
+            _ => None,
+        };
+        let review = if with_review {
+            match &tab.content {
+                Content::Folder(v) => v.overview_review_progress(&self.cfg),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        (read_only, rules, conflicts, review)
+    }
+
+    /// Searchable list of open comparisons (workspace overview).
     ///
     /// Sized itself (not via [`widgets::menu_setup`]): the menu-bar width would
     /// leave a narrow list with its scrollbar floating over empty space on the right.
-    fn open_tabs_popup(&self, ui: &mut egui::Ui) -> Option<usize> {
+    fn open_tabs_popup(&self, ui: &mut egui::Ui) -> OpenTabsAction {
         ui.spacing_mut().button_padding = widgets::MENU_ITEM_PADDING;
         let list_h = (ui.ctx().content_rect().height() - 200.0).clamp(120.0, 400.0);
         // Fill the fixed dialog width from `switch_tabs_ui`.
@@ -14196,7 +14882,7 @@ impl OxideMergeApp {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             ui.close();
         }
-        let faces = self.tab_faces();
+        let faces = self.build_tab_faces(true);
         let matched: Vec<&TabFace> = faces
             .iter()
             .filter(|face| tabs::tab_matches(&query, &face.haystack))
@@ -14222,16 +14908,16 @@ impl OxideMergeApp {
             .size(theme::size::small())
             .color(pal(ui).text_dim),
         );
-        let mut activate = None;
+        let mut action = OpenTabsAction::default();
         if keys.enter {
             if let Some(face) = matched.get(cursor) {
-                activate = Some(face.index);
+                action.activate = Some(face.index);
                 ui.close();
             }
         }
         if matched.is_empty() {
             ui.label(tr("tab.no_match"));
-            return activate;
+            return action;
         }
         let search_focused = search.has_focus();
         let moved = keys.moved;
@@ -14249,16 +14935,45 @@ impl OxideMergeApp {
                 let font = FontId::proportional(theme::size::dense());
                 let row_h = 32.0 + theme::grow();
                 let icon_w = theme::icon_px(14.0);
+                let action_w = theme::icon_px(20.0);
                 for (row, face) in matched.iter().enumerate() {
                     let (slot, _) = ui.allocate_exact_size(vec2(row_width, row_h), Sense::hover());
                     let pill = slot.shrink2(vec2(2.0, 1.0));
+                    let close_rect = egui::Rect::from_center_size(
+                        egui::pos2(pill.right() - 8.0 - action_w / 2.0, pill.center().y),
+                        egui::Vec2::splat(action_w),
+                    );
+                    let pin_rect = egui::Rect::from_center_size(
+                        egui::pos2(close_rect.left() - 2.0 - action_w / 2.0, pill.center().y),
+                        egui::Vec2::splat(action_w),
+                    );
+                    let body = egui::Rect::from_min_max(
+                        pill.min,
+                        egui::pos2(pin_rect.left(), pill.bottom()),
+                    );
                     let button = ui.interact(
-                        pill,
+                        body,
                         egui::Id::unique(("open_tab_row", face.id)),
                         Sense::click(),
                     );
+                    let pin_resp = ui.interact(
+                        pin_rect,
+                        egui::Id::unique(("open_tab_pin", face.id)),
+                        Sense::click(),
+                    );
+                    let close_resp = ui.interact(
+                        close_rect,
+                        egui::Id::unique(("open_tab_close", face.id)),
+                        if face.pinned {
+                            Sense::hover()
+                        } else {
+                            Sense::click()
+                        },
+                    );
                     let selected = face.index == active_index;
                     let keyed = search_focused && row == cursor;
+                    let hovered =
+                        button.hovered() || pin_resp.hovered() || close_resp.hovered();
                     paint_tab_surface(
                         ui.painter(),
                         pill,
@@ -14266,7 +14981,7 @@ impl OxideMergeApp {
                         TabSurface {
                             document: false,
                             active: selected,
-                            hovered: button.hovered(),
+                            hovered,
                             keyed,
                             dragged: false,
                             attached: false,
@@ -14280,13 +14995,37 @@ impl OxideMergeApp {
                             &face.accessible,
                         )
                     });
+                    pin_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            true,
+                            if face.pinned {
+                                tr("tab.unpin")
+                            } else {
+                                tr("tab.pin")
+                            },
+                        )
+                    });
+                    close_resp.widget_info(|| tab_end_info(face));
                     let text_left = pill.left() + 10.0 + icon_w;
                     let kind_font = FontId::proportional(theme::size::caption());
                     let kind_w = tab_text_width(ui, &face.kind, &kind_font);
-                    let show_kind = pill.width() > 36.0 + icon_w + kind_w + 72.0;
-                    let kind_slot = if show_kind { kind_w + 10.0 } else { 0.0 };
+                    let status_w = if face.status.is_empty() {
+                        0.0
+                    } else {
+                        tab_text_width(ui, &face.status, &kind_font) + 8.0
+                    };
+                    let end_actions = action_w * 2.0 + 12.0;
                     let dot = if face.modified { 14.0 } else { 0.0 };
-                    let text_w = (pill.right() - 8.0 - dot - kind_slot - text_left).max(8.0);
+                    let show_kind =
+                        pill.width() > 36.0 + icon_w + kind_w + end_actions + status_w + 48.0;
+                    let show_status = !face.status.is_empty()
+                        && pill.width()
+                            > 36.0 + icon_w + status_w + end_actions + if show_kind { kind_w } else { 0.0 } + 40.0;
+                    let kind_slot = if show_kind { kind_w + 10.0 } else { 0.0 };
+                    let status_slot = if show_status { status_w } else { 0.0 };
+                    let text_w = (pin_rect.left() - 4.0 - dot - kind_slot - status_slot - text_left)
+                        .max(8.0);
                     let visible = fit_tab_text(ui, &face.row_label, &font, text_w);
                     let galley =
                         egui::WidgetText::from(egui::RichText::new(visible).font(font.clone()))
@@ -14296,7 +15035,7 @@ impl OxideMergeApp {
                                 text_w,
                                 egui::TextStyle::Body,
                             );
-                    let emphasized = selected || button.hovered() || keyed;
+                    let emphasized = selected || hovered || keyed;
                     crate::ui::icons::paint(
                         ui.painter(),
                         egui::Rect::from_center_size(
@@ -14317,37 +15056,129 @@ impl OxideMergeApp {
                         galley,
                         if emphasized { p.text } else { p.text_dim },
                     );
+                    let mut right = pin_rect.left() - 4.0 - dot;
                     if show_kind {
                         let kind =
                             ui.painter()
-                                .layout_no_wrap(face.kind.clone(), kind_font, p.text_dim);
+                                .layout_no_wrap(face.kind.clone(), kind_font.clone(), p.text_dim);
+                        right -= kind.size().x;
                         ui.painter().galley(
-                            egui::pos2(
-                                pill.right() - 8.0 - dot - kind.size().x,
-                                pill.center().y - kind.size().y / 2.0,
-                            ),
+                            egui::pos2(right, pill.center().y - kind.size().y / 2.0),
                             kind,
+                            p.text_dim,
+                        );
+                        right -= 8.0;
+                    }
+                    if show_status {
+                        let status = ui.painter().layout_no_wrap(
+                            face.status.clone(),
+                            kind_font,
+                            p.text_dim,
+                        );
+                        right -= status.size().x;
+                        ui.painter().galley(
+                            egui::pos2(right, pill.center().y - status.size().y / 2.0),
+                            status,
                             p.text_dim,
                         );
                     }
                     if face.modified {
                         ui.painter().circle_filled(
-                            egui::pos2(pill.right() - 12.0, pill.center().y),
+                            egui::pos2(pin_rect.left() - 8.0, pill.center().y),
                             3.0,
                             p.accent,
                         );
                     }
-                    widgets::focus_ring(ui, &button, pill, theme::radius::LG);
+                    let pin_label = if face.pinned {
+                        tr("tab.unpin")
+                    } else {
+                        tr("tab.pin")
+                    };
+                    if pin_resp.hovered() || pin_resp.has_focus() || face.pinned {
+                        if pin_resp.hovered() || pin_resp.has_focus() {
+                            ui.painter().circle_filled(
+                                pin_rect.center(),
+                                action_w * 0.46,
+                                p.control_pressed,
+                            );
+                        }
+                        crate::ui::icons::paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(
+                                pin_rect.center(),
+                                egui::Vec2::splat(theme::icon_px(12.0)),
+                            ),
+                            Icon::Pin,
+                            if face.pinned || pin_resp.hovered() {
+                                if face.pinned {
+                                    p.accent
+                                } else {
+                                    p.text
+                                }
+                            } else {
+                                p.text_dim
+                            },
+                        );
+                    } else if hovered || keyed || selected {
+                        crate::ui::icons::paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(
+                                pin_rect.center(),
+                                egui::Vec2::splat(theme::icon_px(12.0)),
+                            ),
+                            Icon::Pin,
+                            p.text_dim,
+                        );
+                    }
+                    let _ = pin_resp.clone().on_hover_text(if face.pinned {
+                        format!("{} — {}", tr("tab.pinned_tip"), pin_label)
+                    } else {
+                        pin_label.to_string()
+                    });
+                    if !face.pinned && (hovered || keyed || selected || close_resp.hovered()) {
+                        if close_resp.hovered() || close_resp.has_focus() {
+                            ui.painter().circle_filled(
+                                close_rect.center(),
+                                action_w * 0.46,
+                                p.control_pressed,
+                            );
+                        }
+                        crate::ui::icons::paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(
+                                close_rect.center(),
+                                egui::Vec2::splat(theme::icon_px(11.0)),
+                            ),
+                            Icon::Close,
+                            if close_resp.hovered() {
+                                p.text
+                            } else {
+                                p.text_dim
+                            },
+                        );
+                    }
+                    if !face.pinned {
+                        let _ = close_resp.clone().on_hover_text(Cmd::CloseTab.tip());
+                    }
+                    widgets::focus_ring(ui, &button, body, theme::radius::LG);
+                    widgets::focus_ring(ui, &pin_resp, pin_rect, theme::radius::LG);
+                    widgets::focus_ring(ui, &close_resp, close_rect, theme::radius::LG);
                     if button.gained_focus() || (row == cursor && moved) {
                         button.scroll_to_me(None);
                     }
-                    if button.on_hover_text(&face.tooltip).clicked() {
-                        activate = Some(face.index);
+                    let _ = button.clone().on_hover_text(&face.tooltip);
+                    if pin_resp.clicked() {
+                        action.pin = Some(face.index);
+                    } else if !face.pinned && close_resp.clicked() {
+                        action.close = Some(face.index);
+                        ui.close();
+                    } else if button.clicked() {
+                        action.activate = Some(face.index);
                         ui.close();
                     }
                 }
             });
-        activate
+        action
     }
 
     fn tab_splitter(&mut self, ui: &mut egui::Ui, height: f32, preferred: f32) {
@@ -14457,7 +15288,7 @@ impl OxideMergeApp {
                     .on_hover_text(tr("tab.switcher_tip"))
                     .clicked()
                 {
-                    self.switch_tabs = true;
+                    self.open_switch_tabs(ui.ctx());
                 }
                 if let Some(tab) = self.tabs.get(self.active) {
                     let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
@@ -14619,7 +15450,7 @@ impl OxideMergeApp {
         }
         let title_row =
             ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(theme::size::dense())));
-        // One brief basename line; folder / path detail is on hover.
+        // One brief basename line; folder / path detail is on hover and in Open tabs.
         let compact = theme::look().compact;
         let row_pad = if compact { 4.0 } else { 6.0 };
         let min_row = if compact { 26.0 } else { 32.0 };
@@ -14709,6 +15540,7 @@ impl OxideMergeApp {
                     },
                 );
                 let is_active = face.index == active;
+                // Visible label is the filename; a11y keeps path / pin / unsaved / status.
                 resp.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::Role::Button,
@@ -15393,6 +16225,8 @@ impl OxideMergeApp {
                                     };
                                     let resp =
                                         ui.interact(tab_target, tab_id, Sense::click_and_drag());
+                                    // Visible label is the filename; a11y keeps path / pin /
+                                    // unsaved / status (same as Open tabs).
                                     resp.widget_info(|| {
                                         egui::WidgetInfo::selected(
                                             egui::Role::Button,
@@ -15896,7 +16730,7 @@ impl OxideMergeApp {
                     if resp.clicked() {
                         // Accent when the current tab is off-strip is a cue only;
                         // the click always opens the switcher.
-                        self.switch_tabs = true;
+                        self.open_switch_tabs(ui.ctx());
                     }
                     switch_rect = rect;
                     switch_resp = Some(resp);
@@ -16084,9 +16918,9 @@ impl OxideMergeApp {
                     ui.vertical(|ui| {
                         ui.set_width(w);
                         ui.spacing_mut().item_spacing.y = 8.0;
-                        ui.add_space(56.0);
+                        ui.add_space(28.0);
                         ui.horizontal(|ui| {
-                            widgets::logo(ui, 56.0);
+                            widgets::logo(ui, 48.0);
                             ui.add_space(8.0);
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -16101,37 +16935,30 @@ impl OxideMergeApp {
                                 );
                             });
                         });
-                        ui.add_space(24.0);
+                        ui.add_space(12.0);
 
-                        // Task tiles: pick a workflow before filling paths.
-                        widgets::caption(ui, tr("start.tasks"));
-                        ui.add_space(4.0);
+                        // Form first; secondary actions next so a long Recent list cannot bury them.
+                        let (launch, more) = self.start_launcher(ui, w);
+                        if launch {
+                            submit = true;
+                        }
+                        if more {
+                            open = Some(None);
+                        }
+
+                        ui.add_space(10.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                            // Selected state: these pick the form below, they do not open a dialog.
-                            let mut two_way = !self.start_three_way;
-                            if widgets::toggle_icon_button(
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            // Everyday local shortcuts first, then remote, sample, release tools.
+                            if widgets::ghost_icon_button(
                                 ui,
-                                &mut two_way,
-                                Some(Icon::Compare),
-                                tr("start.task_two_way"),
-                                tr("start.compare"),
+                                Icon::Text,
+                                tr("start.task_clipboard"),
                             )
+                            .on_hover_text(tr("menu.compare_clipboard"))
                             .clicked()
                             {
-                                self.start_three_way = false;
-                            }
-                            let mut three_way = self.start_three_way;
-                            if widgets::toggle_icon_button(
-                                ui,
-                                &mut three_way,
-                                Some(Icon::Compare),
-                                tr("start.task_three_way"),
-                                tr("start.three_way_tip"),
-                            )
-                            .clicked()
-                            {
-                                self.start_three_way = true;
+                                self.start_clipboard_read();
                             }
                             if widgets::ghost_icon_button(
                                 ui,
@@ -16149,66 +16976,55 @@ impl OxideMergeApp {
                             {
                                 self.start_remote_connect(RemoteTarget::Open(0));
                             }
-                            if widgets::ghost_icon_button(
-                                ui,
-                                Icon::Text,
-                                tr("start.task_clipboard"),
-                            )
-                            .on_hover_text(tr("menu.compare_clipboard"))
-                            .clicked()
-                            {
-                                self.start_clipboard_read();
-                            }
                             if widgets::ghost_icon_button(ui, Icon::Bolt, tr("start.task_sample"))
                                 .on_hover_text(tr("start.task_sample_tip"))
                                 .clicked()
                             {
                                 sample = true;
                             }
+                            let baselines_open = self.baseline_start.open;
+                            if widgets::ghost_icon_button(
+                                ui,
+                                Icon::Clock,
+                                tr("start.task_baselines"),
+                            )
+                            .on_hover_text(tr("start.baselines_desc"))
+                            .clicked()
+                            {
+                                self.baseline_start.open = !baselines_open;
+                            }
                         });
-                        ui.add_space(16.0);
-
-                        let (launch, more) = self.start_launcher(ui, w);
-                        if launch {
-                            submit = true;
-                        }
-                        if more {
-                            open = Some(None);
-                        }
-                        ui.add_space(4.0);
                         let mut captured = None;
-                        widgets::card(ui)
-                            .inner_margin(Margin::symmetric(
-                                theme::space::CONTROL,
-                                theme::space::SM,
-                            ))
-                            .show(ui, |ui| {
-                                ui.set_width(w - 22.0);
-                                let open = self.baseline_start.open;
-                                ui.horizontal(|ui| {
-                                    if widgets::ghost_icon_button(
-                                        ui,
-                                        Icon::Clock,
-                                        tr("start.baselines"),
-                                    )
-                                    .clicked()
-                                    {
-                                        self.baseline_start.open = !open;
-                                    }
+                        if self.baseline_start.open {
+                            ui.add_space(6.0);
+                            widgets::card(ui)
+                                .inner_margin(Margin::symmetric(
+                                    theme::space::CONTROL,
+                                    theme::space::SM,
+                                ))
+                                .show(ui, |ui| {
+                                    ui.set_width(w - 22.0);
                                     ui.label(
                                         egui::RichText::new(tr("start.baselines_desc"))
                                             .size(theme::size::small())
                                             .color(p.text_dim),
                                     );
+                                    captured = self.baseline_start.ui(
+                                        Some(ui),
+                                        &[],
+                                        &self.cfg.comparison_options(),
+                                        &self.cfg.filter,
+                                    );
                                 });
-                                let panel_ui = if open { Some(&mut *ui) } else { None };
-                                captured = self.baseline_start.ui(
-                                    panel_ui,
-                                    &[],
-                                    &self.cfg.comparison_options(),
-                                    &self.cfg.filter,
-                                );
-                            });
+                        } else {
+                            // Keep background export/poll work when the panel is collapsed.
+                            let _ = self.baseline_start.ui(
+                                None,
+                                &[],
+                                &self.cfg.comparison_options(),
+                                &self.cfg.filter,
+                            );
+                        }
                         if let Some(comparison) = captured {
                             self.open_captured(comparison);
                         }
@@ -16242,13 +17058,14 @@ impl OxideMergeApp {
                                 }
                             });
                             let card_w = (w - 12.0) / 2.0;
-                            // Every pinned one, then the newest others, eight in all at least.
+                            // Every pinned one, then the newest others; keep the list short so the
+                            // page stays scannable (pinned always stay visible).
                             let pins = self.cfg.pinned_compares.len();
                             let listed: Vec<Vec<String>> = self
                                 .cfg
                                 .recent_compares_listed()
                                 .into_iter()
-                                .take(pins.max(8))
+                                .take(pins.max(6))
                                 .cloned()
                                 .collect();
                             ui.horizontal_wrapped(|ui| {
@@ -16308,7 +17125,7 @@ impl OxideMergeApp {
                                 }
                             });
                         }
-                        ui.add_space(32.0);
+                        ui.add_space(24.0);
                     });
                 });
             });
@@ -16378,33 +17195,58 @@ impl OxideMergeApp {
         }
     }
 
-    /// Centered searchable tab list (same matching as the overflow menu).
+    /// Centered searchable open-tab overview (Switch tab).
+    fn open_switch_tabs(&mut self, ctx: &egui::Context) {
+        if self.tabs.len() < 2 {
+            return;
+        }
+        self.switcher_prior_focus = ctx.memory(|m| m.focused());
+        self.switch_tabs = true;
+    }
+
     fn switch_tabs_ui(&mut self, ctx: &egui::Context) {
         if !self.switch_tabs {
             return;
         }
         if self.tabs.len() < 2 {
             self.switch_tabs = false;
+            self.switcher_prior_focus = None;
             return;
         }
         let mut close = false;
-        let mut activate = None;
+        let mut action = OpenTabsAction::default();
         let response = widgets::modal(ctx, egui::Id::unique("switch_tabs")).show(ctx, |ui| {
-            widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
+            // Wider than SMALL so status chips and pin/close controls fit.
+            widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
             if widgets::dialog_title_info(ui, tr("tab.switcher")) {
                 close = true;
             }
             // List fills the fixed dialog width edge-to-edge.
-            if let Some(index) = self.open_tabs_popup(ui) {
-                activate = Some(index);
+            let next = self.open_tabs_popup(ui);
+            if next.activate.is_some() || next.close.is_some() {
                 close = true;
             }
+            action = next;
         });
         if close || response.should_close() {
             self.switch_tabs = false;
             clear_open_tabs_search(ctx);
+            // Activating a tab moves focus into that comparison; otherwise put it back.
+            if action.activate.is_none() {
+                if let Some(id) = self.switcher_prior_focus.take() {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+            } else {
+                self.switcher_prior_focus = None;
+            }
         }
-        if let Some(i) = activate {
+        if let Some(i) = action.pin {
+            self.toggle_pin(i);
+        }
+        if let Some(i) = action.close {
+            self.close_tab(i, false);
+        }
+        if let Some(i) = action.activate {
             self.activate_tab(i);
         }
     }
@@ -16480,44 +17322,48 @@ impl OxideMergeApp {
         }
     }
 
-    /// The start page's compare form: a path field per side, then Compare, or More options
-    /// for the Open dialog. Returns whether either button was used.
+    /// The start page's compare form: two-way / three-way toggle, a path field per side, then
+    /// Compare, or More options for the Open dialog. Returns whether either button was used.
     fn start_launcher(&mut self, ui: &mut egui::Ui, w: f32) -> (bool, bool) {
         let p = pal(ui);
         let mut go = false;
         let mut more = false;
         let mut swap = false;
-        let three = self.start_three_way;
         widgets::card(ui)
             .inner_margin(Margin::same(theme::space::XL))
             .show(ui, |ui| {
                 ui.set_width(w - 34.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
-                // The Start tiles above pick two or three sides: the form says which it is.
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.horizontal(|ui| {
-                        widgets::inline_icon(ui, Icon::Compare, p.accent);
-                        let title = if three {
-                            tr("start.three_way_title")
-                        } else {
-                            tr("start.compare")
-                        };
-                        ui.label(
-                            egui::RichText::new(title)
-                                .font(theme::semibold(theme::size::subtitle())),
-                        );
-                    });
-                    ui.label(
-                        egui::RichText::new(if three {
-                            tr("start.three_way_desc")
-                        } else {
-                            tr("start.two_way_desc")
-                        })
-                        .size(theme::size::small())
-                        .color(p.text_dim),
+                // Mode lives on the form so paths and Compare stay on the first screen.
+                ui.horizontal(|ui| {
+                    widgets::inline_icon(ui, Icon::Compare, p.accent);
+                    widgets::segmented_tips(
+                        ui,
+                        &mut self.start_three_way,
+                        &[
+                            (
+                                false,
+                                tr("start.task_two_way"),
+                                Some(tr("start.compare")),
+                            ),
+                            (
+                                true,
+                                tr("start.task_three_way"),
+                                Some(tr("start.three_way_tip")),
+                            ),
+                        ],
                     );
                 });
+                let three = self.start_three_way;
+                ui.label(
+                    egui::RichText::new(if three {
+                        tr("start.three_way_desc")
+                    } else {
+                        tr("start.two_way_desc")
+                    })
+                    .size(theme::size::small())
+                    .color(p.text_dim),
+                );
                 let slots = self.start_slots();
                 let sides = slots.len();
                 // Side chip, gaps, and the browse and swap buttons around the path field.
@@ -17531,6 +18377,24 @@ impl OxideMergeApp {
                                                 tr("opt.recovery"),
                                             )
                                             .on_hover_text(tr("opt.recovery_tip"));
+                                            if c.recovery {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(tr("opt.recovery_keep"));
+                                                    let mut keep = c.recovery_keep.clamp(1, 50) as i32;
+                                                    if ui
+                                                        .add(
+                                                            egui::DragValue::new(&mut keep)
+                                                                .range(1..=50)
+                                                                .speed(0.2),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        c.recovery_keep = keep as usize;
+                                                    }
+                                                })
+                                                .response
+                                                .on_hover_text(tr("opt.recovery_keep_tip"));
+                                            }
                                         });
                                 }
                                 OptTab::Compare => {
@@ -18487,8 +19351,10 @@ impl OxideMergeApp {
     fn drops_busy(&self) -> bool {
         self.prompt.is_some()
             || self.sync_recovery.is_some()
+            || self.operation_history.is_some()
             || self.patch_dlg.is_some()
             || self.stats_dlg.is_some()
+            || self.diagnostics_dlg.is_some()
             || self.git_dlg.is_some()
             || self.rule_dlg.is_some()
             || self.palette.is_some()
@@ -18910,6 +19776,7 @@ impl eframe::App for OxideMergeApp {
         let unsaved = self.tabs.iter().any(|t| t.is_modified());
         // Ending the program part way would leave a synchronization to recover next time.
         let syncing = self.sync_recovery.as_ref().is_some_and(|r| r.busy())
+            || self.operation_history.as_ref().is_some_and(|h| h.busy())
             || self
                 .run_job
                 .as_ref()
@@ -18968,10 +19835,12 @@ impl eframe::App for OxideMergeApp {
         self.handle_drops(ctx);
         let modal = self.prompt.is_some()
             || self.sync_recovery.is_some()
+            || self.operation_history.is_some()
             || self.open_dlg.is_some()
             || self.options_dlg.is_some()
             || self.patch_dlg.is_some()
             || self.stats_dlg.is_some()
+            || self.diagnostics_dlg.is_some()
             || self.git_dlg.is_some()
             || self.rule_dlg.is_some()
             || self.save_job.is_some()
@@ -19082,7 +19951,7 @@ impl eframe::App for OxideMergeApp {
             self.toggle_focus_diff();
         }
         if open_switch {
-            self.switch_tabs = true;
+            self.open_switch_tabs(ctx);
         }
 
         let colors = theme::colors(self.cfg.dark_mode);
@@ -19233,17 +20102,21 @@ impl eframe::App for OxideMergeApp {
                 }
             }
         }
-        let (request, export, sheet) =
+        let (request, export, sheet, want_diagnostics) =
             match self.tabs.get_mut(self.active).map(|t| t.content.view_mut()) {
                 Some(Content::Text(v)) => (
                     v.rule_request.take(),
                     std::mem::take(&mut v.export_request),
                     v.take_sheet_request(&self.cfg),
+                    std::mem::take(&mut v.diagnostics_request),
                 ),
-                _ => (None, false, None),
+                _ => (None, false, None, false),
             };
         if let Some(draft) = request {
             self.open_rule_dialog(self.active, draft);
+        }
+        if want_diagnostics {
+            self.show_comparison_diagnostics();
         }
         let (text_pending, text_open) =
             match self.tabs.get_mut(self.active).map(|t| t.content.view_mut()) {
@@ -19275,6 +20148,7 @@ impl eframe::App for OxideMergeApp {
         self.patch_dialog(ctx);
         self.rule_dialog(ctx);
         self.stats_dialog(ctx);
+        self.diagnostics_dialog(ctx);
         self.save_job_dialog(ctx);
         self.run_job_dialog(ctx);
         self.rev_load_dialog(ctx);
@@ -19307,6 +20181,24 @@ impl eframe::App for OxideMergeApp {
                         }
                     }
                 }
+            }
+        }
+        if let Some(h) = &mut self.operation_history {
+            let open = h.ui(ctx);
+            let restore = h.restore_session.take();
+            if std::mem::take(&mut h.sync_changed) {
+                let (cfg, named) = (self.cfg.clone(), self.named_filters.clone());
+                for t in &mut self.tabs {
+                    if let Content::Folder(f) = t.content.view_mut() {
+                        f.refresh(&cfg, &named);
+                    }
+                }
+            }
+            if let Some(found) = restore {
+                self.operation_history = None;
+                self.recovery_offer = Some(RecoveryOffer::new(vec![found]));
+            } else if !open {
+                self.operation_history = None;
             }
         }
         self.poll_report(ctx);
@@ -19422,6 +20314,16 @@ impl OxideMergeApp {
         let path = path.clone();
         self.smoke = None;
         let mut out = format!("frames {frames}\nbusy {busy}\n");
+        let view = match self.tabs.get(self.active).map(|tab| tab.content.view()) {
+            None => "start",
+            Some(Content::Text(v)) if v.table_mode => "table",
+            Some(Content::Text(_)) => "text",
+            Some(Content::Folder(_)) => "folder",
+            Some(Content::Binary(_)) => "binary",
+            Some(Content::Image(_)) => "image",
+            Some(Content::RemoteFolder(_) | Content::Web(_) | Content::Diffs(_)) => "other",
+        };
+        out.push_str(&format!("view {view}\n"));
         for (i, t) in self.tabs.iter().enumerate() {
             let outcome = t.content.outcome();
             let mark = if i == self.active { "*" } else { "" };
@@ -19653,6 +20555,23 @@ mod gui_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_overview_status_joins_available_bits() {
+        assert!(tab_overview_status(false, None, None, None).is_empty());
+        let s = tab_overview_status(true, Some("Build"), Some(2), Some((1, 4)));
+        assert!(s.contains(tr("label.read_only")));
+        assert!(s.contains("Build"));
+        assert!(s.contains(&trf("merge.conflicts_left", &[("n", "2".into())])));
+        assert!(s.contains(&trf(
+            "workspace.reviewed_of",
+            &[("done", "1".into()), ("total", "4".into())],
+        )));
+        assert_eq!(
+            tab_overview_status(false, Some(""), Some(1), None),
+            trf("merge.conflicts_left_one", &[("n", "1".into())])
+        );
+    }
 
     /// The window buttons go into the plain corner the window leaves for them, once: a picture
     /// that has them already, or another app's, is left alone.

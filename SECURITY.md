@@ -128,6 +128,9 @@ The following are **trusted**, because they configure what OxideMerge runs:
 - **Compare rules and filter files** in the configuration folder.
 - **Project files** (`.oxmproj`, `.winmerge`) only name paths and compare options; they
   can't name commands.
+- **Job files** (`.oxjob`) name paths and compare or sync fields only. Path strings may
+  expand `${env:NAME}` and `${input:NAME}` (`OXIDEMERGE_INPUT_NAME`, then `NAME`); nothing
+  else is expanded, and a job never names a shell command.
 
 OxideMerge also starts `git` for Git revisions and conflict files, `svn` and `hg` for
 Subversion and Mercurial revisions, `locale` on Linux to find a UTF-8 locale for `svn`,

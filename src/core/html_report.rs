@@ -2066,6 +2066,10 @@ fn cut_text(n: usize, limits: Limits) -> String {
 /// A change fingerprint from relative path (if any), kind and line ranges — not the ordinal
 /// `#dN` / `#f-…-dN` id, so it stays the same when a report lists the same difference in
 /// another order. Kept as `data-cid`; bookmark links still use the ordinal `id`.
+pub(crate) fn change_fingerprint(path: &str, kclass: &str, ranges: &[Range<usize>]) -> String {
+    change_id(path, kclass, ranges)
+}
+
 fn change_id(path: &str, kclass: &str, ranges: &[Range<usize>]) -> String {
     let mut h = 0xcbf2_9ce4_8422_2325_u64;
     for b in path

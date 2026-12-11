@@ -3,7 +3,10 @@
 //! that do the same, so a job gives what the equivalent command gives.
 //!
 //! A job file names no command and no shell; paths in it are relative to its own folder and may
-//! use `${env:NAME}`. Comparing a file that an unpacker of the settings reads still runs that
+//! use `${env:NAME}` or `${input:NAME}` (the latter reads `OXIDEMERGE_INPUT_NAME`, then `NAME`).
+//! Portable folder review evidence uses `.oxmreview` from the GUI or `oxidemerge --review-summary`
+//! on the CLI — see `samples/jobs/export-review-evidence.md`. Comparing a file that an unpacker of
+//! the settings reads still runs that
 //! unpacker, as any comparison does. A job that changes a folder must say so (`"kind": "sync"`
 //! with `"apply": true`), and even then it runs only when `--yes` is given too; so does a job
 //! whose report or patch lies outside the job file's folder. A job file alone never authorizes
@@ -621,7 +624,10 @@ impl Job {
     }
 }
 
-/// `text` with each `${env:NAME}` replaced by that environment variable.
+/// `text` with each `${env:NAME}` / `${input:NAME}` replaced.
+///
+/// `${input:NAME}` reads `OXIDEMERGE_INPUT_NAME` first, then `NAME`, so recipes can name
+/// parameters without colliding with unrelated process environment variables.
 fn expand(text: &str) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = text;
@@ -631,12 +637,18 @@ fn expand(text: &str) -> Result<String, String> {
         let end = after
             .find('}')
             .ok_or_else(|| trf("job.err_env_unclosed", &[("text", format!("{text:?}"))]))?;
-        let name = after[..end]
-            .strip_prefix("env:")
-            .filter(|n| !n.is_empty())
-            .ok_or_else(|| trf("job.err_env_only", &[("name", after[..end].to_string())]))?;
-        let value = std::env::var(name)
-            .map_err(|_| trf("job.err_env_unset", &[("name", name.to_string())]))?;
+        let spec = &after[..end];
+        let value = if let Some(name) = spec.strip_prefix("env:").filter(|n| !n.is_empty()) {
+            std::env::var(name)
+                .map_err(|_| trf("job.err_env_unset", &[("name", name.to_string())]))?
+        } else if let Some(name) = spec.strip_prefix("input:").filter(|n| !n.is_empty()) {
+            let keyed = format!("OXIDEMERGE_INPUT_{name}");
+            std::env::var(&keyed)
+                .or_else(|_| std::env::var(name))
+                .map_err(|_| trf("job.err_input_unset", &[("name", name.to_string())]))?
+        } else {
+            return Err(trf("job.err_env_only", &[("name", spec.to_string())]));
+        };
         out.push_str(&value);
         rest = &after[end + 1..];
     }
@@ -854,6 +866,19 @@ mod tests {
         assert!(expand("${HOME}").is_err());
         assert!(expand("${env:A").is_err());
         assert_eq!(expand("$HOME and $(ls)").unwrap(), "$HOME and $(ls)");
+    }
+
+    #[test]
+    fn input_placeholders_prefer_prefixed_env() {
+        std::env::remove_var("OXIDEMERGE_INPUT_LEFT");
+        std::env::remove_var("LEFT");
+        assert!(expand("${input:LEFT}").is_err());
+        std::env::set_var("LEFT", "/bare");
+        assert_eq!(expand("${input:LEFT}").unwrap(), "/bare");
+        std::env::set_var("OXIDEMERGE_INPUT_LEFT", "/pref");
+        assert_eq!(expand("${input:LEFT}/a").unwrap(), "/pref/a");
+        std::env::remove_var("OXIDEMERGE_INPUT_LEFT");
+        std::env::remove_var("LEFT");
     }
 
     #[test]

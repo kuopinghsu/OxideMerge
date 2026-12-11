@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
-# Starts the program in a real window, has it compare two files, three files and two folders,
-# and checks what each window showed:
+# Starts the program in a real window, opens each primary comparison mode, and checks what each
+# window showed:
 #
 #   scripts/gui-smoke.sh PATH/TO/oxidemerge [ARTIFACT_DIR]
 #
-# The program writes what it shows to the file named by OXIDEMERGE_SMOKE_REPORT and closes
-# itself. On Linux without a display, the checks run on an Xvfb display of their own when Xvfb
-# is installed. A window that cannot be made for lack of a display or of OpenGL is reported as
-# such and does not fail the checks, unless GUI_SMOKE_STRICT=1. Logs, reports and, when a window
-# hangs, a screenshot are left in ARTIFACT_DIR (default: a temporary folder, removed on success).
+# Scenarios: start page, two-file text, three-way merge, folders, identical text, table (CSV),
+# binary, XML (as text), and image — plus crash recovery on Linux/macOS. Repository samples under
+# samples/ are used for table/binary/XML/image. The program writes what it shows to the file
+# named by OXIDEMERGE_SMOKE_REPORT and closes itself. On Linux without a display, the checks run
+# on an Xvfb display of their own when Xvfb is installed. A window that cannot be made for lack
+# of a display or of OpenGL is reported as such and does not fail the checks, unless
+# GUI_SMOKE_STRICT=1. Logs, reports and, when a window hangs, a screenshot are left in
+# ARTIFACT_DIR (default: a temporary folder, removed on success).
 set -euo pipefail
 
 bin=${1:?usage: gui-smoke.sh PATH/TO/oxidemerge [ARTIFACT_DIR]}
 bin=$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")
+# Sample fixtures live in the repository; primary-mode smoke opens them by absolute path.
+repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 artifacts=${2:-$work/artifacts}
 mkdir -p "$artifacts"
@@ -142,10 +147,20 @@ check() {
   echo "gui-smoke: $name: ok ($(head -n 1 "$report"))"
 }
 
+check start-page '^busy false' '^view start$' --
 check two-files '^tab\* a\.txt ↔ b\.txt \| Some\(Different\)' -- files/a.txt files/b.txt
 check three-files '^tab\* .*left\.txt.* \| Some\(Different\)' -- files/left.txt files/base.txt files/right.txt
 check folders '^busy false' '^tab\* left ↔ right \| Some\(Different\)' -- left right
 check identical '^tab\* a\.txt ↔ a\.txt \| Some\(Identical\)' -- files/a.txt files/a.txt
+# Primary comparison modes beyond plain text (repository samples).
+check table '^view table$' '^tab\* orders-left\.csv ↔ orders-right\.csv \| Some\(Different\)' \
+  -- "$repo/samples/tables/orders-left.csv" "$repo/samples/tables/orders-right.csv"
+check binary '^view binary$' '^tab\* blob\.bin ↔ blob\.bin \| Some\(Different\)' \
+  -- "$repo/samples/left/blob.bin" "$repo/samples/right/blob.bin"
+check xml '^tab\* catalog-left\.xml ↔ catalog-right\.xml \| Some\(Different\)' \
+  -- "$repo/samples/xml/catalog-left.xml" "$repo/samples/xml/catalog-right.xml"
+check image '^view image$' '^tab\* picture\.png ↔ picture\.png \| Some\(Different\)' \
+  -- "$repo/samples/left/picture.png" "$repo/samples/right/picture.png"
 
 # A crash and the next start, with recovery on: a window killed outright leaves its snapshot
 # behind, and the next start offers it. Not on Windows, where Git Bash cannot kill the native

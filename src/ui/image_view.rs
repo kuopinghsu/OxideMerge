@@ -408,6 +408,20 @@ impl ImageView {
         }
     }
 
+    /// Drops GPU textures and thumbnails rebuilt when the tab is drawn again. Keeps the
+    /// decoded images, diff regions, zoom, offsets and undo.
+    pub(crate) fn release_recomputable_caches(&mut self) {
+        for t in &mut self.textures {
+            *t = None;
+        }
+        self.diff_tex = None;
+        self.mask_tex = None;
+        self.thumbs.clear();
+        self.checker_tex = None;
+        self.textures_dirty = true;
+        self.diff_dirty = true;
+    }
+
     pub fn save(&mut self) -> anyhow::Result<()> {
         let mut saved = Vec::new();
         for i in 0..self.n() {
@@ -524,10 +538,10 @@ impl ImageView {
     /// are skipped (layout reflow makes them sit on the wrong controls); the pixel mask shows
     /// those differences instead. Added/removed still frame.
     fn frames_region(&self, i: usize) -> bool {
-        match self.region_info.get(i).map(|r| r.kind) {
-            Some(RegionKind::Changed) if self.sizes_differed => false,
-            _ => true,
-        }
+        !matches!(
+            self.region_info.get(i).map(|r| r.kind),
+            Some(RegionKind::Changed) if self.sizes_differed
+        )
     }
 
     /// Pixel tint instead of dashed frames: too many regions, or source sizes differed (scaled
@@ -608,6 +622,8 @@ impl ImageView {
         }
         self.ensure_textures(ui.ctx());
         let mut recompute = false;
+        // A folder docked preview uses the strip above for path / count / prev / next.
+        if !self.preview {
         widgets::toolbar(ui, |ui| {
             let pal = widgets::pal(ui);
             let compact = ui.available_width() < 1180.0;
@@ -732,6 +748,7 @@ impl ImageView {
                 }
             });
         });
+        }
         if self.outcome() == Outcome::Identical {
             let color = widgets::pal(ui).success;
             widgets::info_bar(ui, Icon::Check, tr("msg.images_identical"), color);
@@ -1930,8 +1947,8 @@ fn approx_background(img: &RgbaImage) -> [u8; 4] {
     let mut n = 0u32;
     for (x, y) in pts {
         if let Some(p) = img.get_pixel_checked(x, y) {
-            for i in 0..4 {
-                sum[i] += u32::from(p.0[i]);
+            for (s, c) in sum.iter_mut().zip(p.0.iter()) {
+                *s += u32::from(*c);
             }
             n += 1;
         }

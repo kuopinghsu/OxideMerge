@@ -5,6 +5,7 @@ pub mod binary;
 pub mod cancel;
 pub mod change_explorer;
 pub mod comments;
+pub mod compare_presets;
 pub mod conflict;
 pub mod diagnostics;
 pub mod diff;

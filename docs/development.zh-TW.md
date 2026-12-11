@@ -197,8 +197,34 @@ OXIDEMERGE_TEST_CASES=20000 cargo test --release regress
 ### 視窗測試
 
 若要以實際的程式視窗進行測試，請執行 `make gui-smoke` 或 `scripts/gui-smoke.sh path/to/oxidemerge`。
-指令碼會檢查雙檔、三檔與資料夾比較。 Linux 沒有顯示環境時，會自動啟動 Xvfb。設定
-`OXIDEMERGE_SMOKE_REPORT=<file>` 後，程式會在比較完成時，將分頁與訊息寫入該檔案，然後關閉。
+指令碼會檢查開始頁、雙檔文字、三檔合併、資料夾、相同文字、表格（CSV）、二進位、XML 與影像比較
+（以及 Linux／macOS 上的當機復原）。相同主要模式的無顯示覆蓋在
+`primary_comparison_modes_open_with_a_clear_outcome`，並隨 `cargo test`／`make ci` 一併執行。
+Linux 沒有顯示環境時，會自動啟動 Xvfb。設定 `OXIDEMERGE_SMOKE_REPORT=<file>` 後，程式會在比較完成時，
+將分頁與訊息寫入該檔案，然後關閉。
+
+若要以固定主題、語系與視窗大小開啟具名的樣本情境（開發用測試框架），請使用 `--ui-test`。
+未設定 `OXIDEMERGE_CONFIG_DIR` 時會隔離到暫存設定目錄，從 `samples/` 開啟樣本，並可用
+`--screenshot` 存圖（等同 `OXIDEMERGE_SCREENSHOT`）：
+
+```bash
+oxidemerge --ui-test --scenario text-compare --theme light \
+  --lang zh-TW --window-size 1280x800 --screenshot /tmp/text.png
+```
+
+情境：`start`、`text-compare`、`three-way`、`folder`、`identical`、`table`、`binary`、`xml`、
+`image`。若命令列另給路徑，會取代該情境的預設樣本。
+
+要比對擷取結果與各平台基準圖（不開啟 GUI）：
+
+```bash
+oxidemerge --diff-screenshots actual.png tests/fixtures/ui-baselines/macos/text-compare.png
+```
+
+`make ui-baselines` 會跑過各情境（或 `ARGS="text-compare folder"`）並比對；  
+`make ui-baselines UPDATE=1` 會寫入 `tests/fixtures/ui-baselines/<platform>/<scenario>.png`。
+預設容差偏嚴（尺寸須相同；相異像素 ≤0.2%；平均 |Δ| ≤ 3）。詳見
+`tests/fixtures/ui-baselines/README.md`。
 
 在 Linux 與 macOS 上，指令碼也會以實際的程序檢查當機復原：先開啟復原功能啟動程式，
 等第一份快照寫入後以 `kill -9` 結束程式，再確認下次啟動時會提供兩個檔案的復原，
@@ -263,7 +289,7 @@ OxideMerge 會將使用手冊的截圖儲存為 1600 像素寬，並維持原始
 `make appimage PERF_LOG=1`），並設定 `OXIDEMERGE_PERF_LOG=1`（輸出到 stderr）或
 `OXIDEMERGE_PERF_LOG=/path/to/file`（附加寫入檔案）。未設定 `PERF_LOG=1` 的建置不含這份記錄。
 執行時 `0` / `false` / `no` 也保持關閉。
-約每秒會寫出 `perf frame_ms avg=… min=… max=… p95=… fps=… n=…`，以及每種工作的
+約每秒會寫出 `perf frame_ms avg=… min=… max=… p50=… p95=… p99=… fps=… n=…`，以及每種工作的
 `perf section=… avg_ms=… max_ms=… n=… bytes=…`。耗時 20ms 以上的步驟會另外寫一行
 `perf op=… ms=… bytes=… mib_s=…`，並附上說明欄位。帶有 `total=1` 的是整段步驟，區段摘要與
 其餘各列是其中的部分，要加總的是這些部分。合併遠端伺服器上的檔案時，記錄會分開連線
@@ -281,7 +307,11 @@ OxideMerge 會將使用手冊的截圖儲存為 1600 像素寬，並維持原始
 `merged`）記錄寫入區塊。資料夾比較以 `folder.compare`（`total=1`、`roots`、`items`）記錄掃描，並為
 每個耗時 20ms 以上的檔案寫 `folder.compare.file`（`total=1`、`path`、`method`、`bytes`）。多個工作
 同時進行時，這些檔案列的時間會重疊。資料夾合併以 `folder.merge`（`total=1`、`steps`、`done`）記錄。
-一幀的時間涵蓋該視覺幀內每一次 egui 版面配置 pass。詳見 `src/perf_monitor.rs`。
+一幀的時間涵蓋該視覺幀內每一次 egui 版面配置 pass。切換離開分頁時會釋放可重建的版面、inline／
+highlight、貼圖與標記快取，以減輕多大型分頁的記憶體；文件、差異、復原與導覽狀態會保留。工具 →
+比較診斷可說明文字比較的原始位元組、編碼、換行、生效規則，以及忽略／有效差異，並可附表格／樹狀／來源列
+（`src/core/diagnostics.rs`；見使用者指南「比較診斷」）。工具 → 操作歷史列出未完成的同步日誌與遺留工作階段快照
+（`src/core/operation_history.rs`）。詳見 `src/perf_monitor.rs`。
 
 ### Docker 測試環境
 
@@ -305,8 +335,9 @@ Cargo 以離線方式執行，使用已下載到 `~/.cargo/registry` 的套件�
 
 ### 效能測試
 
-效能測試不包含在 `cargo test` 中。指令、量測方法與參考結果，請參閱 [效能測試說明](benchmarks.md)（英
-文）。
+效能測試不包含在 `cargo test` 中。請執行 `make bench`（套件用的 `release-size` 設定檔）或
+`make bench-quick`（`--release`），或參閱 [效能測試說明](benchmarks.md)（英文）了解方法、變數與參考
+結果。輸出寫入 `target/bench/`。文字檢視工作負載在計時階段後會附帶 idle CPU 取樣。
 
 ## 持續整合
 

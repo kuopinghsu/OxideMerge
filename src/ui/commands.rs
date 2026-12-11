@@ -56,6 +56,8 @@ pub enum Cmd {
     FindNext,
     FindPrev,
     GotoLine,
+    /// Copy a relative, versioned change location for the current selection.
+    CopyChangeLocation,
     Options,
     Help,
     NextDiff,
@@ -86,6 +88,10 @@ pub enum Cmd {
     ToggleWrap,
     Palette,
     Statistics,
+    /// Tools → Comparison diagnostics: why the text compare reports identical or different.
+    ComparisonDiagnostics,
+    /// Tools → Operation History: unfinished syncs and abandoned session snapshots.
+    OperationHistory,
     /// Indent (false) or outdent (true) the selected lines.
     Indent(bool),
     /// Put a copy of the selected lines under them.
@@ -160,7 +166,8 @@ impl Cmd {
             Replace => "cmd.replace",
             FindNext => "cmd.find_next",
             FindPrev => "cmd.find_prev",
-            GotoLine => "dlg.goto",
+            GotoLine => "cmd.goto",
+            CopyChangeLocation => "cmd.copy_change_location",
             Options => "menu.options",
             Help => "help.title",
             NextDiff => "cmd.next_diff",
@@ -190,6 +197,8 @@ impl Cmd {
             ToggleWrap => "cmd.word_wrap",
             Palette => "palette.title",
             Statistics => "menu.statistics",
+            ComparisonDiagnostics => "menu.comparison_diagnostics",
+            OperationHistory => "menu.operation_history",
             Indent(false) => "cmd.indent",
             Indent(true) => "cmd.outdent",
             DuplicateLines => "cmd.duplicate_lines",
@@ -237,7 +246,8 @@ impl Cmd {
             ShowView(ViewMode::Tree) => Icon::ExpandAll,
             HtmlReport => Icon::Export,
             GitCompare | TakeBoth(_) | AllDiffs | SyncPoint => Icon::Compare,
-            Statistics | GotoLine => Icon::Method,
+            Statistics | ComparisonDiagnostics | OperationHistory | GotoLine
+            | CopyChangeLocation => Icon::Method,
             Indent(false) | NextBookmark | FindNext | NextDiff | NextTab => Icon::Next,
             Indent(true) | PrevBookmark | FindPrev | PrevDiff | PrevTab => Icon::Prev,
             DuplicateLines => Icon::Plus,
@@ -532,6 +542,8 @@ pub const PALETTE: &[Cmd] = {
         SaveComparison,
         GitCompare,
         Statistics,
+        ComparisonDiagnostics,
+        OperationHistory,
         Indent(false),
         Indent(true),
         DuplicateLines,
@@ -565,6 +577,7 @@ pub const PALETTE: &[Cmd] = {
         FindNext,
         FindPrev,
         GotoLine,
+        CopyChangeLocation,
         NextDiff,
         PrevDiff,
         FirstDiff,

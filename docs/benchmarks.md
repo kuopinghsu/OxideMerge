@@ -14,7 +14,7 @@ benchmarks yourself. The workloads are described at the end ([Workloads](#worklo
 | --- | --- | --- |
 | **Windows** | Windows 11 (build 26300), Intel Core i9-12900KF (24 threads), 32 GB | 2026-11-18: OxideMerge 0.9.9, built with `release-size` as the packages are; rustc 1.100.0 |
 | **Linux** | Ubuntu in WSL2 on the same PC, 15 GB given to the virtual machine | 2026-11-18: OxideMerge at `b55dd64` (reports 0.9.10), built with `release-size`; rustc 1.100.0 |
-| **macOS** | MacBook Pro, Apple M5 Max (18 threads), 64 GB; macOS 27.3 pre-release (26C5047e) | 2026-11-18: OxideMerge at `e0aaedd` (reports 0.9.10), built with `release-size`; rustc 1.100.0 |
+| **macOS** | MacBook Pro, Apple M5 Max (18 threads), 64 GB; macOS 27.3 | 2026-12-11: OxideMerge 0.9.12 at `5f0c0e1` (dirty tree), built with `release-size`; rustc 1.100.1. Default workloads refreshed from `target/bench/results.md`; `OXIDEMERGE_BENCH_LARGE=3` figures below are still 2026-11-18 (`e0aaedd`, rustc 1.100.0) |
 
 Each figure is the median of three runs (five for some table and size runs), each run in a process
 of its own, with the inputs already in the file cache. Peak memory is the highest resident size from
@@ -30,12 +30,17 @@ text-view-10mb, xml-tree-view-12k and sync-preview-20k are the median of five ru
 straight after: sync-preview-20k first took 7.354 s, from reading a cold cache (see
 [Running the benchmarks](#running-the-benchmarks)).
 
-The macOS column is one pass of every workload (`OXIDEMERGE_BENCH_LARGE=3`), three runs each, on
-an otherwise idle machine running on battery power with Low Power Mode off. A second pass straight
-after, on AC power, agreed with it: every workload of 0.1 s or more was within 8%, most within 3%,
-and the peaks within 1%. It replaces the Apple M2 Max column measured from 2026-11-02 to 2026-11-10, before line numbering ran on several threads (see
-[History](#history)). Every result count is the same on all three machines, except the 1 GiB
-difference count explained under [What the results show](#what-the-results-show).
+The macOS column's default workloads (`LARGE=0`) are from 2026-12-11: three runs each on the same
+M5 Max machine, written to `target/bench/results.md` and saved as
+[`docs/bench-baseline-macos.txt`](bench-baseline-macos.txt) for the time gate. The large inputs
+(`OXIDEMERGE_BENCH_LARGE=3`: 100 MB–1 GiB text and views, cancel, binary-100mb/1gb, sync-apply-large)
+are still the 2026-11-18 pass on that machine (three runs, battery, Low Power Mode off; a second
+pass on AC agreed within 8% for workloads of 0.1 s or more). It replaced the Apple M2 Max column
+from 2026-11-02 to 2026-11-10 (see [History](#history)). Every result count is the same on all three
+machines, except the 1 GiB difference count explained under
+[What the results show](#what-the-results-show). Text-view *Total* times include the quiet-window
+idle-cpu sample (~250 ms) added after the Nov 18 row was published, so the 10 MB total rose without
+the load/compare/frame phases slowing.
 
 ## Results
 
@@ -46,12 +51,12 @@ workload was not run on that machine.
 
 | Workload | Windows | Linux | macOS | Result |
 | --- | ---: | ---: | ---: | --- |
-| text-10mb | 0.090 s | 0.085 s, 86 MB | 0.051 s, 87 MB | 14,305 differences |
-| text-repeated | 0.041 s | 0.048 s, 52 MB | 0.018 s, 39 MB | 300 differences |
+| text-10mb | 0.090 s | 0.085 s, 86 MB | 0.047 s, 87 MB | 14,305 differences |
+| text-repeated | 0.041 s | 0.048 s, 52 MB | 0.016 s, 39 MB | 300 differences |
 | text-100mb | 0.811 s | 0.728 s, 538 MB | 0.432 s, 558 MB | 15,086 differences |
 | text-500mb | 5.147 s | 4.217 s, 2,562 MB | 2.673 s, 2,765 MB | 74,725 differences |
 | text-1gb | 11.062 s | 9.295 s, 5,233 MB | 5.646 s, 5,648 MB | 152,526 differences (152,372 on Windows, 152,447 on Linux) |
-| merge3-10mb | 0.284 s | 0.237 s, 125 MB | 0.150 s, 136 MB | 14,107 differences, conflicts left |
+| merge3-10mb | 0.284 s | 0.237 s, 125 MB | 0.142 s, 138 MB | 14,107 differences, conflicts left |
 
 ### Text view
 
@@ -63,7 +68,7 @@ another line, and a *step* moves to the next difference and draws it. One frame 
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | text-view-10mb | Windows | 0.449 s | — | 44 ms | 79 ms | 14 ms | 1.41 ms | 1.40 ms |
 | | Linux | 0.394 s | 114 MB | 49 ms | 68 ms | 12 ms | 1.24 ms | 1.24 ms |
-| | macOS | 0.197 s | 120 MB | 24 ms | 48 ms | 6 ms | 0.51 ms | 0.50 ms |
+| | macOS | 0.465 s | 120 MB | 29 ms | 49 ms | 6 ms | 0.51 ms | 0.49 ms |
 | text-view-100mb | Windows | 1.676 s | — | 412 ms | 715 ms | 58 ms | 1.60 ms | 1.57 ms |
 | | Linux | 1.522 s | 694 MB | 383 ms | 665 ms | 70 ms | 1.39 ms | 1.34 ms |
 | | macOS | 0.862 s | 686 MB | 244 ms | 412 ms | 22 ms | 0.55 ms | 0.51 ms |
@@ -100,20 +105,20 @@ it built. The window waits for neither.
 
 | Workload | Windows | Linux | macOS | Result |
 | --- | ---: | ---: | ---: | --- |
-| table-10k | 0.018 s | 0.019 s, 28 MB | 0.007 s, 22 MB | 95 modified, 50 added, 55 removed, 9,749 reordered |
-| table-10k-position | 0.024 s | 0.021 s, 27 MB | 0.012 s, 21 MB | 197 differences |
-| table-100k | 0.285 s | 0.256 s, 160 MB | 0.112 s, 133 MB | 1,030 modified, 500 added, 532 removed, 98,850 reordered |
-| table-100k-position | 0.350 s | 0.282 s, 142 MB | 0.165 s, 124 MB | 614 differences |
-| table-cancel-1m | 0.938 s | 0.934 s, 944 MB | 0.396 s, 762 MB | stopped 44 / 34 / 14 ms after asked, half way through |
-| xml-tree-12k | 0.227 s | 0.179 s, 102 MB | 0.109 s, 115 MB | 72,297 rows; 59 added, 64 removed, 252 modified, 1 moved, 1 ambiguous |
-| xml-tree-12k-keyed | 0.264 s | 0.209 s, 102 MB | 0.128 s, 119 MB | 72,302 rows; 60 added, 65 removed, 248 modified, 11,718 moved, 96 ambiguous |
-| xml-tree-view-12k | 0.966 s | 0.837 s, 110 MB | 0.472 s, 137 MB | 72,297 rows, 376 changes |
-| xml-semantic-12k | 0.161 s | 0.162 s, 121 MB | 0.109 s, 126 MB | 29,430 changes |
+| table-10k | 0.018 s | 0.019 s, 28 MB | 0.008 s, 23 MB | 95 modified, 50 added, 55 removed, 9,749 reordered |
+| table-10k-position | 0.024 s | 0.021 s, 27 MB | 0.011 s, 21 MB | 197 differences |
+| table-100k | 0.285 s | 0.256 s, 160 MB | 0.107 s, 135 MB | 1,030 modified, 500 added, 532 removed, 98,850 reordered |
+| table-100k-position | 0.350 s | 0.282 s, 142 MB | 0.150 s, 124 MB | 614 differences |
+| table-cancel-1m | 0.938 s | 0.934 s, 944 MB | 0.361 s, 763 MB | stopped 44 / 34 / 14.5 ms after asked, half way through |
+| xml-tree-12k | 0.227 s | 0.179 s, 102 MB | 0.101 s, 116 MB | 72,297 rows; 59 added, 64 removed, 252 modified, 1 moved, 1 ambiguous |
+| xml-tree-12k-keyed | 0.264 s | 0.209 s, 102 MB | 0.118 s, 120 MB | 72,302 rows; 60 added, 65 removed, 248 modified, 11,718 moved, 96 ambiguous |
+| xml-tree-view-12k | 0.966 s | 0.837 s, 110 MB | 0.465 s, 138 MB | 72,297 rows, 376 changes |
+| xml-semantic-12k | 0.161 s | 0.162 s, 121 MB | 0.105 s, 126 MB | 29,430 changes |
 
 In the XML Tree view, drawing is cheap next to the comparison. On Linux, of 0.837 s the comparison
 takes 167 ms and the first rows 5 ms; a frame while scrolling 72,297 rows takes 0.32 ms, because
 only the rows in view are built; folding and unfolding the whole tree take 1–2 ms; and a step to the
-next change, drawn, takes 1.66 ms (Windows: 220, 7, 0.35, 1–2 and 1.84 ms; macOS: 105, 3, 0.18,
+next change, drawn, takes 1.66 ms (Windows: 220, 7, 0.35, 1–2 and 1.84 ms; macOS: 100, 3, 0.18,
 0–1 and 0.91 ms).
 
 ### Binary and images
@@ -123,13 +128,13 @@ next change, drawn, takes 1.66 ms (Windows: 220, 7, 0.35, 1–2 and 1.84 ms; mac
 | binary-10mb | 0.007 s | 0.010 s, 31 MB | 0.002 s, 27 MB | 100 ranges |
 | binary-100mb | 0.068 s | 0.081 s, 211 MB | 0.018 s, 207 MB | 100 ranges |
 | binary-1gb | — | — | 0.182 s, 2,055 MB | 100 ranges |
-| binary-moved-unrelated | 0.049 s | 0.050 s, 32 MB | 0.032 s, 27 MB | 0 moved blocks |
-| binary-moved-swap | 0.013 s | 0.014 s, 24 MB | 0.008 s, 21 MB | 2 moved blocks, 131,072 matched bytes |
-| binary-moved-large | 0.185 s | 0.190 s, 144 MB | 0.117 s, 141 MB | 2 moved blocks, 2,097,152 matched bytes |
-| binary-moved-short-shift | 0.008 s | 0.008 s, 20 MB | 0.005 s, 15 MB | 1 moved block, 15 matched bytes |
+| binary-moved-unrelated | 0.049 s | 0.050 s, 32 MB | 0.030 s, 28 MB | 0 moved blocks |
+| binary-moved-swap | 0.013 s | 0.014 s, 24 MB | 0.009 s, 21 MB | 2 moved blocks, 131,072 matched bytes |
+| binary-moved-large | 0.185 s | 0.190 s, 144 MB | 0.130 s, 141 MB | 2 moved blocks, 2,097,152 matched bytes |
+| binary-moved-short-shift | 0.008 s | 0.008 s, 20 MB | 0.005 s, 16 MB | 1 moved block, 15 matched bytes |
 | binary-moved-wide-shift | 0.003 s | 0.003 s, 14 MB | 0.002 s, 12 MB | 1 moved block, 524,288 matched bytes |
 | binary-moved-firmware | 0.001 s | 0.001 s, 13 MB | 0.001 s, 8 MB | 18 moved blocks, 4,014 matched bytes |
-| image-4k | 0.135 s | 0.163 s, 140 MB | 0.081 s, 111 MB | 82,116 pixels differ |
+| image-4k | 0.135 s | 0.163 s, 140 MB | 0.082 s, 112 MB | 82,116 pixels differ |
 
 On Windows, image-4k takes 0.109 s in the quick `--release` build: the size-tuned profile the
 packages use costs it about 25%. On Linux it went from 0.125 s with the old `--release` profile to
@@ -140,11 +145,11 @@ packages use costs it about 25%. On Linux it went from 0.125 s with the old `--r
 
 | Workload | Windows | Linux | macOS | Result |
 | --- | ---: | ---: | ---: | --- |
-| folder-small-files | 0.214 s | 0.238 s, 30 MB | 0.374 s, 31 MB | 220 differ, 198 unique; first result after 2–3 ms |
-| folder-large-files | 0.032 s | 0.030 s, 150 MB | 0.008 s, 137 MB | 2 differ |
-| folder-mixed | 0.043 s | 0.025 s, 51 MB | 0.038 s, 29 MB | 80 differ; first result after 2–3 ms |
-| folder-navigation-20k | 0.363 s | 0.341 s, 30 MB | 0.439 s, 35 MB | 418 files; a step 0.34 / 0.24 / 0.15 ms |
-| sync-preview-20k | 2.375 s | 0.712 s, 28 MB | 1.757 s, 29 MB | 198 copies, 220 replaces; plan 2,169 / 489 / 1,382 ms |
+| folder-small-files | 0.214 s | 0.238 s, 30 MB | 0.396 s, 31 MB | 220 differ, 198 unique; first result after 2–3 ms |
+| folder-large-files | 0.032 s | 0.030 s, 150 MB | 0.008 s, 138 MB | 2 differ |
+| folder-mixed | 0.043 s | 0.025 s, 51 MB | 0.040 s, 30 MB | 80 differ; first result after 2–3 ms |
+| folder-navigation-20k | 0.363 s | 0.341 s, 30 MB | 0.429 s, 37 MB | 220 differ files stepped; a step 0.34 / 0.24 / 0.16 ms |
+| sync-preview-20k | 2.375 s | 0.712 s, 28 MB | 1.684 s, 30 MB | 198 copies, 220 replaces; plan 2,169 / 489 / 1,295 ms |
 | sync-apply-large | — | — | 94.983 s, 14 MB | 2 changes applied; preview 36.4 s, apply 58.4 s |
 
 ## Release gates
@@ -156,7 +161,7 @@ baseline made on that machine (see [Baselines](#baselines)).
 
 | Gate | Limit | macOS | Windows | Linux |
 | --- | --- | --- | --- | --- |
-| Time of each workload (text-cancel left out) | at most 1.25 × the machine's baseline | no baseline yet on the M5 Max | — | — |
+| Time of each workload (text-cancel left out) | at most 1.25 × the machine's baseline | [`docs/bench-baseline-macos.txt`](bench-baseline-macos.txt) (default workloads, 2026-12-11) | — | — |
 | Peak of text-100mb / 500mb / 1gb | 610 / 2,930 / 5,990 MB | pass: 558 / 2,765 / 5,648 | not measured | pass: 538 / 2,562 / 5,233 |
 | Peak of text-view-100mb / 500mb / 1gb | 745 / 3,780 / 7,720 MB | pass: 686 / 3,530 / 7,182 | not measured | pass: 694 / 3,225 / 6,495 |
 | First frame | 100 ms at 100 MB, 500 ms at 1 GiB | pass: 22 / 184 ms | pass: 58 / 474 ms (606 ms in the quick build) | **over at 1 GiB**: 70 / 1,064 ms |
@@ -310,6 +315,15 @@ except where noted:
 The measurements that changed the results above, newest first. Each was made on one machine, before
 and after the change, with the same inputs.
 
+- **2026-12-11, macOS default workloads refreshed:** the M5 Max `LARGE=0` column was rewritten from
+  `target/bench/results.md` (OxideMerge 0.9.12 at `5f0c0e1`, dirty tree, `release-size`, rustc
+  1.100.1, three runs) and saved as [`docs/bench-baseline-macos.txt`](bench-baseline-macos.txt).
+  Against the 2026-11-18 defaults: text-10mb 0.051 → 0.047 s, merge3-10mb 0.150 → 0.142 s,
+  table-100k 0.112 → 0.107 s, sync-preview-20k 1.757 → 1.684 s (plan 1,382 → 1,295 ms),
+  folder-navigation-20k 0.439 → 0.429 s. text-view-10mb *Total* 0.197 → 0.465 s because the quiet
+  idle-cpu sample (~250 ms) is now part of the wall time; load/compare/first/scroll/step stayed
+  about 29 / 49 / 6 / 0.51 / 0.49 ms. `LARGE=3` figures were not re-run.
+
 - **2026-11-18, macOS on an Apple M5 Max:** the macOS column moved from the Apple M2 Max (12
   threads, 32 GB, quick `--release` build, before line numbering on several threads) to a MacBook
   Pro with an M5 Max (18 threads, 64 GB) and the `release-size` build, so hardware and code both
@@ -371,9 +385,21 @@ regression.
 
 ## Running the benchmarks
 
-Run them on an idle machine, from the repository:
+Run them on an idle machine, from the repository. Prefer the Make targets, which record host
+metadata next to the results:
 
 ```sh
+make bench              # release-size (same profile as packages); slow first build
+make bench-quick        # --release; faster to build for local before/after checks
+make bench LARGE=1 ONLY=text RUNS=5
+make bench-quick SAVE=/tmp/base.txt
+make bench-quick BASELINE=/tmp/base.txt
+```
+
+Or call the script / cargo test directly:
+
+```sh
+bash scripts/bench-baseline.sh --quick --large 1
 cargo test --release --bin oxidemerge bench -- --ignored --nocapture --test-threads 1
 ```
 
@@ -382,11 +408,14 @@ The inputs are made once into `target/bench-data`: about 1 GB on disk, 1.3 GB wi
 sync-apply-large, which also needs about 10 GiB more free space while it runs. `=3` adds about 2 GB
 for the 1 GB text pair and 1 GB for the 500 MB one. Each workload runs three times, each in a
 process of its own; the median time and the highest peak memory are printed and written to
-`target/bench/results.md`, with the machine, the commit and the build.
+`target/bench/results.md`, with the machine, the commit and the build. `scripts/bench-baseline.sh`
+also copies a stamped `results-*.md` and `host-*.txt` under `target/bench/`. Text view stages
+also report a quiet-window **idle cpu** sample (process CPU over ~250 ms with no further work;
+`n/a` where `getrusage` is unavailable).
 
-`--release` is the quick development profile. To measure the build the packages ship, use
-`--profile release-size` instead (a clean build of it takes about 17 minutes); the results on this
-page are of that build on Windows.
+`--release` / `make bench-quick` is the quick development profile. To measure the build the packages
+ship, use `make bench` or `--profile release-size` (a clean build of it takes about 17 minutes); the
+results on this page are of that build on Windows.
 
 | Variable | Effect |
 | --- | --- |
@@ -422,8 +451,14 @@ OXIDEMERGE_BENCH_ONLY=binary-moved OXIDEMERGE_BENCH_RUNS=9 \
 
 ### Baselines
 
-A baseline only means something on the machine that made it. Save one before a change and compare
-after it:
+A baseline only means something on the machine that made it. The M5 Max default-workload times from
+2026-12-11 are in [`docs/bench-baseline-macos.txt`](bench-baseline-macos.txt):
+
+```sh
+make bench BASELINE=docs/bench-baseline-macos.txt
+```
+
+Save one before a change and compare after it:
 
 ```sh
 OXIDEMERGE_BENCH_SAVE=/tmp/base.txt \

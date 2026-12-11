@@ -438,9 +438,13 @@ fn format_frame_summary(frames: &[f32], window_secs: f32) -> String {
     let avg = sum / n as f32;
     let min = frames.iter().copied().fold(f32::INFINITY, f32::min);
     let max = frames.iter().copied().fold(0.0_f32, f32::max);
+    let p50 = percentile(frames, 0.50);
     let p95 = percentile(frames, 0.95);
+    let p99 = percentile(frames, 0.99);
     let fps = n as f32 / window_secs;
-    format!("perf frame_ms avg={avg:.1} min={min:.1} max={max:.1} p95={p95:.1} fps={fps:.1} n={n}")
+    format!(
+        "perf frame_ms avg={avg:.1} min={min:.1} max={max:.1} p50={p50:.1} p95={p95:.1} p99={p99:.1} fps={fps:.1} n={n}"
+    )
 }
 
 fn percentile(samples: &[f32], p: f32) -> f32 {
@@ -449,8 +453,10 @@ fn percentile(samples: &[f32], p: f32) -> f32 {
     }
     let mut sorted = samples.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
-    let idx = ((sorted.len() as f32 - 1.0) * p).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
+    // Nearest-rank: ceil(p * N), 1-based → 0-based index.
+    let n = sorted.len();
+    let rank = ((p.clamp(0.0, 1.0) * n as f32).ceil() as usize).max(1);
+    sorted[(rank - 1).min(n - 1)]
 }
 
 fn write_line(sink: &mut Sink, line: &str) {
@@ -651,14 +657,16 @@ mod tests {
         let line = format_frame_summary(&samples, 1.0);
         assert_eq!(
             line,
-            "perf frame_ms avg=5.0 min=2.0 max=8.0 p95=8.0 fps=4.0 n=4"
+            "perf frame_ms avg=5.0 min=2.0 max=8.0 p50=4.0 p95=8.0 p99=8.0 fps=4.0 n=4"
         );
     }
 
     #[test]
     fn percentile_picks_near_the_top() {
         let samples = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 100.0];
+        assert!((percentile(&samples, 0.50) - 5.0).abs() < 0.01);
         assert!((percentile(&samples, 0.95) - 100.0).abs() < 0.01);
+        assert!((percentile(&samples, 0.99) - 100.0).abs() < 0.01);
         assert!((percentile(&samples, 0.0) - 1.0).abs() < 0.01);
         assert_eq!(percentile(&[], 0.95), 0.0);
     }

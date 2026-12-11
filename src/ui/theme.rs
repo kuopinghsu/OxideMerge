@@ -610,7 +610,9 @@ fn colors_with(dark: bool, look: Look, custom: &Overrides) -> Colors {
             c.modified = c.change_marker;
         }
         if !custom.sets_diff("moved") {
-            c.moved = c.ui.sides[1];
+            // Distinct from modified: purple tint of the change marker. Not sides[1] — that
+            // chrome token is only held to mark contrast, while moved labels are body text.
+            c.moved = c.change_marker.lerp_to_gamma(rgb(0x7A4BB8), 0.55);
         }
         if !custom.sets_diff("unchanged") {
             c.unchanged = c.ui.text_dim;
@@ -710,7 +712,39 @@ fn colors_with(dark: bool, look: Look, custom: &Overrides) -> Colors {
     if (!sets_text_occurrence && (new_colors || !clear)) || (look.high_contrast && !apart) {
         c.text_occurrence = text_occurrence_for(&c, if look.high_contrast { 4.5 } else { 3.0 });
     }
+    // Status labels (modified / moved / identical) are body text on the compare surfaces:
+    // ensure AA text contrast even when a ready-made or imported theme only met mark contrast.
+    {
+        use crate::ui::theme_contrast::TEXT;
+        let surfaces = [c.text_background, c.ui.view_background, c.ui.background];
+        for ink in [&mut c.modified, &mut c.moved, &mut c.unchanged] {
+            for &bg in &surfaces {
+                *ink = ink_on(*ink, bg, TEXT);
+            }
+        }
+    }
     c
+}
+
+/// `ink` moved away from `bg` until it reads on `bg` at `min` (WCAG contrast).
+fn ink_on(ink: Color32, bg: Color32, min: f32) -> Color32 {
+    if contrast_ratio(ink, bg) >= min {
+        return ink;
+    }
+    let black = Color32::from_rgb(0x10, 0x12, 0x16);
+    let white = Color32::WHITE;
+    let toward = if contrast_ratio(black, bg) >= contrast_ratio(white, bg) {
+        black
+    } else {
+        white
+    };
+    for i in 1..=20 {
+        let c = ink.lerp_to_gamma(toward, i as f32 * 0.05);
+        if contrast_ratio(c, bg) >= min {
+            return c;
+        }
+    }
+    toward
 }
 
 /// WCAG contrast ratio of two opaque colors, from 1 to 21.
@@ -963,9 +997,10 @@ fn base_colors(dark: bool, ui: Palette) -> Colors {
             conflict_marker: rgb(0xE05252),
             added_marker: ui.success,
             removed_marker: ui.danger,
-            modified: rgb(0x4788D4),
-            moved: rgb(0x9665CE),
-            unchanged: rgb(0x858E9C),
+            // Body/header text in semantic and tree views: keep AA (≥ 4.5:1) on white.
+            modified: rgb(0x2F6BB5),
+            moved: rgb(0x7A4BB8),
+            unchanged: rgb(0x6B7380),
             gutter_background: rgb(0xF8F9FB),
             // Also paints ignored file content on ignored_line; needs text contrast there.
             gutter_text: rgb(0x6B717A),
@@ -1645,6 +1680,43 @@ mod tests {
             let c = custom_colors(dark, &theme);
             assert_eq!(c.text_selection, rgb(0x80A040));
             assert_eq!(c.text_occurrence, plain.text_occurrence);
+        }
+    }
+
+    #[test]
+    fn status_label_inks_meet_text_contrast_when_omitted_or_too_faint() {
+        use crate::ui::theme_contrast::TEXT;
+        // Omit moved: fallback is not sides[1]; the painted ink still meets AA text contrast.
+        let omit_moved = CustomTheme {
+            diff: [
+                ("change_marker".to_string(), "#808080".to_string()),
+                ("text_background".to_string(), "#FFFFFF".to_string()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let c = custom_colors(false, &omit_moved);
+        assert_ne!(c.moved, c.ui.sides[1]);
+        assert!(contrast_ratio(c.moved, c.text_background) >= TEXT);
+        // A ready-made mid gray only meets mark contrast until ensured for status labels.
+        let faint = CustomTheme {
+            diff: [
+                ("modified".to_string(), "#808080".to_string()),
+                ("moved".to_string(), "#8C71AB".to_string()),
+                ("unchanged".to_string(), "#8C8C8C".to_string()),
+                ("text_background".to_string(), "#FFFFFF".to_string()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let c = custom_colors(false, &faint);
+        for (name, ink) in [
+            ("modified", c.modified),
+            ("moved", c.moved),
+            ("unchanged", c.unchanged),
+        ] {
+            let r = contrast_ratio(ink, c.text_background);
+            assert!(r >= TEXT, "{name} {ink:?}: {r:.2}:1");
         }
     }
 

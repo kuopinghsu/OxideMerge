@@ -21,6 +21,14 @@ pub enum DiagnosticResult {
     Different,
 }
 
+/// An extra diagnostic row (CSV/tree/…) with a localizable label key and a ready value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticRow {
+    /// i18n key for the label (e.g. `diagnostics.matching_strategy`).
+    pub label: &'static str,
+    pub value: String,
+}
+
 /// Structured diagnostics for a text comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComparisonDiagnostics {
@@ -35,6 +43,8 @@ pub struct ComparisonDiagnostics {
     pub result: DiagnosticResult,
     /// Non-fatal note keys under `diagnostics.note_*` (localized by the UI).
     pub notes: Vec<&'static str>,
+    /// Optional CSV/tree rows appended after the core text diagnostics.
+    pub extras: Vec<DiagnosticRow>,
 }
 
 #[cfg(test)]
@@ -136,7 +146,227 @@ pub fn for_text(
         effective_differences,
         result: result_kind,
         notes,
+        extras: Vec::new(),
     }
+}
+
+/// CSV/table matching evidence from an existing [`super::table_match::TableDiff`].
+pub fn table_extras(
+    diff: &super::table_match::TableDiff,
+    matching: &super::table_match::TableMatch,
+) -> Vec<DiagnosticRow> {
+    use crate::i18n::{tr, trf};
+    use super::table_match::{ColumnPolicy, KeyColumn, Warning};
+    let mut extras = Vec::new();
+    let strategy = if matching.keys.is_empty() {
+        tr("diagnostics.match_by_position").to_string()
+    } else {
+        let keys: Vec<String> = matching
+            .keys
+            .iter()
+            .map(|k| match k {
+                KeyColumn::Name(n) => n.clone(),
+                KeyColumn::Index(i) => format!("#{i}"),
+            })
+            .collect();
+        trf(
+            "diagnostics.match_by_key",
+            &[("keys", keys.join(", "))],
+        )
+    };
+    extras.push(DiagnosticRow {
+        label: "diagnostics.matching_strategy",
+        value: strategy,
+    });
+    extras.push(DiagnosticRow {
+        label: "diagnostics.column_pairing",
+        value: tr(match matching.columns {
+            ColumnPolicy::Name => "diagnostics.columns_by_name",
+            ColumnPolicy::Position => "diagnostics.columns_by_position",
+        })
+        .to_string(),
+    });
+    let c = &diff.counts;
+    extras.push(DiagnosticRow {
+        label: "diagnostics.table_counts",
+        value: trf(
+            "diagnostics.table_counts_value",
+            &[
+                ("identical", c.identical.to_string()),
+                ("modified", c.modified.to_string()),
+                ("added", c.added.to_string()),
+                ("removed", c.removed.to_string()),
+                ("moved", c.moved.to_string()),
+                ("ambiguous", c.ambiguous.to_string()),
+            ],
+        ),
+    });
+    if c.ambiguous > 0 {
+        extras.push(DiagnosticRow {
+            label: "diagnostics.ambiguous_entries",
+            value: c.ambiguous.to_string(),
+        });
+    }
+    if c.moved > 0 {
+        extras.push(DiagnosticRow {
+            label: "diagnostics.moved_entries",
+            value: c.moved.to_string(),
+        });
+    }
+    for w in &diff.warnings {
+        let value = match w {
+            Warning::DuplicateHeader { side, column } => trf(
+                "diagnostics.warn_dup_header",
+                &[
+                    ("side", (side + 1).to_string()),
+                    ("column", column.clone()),
+                ],
+            ),
+            Warning::UnpairedColumns { side, columns } => trf(
+                "diagnostics.warn_unpaired",
+                &[
+                    ("side", (side + 1).to_string()),
+                    ("columns", columns.join(", ")),
+                ],
+            ),
+            Warning::DuplicateKeys { side, records } => trf(
+                "diagnostics.warn_dup_keys",
+                &[
+                    ("side", (side + 1).to_string()),
+                    ("n", records.to_string()),
+                ],
+            ),
+            Warning::EmptyKeys { side, records } => trf(
+                "diagnostics.warn_empty_keys",
+                &[
+                    ("side", (side + 1).to_string()),
+                    ("n", records.to_string()),
+                ],
+            ),
+        };
+        extras.push(DiagnosticRow {
+            label: "diagnostics.table_warning",
+            value,
+        });
+    }
+    extras
+}
+
+/// How each pane's text was produced (plain file vs extracted / converted).
+pub fn source_extras(docs: &[&TextDoc], opts: &DiffOptions) -> Vec<DiagnosticRow> {
+    use crate::core::html_report::ReadAs;
+    use crate::i18n::tr;
+    if !docs.iter().any(|d| d.compare_only) {
+        return Vec::new();
+    }
+    let labels: Vec<String> = docs.iter().map(|d| ReadAs::of(d, opts).label()).collect();
+    let mut extras = vec![DiagnosticRow {
+        label: "diagnostics.read_as",
+        value: labels.join(" / "),
+    }];
+    if docs
+        .iter()
+        .any(|d| matches!(ReadAs::of(d, opts), ReadAs::Elf))
+    {
+        extras.push(DiagnosticRow {
+            label: "diagnostics.note",
+            value: tr("diagnostics.note_elf_compare").to_string(),
+        });
+    }
+    if docs.iter().any(|d| {
+        matches!(ReadAs::of(d, opts), ReadAs::Converted(_))
+            || (d.compare_only && ReadAs::of(d, opts).extracted())
+    }) {
+        extras.push(DiagnosticRow {
+            label: "diagnostics.note",
+            value: tr("diagnostics.note_extracted_fidelity").to_string(),
+        });
+    }
+    extras
+}
+
+/// Structured-tree matching evidence from an existing [`super::semantic::xml_tree::TreeDiff`].
+pub fn tree_extras(diff: &super::semantic::xml_tree::TreeDiff) -> Vec<DiagnosticRow> {
+    use crate::i18n::{tr, trf};
+    let mut extras = Vec::new();
+    let c = &diff.counts;
+    let partial = c.ambiguous > 0 || !diff.warnings.is_empty();
+    extras.push(DiagnosticRow {
+        label: "diagnostics.completeness",
+        value: tr(if partial {
+            "diagnostics.completeness_partial"
+        } else {
+            "diagnostics.completeness_full"
+        })
+        .to_string(),
+    });
+    extras.push(DiagnosticRow {
+        label: "diagnostics.tree_counts",
+        value: trf(
+            "diagnostics.tree_counts_value",
+            &[
+                ("modified", c.modified.to_string()),
+                ("added", c.added.to_string()),
+                ("removed", c.removed.to_string()),
+                ("moved", c.moved.to_string()),
+                ("ambiguous", c.ambiguous.to_string()),
+            ],
+        ),
+    });
+    if diff.keyed > 0 {
+        extras.push(DiagnosticRow {
+            label: "diagnostics.matching_strategy",
+            value: tr("diagnostics.match_by_key_rules").to_string(),
+        });
+        extras.push(DiagnosticRow {
+            label: "diagnostics.tree_keyed",
+            value: diff.keyed.to_string(),
+        });
+    }
+    for (name, n) in &diff.identified {
+        extras.push(DiagnosticRow {
+            label: "diagnostics.tree_identified",
+            value: trf(
+                "diagnostics.tree_identified_value",
+                &[("member", (*name).to_string()), ("n", n.to_string())],
+            ),
+        });
+    }
+    if c.ambiguous > 0 {
+        extras.push(DiagnosticRow {
+            label: "diagnostics.ambiguous_entries",
+            value: c.ambiguous.to_string(),
+        });
+    }
+    if c.moved > 0 {
+        extras.push(DiagnosticRow {
+            label: "diagnostics.moved_entries",
+            value: c.moved.to_string(),
+        });
+    }
+    for w in &diff.warnings {
+        extras.push(DiagnosticRow {
+            label: "diagnostics.tree_key_warning",
+            value: trf(
+                "diagnostics.tree_key_warning_value",
+                &[
+                    ("rule", w.rule.clone()),
+                    ("duplicates", w.duplicates.to_string()),
+                    ("missing", w.missing.to_string()),
+                ],
+            ),
+        });
+    }
+    if !extras.iter().any(|r| r.label == "diagnostics.matching_strategy") {
+        extras.insert(
+            1,
+            DiagnosticRow {
+                label: "diagnostics.matching_strategy",
+                value: tr("diagnostics.match_by_position").to_string(),
+            },
+        );
+    }
+    extras
 }
 
 fn raw_equality(docs: &[&TextDoc]) -> RawEquality {
@@ -240,6 +470,105 @@ mod tests {
         assert_eq!(d.raw_bytes, RawEquality::Different);
         assert_eq!(d.effective_differences, 0);
         assert_eq!(d.result, DiagnosticResult::IdenticalAfterIgnore);
+    }
+
+    #[test]
+    fn source_extras_disclose_extracted_read_mode() {
+        let mut a = TextDoc::from_text(Some(PathBuf::from("a.docx")), "plain\n");
+        let b = TextDoc::from_text(None, "plain\n");
+        a.compare_only = true;
+        a.read_only = true;
+        let extras = source_extras(&[&a, &b], &DiffOptions::default());
+        assert!(
+            extras.iter().any(|r| r.label == "diagnostics.read_as"),
+            "{extras:?}"
+        );
+        assert!(
+            extras
+                .iter()
+                .any(|r| r.value.contains("comparison only")
+                    || r.label == "diagnostics.note"),
+            "{extras:?}"
+        );
+    }
+
+    #[test]
+    fn tree_extras_report_counts_and_key_warnings() {
+        use crate::core::semantic::xml_tree::{Counts, KeyWarning, TreeDiff};
+        let mut diff = TreeDiff {
+            docs: Default::default(),
+            rows: Vec::new(),
+            top: Vec::new(),
+            targets: Vec::new(),
+            counts: Counts {
+                added: 1,
+                removed: 2,
+                modified: 3,
+                moved: 1,
+                ambiguous: 2,
+            },
+            warnings: vec![KeyWarning {
+                rule: "item@id".into(),
+                duplicates: 1,
+                missing: 2,
+            }],
+            keyed: 4,
+            identified: Default::default(),
+            serial: 0,
+        };
+        // XmlDoc default may not exist — construct via compare if needed.
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        if let Ok(real) = TreeDiff::compare("<a/>", "<a/>", &Default::default(), &stop) {
+            diff.docs = real.docs;
+        }
+        let extras = tree_extras(&diff);
+        let labels: Vec<_> = extras.iter().map(|r| r.label).collect();
+        assert!(labels.contains(&"diagnostics.completeness"), "{extras:?}");
+        assert!(labels.contains(&"diagnostics.tree_counts"), "{extras:?}");
+        assert!(labels.contains(&"diagnostics.tree_keyed"), "{extras:?}");
+        assert!(labels.contains(&"diagnostics.matching_strategy"), "{extras:?}");
+        assert!(labels.contains(&"diagnostics.tree_key_warning"), "{extras:?}");
+        let completeness = extras
+            .iter()
+            .find(|r| r.label == "diagnostics.completeness")
+            .unwrap();
+        assert_eq!(
+            completeness.value,
+            crate::i18n::tr("diagnostics.completeness_partial")
+        );
+    }
+
+    #[test]
+    fn table_extras_report_keys_counts_and_warnings() {
+        use crate::core::table_match::{
+            Counts, KeyColumn, TableDiff, TableMatch, Warning,
+        };
+        let matching = TableMatch {
+            keys: vec![KeyColumn::Name("id".into())],
+            ..Default::default()
+        };
+        let diff = TableDiff {
+            counts: Counts {
+                identical: 1,
+                modified: 2,
+                added: 0,
+                removed: 1,
+                moved: 1,
+                ambiguous: 3,
+            },
+            warnings: vec![Warning::DuplicateKeys {
+                side: 0,
+                records: 2,
+            }],
+            ..Default::default()
+        };
+        let extras = table_extras(&diff, &matching);
+        let by_label: std::collections::HashMap<_, _> =
+            extras.iter().map(|r| (r.label, r.value.as_str())).collect();
+        assert!(by_label["diagnostics.matching_strategy"].contains("id"));
+        assert_eq!(by_label["diagnostics.ambiguous_entries"], "3");
+        assert_eq!(by_label["diagnostics.moved_entries"], "1");
+        assert!(by_label["diagnostics.table_warning"].contains("2"));
     }
 
     #[test]

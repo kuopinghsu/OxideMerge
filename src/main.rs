@@ -8,6 +8,7 @@ mod perf_monitor;
 mod prompt;
 mod shell;
 mod ui;
+mod ui_test;
 
 use clap::{Parser, ValueEnum};
 use config::Config;
@@ -272,6 +273,9 @@ struct Cli {
     /// destination folder, and that the jobs of --job may write outside the job file's folder
     #[arg(long)]
     yes: bool,
+    /// With --job: print resolved inputs, rules and outputs for each job without running them
+    #[arg(long, requires = "job")]
+    dry_run: bool,
     /// Run the jobs of a .oxjob file (JSON: compares, reports, sync plans and syncs) in order,
     /// stopping at the first that fails; prints a JSON summary. Sync jobs that apply changes, and
     /// reports or patches outside the job file's folder, need --yes. Exit code: the worst of the jobs (0 identical or applied, 1 different, 2 error,
@@ -340,6 +344,41 @@ struct Cli {
     /// --compare-to
     #[arg(long, hide = true)]
     compare_selected: bool,
+    /// Developer UI harness: open a named sample scenario (see `--scenario`) with optional
+    /// theme, window size and screenshot. Isolates settings under a temp `OXIDEMERGE_CONFIG_DIR`
+    /// when that variable is unset.
+    #[arg(long, requires = "scenario")]
+    ui_test: bool,
+    /// Scenario for `--ui-test`: start, text-compare, three-way, folder, identical, table,
+    /// binary, xml, image
+    #[arg(long, value_name = "NAME", requires = "ui_test")]
+    scenario: Option<String>,
+    /// Appearance for `--ui-test`: system, light or dark
+    #[arg(long, value_enum, requires = "ui_test")]
+    theme: Option<ThemeArg>,
+    /// Logical window size for `--ui-test`, as WIDTHxHEIGHT (for example 1280x800)
+    #[arg(long, value_name = "SIZE", requires = "ui_test")]
+    window_size: Option<String>,
+    /// Save a window picture after the scenario settles, then exit (sets `OXIDEMERGE_SCREENSHOT`)
+    #[arg(long, value_name = "FILE", requires = "ui_test")]
+    screenshot: Option<PathBuf>,
+    /// Compare two PNG screenshots without opening the GUI: ACTUAL then BASELINE.
+    /// Exit 0 when within tolerance, 1 when different, 2 on error.
+    #[arg(long, num_args = 2, value_names = ["ACTUAL", "BASELINE"])]
+    diff_screenshots: Option<Vec<PathBuf>>,
+    /// With `--diff-screenshots`: max fraction of pixels that may differ (default 0.002)
+    #[arg(long, value_name = "RATIO", requires = "diff_screenshots")]
+    diff_tolerance_ratio: Option<f64>,
+    /// With `--diff-screenshots`: max mean absolute channel delta (default 3.0)
+    #[arg(long, value_name = "DELTA", requires = "diff_screenshots")]
+    diff_tolerance_mean: Option<f64>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ThemeArg {
+    System,
+    Light,
+    Dark,
 }
 
 /// Translates WinMerge style "/switch" arguments into the equivalent long options.
@@ -1556,6 +1595,16 @@ fn run_jobs(file: &std::path::Path, yes: bool, base: &Config) -> anyhow::Result<
     Ok(summary.exit_code)
 }
 
+/// Prints resolved job inputs and outputs without comparing or writing.
+fn preview_jobs(file: &std::path::Path) -> anyhow::Result<()> {
+    let jobs = core::job::JobFile::read(file).map_err(anyhow::Error::msg)?;
+    let text = jobs
+        .preview(&job_dir(file)?)
+        .map_err(anyhow::Error::msg)?;
+    println!("{text}");
+    Ok(())
+}
+
 /// Whether what `cli` does reads the subfolders of the folders it is given: a compare with
 /// subfolders, and every synchronization, merge plan or check, baseline, release report and
 /// impact analysis, which always read the whole tree. A folder on a server is fetched without its subfolders' contents
@@ -1851,6 +1900,51 @@ fn main() -> ExitCode {
     } else {
         cli.paths.clone()
     };
+    let mut window_size = [1280.0_f32, 820.0];
+    if cli.ui_test {
+        if let Err(e) = ui_test::ensure_isolated_config_dir() {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+        if let Some(file) = &cli.screenshot {
+            // SAFETY: startup before the window; mirrors OXIDEMERGE_SCREENSHOT usage.
+            unsafe {
+                std::env::set_var("OXIDEMERGE_SCREENSHOT", file);
+            }
+        }
+        if let Some(size) = &cli.window_size {
+            match ui_test::parse_window_size(size) {
+                Ok(sz) => window_size = sz,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        let scenario = match ui_test::Scenario::parse(cli.scenario.as_deref().unwrap_or("")) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        if paths.is_empty() {
+            let root = match ui_test::find_repo_root() {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            match scenario.resolve_paths(&root) {
+                Ok(p) => paths = p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    }
     let mut cfg = Config::load();
     // Reports made from the command line embed the fonts the settings choose.
     ui::fonts::set_document_families(&cfg.chosen_families());
@@ -1864,7 +1958,56 @@ fn main() -> ExitCode {
     if let Some(l) = &cli.lang {
         cfg.language = l.clone();
     }
+    if cli.ui_test {
+        if let Some(theme) = cli.theme {
+            cfg.theme = match theme {
+                ThemeArg::System => config::ThemeMode::System,
+                ThemeArg::Light => config::ThemeMode::Light,
+                ThemeArg::Dark => config::ThemeMode::Dark,
+            };
+            cfg.dark_mode = matches!(cfg.theme, config::ThemeMode::Dark);
+        }
+    }
     i18n::set_language(&cfg.language);
+
+    if let Some(files) = &cli.diff_screenshots {
+        let (actual, baseline) = (&files[0], &files[1]);
+        match ui_test::diff_screenshot_files(actual, baseline) {
+            Ok(diff) => {
+                let ok = match (cli.diff_tolerance_ratio, cli.diff_tolerance_mean) {
+                    (None, None) => diff.within_default_tolerance(),
+                    (ratio, mean) => {
+                        diff.within_tolerance(ratio.unwrap_or(0.002), mean.unwrap_or(3.0))
+                    }
+                };
+                let ratio = cli.diff_tolerance_ratio.unwrap_or(0.002);
+                let mean = cli.diff_tolerance_mean.unwrap_or(3.0);
+                println!(
+                    "screenshot diff: {}x{} vs {}x{}; mismatched {}/{} ({:.4}%); \
+                     max|Δ|={}; mean|Δ|={:.3}; tolerance ratio={ratio} mean={mean}: {}",
+                    diff.width_a,
+                    diff.height_a,
+                    diff.width_b,
+                    diff.height_b,
+                    diff.mismatched_pixels,
+                    diff.total_pixels,
+                    diff.mismatch_ratio() * 100.0,
+                    diff.max_channel_delta,
+                    diff.mean_abs_delta,
+                    if ok { "ok" } else { "FAIL" }
+                );
+                return if ok {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                };
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
 
     if cli.list_languages {
         for l in i18n::languages() {
@@ -1928,15 +2071,24 @@ fn main() -> ExitCode {
         let command = <Cli as clap::CommandFactory>::command();
         let others = command.get_arguments().any(|arg| {
             let id = arg.get_id().as_str();
-            !matches!(id, "job" | "yes" | "lang")
+            !matches!(id, "job" | "yes" | "lang" | "dry_run")
                 && matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
         });
         if others {
             eprintln!(
-                "error: --job takes no paths and no options but --yes and --lang; the options of \
-                 each job are in the file"
+                "error: --job takes no paths and no options but --yes, --dry-run and --lang; the \
+                 options of each job are in the file"
             );
             return ExitCode::from(2);
+        }
+        if cli.dry_run {
+            return match preview_jobs(file) {
+                Ok(()) => ExitCode::from(0),
+                Err(e) => {
+                    eprintln!("error: {e:#}");
+                    ExitCode::from(2)
+                }
+            };
         }
         return match run_jobs(file, cli.yes, &base_cfg) {
             Ok(code) => ExitCode::from(code),
@@ -2049,7 +2201,7 @@ fn main() -> ExitCode {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("OxideMerge")
         .with_app_id("oxidemerge")
-        .with_inner_size([1280.0, 820.0])
+        .with_inner_size(window_size)
         .with_min_inner_size(ui::theme::MIN_WINDOW)
         .with_drag_and_drop(true)
         .with_icon(std::sync::Arc::new(app_icon()));

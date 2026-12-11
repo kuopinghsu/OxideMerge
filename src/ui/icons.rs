@@ -81,6 +81,8 @@ pub enum Icon {
     More,
     Pin,
     /// Arrows out to two corners: give a pane the whole view.
+    /// Kept for the icon set; the docked preview maximizes by double-clicking its path.
+    #[allow(dead_code)]
     Maximize,
     /// Arrows in from two corners: give a maximized pane its place back.
     Restore,

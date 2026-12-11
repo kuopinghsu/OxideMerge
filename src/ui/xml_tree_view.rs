@@ -46,6 +46,8 @@ pub struct TreeSession {
     pub view: XmlTreeView,
     /// The text line to select once the comparison is ready.
     pub cursor: Option<(usize, usize)>,
+    /// Shareable tree path to select once the comparison is ready (Goto location).
+    pub pending_path: Option<String>,
 }
 
 /// Where every Tree view keeps, across runs, whether its details are folded and how tall they

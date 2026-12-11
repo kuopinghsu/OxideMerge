@@ -149,6 +149,11 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
 - **Workspaces:** *File → Workspaces → Save as workspace...* saves the open tabs under
   a name, kept in your settings until deleted. *File → Workspaces* then lists every
   saved workspace to reopen all of its tabs at once, alongside whatever is open already.
+- **Crash recovery:** with *Keep unsaved work for recovery* on, OxideMerge can restore
+  unsaved text after a crash. *Tools → Operation History...* lists abandoned snapshots and
+  unfinished folder-sync journals while the program is already open.
+- **Shareable change locations:** *Edit → Copy change location* copies an `oxidemerge:v1:…`
+  URI; *Go to* opens it in the matching compare.
 
 ### Review and analysis
 
@@ -456,7 +461,8 @@ oxidemerge --job nightly.oxjob --yes
 ```
 
 Each job runs like the corresponding command. Paths are relative to the job file's folder.
-Only `${env:NAME}` is expanded in paths; commands are not run through a shell.
+In paths, `${env:NAME}` and `${input:NAME}` are expanded (`${input:NAME}` reads
+`OXIDEMERGE_INPUT_NAME`, then `NAME`); commands are not run through a shell.
 A sync job needs `"apply": true` in the file and `--yes` on the command line.
 A report or patch outside the job file's folder also needs `--yes`.
 The run stops at the first failed job unless `"continue_on_error": true` is set.

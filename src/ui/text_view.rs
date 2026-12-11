@@ -1893,6 +1893,7 @@ enum MenuAction {
     AddRule(RuleKind, usize, usize),
     SyncPoint(usize, usize),
     ClearSyncPoints,
+    Diagnostics,
 }
 
 /// A bookmark comment being edited: pane, line, text, and whether the field needs focus.
@@ -1926,6 +1927,10 @@ struct TableState {
     background_at: Option<usize>,
     /// The selected row of `diff`.
     selected: Option<usize>,
+    /// Shareable table row to select once `diff.rows` is ready (Goto location).
+    pending_location_row: Option<usize>,
+    /// Optional row fingerprint for remap when the deferred Goto fills.
+    pending_location_key: Option<String>,
     /// A selected row with no physical line in the underlying workbook.
     scroll_to_row: Option<usize>,
     /// Text of the numeric tolerance field.
@@ -2803,6 +2808,8 @@ pub struct TextView {
     rule_set: Option<RuleSet>,
     /// A rule to add, picked from the context menu, until the app takes it.
     pub rule_request: Option<RuleDraft>,
+    /// Set when the context menu asks to open comparison diagnostics.
+    pub diagnostics_request: bool,
     /// Whether the HTML report was asked for from the toolbar, until the app takes it.
     pub export_request: bool,
     sheet_request: Option<Box<[TextDoc; 2]>>,
@@ -2936,6 +2943,7 @@ impl TextView {
             rules: None,
             rule_set: None,
             rule_request: None,
+            diagnostics_request: false,
             export_request: false,
             sheet_request: None,
             layout_choice: None,
@@ -3954,6 +3962,19 @@ impl TextView {
         self.open_conflicts().iter().filter(|&&o| o).count()
     }
 
+    /// Block indices marked resolved (for session recovery).
+    pub fn resolved_conflict_blocks(&self) -> Vec<usize> {
+        if self.resolved.is_empty() {
+            return Vec::new();
+        }
+        (0..self.diff.blocks.len())
+            .filter(|&b| {
+                self.diff.blocks[b].kind == BlockKind::Conflict
+                    && self.resolved.contains(&self.block_key(b))
+            })
+            .collect()
+    }
+
     /// Accepts the middle of conflict `b` as it is, typically after editing it by hand.
     pub fn mark_resolved(&mut self, b: usize) {
         if b < self.diff.blocks.len() && self.is_open_conflict(b) {
@@ -3963,6 +3984,13 @@ impl TextView {
             if !self.next_diff(true) {
                 self.cur_block = Some(b);
             }
+        }
+    }
+
+    /// Re-applies a resolved conflict from session recovery without moving the caret.
+    pub fn restore_resolved(&mut self, b: usize) {
+        if b < self.diff.blocks.len() && self.diff.blocks[b].kind == BlockKind::Conflict {
+            self.resolved.insert(self.block_key(b));
         }
     }
 
@@ -6805,6 +6833,64 @@ impl TextView {
     }
 
     /// Line statistics of every pair of sides: the pair's name, then its counts.
+    /// Structured explanation of why this text compare reports identical or different,
+    /// with localized effective-rule labels from the compare profile chip.
+    pub fn comparison_diagnostics(
+        &self,
+    ) -> (
+        crate::core::diagnostics::ComparisonDiagnostics,
+        Vec<String>,
+    ) {
+        let docs: Vec<&crate::core::text::TextDoc> = self.panes.iter().map(|p| &p.doc).collect();
+        let mut d = crate::core::diagnostics::for_text(&docs, &self.diff, &self.opts);
+        d.extras
+            .extend(crate::core::diagnostics::source_extras(&docs, &self.opts));
+        match self.view_mode() {
+            ViewMode::Table => match self.table.keyed.as_deref() {
+                Some(Ok(diff)) => {
+                    d.extras
+                        .extend(crate::core::diagnostics::table_extras(diff, &self.table_match));
+                }
+                Some(Err(problem)) => {
+                    d.extras.push(crate::core::diagnostics::DiagnosticRow {
+                        label: "diagnostics.table_warning",
+                        value: problem_text(problem),
+                    });
+                }
+                None if self.table.job.is_some() => {
+                    d.notes.push("diagnostics.note_table_busy");
+                }
+                None => {
+                    d.notes.push("diagnostics.note_table_position");
+                }
+            },
+            ViewMode::Tree => match self.tree.cache.as_ref() {
+                Some((gen, _, Ok(result))) if *gen == self.layout_gen => {
+                    d.extras
+                        .extend(crate::core::diagnostics::tree_extras(&result.diff));
+                }
+                Some((_, _, Err(_))) => {
+                    d.notes.push("diagnostics.note_tree_unavailable");
+                }
+                _ => {
+                    d.notes.push("diagnostics.note_tree_busy");
+                }
+            },
+            ViewMode::Formatted => {
+                d.notes.push("diagnostics.note_formatted_view");
+            }
+            ViewMode::Semantic | ViewMode::Text => {}
+        }
+        let mut rules = crate::ui::compare_profile::parts(&self.opts);
+        if let Some(name) = self.rules.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            rules.insert(
+                0,
+                crate::i18n::trf("compare.profile_rules", &[("name", name.to_string())]),
+            );
+        }
+        (d, rules)
+    }
+
     pub fn statistics(&self) -> Vec<(String, diff::Stats)> {
         let n = self.n();
         let name = |a: usize, b: usize| format!("{} ↔ {}", self.side(a), self.side(b));
@@ -7442,6 +7528,31 @@ impl TextView {
         }
     }
 
+    /// Vertical and horizontal scroll offsets as last drawn.
+    pub fn scroll_offset(&self) -> (f32, f32) {
+        (self.scroll, self.hscroll)
+    }
+
+    /// Restores scroll without jumping to the caret; clears any pending scroll animation.
+    pub fn set_scroll_offset(&mut self, scroll: f32, hscroll: f32) {
+        self.scroll = scroll.max(0.0);
+        self.hscroll = hscroll;
+        self.scroll_to = None;
+        self.scroll_anim = None;
+    }
+
+    /// Expanded unchanged-fold starts (display rows), sorted.
+    pub fn expanded_folds(&self) -> Vec<usize> {
+        let mut folds: Vec<usize> = self.expanded.iter().copied().collect();
+        folds.sort_unstable();
+        folds
+    }
+
+    /// Restores which unchanged folds the user opened.
+    pub fn restore_expanded_folds(&mut self, folds: &[usize]) {
+        self.expanded = folds.iter().copied().collect();
+    }
+
     /// Goes to `line` (from 1) of the active pane. A text caret moves to the start of it.
     pub fn goto_line(&mut self, line: usize) {
         let line = line.saturating_sub(1);
@@ -8023,7 +8134,13 @@ impl TextView {
 
     /// The toolbars: how the files are shown, on a row of its own when there is a choice, and
     /// below it the differences, merging, editing and the view.
+    ///
+    /// A folder docked preview leaves them out: its strip already has the path, difference
+    /// counter and previous / next, and deeper views or edits open in a tab of their own.
     fn toolbar(&mut self, ui: &mut Ui, kinds: &FileKinds) {
+        if self.preview {
+            return;
+        }
         let modes = self.view_modes(kinds);
         if !modes.is_empty() {
             widgets::toolbar(ui, |ui| {
@@ -8081,7 +8198,7 @@ impl TextView {
         modes
     }
 
-    fn view_mode(&self) -> ViewMode {
+    pub fn view_mode(&self) -> ViewMode {
         if self.formatted_mode {
             ViewMode::Formatted
         } else if self.table_mode {
@@ -8124,6 +8241,13 @@ impl TextView {
                 let line = self.diff.rows.get(row)?.line(self.active_pane.min(1))?;
                 Some((self.active_pane.min(1), line + 1))
             });
+        }
+        if mode != ViewMode::Tree {
+            self.tree.pending_path = None;
+        }
+        if mode != ViewMode::Table && mode != ViewMode::Formatted {
+            self.table.pending_location_row = None;
+            self.table.pending_location_key = None;
         }
         // The Formatted view keeps which of Text and Table it was opened from.
         if mode != ViewMode::Formatted {
@@ -8273,7 +8397,11 @@ impl TextView {
             // The compare options in force; frozen reviews are read-only.
             let frozen = self.frozen_options.is_some();
             let profile_opts = self.frozen_options.as_deref().unwrap_or(&self.opts);
-            let copy = crate::ui::compare_profile::chip_copy(profile_opts, frozen);
+            let copy = crate::ui::compare_profile::chip_copy_with_rules(
+                profile_opts,
+                frozen,
+                self.rules.as_deref(),
+            );
             let profile_caption = if frozen {
                 "compare.profile_frozen"
             } else {
@@ -8326,7 +8454,7 @@ impl TextView {
             });
             if let Some(draft) = opts_edit {
                 let mut next = self.opts.clone();
-                crate::ui::compare_profile::apply_menu_fields(&mut next, &draft);
+                crate::ui::compare_profile::apply_profile_fields(&mut next, &draft);
                 self.set_options(&next);
                 let mut stored = next;
                 stored.unpackers.clear();
@@ -10070,6 +10198,51 @@ impl TextView {
         }
         let restore = self.table.restore.take();
         self.select_table_lines(restore);
+        self.apply_pending_table_location();
+    }
+
+    /// Applies a deferred Goto table row once `table.diff.rows` is populated.
+    fn apply_pending_table_location(&mut self) {
+        let Some(row) = self.table.pending_location_row else {
+            return;
+        };
+        if self.table.diff.rows.is_empty() {
+            return;
+        }
+        let key = self.table.pending_location_key.take();
+        self.table.pending_location_row = None;
+        let resolved = match key.as_deref() {
+            Some(k) => self.find_table_row_by_key(k),
+            None => (row < self.table.diff.rows.len()).then_some(row),
+        };
+        match resolved {
+            Some(resolved) => {
+                self.select_table_row(
+                    resolved,
+                    self.active_pane.min(self.n().saturating_sub(1)),
+                    0,
+                );
+            }
+            None => self.status = tr("msg.change_location_stale").to_string(),
+        }
+    }
+
+    /// Fingerprint of a table alignment row for shareable locations (side line indexes).
+    fn table_row_key(&self, row: usize) -> Option<String> {
+        let aligned = self.table.diff.rows.get(row)?;
+        let parts: Vec<String> = (0..self.n())
+            .map(|p| {
+                aligned
+                    .line(p)
+                    .map(|line| line.to_string())
+                    .unwrap_or_else(|| "-".into())
+            })
+            .collect();
+        Some(parts.join("|"))
+    }
+
+    fn find_table_row_by_key(&self, key: &str) -> Option<usize> {
+        (0..self.table.diff.rows.len()).find(|&r| self.table_row_key(r).as_deref() == Some(key))
     }
 
     /// Shows the rows matched by key, or keeps why they could not be.
@@ -12217,6 +12390,7 @@ impl TextView {
             self.rediff();
         }
         self.poll_table_job();
+        self.apply_pending_table_location();
         // matched when table mode is turned on, not while it is off
         if self.table_match.by_key()
             && self.n() == 2
@@ -12240,6 +12414,8 @@ impl TextView {
             ui.label(tr("table.invalid"));
             if widgets::bar_secondary_button(ui, tr("cmd.table_mode")).clicked() {
                 self.table_mode = false;
+                self.table.pending_location_row = None;
+                self.table.pending_location_key = None;
             }
             return;
         }
@@ -13139,7 +13315,7 @@ impl TextView {
                         ui.label(tr("label.line"));
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut g)
-                                .hint_text(format!("1 – {max}"))
+                                .hint_text(format!("{} · 1 – {max}", tr("dlg.goto_hint_location")))
                                 .desired_width(f32::INFINITY),
                         );
                         // Enter takes the keys from the field: look before giving them back.
@@ -13159,13 +13335,188 @@ impl TextView {
                     });
                 });
             if go {
-                if let Ok(line) = g.trim().parse::<usize>() {
+                let trimmed = g.trim();
+                let mut ok = false;
+                if let Ok(loc) = crate::core::change_explorer::parse_location(trimmed) {
+                    match self.apply_change_location(&loc) {
+                        Ok(()) => ok = true,
+                        Err(msg) => self.status = tr(msg).to_string(),
+                    }
+                } else if let Ok(line) = trimmed.parse::<usize>() {
                     self.goto_line(line);
+                    ok = true;
+                } else if !trimmed.is_empty() {
+                    self.status = tr("msg.change_location_not_found").to_string();
                 }
-            } else if open {
+                if ok {
+                    open = false;
+                }
+            }
+            if open {
                 self.goto = Some(g);
             }
         }
+    }
+
+    /// Table-row or tree-path location for the current selection, when those views are active.
+    pub fn structured_or_table_location(
+        &self,
+        file: String,
+    ) -> Option<crate::core::change_explorer::ChangeLocation> {
+        use crate::core::change_explorer::ChangeLocation;
+        if self.table_mode {
+            let row = self.table.selected?;
+            return Some(ChangeLocation::TableRecord {
+                file,
+                row,
+                key: self.table_row_key(row),
+            });
+        }
+        if self.tree_active {
+            let path = self.tree.view.selected.and_then(|row| {
+                let (_, _, Ok(result)) = self.tree.cache.as_ref()? else {
+                    return None;
+                };
+                result.diff.path(0, row).or_else(|| result.diff.path(1, row))
+            })?;
+            return Some(ChangeLocation::StructuredPath { file, path });
+        }
+        None
+    }
+
+    /// Applies a shareable change location to this text comparison.
+    ///
+    /// Returns an i18n key when the location does not belong here.
+    pub fn apply_change_location(
+        &mut self,
+        loc: &crate::core::change_explorer::ChangeLocation,
+    ) -> Result<(), &'static str> {
+        use crate::core::change_explorer::ChangeLocation;
+        match loc {
+            ChangeLocation::FolderFile { file } => {
+                if self.location_file_matches(file) {
+                    Ok(())
+                } else {
+                    Err("msg.change_location_wrong_file")
+                }
+            }
+            ChangeLocation::TextHunk { file, block } => {
+                if !self.location_file_matches(file) {
+                    return Err("msg.change_location_wrong_file");
+                }
+                let block = crate::core::change_explorer::resolve_text_hunk_block_filtered(
+                    file,
+                    *block,
+                    &self.diff,
+                    |b| b < self.diff.blocks.len() && !self.diff.blocks[b].ignored,
+                )?;
+                self.select_block(block);
+                Ok(())
+            }
+            ChangeLocation::BinaryRange { .. } => Err("msg.change_location_wrong_file"),
+            ChangeLocation::TableRecord { file, row, key } => {
+                if !self.location_file_matches(file) {
+                    return Err("msg.change_location_wrong_file");
+                }
+                // `offered_views` excludes the mode already shown.
+                if self.view_mode() != ViewMode::Table
+                    && !self.offered_views().contains(&ViewMode::Table)
+                {
+                    return Err("msg.change_location_not_found");
+                }
+                if !self.table.diff.rows.is_empty() {
+                    let resolved = match key.as_deref() {
+                        Some(k) => self.find_table_row_by_key(k),
+                        None => (*row < self.table.diff.rows.len()).then_some(*row),
+                    };
+                    let Some(resolved) = resolved else {
+                        return Err("msg.change_location_stale");
+                    };
+                    self.set_view_mode(ViewMode::Table);
+                    self.table.pending_location_row = None;
+                    self.table.pending_location_key = None;
+                    self.select_table_row(
+                        resolved,
+                        self.active_pane.min(self.n().saturating_sub(1)),
+                        0,
+                    );
+                    return Ok(());
+                }
+                // Empty during keyed recompute / before first paint: defer like Tree Goto.
+                self.set_view_mode(ViewMode::Table);
+                self.table.pending_location_row = Some(*row);
+                self.table.pending_location_key = key.clone();
+                Ok(())
+            }
+            ChangeLocation::StructuredPath { file, path } => {
+                if !self.location_file_matches(file) {
+                    return Err("msg.change_location_wrong_file");
+                }
+                if self.view_mode() != ViewMode::Tree
+                    && !self.offered_views().contains(&ViewMode::Tree)
+                {
+                    return Err("msg.change_location_not_found");
+                }
+                let paths = [Some(path.clone()), Some(path.clone())];
+                let format = self.analysis_format();
+                let keys = format!(
+                    "{}\u{1f}{}",
+                    format.map(|f| f.label()).unwrap_or(""),
+                    self.tree.view.applied_keys.trim()
+                );
+                let cache_current = self.tree.cache.as_ref().is_some_and(|(g, k, r)| {
+                    *g == self.layout_gen && *k == keys && r.is_ok()
+                });
+                if cache_current {
+                    let Some((_, _, Ok(result))) = self.tree.cache.as_ref() else {
+                        return Err("msg.change_location_not_found");
+                    };
+                    let Some(row) = result.diff.row_at_path(&paths) else {
+                        return Err("msg.change_location_stale");
+                    };
+                    let diff = result.diff.clone();
+                    self.set_view_mode(ViewMode::Tree);
+                    self.tree.cursor = None;
+                    self.tree.pending_path = None;
+                    self.tree.view.select(&diff, row);
+                    self.tree_active = true;
+                    return Ok(());
+                }
+                // Stale, cold, or evicted: switch to Tree and select once tree_ui fills cache.
+                self.set_view_mode(ViewMode::Tree);
+                self.tree.cursor = None;
+                self.tree.pending_path = Some(path.clone());
+                Ok(())
+            }
+        }
+    }
+
+    fn location_file_matches(&self, file: &str) -> bool {
+        let want = file.replace('\\', "/");
+        let base = std::path::Path::new(&want)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(file);
+        let path_ok = |s: &str| {
+            if s == want {
+                return true;
+            }
+            if !want.contains('/') {
+                return std::path::Path::new(s).file_name().and_then(|n| n.to_str()) == Some(base);
+            }
+            // Path-component suffix: avoids `mylib/util.rs` matching `lib/util.rs`.
+            let path: Vec<_> = std::path::Path::new(s).components().collect();
+            let suffix: Vec<_> = std::path::Path::new(&want).components().collect();
+            path.len() >= suffix.len() && path[path.len() - suffix.len()..] == suffix[..]
+        };
+        self.panes.iter().any(|p| {
+            p.doc.path.as_ref().is_some_and(|path| {
+                path_ok(&path.to_string_lossy().replace('\\', "/"))
+            })
+        }) || self.title().split(" ↔ ").any(|part| {
+            let name = part.trim().trim_end_matches('*');
+            name == want || (!want.contains('/') && name == base)
+        })
     }
 
     /// Works out the edited lines of every pane, when they are marked.
@@ -14129,6 +14480,7 @@ impl TextView {
                         if widgets::bar_secondary_button(ui, tr("analysis.text_fallback")).clicked()
                         {
                             self.tree_mode = false;
+                            self.tree.pending_path = None;
                         }
                         retry =
                             widgets::bar_secondary_button(ui, tr("analysis.tree_retry")).clicked();
@@ -14146,6 +14498,22 @@ impl TextView {
                 self.tree.view.select(&result.diff, row);
             }
         }
+        if let Some(path) = self.tree.pending_path.take() {
+            // Wait for the cache that matches this layout/keys; keep pending otherwise.
+            if (generation, keys.as_str()) == (want.0, want.1.as_str()) {
+                self.tree.view.attach(&result.diff);
+                let paths = [Some(path.clone()), Some(path)];
+                match result.diff.row_at_path(&paths) {
+                    Some(row) => self.tree.view.select(&result.diff, row),
+                    None => {
+                        self.tree.view.message =
+                            Some(crate::i18n::tr("msg.change_location_stale").to_owned());
+                    }
+                }
+            } else {
+                self.tree.pending_path = Some(path);
+            }
+        }
         let titles = [self.panes[0].doc.title(), self.panes[1].doc.title()];
         self.tree.view.owner = Some(self.id);
         let action = self
@@ -14158,6 +14526,7 @@ impl TextView {
                 self.show_line(side, line.saturating_sub(1));
                 self.tree_mode = false;
                 self.tree_active = false;
+                self.tree.pending_path = None;
             }
             None => {}
         }
@@ -14521,7 +14890,7 @@ impl TextView {
         let tabs = self.panel_tabs();
         if self.drawer_open && !tabs.is_empty() {
             let mut tab = self.drawer_tab;
-            widgets::drawer(
+            if widgets::drawer(
                 ui,
                 self.id.with("drawer"),
                 self.drawer_memory,
@@ -14537,7 +14906,10 @@ impl TextView {
                     }
                     self.verification_ui(verify.then_some(ui), cfg);
                 },
-            );
+            ) {
+                // Overlay drawer: click the dimmed compare to close and restore full width.
+                self.drawer_open = false;
+            }
             self.drawer_tab = tab;
         } else {
             self.verification_ui(None, cfg);
@@ -14555,7 +14927,9 @@ impl TextView {
             let color = widgets::pal(ui).success;
             widgets::info_bar(ui, Icon::Check, tr("msg.identical"), color);
         }
+        // A docked preview leaves merging for a tab: its strip already has previous / next.
         if self.n() == 3
+            && !self.preview
             && !self.table_mode
             && (self.significant().next().is_some() || self.panes[1].doc.modified)
         {
@@ -15856,6 +16230,10 @@ impl TextView {
                             }
                         }
                     }
+                    ui.separator();
+                    if ui.button(tr("menu.comparison_diagnostics")).clicked() {
+                        action = Some(MenuAction::Diagnostics);
+                    }
                     if action.is_some() {
                         ui.close();
                     }
@@ -15886,6 +16264,7 @@ impl TextView {
                 MenuAction::AddRule(kind, r, p) => {
                     self.rule_request = Some(self.rule_draft(kind, r, p));
                 }
+                MenuAction::Diagnostics => self.diagnostics_request = true,
             }
         }
 
@@ -15997,6 +16376,42 @@ impl TextView {
 
         self.goto_window(ui);
     }
+
+    /// Drops layout, inline/highlight caches and syntax spans rebuilt when the tab is drawn
+    /// again. Keeps documents, diffs, undo, scroll, caret and bookmarks.
+    pub(crate) fn release_recomputable_caches(&mut self) {
+        self.inline_cache.clear();
+        self.inline_frame.clear();
+        *self.highlight_cache.borrow_mut() = HighlightCache::default();
+        self.layout = Layout::default();
+        self.unified_lines = None;
+        *self.open_cache.borrow_mut() = Default::default();
+        for pane in &mut self.panes {
+            pane.hl = None;
+            pane.hl_dirty = true;
+        }
+        // Structured / document views are expensive; drop recomputable results and cancel jobs.
+        self.semantic_cache = None;
+        self.semantic_job = None;
+        self.tree.cache = None;
+        self.tree.job = None;
+        // Keep pending_path like table pending_location_* so Goto survives tab eviction.
+        self.formatted.view = None;
+        self.formatted.job = None;
+        self.merge_preview = None;
+        self.merge_preview_job = None;
+        self.merge_validation = None;
+        // Table keyed match and alternate cell values rebuild on draw; keep docs/diff/selection.
+        self.table.keyed = None;
+        self.table.job = None;
+        self.table.other = None;
+        self.table.other_job = None;
+        self.table.hint = None;
+        self.table.key_hints = None;
+        self.table.changed_columns = None;
+        self.table.sheets = None;
+        self.table.header_guess.set(None);
+    }
 }
 
 /// Bytes held by a list of lines: the list and each line's text.
@@ -16098,9 +16513,9 @@ impl TextView {
 /// with the frame it is drawn in. Each stage also reports the process's resident memory after
 /// it, to tell where memory goes; the benchmark runner measures the peak.
 pub(crate) fn render_bench(dir: &std::path::Path) -> String {
-    use crate::core::bench::rss_mib;
+    use crate::core::bench::{process_cpu_ms, rss_mib};
     use std::fmt::Write as _;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
     let cfg = Config::default();
     let colors = theme::colors(false);
     let mut stages: Vec<(&str, String, Option<f64>)> = Vec::new();
@@ -16186,6 +16601,25 @@ pub(crate) fn render_bench(dir: &std::path::Path) -> String {
         .map(|(what, b)| format!("{what} {:.0} MiB", b as f64 / (1 << 20) as f64))
         .collect();
     stages.push(("held", held.join(" + "), None));
+
+    // Quiet window: no further work, sample process CPU over a short sleep.
+    let cpu0 = process_cpu_ms();
+    let quiet = Instant::now();
+    std::thread::sleep(Duration::from_millis(250));
+    let wall = quiet.elapsed();
+    let idle = match (cpu0, process_cpu_ms()) {
+        (Some(a), Some(b)) => {
+            let cpu = (b - a).max(0.0);
+            let pct = if wall.as_secs_f64() > 0.0 {
+                100.0 * cpu / (wall.as_secs_f64() * 1_000.0)
+            } else {
+                0.0
+            };
+            format!("{pct:.1}% over {:.0} ms (cpu {cpu:.1} ms)", ms(wall))
+        }
+        _ => "n/a".into(),
+    };
+    stages.push(("idle cpu", idle, rss_mib()));
 
     let mut out = format!("{rows} rows, {blocks} differences;");
     for (what, value, rss) in stages {
@@ -17984,6 +18418,58 @@ mod tests {
         v.save_pane(1).unwrap();
         assert!(!v.diff.is_identical());
         assert_eq!(std::fs::read(&paths[1]).unwrap(), b"ONE\ntwo\nthree\n");
+    }
+
+    /// Releasing recomputable caches clears layout and inline/highlight work without touching
+    /// the documents, diff result, scroll or caret.
+    #[test]
+    fn release_recomputable_caches_keeps_edits_and_navigation() {
+        let left: Vec<String> = (0..200).map(|i| format!("left {i} old")).collect();
+        let right: Vec<String> = (0..200).map(|i| format!("right {i} new")).collect();
+        let mut v = TextView::new(
+            vec![
+                TextDoc::from_text(None, &(left.join("\n") + "\n")),
+                TextDoc::from_text(None, &(right.join("\n") + "\n")),
+            ],
+            &Config::default(),
+        );
+        v.ensure_layout(0, 4);
+        v.ensure_inline(5);
+        v.scroll = 12.0;
+        v.cur_block = Some(0);
+        let rows = v.diff.rows.len();
+        let blocks = v.diff.blocks.len();
+        assert!(!v.inline_cache.is_empty());
+        assert!(v.layout.key.is_some());
+
+        v.release_recomputable_caches();
+
+        assert!(v.inline_cache.is_empty());
+        assert!(v.layout.key.is_none());
+        assert!(v.layout.lines.is_empty());
+        assert!(v.unified_lines.is_none());
+        assert!(v.panes.iter().all(|p| p.hl.is_none() && p.hl_dirty));
+        assert_eq!(v.diff.rows.len(), rows);
+        assert_eq!(v.diff.blocks.len(), blocks);
+        assert_eq!(v.scroll, 12.0);
+        assert_eq!(v.cur_block, Some(0));
+        assert_eq!(v.panes[0].doc.lines.len(), 200);
+        v.tree.cache = Some((1, String::new(), Err("cached".into())));
+        v.table.keyed = Some(Box::new(Err(table_match::Problem::Failed)));
+        v.release_recomputable_caches();
+        assert!(v.semantic_cache.is_none());
+        assert!(v.tree.cache.is_none());
+        assert!(v.formatted.view.is_none());
+        assert!(v.table.keyed.is_none());
+        assert!(v.table.job.is_none());
+        assert!(v.table.other.is_none());
+        v.tree.pending_path = Some("/a/b".into());
+        v.table.pending_location_row = Some(3);
+        v.table.pending_location_key = Some("k".into());
+        v.release_recomputable_caches();
+        assert_eq!(v.tree.pending_path.as_deref(), Some("/a/b"));
+        assert_eq!(v.table.pending_location_row, Some(3));
+        assert_eq!(v.table.pending_location_key.as_deref(), Some("k"));
     }
 
     /// The inline differences kept stay within their bound however far the view goes, and a

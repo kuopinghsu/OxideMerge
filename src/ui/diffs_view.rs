@@ -9,10 +9,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    pos2, vec2, Align, Align2, Color32, FontId, Layout, Rect, Sense, Stroke, Ui, UiBuilder,
+    pos2, vec2, Align, Align2, Color32, FontId, Key, Layout, Rect, Sense, Stroke, Ui, UiBuilder,
 };
 
 use crate::config::Config;
+use crate::core::change_explorer::{self, ChangeEntry, ChangeKind, ChangeLocation};
 use crate::core::comments;
 use crate::core::diff::{self, DiffOptions, DiffResult};
 use crate::core::folder::{CmpStatus, DirItem};
@@ -369,6 +370,8 @@ pub struct DiffsView {
     disk_checked: Instant,
     search: String,
     focus_search: bool,
+    /// Kind filter for the sidebar (None = all listed files).
+    kind_filter: Option<ChangeKind>,
     /// The selected difference: a file and the index of one of its differences.
     current: Option<(usize, usize)>,
     /// A file stepped to while it was still being read, which opens once read.
@@ -394,7 +397,15 @@ pub struct DiffsView {
     pub error: Option<String>,
     snapshot_options: Option<DiffOptions>,
     temps: Vec<std::sync::Arc<tempfile::TempDir>>,
+    goto_location: Option<String>,
     id: egui::Id,
+}
+
+impl DiffsView {
+    /// True when any side is locked against edits.
+    pub fn any_read_only(&self) -> bool {
+        self.read_only.iter().any(|&r| r)
+    }
 }
 
 pub struct Source {
@@ -422,6 +433,8 @@ struct Pending {
     at: At,
     forward: bool,
     steps: isize,
+    /// Shareable text-hunk block index to remap once the card finishes loading.
+    block: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -474,6 +487,7 @@ impl DiffsView {
             disk_checked: Instant::now(),
             search: String::new(),
             focus_search: false,
+            kind_filter: None,
             current: None,
             pending: None,
             synced: None,
@@ -488,6 +502,7 @@ impl DiffsView {
             stopped: src.stopped,
             error: None,
             temps: src.temps,
+            goto_location: None,
             id: egui::Id::unique(("diffs_view", folder, SystemTime::now())),
         };
         v.load((0..v.cards.len()).collect());
@@ -722,6 +737,7 @@ impl DiffsView {
         if let Some((cf, h)) = self.current.filter(|&(cf, _)| cf == f) {
             self.current = (left > 0).then_some((cf, h.min(left - 1)));
         }
+        self.clamp_current_to_filter();
     }
 
     /// Drops the changes to file `f` and reads it again, such as after it changed on disk.
@@ -1025,6 +1041,29 @@ impl DiffsView {
     }
 
     fn shown(&self, f: usize) -> bool {
+        if let Some(want) = self.kind_filter {
+            let item = &self.cards[f].item;
+            match want {
+                // Folder rows never carry these; keep content-differing files so open-card
+                // hunks (e.g. 3-way Conflict) can still be listed and filtered.
+                ChangeKind::Conflict | ChangeKind::Moved | ChangeKind::Ambiguous => {
+                    if item.status != crate::core::folder::CmpStatus::Different {
+                        return false;
+                    }
+                }
+                _ => {
+                    let Some(kind) = change_explorer::kind_from_folder_item(
+                        item.status,
+                        &item.exists[..self.n()],
+                    ) else {
+                        return false;
+                    };
+                    if kind != want {
+                        return false;
+                    }
+                }
+            }
+        }
         let q = self.search.trim();
         q.is_empty()
             || self.cards[f]
@@ -1032,6 +1071,229 @@ impl DiffsView {
                 .rel_path()
                 .to_lowercase()
                 .contains(&q.to_lowercase())
+    }
+
+    /// Session-scoped entries for the files currently listed (search + kind filter applied).
+    ///
+    /// Open cards also contribute hunk-level entries from their loaded compares. Entries are
+    /// rebuilt each frame; cross-edit stale/remap uses [`change_explorer::remap_text_hunk_entry`].
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn change_entries(&self) -> Vec<ChangeEntry> {
+        let n = self.n();
+        let mut out = Vec::new();
+        for f in 0..self.cards.len() {
+            if !self.shown(f) {
+                continue;
+            }
+            let item = &self.cards[f].item;
+            let rel = item.rel_path();
+            if let Some(e) = change_explorer::folder_file_entry(
+                &rel,
+                item.status,
+                &item.exists[..n],
+                f,
+            ) {
+                if self.kind_filter.is_none_or(|want| want == e.kind) {
+                    out.push(e);
+                }
+            }
+            let card = &self.cards[f];
+            if !card.open {
+                continue;
+            }
+            let Some(d) = card.diffs() else {
+                continue;
+            };
+            for &(block, _) in &d.hunks {
+                let kind = change_explorer::kind_from_block(&d.result, block);
+                if self.kind_filter.is_some_and(|want| want != kind) {
+                    continue;
+                }
+                let (_, kind_label) = html_report::kind(&d.result, block);
+                let ranges = d.result.blocks[block]
+                    .ranges
+                    .iter()
+                    .take(n)
+                    .map(html_report::line_range)
+                    .collect::<Vec<_>>()
+                    .join("  ↔  ");
+                let summary = format!("{kind_label} · {ranges}");
+                out.push(change_explorer::text_hunk_entry(&rel, block, kind, summary));
+            }
+        }
+        out
+    }
+
+    /// Maps a difference block index to its hunk row ordinal (`hunks[i].0 == block`).
+    fn block_to_hunk(d: &Diffs, block: usize) -> Option<usize> {
+        d.hunks.iter().position(|(b, _)| *b == block)
+    }
+
+    pub fn open_goto_location(&mut self) {
+        self.goto_location = Some(String::new());
+    }
+
+    /// Clears search/kind filters so Goto can reveal a card that was filtered out.
+    fn clear_location_filters(&mut self) {
+        if !self.search.is_empty() || self.kind_filter.is_some() {
+            self.search.clear();
+            self.kind_filter = None;
+            self.stale = true;
+            self.listed_selection = None;
+        }
+    }
+
+    /// Applies a shareable change location inside this All Differences tab.
+    pub fn apply_change_location(
+        &mut self,
+        loc: &ChangeLocation,
+    ) -> Result<(), &'static str> {
+        self.clear_location_filters();
+        match loc {
+            ChangeLocation::FolderFile { file } => {
+                let f = self.find_file(file)?;
+                self.reveal(f);
+                Ok(())
+            }
+            ChangeLocation::TextHunk { file, block } => {
+                let f = self.find_file(file)?;
+                if matches!(self.cards[f].body, Body::Loading) {
+                    self.wait_for(f, At::First, true);
+                    if let Some(p) = &mut self.pending {
+                        p.block = Some(*block);
+                    }
+                    return Ok(());
+                }
+                let h = self.resolve_hunk(f, *block)?;
+                let rel = self.cards[f].item.rel_path();
+                self.show_file(&rel, Some(h));
+                Ok(())
+            }
+            ChangeLocation::BinaryRange { file, .. }
+            | ChangeLocation::TableRecord { file, .. }
+            | ChangeLocation::StructuredPath { file, .. } => {
+                // Reveal the file card; binary/table/tree detail needs the opened viewer.
+                let f = self.find_file(file)?;
+                self.reveal(f);
+                Ok(())
+            }
+        }
+    }
+
+    fn find_file(&self, file: &str) -> Result<usize, &'static str> {
+        let want = file.replace('\\', "/");
+        let base = std::path::Path::new(&want)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|_| !want.contains('/'));
+        let matches: Vec<usize> = self
+            .cards
+            .iter()
+            .enumerate()
+            .filter_map(|(f, c)| {
+                let rel = c.item.rel_path().replace('\\', "/");
+                (rel == want || base.is_some_and(|b| rel == b || rel.ends_with(&format!("/{b}"))))
+                    .then_some(f)
+            })
+            .collect();
+        match matches.as_slice() {
+            [f] => Ok(*f),
+            [] => Err("msg.change_location_not_found"),
+            many => many
+                .iter()
+                .copied()
+                .find(|&f| self.cards[f].item.rel_path().replace('\\', "/") == want)
+                .ok_or("msg.change_location_not_found"),
+        }
+    }
+
+    fn resolve_hunk(&self, f: usize, block: usize) -> Result<usize, &'static str> {
+        let rel = self.cards[f].item.rel_path();
+        let Some(d) = self.cards[f].diffs() else {
+            return Err("msg.change_location_not_found");
+        };
+        let block = change_explorer::resolve_text_hunk_block_filtered(
+            &rel,
+            block,
+            &d.result,
+            |b| Self::block_to_hunk(d, b).is_some(),
+        )?;
+        Self::block_to_hunk(d, block).ok_or("msg.change_location_not_found")
+    }
+
+    fn goto_location_dialog(&mut self, ui: &Ui) {
+        let Some(mut text) = self.goto_location.take() else {
+            return;
+        };
+        let (mut keep, mut run) = (true, false);
+        widgets::modal(ui.ctx(), self.id.with("goto_location")).show(ui.ctx(), |ui| {
+            widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
+            let covered = egui::Popup::is_any_open(ui.ctx());
+            let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
+            let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
+            widgets::dialog_heading(ui, tr("dlg.goto_location"));
+            widgets::dialog_hint(ui, tr("hint.goto_location"));
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .hint_text("oxidemerge:v1:file:…")
+                    .desired_width(f32::INFINITY),
+            );
+            if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                run = true;
+            }
+            widgets::dialog_footer(ui, |ui| {
+                let ok = widgets::primary_button(ui, tr("btn.ok"));
+                let cancel = widgets::secondary_button(ui, tr("btn.cancel"));
+                run |= ok.clicked();
+                if cancel.clicked() || (!covered && ui.input(|i| i.key_pressed(Key::Escape))) {
+                    keep = false;
+                }
+                if let Some(keys) = keys {
+                    keys.end(ui.ctx(), &[&r, &ok, &cancel]);
+                }
+            });
+        });
+        if run {
+            match change_explorer::parse_location(text.trim()) {
+                Ok(loc) => {
+                    if let Err(msg) = self.apply_change_location(&loc) {
+                        self.status = tr(msg).to_string();
+                        self.goto_location = Some(text);
+                    }
+                }
+                Err(_) => {
+                    self.status = tr("msg.change_location_not_found").to_string();
+                    self.goto_location = Some(text);
+                }
+            }
+        } else if keep {
+            self.goto_location = Some(text);
+        }
+    }
+
+    /// Drops word-diff cell caches rebuilt when the tab is drawn again.
+    pub(crate) fn release_recomputable_caches(&mut self) {
+        self.cells.clear();
+    }
+
+    /// Whether hunk `h` of file `f` belongs under the current kind filter.
+    fn hunk_matches_filter(&self, f: usize, h: usize) -> bool {
+        let Some(want) = self.kind_filter else {
+            return true;
+        };
+        match want {
+            // File-level filters already applied in `shown`.
+            ChangeKind::Modified | ChangeKind::Added | ChangeKind::Removed => true,
+            ChangeKind::Conflict | ChangeKind::Moved | ChangeKind::Ambiguous => {
+                let Some(d) = self.cards[f].diffs() else {
+                    return true;
+                };
+                let Some(&(block, _)) = d.hunks.get(h) else {
+                    return false;
+                };
+                change_explorer::kind_from_block(&d.result, block) == want
+            }
+        }
     }
 
     fn rebuild(&mut self, row_h: f32) {
@@ -1046,9 +1308,17 @@ impl DiffsView {
                 if card.open {
                     match card.diffs() {
                         Some(d) if !d.hunks.is_empty() => {
+                            let mut any = false;
                             for (h, (_, rows)) in d.hunks.iter().enumerate() {
+                                if !self.hunk_matches_filter(f, h) {
+                                    continue;
+                                }
+                                any = true;
                                 self.lines.push(Line::Hunk(f, h));
                                 self.lines.extend(rows.clone().map(|r| Line::Row(f, r)));
+                            }
+                            if !any {
+                                self.lines.push(Line::Note(f));
                             }
                         }
                         _ => self.lines.push(Line::Note(f)),
@@ -1083,15 +1353,22 @@ impl DiffsView {
     /// Where next and previous stop, in order: every difference of the files listed, and the
     /// files still being read (`None`), which they wait for rather than pass over.
     fn stops(&self) -> Vec<(usize, Option<usize>)> {
-        (0..self.cards.len())
-            .filter(|&f| self.shown(f))
-            .flat_map(|f| {
-                let card = &self.cards[f];
-                let loading = matches!(card.body, Body::Loading);
-                let hunks = (0..card.hunk_count()).map(move |h| (f, Some(h)));
-                loading.then_some((f, None)).into_iter().chain(hunks)
-            })
-            .collect()
+        let mut out = Vec::new();
+        for f in 0..self.cards.len() {
+            if !self.shown(f) {
+                continue;
+            }
+            let card = &self.cards[f];
+            if matches!(card.body, Body::Loading) {
+                out.push((f, None));
+            }
+            for h in 0..card.hunk_count() {
+                if self.hunk_matches_filter(f, h) {
+                    out.push((f, Some(h)));
+                }
+            }
+        }
+        out
     }
 
     fn select(&mut self, target: (usize, usize)) {
@@ -1124,6 +1401,7 @@ impl DiffsView {
             at,
             forward,
             steps: 0,
+            block: None,
         });
         self.scroll_to = Some(Line::File(file));
         let name = self.cards[file].item.rel_path();
@@ -1143,13 +1421,42 @@ impl DiffsView {
         self.status.clear();
         let n = self.cards[p.file].hunk_count();
         if n == 0 {
-            self.step_past(p.file, p.forward);
+            if p.block.is_some() {
+                // Goto was waiting for this card; do not step to another file.
+                self.status = tr("msg.change_location_not_found").to_string();
+                self.reveal(p.file);
+            } else {
+                self.step_past(p.file, p.forward);
+            }
             return;
         }
-        let h = match p.at {
-            At::First => 0,
-            At::Last => n - 1,
-            At::Nth(h) => h.min(n - 1),
+        let h = if let Some(block) = p.block {
+            match self.resolve_hunk(p.file, block) {
+                Ok(h) => h,
+                Err(msg) => {
+                    self.status = tr(msg).to_string();
+                    self.reveal(p.file);
+                    return;
+                }
+            }
+        } else {
+            let picked = match p.at {
+                At::First => self.first_matching_hunk(p.file),
+                At::Last => self.last_matching_hunk(p.file),
+                At::Nth(h) => {
+                    let h = h.min(n - 1);
+                    self.hunk_matches_filter(p.file, h)
+                        .then_some(h)
+                        .or_else(|| self.first_matching_hunk(p.file))
+                }
+            };
+            match picked {
+                Some(h) => h,
+                None => {
+                    self.step_past(p.file, p.forward);
+                    return;
+                }
+            }
         };
         self.go((p.file, h));
         for _ in 0..p.steps.unsigned_abs() {
@@ -1244,15 +1551,38 @@ impl DiffsView {
             "nav.file_of",
             &[("n", n), ("total", shown.len().to_string())],
         );
-        if let (Some((_, h)), Some(card)) = (self.current, self.cards.get(f)) {
-            let total = card.hunk_count().to_string();
+        if let (Some((_, h)), Some(_)) = (self.current, self.cards.get(f)) {
+            let total = self.matching_hunk_count(f);
+            let n = self
+                .matching_hunk_ordinal(f, h)
+                .unwrap_or(h + 1)
+                .to_string();
             label.push_str(" · ");
             label.push_str(&trf(
                 "nav.diff_of",
-                &[("n", (h + 1).to_string()), ("total", total)],
+                &[("n", n), ("total", total.to_string())],
             ));
         }
         Some(label)
+    }
+
+    /// Selected file card and hunk ordinal for shareable change locations.
+    pub fn current_change_anchor(&self) -> Option<(usize, usize)> {
+        self.current
+    }
+
+    pub fn file_rel(&self, f: usize) -> Option<String> {
+        self.cards.get(f).map(|c| c.item.rel_path())
+    }
+
+    /// Difference block index for hunk ordinal `h` of file card `f` (`hunks[h].0`).
+    pub fn block_at(&self, f: usize, h: usize) -> Option<usize> {
+        self.cards
+            .get(f)?
+            .diffs()?
+            .hunks
+            .get(h)
+            .map(|(block, _)| *block)
     }
 
     /// The file now selected, once each time it changes, for the folder compare to select.
@@ -1279,7 +1609,14 @@ impl DiffsView {
         if matches!(self.cards[f].body, Body::Loading) {
             self.wait_for(f, at.map_or(At::First, At::Nth), true);
         } else if n > 0 {
-            self.go((f, at.unwrap_or(0).min(n - 1)));
+            let h = at
+                .map(|h| h.min(n - 1))
+                .filter(|&h| self.hunk_matches_filter(f, h))
+                .or_else(|| self.first_matching_hunk(f));
+            match h {
+                Some(h) => self.go((f, h)),
+                None => self.reveal(f),
+            }
         } else {
             self.reveal(f);
         }
@@ -1295,12 +1632,51 @@ impl DiffsView {
         .into()
     }
 
+    fn first_matching_hunk(&self, f: usize) -> Option<usize> {
+        (0..self.cards[f].hunk_count()).find(|&h| self.hunk_matches_filter(f, h))
+    }
+
+    fn last_matching_hunk(&self, f: usize) -> Option<usize> {
+        (0..self.cards[f].hunk_count())
+            .rev()
+            .find(|&h| self.hunk_matches_filter(f, h))
+    }
+
+    /// How many hunks of file `f` pass the current kind filter.
+    fn matching_hunk_count(&self, f: usize) -> usize {
+        (0..self.cards[f].hunk_count())
+            .filter(|&h| self.hunk_matches_filter(f, h))
+            .count()
+    }
+
+    /// 1-based ordinal of hunk `h` among filter-matching hunks of file `f`.
+    fn matching_hunk_ordinal(&self, f: usize, h: usize) -> Option<usize> {
+        self.hunk_matches_filter(f, h).then(|| {
+            (0..=h)
+                .filter(|&i| self.hunk_matches_filter(f, i))
+                .count()
+        })
+    }
+
+    /// Drops or remaps `current` when the kind filter hides the selected hunk.
+    fn clamp_current_to_filter(&mut self) {
+        let Some((f, h)) = self.current else {
+            return;
+        };
+        if f < self.cards.len() && self.shown(f) && self.hunk_matches_filter(f, h) {
+            return;
+        }
+        self.current = (f < self.cards.len() && self.shown(f))
+            .then(|| self.first_matching_hunk(f).map(|h| (f, h)))
+            .flatten();
+    }
+
     fn reveal(&mut self, f: usize) {
         if !self.cards[f].open {
             self.cards[f].open = true;
             self.stale = true;
         }
-        self.current = (self.cards[f].hunk_count() > 0).then_some((f, 0));
+        self.current = self.first_matching_hunk(f).map(|h| (f, h));
         self.pending = None;
         self.status.clear();
         self.scroll_to = Some(Line::File(f));
@@ -1343,6 +1719,7 @@ impl DiffsView {
         self.change(f, from, to, at, new, false);
         let left = self.cards[f].hunk_count();
         self.current = (left > 0).then_some((f, h.min(left.saturating_sub(1))));
+        self.clamp_current_to_filter();
     }
 
     /// Makes side `to` of file `f` the same as side `from`, written the same way too.
@@ -1362,6 +1739,7 @@ impl DiffsView {
         self.change(f, from, to, at, new, true);
         if self.current.is_some_and(|(cf, _)| cf == f) {
             self.current = (self.cards[f].hunk_count() > 0).then_some((f, 0));
+            self.clamp_current_to_filter();
         }
     }
 
@@ -1435,6 +1813,7 @@ impl DiffsView {
         d.recompute(&self.dopts);
         let n = d.hunks.len();
         self.current = (n > 0).then_some((u.file, 0));
+        self.clamp_current_to_filter();
         self.scroll_to = Some(Line::File(u.file));
         self.forget_cells(u.file);
         self.status.clear();
@@ -1507,6 +1886,7 @@ impl DiffsView {
             return;
         }
         self.cards_ui(ui, cfg, colors);
+        self.goto_location_dialog(ui);
     }
 
     fn toolbar(&mut self, ui: &mut Ui, cfg: &Config) {
@@ -1629,7 +2009,15 @@ impl DiffsView {
                     .font(theme::semibold(theme::size::dense()))
                     .color(p.text),
             );
-            ui.label(egui::RichText::new(self.cards.len().to_string()).color(p.text_dim));
+            // Count listed files (search/kind filter), not explorer entries (which include hunks).
+            let shown = (0..self.cards.len()).filter(|&f| self.shown(f)).count();
+            let total = self.cards.len();
+            let count = if shown == total {
+                total.to_string()
+            } else {
+                format!("{shown}/{total}")
+            };
+            ui.label(egui::RichText::new(count).color(p.text_dim));
         });
         if self.stopped {
             ui.add_space(4.0);
@@ -1650,6 +2038,53 @@ impl DiffsView {
             self.stale = true;
             self.listed_selection = None;
         }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let chip = |ui: &mut Ui, label: &str, active: bool| {
+                let p = pal(ui);
+                let fill = if active {
+                    p.accent.gamma_multiply(0.25)
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let stroke = if active { p.accent } else { p.border };
+                let text = if active { p.accent } else { p.text_dim };
+                ui.add(
+                    egui::Button::new(egui::RichText::new(label).color(text).size(theme::size::small()))
+                        .fill(fill)
+                        .stroke(Stroke::new(1.0, stroke)),
+                )
+                .clicked()
+            };
+            if chip(ui, tr("change_explorer.filter_all"), self.kind_filter.is_none()) {
+                self.kind_filter = None;
+                self.stale = true;
+                self.listed_selection = None;
+                self.clamp_current_to_filter();
+            }
+            // Folder adapters produce Modified/Added/Removed; Conflict comes from open-card
+            // 3-way hunks. Moved/Ambiguous stay off until a viewer adapter emits them.
+            let mut kinds = vec![
+                ChangeKind::Modified,
+                ChangeKind::Added,
+                ChangeKind::Removed,
+            ];
+            if self.n() == 3 {
+                kinds.push(ChangeKind::Conflict);
+            }
+            for kind in kinds {
+                if chip(
+                    ui,
+                    tr(kind.label_key()),
+                    self.kind_filter == Some(kind),
+                ) {
+                    self.kind_filter = Some(kind);
+                    self.stale = true;
+                    self.listed_selection = None;
+                    self.clamp_current_to_filter();
+                }
+            }
+        });
         ui.add_space(6.0);
         let listed: Vec<usize> = (0..self.cards.len()).filter(|&f| self.shown(f)).collect();
         let current_file = self
@@ -1683,6 +2118,11 @@ impl DiffsView {
                     ui.ctx().request_repaint();
                 }
                 for &f in &listed[range] {
+                    let count = match &self.cards[f].body {
+                        Body::Loading => "…".to_string(),
+                        Body::Note(..) => "–".to_string(),
+                        Body::Diffs(_) => self.matching_hunk_count(f).to_string(),
+                    };
                     let card = &self.cards[f];
                     let (rect, resp) = ui.allocate_exact_size(
                         vec2(ui.available_width(), list_row_h()),
@@ -1698,11 +2138,6 @@ impl DiffsView {
                     }
                     let dot = card_color(&p, card, n);
                     painter.circle_filled(pos2(rect.left() + 10.0, rect.center().y), 3.5, dot);
-                    let count = match &card.body {
-                        Body::Loading => "…".to_string(),
-                        Body::Note(..) => "–".to_string(),
-                        Body::Diffs(d) => d.hunks.len().to_string(),
-                    };
                     let count_g = painter.layout_no_wrap(
                         count,
                         FontId::proportional(theme::size::small()),
@@ -2096,10 +2531,17 @@ impl DiffsView {
             .collect::<Vec<_>>()
             .join("  ↔  ");
         let mut job = LayoutJob::default();
+        let filtered_n = self.matching_hunk_count(f);
+        let filtered_i = self
+            .matching_hunk_ordinal(f, h)
+            .unwrap_or(h + 1);
         job.append(
             &trf(
                 "report.diff_n",
-                &[("i", (h + 1).to_string()), ("n", d.hunks.len().to_string())],
+                &[
+                    ("i", filtered_i.to_string()),
+                    ("n", filtered_n.to_string()),
+                ],
             ),
             0.0,
             TextFormat::simple(theme::semibold(theme::size::small()), fg),
@@ -2410,6 +2852,78 @@ fn line_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kind_filter_and_change_entries_match_folder_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut v, _) = view(
+            dir.path(),
+            &[
+                ("changed.txt", &[Some("a\n"), Some("b\n")]),
+                ("only_left.txt", &[Some("x\n"), None]),
+                ("only_right.txt", &[None, Some("y\n")]),
+            ],
+            vec![false, false],
+        );
+        let file_entries = |v: &DiffsView| {
+            v.change_entries()
+                .into_iter()
+                .filter(|e| matches!(e.location, ChangeLocation::FolderFile { .. }))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(file_entries(&v).len(), 3);
+        v.kind_filter = Some(ChangeKind::Modified);
+        let modified = file_entries(&v);
+        assert_eq!(modified.len(), 1);
+        assert_eq!(modified[0].file, "changed.txt");
+        assert_eq!(modified[0].kind, ChangeKind::Modified);
+        v.kind_filter = Some(ChangeKind::Removed);
+        let removed = file_entries(&v);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].file, "only_left.txt");
+        assert_eq!(removed[0].kind, ChangeKind::Removed);
+        v.kind_filter = Some(ChangeKind::Added);
+        let added = file_entries(&v);
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].file, "only_right.txt");
+        assert_eq!(added[0].kind, ChangeKind::Added);
+        // Conflict is hunk-level: Differents stay listed, but folder entries are not Conflicts.
+        v.kind_filter = Some(ChangeKind::Conflict);
+        assert!(v.shown(0), "content-differing file stays visible for Conflict");
+        assert!(!v.shown(1), "unique files are not Conflict candidates");
+        assert!(file_entries(&v).is_empty());
+    }
+
+    #[test]
+    fn open_cards_add_text_hunk_entries_and_goto_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut v, _) = view(
+            dir.path(),
+            &[(
+                "a.txt",
+                &[Some("one\ntwo\nthree\n"), Some("one\nTWO\nthree\n")],
+            )],
+            vec![false, false],
+        );
+        let entries = v.change_entries();
+        let hunks: Vec<_> = entries
+            .iter()
+            .filter(|e| matches!(e.location, ChangeLocation::TextHunk { .. }))
+            .collect();
+        assert_eq!(hunks.len(), 1);
+        let block = match &hunks[0].location {
+            ChangeLocation::TextHunk { block, .. } => *block,
+            _ => panic!("hunk entry"),
+        };
+        let d = v.cards[0].diffs().unwrap();
+        assert_eq!(DiffsView::block_to_hunk(d, block), Some(0));
+        let loc = ChangeLocation::TextHunk {
+            file: "a.txt".into(),
+            block,
+        };
+        v.apply_change_location(&loc).unwrap();
+        assert_eq!(v.current, Some((0, 0)));
+    }
 
     /// The headers' text is in the interface font: their rows grow with it.
     #[test]

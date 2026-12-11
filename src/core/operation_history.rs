@@ -163,6 +163,66 @@ fn session_summary(found: Found) -> OperationSummary {
     }
 }
 
+/// Lines describing what restoring a session would reopen, including changed sources.
+pub fn session_preview(found: &Found) -> Vec<String> {
+    let Ok(snapshot) = &found.snapshot else {
+        return vec![found
+            .snapshot
+            .as_ref()
+            .err()
+            .cloned()
+            .unwrap_or_default()];
+    };
+    let mut lines = Vec::new();
+    for (i, tab) in snapshot.tabs.iter().enumerate() {
+        let name = tab
+            .tab
+            .paths
+            .iter()
+            .map(|p| redact_path(Path::new(p)))
+            .collect::<Vec<_>>()
+            .join(" ↔ ");
+        let unsaved = tab.unsaved.iter().flatten().count();
+        let changed: Vec<String> = tab
+            .changed_sources()
+            .into_iter()
+            .zip(tab.tab.paths.iter())
+            .filter(|(c, _)| *c)
+            .map(|(_, p)| redact_path(Path::new(p)))
+            .collect();
+        let mut line = format!("{}. {name}", i + 1);
+        if unsaved > 0 {
+            line.push_str(&format!(" — {unsaved} unsaved"));
+        }
+        if !changed.is_empty() {
+            line.push_str(&format!(" — changed: {}", changed.join(", ")));
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push("—".into());
+    }
+    lines
+}
+
+/// Lines describing what undoing a folder sync would reverse.
+pub fn sync_preview(u: &Unfinished) -> Vec<String> {
+    let src = redact_path(&u.roots[0]);
+    let dst = redact_path(&u.roots[1]);
+    let direction = if u.two_way {
+        format!("{src} ↔ {dst}")
+    } else if u.destination == 0 {
+        format!("{dst} → {src}")
+    } else {
+        format!("{src} → {dst}")
+    };
+    vec![
+        direction,
+        trf("op_history.sync_preview_changes", &[("n", u.changes.to_string())]),
+        crate::i18n::tr("op_history.sync_preview_note").to_string(),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +292,35 @@ mod tests {
         let s = remote_url::without_password("sftp://ann:secret@host/path");
         assert!(!s.contains("secret"), "{s}");
         assert!(s.contains("ann@host"), "{s}");
+    }
+
+    #[test]
+    fn session_preview_lists_unsaved_and_changed_sources() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a.txt"), d.path().join("b.txt"));
+        std::fs::write(&a, "one\n").unwrap();
+        std::fs::write(&b, "two\n").unwrap();
+        let tab = recovery::RecoveredTab {
+            tab: SessionTab {
+                paths: vec![a.display().to_string(), b.display().to_string()],
+                ..Default::default()
+            },
+            sources: vec![
+                recovery::Fingerprint::of(&a),
+                recovery::Fingerprint::of(&b),
+            ],
+            unsaved: vec![None, Some("edited\n".into())],
+            ..Default::default()
+        };
+        std::fs::write(&b, "changed\n").unwrap();
+        let found = recovery::Found {
+            path: d.path().join("session.json"),
+            snapshot: Ok(recovery::Snapshot::new(vec![tab.clone()], 0, 0)),
+        };
+        let lines = session_preview(&found);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("unsaved"), "{lines:?}");
+        assert!(lines[0].contains("changed"), "{lines:?}");
+        assert_eq!(tab.changed_sources(), [false, true]);
     }
 }

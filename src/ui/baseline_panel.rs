@@ -75,6 +75,14 @@ pub struct BaselinePanel {
     pub review_links: bool,
     /// The evidence path of the finding whose review link was clicked, for the folder compare.
     pub review_request: Option<String>,
+    /// When set, only findings for this release change id are listed.
+    focus_change_id: Option<String>,
+    /// Path awaiting resolution to [`Self::focus_change_id`] once a summary exists.
+    pending_investigate: Option<String>,
+    /// True after Investigate asked for a compare that has not finished yet.
+    investigate_compare: bool,
+    /// True when the last Investigate path was not in the summary (drives the miss banner).
+    investigate_miss: bool,
 }
 impl BaselinePanel {
     pub fn with_review_links() -> Self {
@@ -87,6 +95,92 @@ impl BaselinePanel {
         self.job = None;
         self.result = None;
         self.error.clear();
+        self.focus_change_id = None;
+        self.pending_investigate = None;
+        self.investigate_compare = false;
+        self.clear_investigate_miss();
+    }
+
+    fn clear_investigate_miss(&mut self) {
+        if self.investigate_miss {
+            self.investigate_miss = false;
+            self.error.clear();
+        }
+    }
+
+    /// Open potential-impact findings for the folder item at `path` (rel path).
+    /// Enables impact analysis and focuses the list once a summary is available.
+    pub fn investigate_path(&mut self, path: String) {
+        self.impact_enabled = true;
+        self.focus_change_id = None;
+        self.clear_investigate_miss();
+        self.pending_investigate = Some(path);
+        let needs_impact = self
+            .result
+            .as_ref()
+            .is_none_or(|r| r.impact.is_none());
+        if needs_impact {
+            // Drop an in-flight compare that cannot produce impact findings, then restart.
+            if self.job.take().is_some() {
+                self.result = None;
+                self.error.clear();
+            }
+            self.investigate_compare = true;
+        }
+        if let Some(result) = self.result.clone().filter(|r| r.impact.is_some()) {
+            self.resolve_investigate_focus(&result);
+        }
+    }
+
+    pub fn clear_investigate_focus(&mut self) {
+        self.focus_change_id = None;
+        self.pending_investigate = None;
+        self.investigate_compare = false;
+        self.clear_investigate_miss();
+    }
+
+    fn resolve_investigate_focus(&mut self, result: &ResultSet) {
+        let Some(path) = self.pending_investigate.clone() else {
+            return;
+        };
+        // Result is in: either we focused a change, or the path is not in the summary.
+        // Clear pending either way so findings are not filtered into an empty list forever.
+        self.pending_investigate = None;
+        if let Some(change) = result.summary.changes.iter().find(|c| {
+            c.path == path || c.old_path.as_deref() == Some(path.as_str())
+        }) {
+            self.clear_investigate_miss();
+            self.focus_change_id = Some(change.id.clone());
+        } else {
+            // Keep a focus id that matches nothing so findings stay filtered empty.
+            // No focus banner: focus_label skips empty ids.
+            self.focus_change_id = Some(String::new());
+            self.investigate_miss = true;
+            self.error = tr("impact.none_for_focus").into();
+        }
+    }
+
+    fn focus_label(&self, result: &ResultSet) -> Option<String> {
+        if let Some(id) = &self.focus_change_id {
+            if id.is_empty() {
+                return None;
+            }
+            return result
+                .summary
+                .changes
+                .iter()
+                .find(|c| c.id == *id)
+                .map(|c| c.path.clone())
+                .or_else(|| Some(id.clone()));
+        }
+        self.pending_investigate.clone()
+    }
+
+    fn finding_in_focus(&self, finding: &impact::ImpactFinding) -> bool {
+        match &self.focus_change_id {
+            Some(id) => finding.origin_change_id == *id,
+            None => self.pending_investigate.is_none(),
+        }
     }
     pub fn ui(
         &mut self,
@@ -122,6 +216,10 @@ impl BaselinePanel {
         let mut open_files = None;
         let mut resplit = None;
         let mut restore = false;
+        let mut clear_focus = false;
+        let mut focus_id: Option<String> = None;
+        let mut dismiss_id: Option<String> = None;
+        let mut review_path: Option<String> = None;
         {
             let mut changed = false;
             ui.horizontal(|ui| {
@@ -208,10 +306,18 @@ impl BaselinePanel {
                 self.job = None;
                 self.result = None;
                 self.error.clear();
+                self.focus_change_id = None;
+                self.pending_investigate = None;
+                self.clear_investigate_miss();
             }
-            if widgets::primary_button(ui, tr("baseline.compare")).clicked() {
+            if widgets::primary_button(ui, tr("baseline.compare")).clicked()
+                || self.investigate_compare
+            {
+                self.investigate_compare = false;
                 self.result = None;
                 self.error.clear();
+                self.focus_change_id = None;
+                self.clear_investigate_miss();
                 self.split.clear();
                 let specs = [
                     BaselineSpec::parse(&self.specs[0]),
@@ -236,7 +342,11 @@ impl BaselinePanel {
                             )
                         }));
                     }
-                    _ => self.error = tr("baseline.invalid").into(),
+                    _ => {
+                        self.error = tr("baseline.invalid").into();
+                        self.pending_investigate = None;
+                        self.investigate_compare = false;
+                    }
                 }
             }
             if let Some(job) = &mut self.job {
@@ -251,9 +361,14 @@ impl BaselinePanel {
                             if fresh {
                                 self.dismissed.clear();
                             }
+                            self.resolve_investigate_focus(&r);
                             self.result = Some(Arc::new(r));
                         }
-                        Err(e) => self.error = e.to_string(),
+                        Err(e) => {
+                            self.error = e.to_string();
+                            self.pending_investigate = None;
+                            self.investigate_compare = false;
+                        }
                     };
                     self.job = None;
                 }
@@ -415,7 +530,10 @@ impl BaselinePanel {
                                 },
                             );
                             ui.horizontal(|ui| {
-                                if ui.selectable_label(false, label).clicked() {
+                                let focused =
+                                    self.focus_change_id.as_deref() == Some(change.id.as_str());
+                                if ui.selectable_label(focused, label).clicked() {
+                                    focus_id = Some(change.id.clone());
                                     open_files = Some(open_change(result, change));
                                 }
                                 if change.high_priority() {
@@ -485,14 +603,29 @@ impl BaselinePanel {
                     for note in &impact.notes {
                         ui.colored_label(widgets::pal(ui).warning, note);
                     }
+                    let focus_path = self.focus_label(result);
+                    if let Some(path) = &focus_path {
+                        ui.horizontal(|ui| {
+                            ui.label(trf("impact.focus", &[("path", path.clone())]));
+                            if widgets::compact_button(ui, tr("impact.clear_focus")).clicked() {
+                                clear_focus = true;
+                            }
+                        });
+                    }
+                    let focused: Vec<_> = impact
+                        .findings
+                        .iter()
+                        .filter(|f| !self.dismissed.contains(&f.id) && self.finding_in_focus(f))
+                        .collect();
+                    let review_links = self.review_links;
                     egui::ScrollArea::vertical()
                         .id_salt("impact_rows")
                         .max_height(150.0)
                         .show(ui, |ui| {
-                            for finding in &impact.findings {
-                                if self.dismissed.contains(&finding.id) {
-                                    continue;
-                                }
+                            if focused.is_empty() {
+                                ui.small(tr("impact.none_for_focus"));
+                            }
+                            for finding in &focused {
                                 ui.horizontal(|ui| {
                                     if ui
                                         .selectable_label(
@@ -526,14 +659,14 @@ impl BaselinePanel {
                                             });
                                         }
                                     }
-                                    if self.review_links
+                                    if review_links
                                         && widgets::compact_button(ui, tr("impact.review"))
                                             .clicked()
                                     {
-                                        self.review_request = Some(finding.evidence.path.clone());
+                                        review_path = Some(finding.evidence.path.clone());
                                     }
                                     if widgets::compact_button(ui, tr("impact.dismiss")).clicked() {
-                                        self.dismissed.insert(finding.id.clone());
+                                        dismiss_id = Some(finding.id.clone());
                                     }
                                 });
                                 ui.monospace(&finding.evidence.excerpt);
@@ -542,6 +675,20 @@ impl BaselinePanel {
                         });
                 }
             }
+        }
+        if clear_focus {
+            self.clear_investigate_focus();
+        }
+        if let Some(id) = focus_id {
+            self.focus_change_id = Some(id);
+            self.pending_investigate = None;
+            self.clear_investigate_miss();
+        }
+        if let Some(id) = dismiss_id {
+            self.dismissed.insert(id);
+        }
+        if let Some(path) = review_path {
+            self.review_request = Some(path);
         }
         let rerun = resplit.is_some() || restore;
         if let Some(path) = resplit {

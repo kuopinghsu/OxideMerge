@@ -776,6 +776,8 @@ pub fn segmented_tips<T: PartialEq + Copy>(
         .floor()
         .clamp(0.0, f32::from(theme::space::XXS));
     let segment_h = height - 2.0 * (pad + stroke.width);
+    // Size the track to its segments. `row_of` would stretch to the full available width and
+    // leave an empty pill background beside short labels such as Dark / Light.
     egui::Frame::new()
         .fill(p.control_group)
         .stroke(stroke)
@@ -783,8 +785,10 @@ pub fn segmented_tips<T: PartialEq + Copy>(
         .corner_radius(theme::radius::MD)
         .inner_margin(Margin::symmetric(theme::space::XXS, pad as i8))
         .show(ui, |ui| {
-            row_of(ui, segment_h, |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+            ui.set_height(segment_h);
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.horizontal(|ui| {
+                ui.set_height(segment_h);
                 for (v, label, tip) in options {
                     let sel = *value == *v;
                     let mut r = paint_button(
@@ -2308,7 +2312,15 @@ pub fn empty_state(
 ) {
     let p = pal(ui);
     ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() * 0.3).max(24.0));
+        // Modest top inset so Retry / fallback actions stay in view in short panels
+        // (tree, semantic, formatted). Tall views still sit the block away from the top.
+        let room = ui.available_height();
+        let top = if room > 280.0 {
+            (room * 0.22).clamp(24.0, 96.0)
+        } else {
+            (room * 0.06).clamp(4.0, 20.0)
+        };
+        ui.add_space(top);
         match mark {
             StateMark::Icon(icon) => {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
@@ -2576,11 +2588,29 @@ pub fn card(ui: &Ui) -> egui::Frame {
         .inner_margin(Margin::same(theme::space::XL))
 }
 
-/// Side drawer on the right of `ui`, for panels that work beside the main view (review,
-/// verification, baselines). With more than one tab a segmented control picks one; `add`
-/// draws the picked tab. The rest of `ui` stays for the main view. Its width is the one
-/// dragged to last in any view's drawer named `memory`, in this run or one before; `id` is
-/// the view's own, for what it scrolls to.
+/// Narrowest / widest / default width of a side drawer, matching the push panel range.
+pub const DRAWER_MIN: f32 = 280.0;
+pub const DRAWER_MAX: f32 = 720.0;
+pub const DRAWER_DEFAULT: f32 = 360.0;
+
+/// Whether the side drawer should float over the comparison instead of shrinking it.
+///
+/// Same room budget as the vertical tab list: keep about [`crate::ui::tabs::MIN_COMPARE_WIDTH`]
+/// for the panes; below that, overlay so left/right reading width is preserved.
+pub fn drawer_overlays(available_width: f32) -> bool {
+    available_width.is_finite() && available_width < crate::ui::tabs::MIN_COMPARE_WIDTH + DRAWER_MIN
+}
+
+/// Side drawer on the right of `ui`, for panels that work beside the main view (changes,
+/// review, verification, baselines). With more than one tab a segmented control picks one;
+/// `add` draws the picked tab.
+///
+/// When there is room, it pushes the main view aside. When the window is too narrow to keep
+/// a readable two-pane compare beside it, it overlays the comparison instead (click the
+/// dimmed area to close). Returns `true` when an overlay drawer was dismissed that way.
+///
+/// Its width is the one dragged to last in any view's drawer named `memory`, in this run or
+/// one before; `id` is the view's own, for what it scrolls to.
 pub fn drawer<T: PartialEq + Copy>(
     ui: &mut Ui,
     id: egui::Id,
@@ -2588,46 +2618,117 @@ pub fn drawer<T: PartialEq + Copy>(
     tab: &mut T,
     tabs: &[(T, &str)],
     add: impl FnOnce(&mut Ui, T),
-) {
+) -> bool {
     let p = pal(ui);
     if !tabs.iter().any(|(t, _)| t == tab) {
         if let Some((t, _)) = tabs.first() {
             *tab = *t;
         }
     }
-    egui::Panel::right(remembered(memory))
+    let panel_id = remembered(memory);
+    let frame = egui::Frame::new()
+        .fill(p.frame_background)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .inner_margin(Margin::symmetric(theme::space::LG, theme::space::CONTROL));
+    if drawer_overlays(ui.available_width()) {
+        return drawer_overlay(ui, id, panel_id, frame, tab, tabs, add);
+    }
+    egui::Panel::right(panel_id)
         .resizable(true)
-        .default_size(360.0)
-        .size_range(280.0..=720.0)
-        .frame(
-            egui::Frame::new()
-                .fill(p.frame_background)
-                .stroke(Stroke::new(1.0_f32, p.border))
-                .inner_margin(Margin::symmetric(theme::space::LG, theme::space::CONTROL)),
-        )
+        .default_size(DRAWER_DEFAULT)
+        .size_range(DRAWER_MIN..=DRAWER_MAX)
+        .frame(frame)
         .show(ui, |ui| {
-            match tabs {
-                [] => return,
-                [(_, title)] => {
-                    ui.label(
-                        egui::RichText::new(*title).font(theme::semibold(theme::size::body())),
-                    );
-                }
-                _ => {
-                    segmented(ui, tab, tabs);
-                }
-            }
-            ui.add_space(6.0);
-            egui::ScrollArea::vertical()
-                .id_salt(id.with("scroll"))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    // Room between the panels' rows.
-                    ui.spacing_mut().item_spacing =
-                        Vec2::new(theme::space::MD as f32, theme::space::SM as f32);
-                    add(ui, *tab)
-                });
+            drawer_body(ui, id, tab, tabs, add);
         });
+    false
+}
+
+fn drawer_body<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    id: egui::Id,
+    tab: &mut T,
+    tabs: &[(T, &str)],
+    add: impl FnOnce(&mut Ui, T),
+) {
+    match tabs {
+        [] => return,
+        [(_, title)] => {
+            ui.label(egui::RichText::new(*title).font(theme::semibold(theme::size::body())));
+        }
+        _ => {
+            segmented(ui, tab, tabs);
+        }
+    }
+    ui.add_space(6.0);
+    egui::ScrollArea::vertical()
+        .id_salt(id.with("scroll"))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // Room between the panels' rows.
+            ui.spacing_mut().item_spacing =
+                Vec2::new(theme::space::MD as f32, theme::space::SM as f32);
+            add(ui, *tab);
+        });
+}
+
+/// Floating drawer over the comparison: keeps pane width, dismisses on a click outside.
+fn drawer_overlay<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    id: egui::Id,
+    panel_id: egui::Id,
+    frame: egui::Frame,
+    tab: &mut T,
+    tabs: &[(T, &str)],
+    add: impl FnOnce(&mut Ui, T),
+) -> bool {
+    let p = pal(ui);
+    let full = ui.max_rect();
+    let stored = egui::containers::panel::PanelState::load(ui.ctx(), panel_id)
+        .map(|s| s.size().x)
+        .unwrap_or(DRAWER_DEFAULT);
+    let width = stored
+        .clamp(DRAWER_MIN, DRAWER_MAX)
+        .min(full.width().max(1.0) * 0.92);
+    // Dim the comparison; a click here closes the overlay drawer. The drawer Area sits on
+    // a higher layer, so clicks on it do not reach this dim.
+    let dim = ui.interact(full, id.with("drawer_dim"), Sense::click());
+    ui.painter()
+        .rect_filled(full, 0.0, Color32::from_black_alpha(48));
+
+    let drawer_rect =
+        Rect::from_min_max(egui::pos2(full.right() - width, full.top()), full.max);
+    // Same id as Panel::right so a later push panel keeps this width.
+    ui.ctx().data_mut(|d| {
+        d.insert_persisted(
+            panel_id,
+            egui::containers::panel::PanelState {
+                outer_rect: drawer_rect,
+            },
+        );
+    });
+
+    let margin_y = frame.total_margin().top + frame.total_margin().bottom;
+    egui::Area::new(id.with("drawer_overlay"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(drawer_rect.min)
+        .default_size(drawer_rect.size())
+        .sense(Sense::click())
+        .show(ui.ctx(), |ui| {
+            ui.set_min_size(drawer_rect.size());
+            ui.set_max_size(drawer_rect.size());
+            frame.show(ui, |ui| {
+                ui.set_min_height((drawer_rect.height() - margin_y).max(1.0));
+                drawer_body(ui, id, tab, tabs, add);
+            });
+        });
+    // Left edge so the floating panel reads as covering, not part of the panes.
+    ui.painter().vline(
+        drawer_rect.left(),
+        drawer_rect.y_range(),
+        Stroke::new(1.0_f32, p.border),
+    );
+    dim.clicked()
 }
 
 /// The id of an optional panel that every view of a kind shares, so that its size, which egui
@@ -4127,6 +4228,16 @@ mod tests {
         set_menu_open(&ctx, id, false);
         set_overflow_owner(&ctx, 1);
         assert!(!menu_open(&ctx, id), "and it stays closed");
+    }
+
+    #[test]
+    fn the_side_drawer_overlays_only_when_the_compare_would_lose_its_room() {
+        let room = crate::ui::tabs::MIN_COMPARE_WIDTH + DRAWER_MIN;
+        assert!(!drawer_overlays(room));
+        assert!(!drawer_overlays(room + 40.0));
+        assert!(drawer_overlays(room - 1.0));
+        assert!(drawer_overlays(640.0));
+        assert!(!drawer_overlays(f32::INFINITY));
     }
 
     /// Runs a frame of a 400 × 300 window, showing a list of 30 items scrolling like a menu at

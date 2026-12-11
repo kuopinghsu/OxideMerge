@@ -1,6 +1,6 @@
 # Feature Comparison: OxideMerge vs. WinMerge vs. Meld vs. Beyond Compare vs. Araxis Merge
 
-**Review date:** December 10, 2026\
+**Review date:** December 11, 2026\
 **OxideMerge reference:** local `0.9.12` development (`Unreleased` in CHANGELOG; the latest published release is 0.9.10, November 27, 2026).\
 **Version:** 0.9.12 (unreleased).\
 **Other products, as documented on December 7, 2026:** WinMerge 2.16.60.2, Meld 3.24.1, Beyond Compare 5.2.8 (Standard and Pro), Araxis Merge 2026.1 (Standard and Professional).
@@ -19,6 +19,10 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 > This is a documentation-based comparison, not hands-on feature or performance validation. ✅ does not imply equal depth, implementation quality, or usability. ❌ means the documentation reviewed did not establish a capability; it is not proof that the capability is impossible. Rows describing OxideMerge-specific features (journals, review decisions, impact analysis and similar) are ❌ for another product whenever its documentation describes nothing comparable.
 
 ## Revision notes
+
+**December 11, 2026**
+
+- OxideMerge 0.9.12 (unreleased): *Comparison diagnostics*, *Operation History*, All Differences kind filters, shareable `oxidemerge:v1:` change locations, job `${input:NAME}` placeholders, and RuleSet `schema_version` / compare presets are documented. No competitor cell changed (depth on existing ✅ rows such as reports, jobs and recovery).
 
 **December 10, 2026**
 

@@ -2,18 +2,25 @@
 //!
 //! Adapters map viewer-specific results into [`ChangeEntry`] without re-running compares.
 
+use std::ops::Range;
+
 use super::analysis;
+use super::diff::{BlockKind, DiffResult};
 use super::folder::CmpStatus;
+use super::html_report;
 
 /// Kind of a listed change, when the source can tell them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[allow(dead_code)] // Moved/Ambiguous/Conflict reserved for later viewer adapters.
 pub enum ChangeKind {
     Added,
     Removed,
     Modified,
+    /// Reserved until a viewer adapter emits moves (see DiffsView kind chips).
+    #[allow(dead_code)]
     Moved,
     Conflict,
+    /// Reserved until a viewer adapter emits ambiguous changes.
+    #[allow(dead_code)]
     Ambiguous,
 }
 
@@ -34,8 +41,21 @@ impl ChangeKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChangeLocation {
     /// A difference block inside a text file of All Differences / a text tab.
-    #[allow(dead_code)] // Built by hunk adapters / tests until wired into DiffsView rows.
     TextHunk { file: String, block: usize },
+    /// A byte range inside a binary compare.
+    BinaryRange {
+        file: String,
+        start: u64,
+        end: u64,
+    },
+    /// A table (CSV) match row; `key` is optional matching-key evidence when known.
+    TableRecord {
+        file: String,
+        row: usize,
+        key: Option<String>,
+    },
+    /// A structured / XML tree node path (side-agnostic path string from the tree engine).
+    StructuredPath { file: String, path: String },
     /// A folder item that differs or exists on only some sides (no hunk yet).
     FolderFile { file: String },
 }
@@ -52,6 +72,25 @@ pub fn encode_location(loc: &ChangeLocation) -> String {
         ChangeLocation::TextHunk { file, block } => {
             format!("{LOCATION_PREFIX}hunk:{}:{block}", escape_loc_path(file))
         }
+        ChangeLocation::BinaryRange { file, start, end } => {
+            format!(
+                "{LOCATION_PREFIX}binary:{}:{start}:{end}",
+                escape_loc_path(file)
+            )
+        }
+        ChangeLocation::TableRecord { file, row, key } => match key {
+            Some(k) if !k.is_empty() => format!(
+                "{LOCATION_PREFIX}table:{}:{row}:{}",
+                escape_loc_path(file),
+                escape_loc_path(k)
+            ),
+            _ => format!("{LOCATION_PREFIX}table:{}:{row}", escape_loc_path(file)),
+        },
+        ChangeLocation::StructuredPath { file, path } => format!(
+            "{LOCATION_PREFIX}tree:{}:{}",
+            escape_loc_path(file),
+            escape_loc_path(path)
+        ),
     }
 }
 
@@ -71,6 +110,47 @@ pub fn parse_location(s: &str) -> Result<ChangeLocation, &'static str> {
         reject_absolute(&file)?;
         let block: usize = block.parse().map_err(|_| "invalid hunk index")?;
         Ok(ChangeLocation::TextHunk { file, block })
+    } else if let Some(rest) = rest.strip_prefix("binary:") {
+        let (mid, end_s) = rest.rsplit_once(':').ok_or("invalid binary location")?;
+        let (path, start_s) = mid.rsplit_once(':').ok_or("invalid binary location")?;
+        let file = unescape_loc_path(path)?;
+        reject_absolute(&file)?;
+        let start: u64 = start_s.parse().map_err(|_| "invalid binary offset")?;
+        let end: u64 = end_s.parse().map_err(|_| "invalid binary offset")?;
+        Ok(ChangeLocation::BinaryRange { file, start, end })
+    } else if let Some(rest) = rest.strip_prefix("table:") {
+        // table:path:row or table:path:row:key (path/key escaped so raw ':' only separates).
+        let parts: Vec<&str> = rest.splitn(3, ':').collect();
+        match parts.as_slice() {
+            [path, row_s] => {
+                let file = unescape_loc_path(path)?;
+                reject_absolute(&file)?;
+                let row: usize = row_s.parse().map_err(|_| "invalid table row")?;
+                Ok(ChangeLocation::TableRecord {
+                    file,
+                    row,
+                    key: None,
+                })
+            }
+            [path, row_s, key] => {
+                let file = unescape_loc_path(path)?;
+                reject_absolute(&file)?;
+                let row: usize = row_s.parse().map_err(|_| "invalid table row")?;
+                let key = unescape_loc_path(key)?;
+                Ok(ChangeLocation::TableRecord {
+                    file,
+                    row,
+                    key: (!key.is_empty()).then_some(key),
+                })
+            }
+            _ => Err("invalid table location"),
+        }
+    } else if let Some(rest) = rest.strip_prefix("tree:") {
+        let (path, node) = rest.rsplit_once(':').ok_or("invalid tree location")?;
+        let file = unescape_loc_path(path)?;
+        reject_absolute(&file)?;
+        let path = unescape_loc_path(node)?;
+        Ok(ChangeLocation::StructuredPath { file, path })
     } else {
         Err("unsupported location kind")
     }
@@ -119,6 +199,7 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const NAVIGATE: Self = Self {
         navigate: true,
         copy: false,
@@ -153,6 +234,104 @@ pub fn kind_from_folder_item(status: CmpStatus, exists: &[bool]) -> Option<Chang
     }
 }
 
+/// Maps a text difference block to an explorer kind.
+pub fn kind_from_block(result: &DiffResult, block: usize) -> ChangeKind {
+    let blk = &result.blocks[block];
+    if result.panes == 2 {
+        return match (blk.ranges[0].is_empty(), blk.ranges[1].is_empty()) {
+            (true, _) => ChangeKind::Added,
+            (_, true) => ChangeKind::Removed,
+            _ => ChangeKind::Modified,
+        };
+    }
+    match blk.kind {
+        BlockKind::Conflict => ChangeKind::Conflict,
+        _ => ChangeKind::Modified,
+    }
+}
+
+/// Fingerprint of a text block for remapping after recompute (same as HTML `data-cid`).
+pub fn block_fingerprint(path: &str, result: &DiffResult, block: usize) -> String {
+    let (kclass, _) = html_report::kind(result, block);
+    let ranges: Vec<Range<usize>> = result.blocks[block].ranges.to_vec();
+    html_report::change_fingerprint(path, kclass, &ranges)
+}
+
+/// Resolves a shareable text-hunk index against the current diff.
+///
+/// When `is_listed` says the stored index is no longer shown (for example a filtered hunk list),
+/// remaps through [`block_fingerprint`] while the change at that index is still present. Returns
+/// [`msg.change_location_stale`] when the index is out of range or the underlying change is gone.
+pub fn resolve_text_hunk_block_filtered(
+    path: &str,
+    block: usize,
+    result: &DiffResult,
+    mut is_listed: impl FnMut(usize) -> bool,
+) -> Result<usize, &'static str> {
+    if is_listed(block) {
+        return Ok(block);
+    }
+    if block < result.blocks.len() {
+        let fp = block_fingerprint(path, result, block);
+        if let Some(b) = remap_block_by_fingerprint(path, &fp, result) {
+            if is_listed(b) {
+                return Ok(b);
+            }
+        }
+    }
+    if block >= result.blocks.len() {
+        Err("msg.change_location_stale")
+    } else {
+        Err("msg.change_location_not_found")
+    }
+}
+
+/// Like [`resolve_text_hunk_block_filtered`], treating every in-range block as listed.
+#[allow(dead_code)]
+pub fn resolve_text_hunk_block(
+    path: &str,
+    block: usize,
+    result: &DiffResult,
+) -> Result<usize, &'static str> {
+    resolve_text_hunk_block_filtered(path, block, result, |_| true)
+}
+
+/// Finds the block with `fingerprint` in a recomputed result, if it is still listed.
+pub fn remap_block_by_fingerprint(
+    path: &str,
+    fingerprint: &str,
+    result: &DiffResult,
+) -> Option<usize> {
+    (0..result.blocks.len()).find(|&b| block_fingerprint(path, result, b) == fingerprint)
+}
+
+/// Updates a cached hunk entry after recompute; marks it stale when no block matches.
+///
+/// `before` is the diff result the entry's `block` index referred to. Explorer lists in
+/// DiffsView rebuild each frame; this helper is for panels that keep entries across edits.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn remap_text_hunk_entry(
+    entry: &mut ChangeEntry,
+    path: &str,
+    before: &DiffResult,
+    after: &DiffResult,
+) {
+    let ChangeLocation::TextHunk { block, .. } = entry.location else {
+        return;
+    };
+    let fingerprint = block_fingerprint(path, before, block);
+    if let Some(new) = remap_block_by_fingerprint(path, &fingerprint, after) {
+        entry.location = ChangeLocation::TextHunk {
+            file: entry.file.clone(),
+            block: new,
+        };
+        entry.kind = kind_from_block(after, new);
+        entry.stale = false;
+    } else {
+        entry.stale = true;
+    }
+}
+
 fn unique_kind(exists: &[bool]) -> ChangeKind {
     let n = exists.len();
     let has_left = exists.first().copied().unwrap_or(false);
@@ -169,6 +348,7 @@ fn unique_kind(exists: &[bool]) -> ChangeKind {
 }
 
 /// A file-level entry for All Differences (before or without a loaded hunk).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn folder_file_entry(
     rel: &str,
     status: CmpStatus,
@@ -196,7 +376,7 @@ pub fn folder_file_entry(
 }
 
 /// A hunk-level entry once a text file's differences are loaded.
-#[cfg(test)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn text_hunk_entry(
     rel: &str,
     block: usize,
@@ -255,6 +435,69 @@ mod tests {
     }
 
     #[test]
+    fn kind_from_block_two_way() {
+        use crate::core::diff::{self, DiffOptions};
+        let opts = DiffOptions::default();
+        let result = diff::compute(
+            &[&["base\n".to_string(), "line\n".to_string()], &["base\n".to_string(), "diff\n".to_string()]],
+            &opts,
+        );
+        assert_eq!(kind_from_block(&result, 0), ChangeKind::Modified);
+        let added = diff::compute(&[&[] as &[String], &["x\n".to_string()]], &opts);
+        assert_eq!(kind_from_block(&added, 0), ChangeKind::Added);
+        let removed = diff::compute(&[&["x\n".to_string()], &[] as &[String]], &opts);
+        assert_eq!(kind_from_block(&removed, 0), ChangeKind::Removed);
+    }
+
+    #[test]
+    fn block_fingerprint_and_remap_round_trip() {
+        use crate::core::diff::{self, DiffOptions};
+        let opts = DiffOptions::default();
+        let left = vec!["a\n".into(), "b\n".into()];
+        let right = vec!["a\n".into(), "B\n".into()];
+        let result = diff::compute(&[&left, &right], &opts);
+        let fp = block_fingerprint("x.txt", &result, 0);
+        assert_eq!(remap_block_by_fingerprint("x.txt", &fp, &result), Some(0));
+        let mut entry = text_hunk_entry("x.txt", 0, ChangeKind::Modified, "hunk");
+        remap_text_hunk_entry(&mut entry, "x.txt", &result, &result);
+        assert!(!entry.stale);
+        let gone = diff::compute(&[&left, &left], &opts);
+        remap_text_hunk_entry(&mut entry, "x.txt", &result, &gone);
+        assert!(entry.stale);
+    }
+
+    #[test]
+    fn binary_location_round_trips() {
+        let loc = ChangeLocation::BinaryRange {
+            file: "bin.dat".into(),
+            start: 16,
+            end: 32,
+        };
+        assert_eq!(parse_location(&encode_location(&loc)).unwrap(), loc);
+    }
+
+    #[test]
+    fn table_and_tree_location_round_trips() {
+        let table = ChangeLocation::TableRecord {
+            file: "data/a:b.csv".into(),
+            row: 4,
+            key: Some("id:7".into()),
+        };
+        assert_eq!(parse_location(&encode_location(&table)).unwrap(), table);
+        let plain = ChangeLocation::TableRecord {
+            file: "rows.csv".into(),
+            row: 0,
+            key: None,
+        };
+        assert_eq!(parse_location(&encode_location(&plain)).unwrap(), plain);
+        let tree = ChangeLocation::StructuredPath {
+            file: "cfg.xml".into(),
+            path: "/root/item[2]/attr".into(),
+        };
+        assert_eq!(parse_location(&encode_location(&tree)).unwrap(), tree);
+    }
+
+    #[test]
     fn text_hunk_entry_carries_block() {
         let e = text_hunk_entry("main.rs", 3, ChangeKind::Conflict, "conflict");
         assert_eq!(
@@ -265,6 +508,30 @@ mod tests {
             }
         );
         assert!(e.caps.copy && e.caps.review);
+    }
+
+    #[test]
+    fn resolve_text_hunk_respects_listed_blocks() {
+        use crate::core::diff::{self, DiffOptions};
+        let opts = DiffOptions::default();
+        let left = vec!["a\n".into(), "b\n".into(), "c\n".into(), "d\n".into()];
+        let right = vec!["A\n".into(), "b\n".into(), "C\n".into(), "d\n".into()];
+        let result = diff::compute(&[&left, &right], &opts);
+        assert!(result.blocks.len() > 1, "fixture needs multiple blocks");
+        let listed = |b: usize| b == 0;
+        assert_eq!(
+            resolve_text_hunk_block_filtered("p.txt", 0, &result, listed),
+            Ok(0)
+        );
+        let other = (1..result.blocks.len()).find(|&b| !listed(b)).unwrap();
+        assert_eq!(
+            resolve_text_hunk_block_filtered("p.txt", other, &result, listed),
+            Err("msg.change_location_not_found")
+        );
+        assert_eq!(
+            resolve_text_hunk_block_filtered("p.txt", result.blocks.len(), &result, |_| false),
+            Err("msg.change_location_stale")
+        );
     }
 
     #[test]

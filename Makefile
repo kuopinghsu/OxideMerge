@@ -41,7 +41,7 @@ DIST_DIR    := dist/$(DIST_NAME)
 
 .PHONY: all help build release opt-size run run-release demo demo-text demo-3way demo-3way-merge demo-3way-folder demo-conflict \
         demo-web demo-web-text demo-web-headings demo-web-tables \
-        test gui-smoke docker-test check check-platforms lint deny release-check fmt fmt-check ci install uninstall shell-register shell-unregister \
+        test gui-smoke ui-baselines bench bench-quick docker-test check check-platforms lint deny release-check fmt fmt-check ci install uninstall shell-register shell-unregister \
         languages dist appimage user-guide user-guide-pdf update-snapshots clean
 
 help:
@@ -64,7 +64,11 @@ help:
 	@echo '  demo-web-headings Web page compare of renamed, moved and re-levelled headings'
 	@echo '  demo-web-tables   Web page compare of tables: changed cells, rows and columns'
 	@echo '  test              Run the unit, window and command line tests'
-	@echo '  gui-smoke         Open real windows with the release build and check what they show'
+	@echo '  gui-smoke         Open real windows for each primary compare mode (needs a display or Xvfb)'
+	@echo '  ui-baselines      Capture/compare --ui-test scenario screenshots (UPDATE=1 to write baselines)'
+	@echo '  bench             Compare-engine benchmarks (release-size); see docs/benchmarks.md'
+	@echo '  bench-quick       Same benches with --release (faster to build, not package timing)'
+	@echo '                    Pass LARGE=1|2|3 ONLY=text RUNS=5 SAVE=path BASELINE=path'
 	@echo '  docker-test       Check Linux in a Docker container, with real test servers'
 	@echo '  check             Type-check all targets'
 	@echo '  check-platforms   Type-check for Windows, macOS and Linux'
@@ -136,6 +140,27 @@ test:
 
 gui-smoke: release
 	bash scripts/gui-smoke.sh $(RELEASE_BIN)
+
+# Per-platform UI screenshot baselines for --ui-test scenarios. UPDATE=1 writes/replaces PNGs.
+ui-baselines: release
+	bash scripts/ui-test-baselines.sh $(RELEASE_BIN) $(if $(UPDATE),--update,) $(ARGS)
+
+# Engine benchmarks; host metadata + results under target/bench/. See docs/benchmarks.md.
+bench:
+	bash scripts/bench-baseline.sh \
+		$(if $(LARGE),--large "$(LARGE)",) \
+		$(if $(ONLY),--only "$(ONLY)",) \
+		$(if $(RUNS),--runs "$(RUNS)",) \
+		$(if $(SAVE),--save "$(SAVE)",) \
+		$(if $(BASELINE),--baseline "$(BASELINE)",)
+
+bench-quick:
+	bash scripts/bench-baseline.sh --quick \
+		$(if $(LARGE),--large "$(LARGE)",) \
+		$(if $(ONLY),--only "$(ONLY)",) \
+		$(if $(RUNS),--runs "$(RUNS)",) \
+		$(if $(SAVE),--save "$(SAVE)",) \
+		$(if $(BASELINE),--baseline "$(BASELINE)",)
 
 docker-test:
 	bash scripts/docker-test.sh

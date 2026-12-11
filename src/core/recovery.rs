@@ -70,6 +70,36 @@ pub struct RecoveredTab {
     pub caret: Option<(usize, usize)>,
     /// For each side, its bookmarks: line (from 0) and name.
     pub bookmarks: Vec<Vec<(usize, String)>>,
+    /// Per-pane read-only locks when restoring a text, binary or image compare.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only: Vec<bool>,
+    /// Text view mode when not plain text: `table`, `formatted`, `semantic` or `tree`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    /// Folder compare filter specification when it differs from empty / session default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// Difference block indices marked resolved in a three-way merge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolved_conflicts: Vec<usize>,
+    /// Text compare vertical scroll in display rows, when not at the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll: Option<f32>,
+    /// Text compare horizontal scroll in pixels, when not at the left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hscroll: Option<f32>,
+    /// Expanded unchanged-fold starts (display row) for a text compare.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expanded_folds: Vec<usize>,
+    /// Expanded folder relative paths for a folder compare.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expanded_paths: Vec<String>,
+    /// Folder docked-file pane share of the view height (`0.1`–`0.95`), when not the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock_ratio: Option<f32>,
+    /// Folder docked-file pane maximized (list hidden).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dock_max: bool,
 }
 
 impl RecoveredTab {
@@ -216,7 +246,13 @@ fn fingerprint(snapshot: &mut Snapshot) {
 
 /// Writes `snapshot` as `name` in `dir`, whole or not at all, then deletes the oldest snapshots
 /// of other runs past [`KEEP`].
-pub fn write(dir: &Path, name: &str, mut snapshot: Snapshot) -> Result<()> {
+#[cfg(test)]
+pub fn write(dir: &Path, name: &str, snapshot: Snapshot) -> Result<()> {
+    write_with_keep(dir, name, snapshot, KEEP)
+}
+
+/// As [`write`], keeping at most `keep` abandoned snapshots (clamped to 1..=50).
+pub fn write_with_keep(dir: &Path, name: &str, mut snapshot: Snapshot, keep: usize) -> Result<()> {
     make_private(dir)?;
     fingerprint(&mut snapshot);
     let text = serde_json::to_vec(&snapshot)?;
@@ -227,7 +263,7 @@ pub fn write(dir: &Path, name: &str, mut snapshot: Snapshot) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
-    prune(dir, name);
+    prune(dir, name, keep.clamp(1, 50));
     Ok(())
 }
 
@@ -253,13 +289,14 @@ fn others(dir: &Path, own: &str) -> Vec<(PathBuf, SystemTime)> {
     found
 }
 
-/// Deletes the oldest snapshots of programs no longer running past [`KEEP`], and what crashed
+/// Deletes the oldest snapshots of programs no longer running past `keep`, and what crashed
 /// programs left beside them: lock files without a snapshot, and files half written.
-fn prune(dir: &Path, own: &str) {
+fn prune(dir: &Path, own: &str, keep: usize) {
+    let keep = keep.clamp(1, 50);
     for (path, _) in others(dir, own)
         .into_iter()
         .filter(|(p, _)| held(p) != Some(true))
-        .skip(KEEP)
+        .skip(keep)
     {
         forget(&path);
     }
@@ -355,16 +392,27 @@ pub fn forget_abandoned(dir: &Path, own: &str) {
     for found in abandoned(dir, own, SystemTime::now() + ABANDONED_AFTER) {
         forget(&found.path);
     }
-    prune(dir, own);
+    prune(dir, own, KEEP);
 }
 
 /// Writes and removes one program's snapshot on other threads, in the order asked: a write or
 /// removal that would finish after a later one is dropped, so an earlier write never brings
 /// back a snapshot removed since, nor an earlier removal deletes one written since.
-#[derive(Default)]
 pub struct Writer {
     asked: u64,
     done: std::sync::Arc<std::sync::Mutex<u64>>,
+    /// How many abandoned snapshots to keep when writing (see [`KEEP`]).
+    pub keep: usize,
+}
+
+impl Default for Writer {
+    fn default() -> Self {
+        Self {
+            asked: 0,
+            done: std::sync::Arc::new(std::sync::Mutex::new(0)),
+            keep: KEEP,
+        }
+    }
 }
 
 impl Writer {
@@ -401,7 +449,8 @@ impl Writer {
         name: String,
         snapshot: Snapshot,
     ) -> impl FnOnce() -> Option<Result<()>> + Send + 'static {
-        self.queue(move || write(&dir, &name, snapshot))
+        let keep = self.keep.clamp(1, 50);
+        self.queue(move || write_with_keep(&dir, &name, snapshot, keep))
     }
 
     fn queue_remove(
@@ -466,6 +515,52 @@ mod tests {
     fn age(path: &Path, by: Duration) {
         let f = std::fs::File::options().write(true).open(path).unwrap();
         f.set_modified(SystemTime::now() - by).unwrap();
+    }
+
+    #[test]
+    fn recovered_tab_keeps_read_only_view_filter_and_resolved() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a.txt"), d.path().join("b.txt"));
+        std::fs::write(&a, "one\n").unwrap();
+        std::fs::write(&b, "two\n").unwrap();
+        let mut t = tab(&[&a, &b], vec![None, None]);
+        t.read_only = vec![true, false];
+        t.view = Some("table".into());
+        t.filter = Some("*.rs".into());
+        t.resolved_conflicts = vec![0, 2];
+        t.scroll = Some(12.5);
+        t.hscroll = Some(40.0);
+        t.expanded_folds = vec![3, 9];
+        t.expanded_paths = vec!["src".into(), "src/ui".into()];
+        t.dock_ratio = Some(0.55);
+        t.dock_max = true;
+        let json = serde_json::to_string(&t).unwrap();
+        let back: RecoveredTab = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.read_only, vec![true, false]);
+        assert_eq!(back.view.as_deref(), Some("table"));
+        assert_eq!(back.filter.as_deref(), Some("*.rs"));
+        assert_eq!(back.resolved_conflicts, vec![0, 2]);
+        assert_eq!(back.scroll, Some(12.5));
+        assert_eq!(back.hscroll, Some(40.0));
+        assert_eq!(back.expanded_folds, vec![3, 9]);
+        assert_eq!(
+            back.expanded_paths,
+            vec!["src".to_string(), "src/ui".to_string()]
+        );
+        assert_eq!(back.dock_ratio, Some(0.55));
+        assert!(back.dock_max);
+        // Older snapshots without the new fields still load.
+        let old = r#"{"tab":{"paths":["a","b"],"kind":"text"},"sources":[],"unsaved":[],"block":null,"caret":null,"bookmarks":[]}"#;
+        let legacy: RecoveredTab = serde_json::from_str(old).unwrap();
+        assert!(legacy.read_only.is_empty());
+        assert!(legacy.view.is_none());
+        assert!(legacy.filter.is_none());
+        assert!(legacy.resolved_conflicts.is_empty());
+        assert!(legacy.scroll.is_none());
+        assert!(legacy.expanded_folds.is_empty());
+        assert!(legacy.expanded_paths.is_empty());
+        assert!(legacy.dock_ratio.is_none());
+        assert!(!legacy.dock_max);
     }
 
     #[test]

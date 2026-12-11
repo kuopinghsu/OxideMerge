@@ -57,9 +57,40 @@ release on GitHub uses its section of this file as the release notes.
 
 - The merge bar names the file *Save result* writes to, with its whole path on hover, and says
   when the result is not saved, or that *Save result* will ask where to save it.
+- *Tools → Comparison diagnostics...* shows how the current text comparison was read and matched
+  (encodings, line endings, effective rules, ignored vs counted differences), with extra rows for
+  Table and Tree matching when those views are open.
+- *Tools → Operation History...* lists unfinished folder-sync journals and abandoned session
+  snapshots so you can restore, undo or discard them while OxideMerge is already running.
+- *All differences* has kind chips (*All*, *Modified*, *Added*, *Removed*, and *Conflict* in a
+  three-way compare). Counts and navigation stay on differences that match the chip, including
+  after copy and undo.
+- *Edit → Copy change location* puts an `oxidemerge:v1:…` URI on the clipboard (`file:`, `hunk:`,
+  `table:`, `tree:`, `binary:`). *Go to* (kbd:[Ctrl+G]) opens it; table and tree targets are kept
+  across a loading view or a tab switch when needed.
+- Job paths expand `${input:NAME}` as well as `${env:NAME}` (`OXIDEMERGE_INPUT_NAME`, then `NAME`).
+- Compare-rule files (`.oxrules`) carry an optional `compare` section and a `schema_version`
+  (newer versions are refused). The *Compare* chip's *Presets* submenu applies named profiles
+  without changing the rules file.
 
 ### Fixed
 
+- The theme editor spaces its preview, section tabs and color filters more clearly, sizes preset
+  rows with the interface font, and uses the type scale for color names and keys. Comparison
+  samples share one row density and corner radius. *Name* / *Appearance* stay on one row without
+  overlap, and Dark / Light sizing follows the segment labels. Semantic *modified* / *moved* /
+  *unchanged* colors meet AA text contrast on the compare background; empty / error panels keep
+  their actions in view in short panes.
+- Horizontal and vertical tabs keep a short filename on the strip and list when tabs would share
+  a name; *Open tabs* and the tooltip still add a short parent path. A few tabs keep natural
+  width. The side drawer for *Changes*, review and verification overlays the comparison in a
+  narrow window instead of squeezing the panes, and opens the hunk review panel when a reviewed
+  file is opened from a folder review.
+- The docked preview strip keeps Prev / Next / *Open in tab* usable when the relative path is
+  long: trailing controls take their width first, and the path truncates into what remains.
+- Arrow keys in a folder compare with the file pane open again move to the next or previous file
+  when the docked preview is a binary file. The hex view no longer keeps Up/Down for its cursor;
+  open the file in a tab to edit bytes.
 - `make update-snapshots` on Windows no longer hangs after a 120-second capture timeout: Git Bash
   cannot `SIGKILL` a native `oxidemerge.exe`, so the script ends it with `taskkill`, and a
   documentation screenshot that cannot close the window still exits on a wall-clock deadline.
@@ -74,6 +105,14 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- The folder compare's docked preview strip shows only the relative path, difference counter,
+  previous / next difference and *Open in tab*. View modes, edit toolbars and the three-way merge
+  bar stay out of the preview so the list above stays dense for scanning; double-click the path
+  to maximize, or open the file in a tab to merge or edit.
+- The start page puts *Two-way* / *Three-way* on the compare form itself, keeps the path fields and
+  *Compare* on the first screen, then a compact row of *Clipboard*, *Conflict*, *SFTP / FTP*,
+  *Sample* and *Compare baselines*, with *Recent* below so a long history cannot bury those
+  shortcuts.
 - Screen readers name the *Important path fragments* field of the baseline panel by its caption.
 - HTML reports have a cleaner summary: each card shows its total large with the label beneath,
   and the difference distribution is a row per kind of difference, its bar as long as its share

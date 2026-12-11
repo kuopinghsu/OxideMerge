@@ -20,4 +20,4 @@ Run (writes reports beside the job when paths resolve):
 oxidemerge --job path/to/your-copy.oxjob
 ```
 
-Sync jobs and reports outside the job folder still need `--yes`. Review evidence bundles use `.oxmreview` from the GUI or review-summary CLI, not a separate recipe kind.
+Sync jobs and reports outside the job folder still need `--yes`. Review evidence bundles use `.oxmreview` from the GUI or `--review-summary` on the CLI — see [export-review-evidence.md](export-review-evidence.md) (not a `.oxjob` kind). Job paths support `${env:NAME}` and `${input:NAME}` (`OXIDEMERGE_INPUT_NAME`, then `NAME`).

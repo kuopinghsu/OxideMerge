@@ -24,9 +24,15 @@ pub struct Block {
     pub end: String,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+/// Current `.oxrules` schema version written by this build.
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
 pub struct RuleSet {
+    /// File format version; older files load with defaults for missing fields.
+    #[serde(default, skip_serializing_if = "is_schema_v0")]
+    pub schema_version: u32,
     /// The file name without its extension.
     #[serde(skip)]
     pub name: String,
@@ -39,6 +45,13 @@ pub struct RuleSet {
     pub substitutions: Vec<Substitution>,
     /// Lines from one matching `start` to the next one matching `end` are not compared.
     pub ignore_blocks: Vec<Block>,
+    /// Optional compare options stored in the file; rule arrays above always win when applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare: Option<DiffOptions>,
+}
+
+fn is_schema_v0(v: &u32) -> bool {
+    *v == 0
 }
 
 impl RuleSet {
@@ -47,6 +60,7 @@ impl RuleSet {
         RuleSet {
             path: dir.join(format!("{name}.{EXT}")),
             name,
+            schema_version: SCHEMA_VERSION,
             ..RuleSet::default()
         }
     }
@@ -55,6 +69,13 @@ impl RuleSet {
         let text = std::fs::read_to_string(path).ok()?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let mut set: RuleSet = serde_json::from_str(text).ok()?;
+        // Refuse files written by a newer OxideMerge that we do not understand.
+        if set.schema_version > SCHEMA_VERSION {
+            return None;
+        }
+        if set.schema_version == 0 {
+            set.schema_version = SCHEMA_VERSION;
+        }
         set.name = path.file_stem()?.to_string_lossy().into_owned();
         set.path = path.to_path_buf();
         Some(set)
@@ -67,7 +88,9 @@ impl RuleSet {
         if let Some(d) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(d)?;
         }
-        let mut text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let mut set = self.clone();
+        set.schema_version = SCHEMA_VERSION;
+        let mut text = serde_json::to_string_pretty(&set).map_err(std::io::Error::other)?;
         text.push('\n');
         crate::core::fsutil::write_atomic_with(&self.path, text.as_bytes(), false)
             .map_err(std::io::Error::other)
@@ -77,12 +100,14 @@ impl RuleSet {
         self.ignore_lines.is_empty()
             && self.substitutions.is_empty()
             && self.ignore_blocks.is_empty()
+            && self.compare.is_none()
     }
 
     pub fn same_rules(&self, other: &RuleSet) -> bool {
         self.ignore_lines == other.ignore_lines
             && self.substitutions == other.substitutions
             && self.ignore_blocks == other.ignore_blocks
+            && self.compare == other.compare
     }
 
     /// Replaces the rules of `opts` with these.
@@ -123,12 +148,14 @@ impl RuleSet {
             let fresh = RuleSet::new(&dir, &name);
             if !fresh.path.exists() {
                 return RuleSet {
+                    schema_version: SCHEMA_VERSION,
                     name: fresh.name,
                     path: fresh.path,
                     description: self.description.clone(),
                     ignore_lines: self.ignore_lines.clone(),
                     substitutions: self.substitutions.clone(),
                     ignore_blocks: self.ignore_blocks.clone(),
+                    compare: self.compare.clone(),
                 };
             }
             n += 1;
@@ -198,7 +225,10 @@ impl RuleSet {
     }
 
     pub fn count(&self) -> usize {
-        self.ignore_lines.len() + self.substitutions.len() + self.ignore_blocks.len()
+        self.ignore_lines.len()
+            + self.substitutions.len()
+            + self.ignore_blocks.len()
+            + usize::from(self.compare.is_some())
     }
 }
 
@@ -207,11 +237,34 @@ pub fn clear(opts: &mut DiffOptions) {
     RuleSet::default().apply(opts);
 }
 
+/// Non-rule fields from a rules file's embedded `compare` section.
+fn merge_file_compare(dst: &mut DiffOptions, src: &DiffOptions) {
+    dst.extract_documents = src.extract_documents;
+    dst.whitespace = src.whitespace;
+    dst.ignore_case = src.ignore_case;
+    dst.ignore_blank_lines = src.ignore_blank_lines;
+    dst.ignore_eol = src.ignore_eol;
+    dst.ignore_numbers = src.ignore_numbers;
+    dst.ignore_codepage = src.ignore_codepage;
+    dst.algorithm = src.algorithm;
+    dst.detect_moved = src.detect_moved;
+    dst.inline = src.inline;
+    dst.ignore_comments = src.ignore_comments;
+    dst.prettify = src.prettify;
+    dst.numeric_tolerance_enabled = src.numeric_tolerance_enabled;
+    dst.numeric_tolerance = src.numeric_tolerance;
+}
+
 /// `base` with its rules replaced by those of `set` (none when there is no set).
 pub fn options_with(base: &DiffOptions, set: Option<&RuleSet>) -> DiffOptions {
     let mut opts = base.clone();
     match set {
-        Some(s) => s.apply(&mut opts),
+        Some(s) => {
+            if let Some(c) = &s.compare {
+                merge_file_compare(&mut opts, c);
+            }
+            s.apply(&mut opts);
+        }
         None => clear(&mut opts),
     }
     opts
@@ -479,6 +532,49 @@ pub struct Imported {
     pub failed: Vec<String>,
     /// Rules that could not be saved, with the reason.
     pub unsaved: Vec<String>,
+}
+
+/// Describes what [`import_into`] would do without writing files.
+pub fn preview_import(dir: &Path, files: &[PathBuf], others: &[PathBuf]) -> Imported {
+    let mut done = Imported::default();
+    for file in files {
+        let shown = file.file_name().map_or_else(
+            || file.display().to_string(),
+            |f| f.to_string_lossy().into_owned(),
+        );
+        let Some(set) = RuleSet::load(file) else {
+            done.failed.push(shown);
+            continue;
+        };
+        let base = file_name(&set.name);
+        let mut dirs = others.to_vec();
+        dirs.push(dir.to_path_buf());
+        let known = list_in(&dirs);
+        if known
+            .iter()
+            .any(|e| same_name(&e.name, &base) && e.same_rules(&set))
+        {
+            done.present.push(base);
+            continue;
+        }
+        let mut n = 1;
+        let name = loop {
+            let name = if n == 1 {
+                base.clone()
+            } else {
+                format!("{base} {n}")
+            };
+            let fresh = RuleSet::new(dir, &name);
+            let taken =
+                fresh.path.exists() || known.iter().any(|e| same_name(&e.name, &fresh.name));
+            if !taken {
+                break name;
+            }
+            n += 1;
+        };
+        done.added.push(name);
+    }
+    done
 }
 
 /// Copies the rules files `files` into `dir`. A file with the name of one already there or in
@@ -784,6 +880,72 @@ mod tests {
             assert_eq!(find_in(&dir, "ärger").unwrap().name, "ärger");
             assert_eq!(find_in(&dir, "Ärger").unwrap().name, "Ärger");
         }
+    }
+
+    #[test]
+    fn rules_compare_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut set = RuleSet::new(tmp.path(), "With options");
+        set.compare = Some(DiffOptions {
+            ignore_case: true,
+            prettify: true,
+            ..DiffOptions::default()
+        });
+        set.ignore_lines = vec!["^#".into()];
+        set.save().unwrap();
+        let loaded = RuleSet::load(&set.path).unwrap();
+        assert_eq!(loaded.compare.as_ref().map(|c| c.ignore_case), Some(true));
+        assert_eq!(
+            loaded.compare.as_ref().map(|c| c.prettify),
+            Some(true)
+        );
+        assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+        let opts = options_with(&DiffOptions::default(), Some(&loaded));
+        assert!(opts.ignore_case && opts.prettify);
+        assert_eq!(opts.line_filters, vec!["^#".to_string()]);
+    }
+
+    #[test]
+    fn same_rules_includes_compare_options() {
+        let mut a = RuleSet {
+            ignore_lines: vec!["^#".into()],
+            ..RuleSet::default()
+        };
+        let mut b = a.clone();
+        assert!(a.same_rules(&b));
+        b.compare = Some(DiffOptions {
+            ignore_case: true,
+            ..DiffOptions::default()
+        });
+        assert!(!a.same_rules(&b));
+        a.compare = b.compare.clone();
+        assert!(a.same_rules(&b));
+    }
+
+    #[test]
+    fn schema_version_refuses_newer_and_preview_renames() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("Future.oxrules");
+        std::fs::write(
+            &path,
+            format!("{{\"schema_version\":{},\"description\":\"\",\"ignore_lines\":[],\"substitutions\":[],\"ignore_blocks\":[]}}\n", SCHEMA_VERSION + 1),
+        )
+        .unwrap();
+        assert!(RuleSet::load(&path).is_none());
+
+        let mut set = RuleSet::new(tmp.path(), "Shared");
+        set.ignore_lines = vec!["a".into()];
+        set.save().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let mut existing = RuleSet::new(dest.path(), "Shared");
+        existing.ignore_lines = vec!["b".into()];
+        existing.save().unwrap();
+        let preview = preview_import(dest.path(), &[set.path.clone()], &[]);
+        assert!(preview.failed.is_empty(), "{preview:?}");
+        assert_eq!(preview.added, vec!["Shared 2".to_string()]);
+        assert!(preview.present.is_empty());
+        // Preview must not write the renamed copy.
+        assert!(!dest.path().join("Shared 2.oxrules").exists());
     }
 
     #[test]

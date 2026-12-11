@@ -842,7 +842,7 @@ fn the_recent_comparisons_are_cleared_from_the_start_page_and_the_file_menu() {
     gui.click(tr("menu.clear_recent"));
     assert!(gui.app.cfg.recent_compares.is_empty());
     assert!(!gui.shows_text("old.txt"));
-    assert!(gui.shows(tr("start.tasks")));
+    assert!(gui.shows(tr("start.task_clipboard")));
     assert_eq!(gui.toasts(), [(false, tr("msg.recent_cleared").to_owned())]);
 
     gui.click(tr("cmd.undo"));
@@ -954,9 +954,9 @@ fn the_start_page_says_when_its_paths_are_ready_and_which_3_way_it_is() {
     let ready = |kind: &str| trf("start.ready", &[("kind", kind.to_owned())]);
     assert!(gui.shows(&ready(tr("start.kind_folders"))));
 
-    // The 3-way tile asks for the base too, and says how it differs from Conflict.
+    // The form's three-way mode asks for the base too, and says how it differs from Conflict.
     gui.click(tr("start.task_three_way"));
-    assert!(gui.shows(tr("start.three_way_title")));
+    assert!(gui.shows(tr("start.task_three_way")));
     assert!(gui.shows(tr("start.three_way_desc")));
     let middle = crate::core::report::side_name(1, 3).to_owned();
     assert!(gui.shows(&trf("start.need_path", &[("side", middle)])));
@@ -1282,7 +1282,7 @@ fn a_recovered_comparison_comes_back_unsaved_and_never_written() {
     gui.click(tr("recovery.inspect"));
     gui.frames(2);
     assert!(gui.shows_text(tr("recovery.changed")), "{}", gui.describe());
-    gui.click(tr("recovery.restore"));
+    gui.click(tr("recovery.restore_selected"));
     gui.settle();
 
     assert!(gui.app.recovery_offer.is_none());
@@ -1308,6 +1308,105 @@ fn a_recovered_comparison_comes_back_unsaved_and_never_written() {
     );
 }
 
+/// Scroll beyond the caret, expanded folds, and related view state round-trip through recovery.
+#[test]
+fn recovery_restores_scroll_and_expanded_folds() {
+    use crate::core::recovery;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let lines: String = (0..80).map(|i| format!("line {i}\n")).collect();
+    write(d, &[("a.txt", &lines), ("b.txt", &lines.replace("line 40", "LINE 40"))]);
+    let (a, b) = (d.join("a.txt"), d.join("b.txt"));
+    let snaps = d.join("recovery");
+    {
+        let mut gui = Gui::start("recovery_scroll_before", compare(&[a.clone(), b.clone()]));
+        gui.settle();
+        if let Content::Text(v) = &mut gui.app.tabs[0].content {
+            v.wrap = false;
+            v.set_caret_line(0, 5);
+            v.set_scroll_offset(40.0, 12.0);
+            v.restore_expanded_folds(&[10, 20]);
+        }
+        let snapshot = gui.app.recovery_snapshot();
+        assert_eq!(snapshot.tabs[0].scroll, Some(40.0));
+        assert_eq!(snapshot.tabs[0].hscroll, Some(12.0));
+        assert_eq!(snapshot.tabs[0].expanded_folds, vec![10, 20]);
+        assert_eq!(snapshot.tabs[0].caret, Some((0, 5)));
+        recovery::write(&snaps, "session-1-1.json", snapshot).unwrap();
+    }
+    let later = std::time::SystemTime::now() + recovery::ABANDONED_AFTER;
+    let found = recovery::abandoned(&snaps, "session-2-2.json", later);
+    let mut gui = Gui::start("recovery_scroll_restore", None);
+    gui.app.background_open_bytes = 1;
+    gui.app.recovery_offer = Some(RecoveryOffer::new(found));
+    gui.frames(2);
+    gui.click(tr("recovery.restore_selected"));
+    gui.settle();
+    let v = gui.text_view();
+    assert_eq!(v.caret_line(), Some((0, 5)));
+    // Wrap forces hscroll to 0 while drawing; vertical scroll and folds are what recovery keeps.
+    assert_eq!(v.scroll_offset().0, 40.0);
+    assert_eq!(v.expanded_folds(), vec![10, 20]);
+}
+
+/// When the edited file also changed on disk, restore keeps the disk pane and opens a
+/// Recovered|On disk inspect tab instead of overwriting with the recovered buffer.
+#[test]
+fn recovery_opens_recovered_vs_disk_when_the_edited_source_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("a.txt", "same\nold\nsame\n"), ("b.txt", "same\nnew\nsame\n")]);
+    let (a, b) = (d.join("a.txt"), d.join("b.txt"));
+    let snaps = d.join("recovery");
+    let found = leave_edited_snapshot(&snaps, &a, &b);
+    // Disk changed under the side that had unsaved edits.
+    write(d, &[("b.txt", "same\ndisk\nsame\nextra\n")]);
+
+    let mut gui = Gui::start("recovery_vs_disk", None);
+    gui.app.background_open_bytes = 1;
+    gui.app.recovery_offer = Some(RecoveryOffer::new(found));
+    gui.frames(2);
+    gui.click(tr("recovery.restore_selected"));
+    gui.settle();
+
+    assert_eq!(gui.app.tabs.len(), 2, "{}", gui.describe());
+    // Original compare: disk content for b, not the recovered buffer.
+    let restored = match &gui.app.tabs[0].content {
+        Content::Text(v) => v,
+        _ => panic!("expected text tab"),
+    };
+    assert_eq!(restored.panes[1].doc.lines, ["same", "disk", "same", "extra"]);
+    assert!(!restored.panes[1].doc.modified);
+
+    // Inspect tab: recovered edit vs what is on disk now.
+    let inspect = match &gui.app.tabs[1].content {
+        Content::Text(v) => v,
+        _ => panic!("expected inspect text tab"),
+    };
+    assert!(gui.app.tabs[1].no_recovery);
+    assert_eq!(inspect.panes[0].doc.lines, ["same", "old", "same"]);
+    assert!(inspect.panes[0].doc.modified);
+    assert!(
+        inspect.panes[0]
+            .doc
+            .description
+            .as_deref()
+            .is_some_and(|s| s.contains(tr("recovery.recovered_side"))),
+        "{:?}",
+        inspect.panes[0].doc.description
+    );
+    assert_eq!(inspect.panes[1].doc.lines, ["same", "disk", "same", "extra"]);
+    assert!(inspect.panes[1].doc.read_only);
+    assert!(
+        gui.toasts().iter().any(|(_, t)| {
+            t.contains(&trf("recovery.inspect_opened", &[("n", "1".into())]))
+        }),
+        "{:?}",
+        gui.toasts()
+    );
+    assert_eq!(read(&b), "same\ndisk\nsame\nextra\n", "restoring writes no file");
+}
+
 /// A snapshot of `a` and `b` with `b` edited by copying the first difference over, written
 /// as `session-1-1.json` in `snaps` as a crashed program leaves it.
 fn leave_edited_snapshot(snaps: &Path, a: &Path, b: &Path) -> Vec<recovery::Found> {
@@ -1321,6 +1420,171 @@ fn leave_edited_snapshot(snaps: &Path, a: &Path, b: &Path) -> Vec<recovery::Foun
     recovery::write(snaps, "session-1-1.json", gui.app.recovery_snapshot()).unwrap();
     let later = std::time::SystemTime::now() + recovery::ABANDONED_AFTER;
     recovery::abandoned(snaps, "session-2-2.json", later)
+}
+
+/// Tools → Operation History opens and closes through its normal command.
+#[test]
+fn operation_history_opens_and_closes() {
+    use crate::ui::commands::Cmd;
+    let mut gui = Gui::start("op_history", None);
+    gui.app.run(Cmd::OperationHistory, &gui.ctx);
+    gui.frames(3);
+    assert!(gui.app.operation_history.is_some());
+    assert!(gui.shows(tr("op_history.title")), "{}", gui.describe());
+    gui.click(tr("btn.close"));
+    gui.frames(2);
+    assert!(gui.app.operation_history.is_none());
+}
+
+/// Tools → Comparison diagnostics explains raw bytes, rules and effective differences.
+#[test]
+fn comparison_diagnostics_dialog_shows_result_and_copies_summary() {
+    use crate::ui::commands::Cmd;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("a.txt", "one\nold\n"), ("b.txt", "one\nnew\n")]);
+    let mut gui = Gui::start(
+        "comparison_diagnostics",
+        compare(&[d.join("a.txt"), d.join("b.txt")]),
+    );
+    gui.settle();
+    gui.app.run(Cmd::ComparisonDiagnostics, &gui.ctx);
+    gui.frames(2);
+    assert!(
+        gui.app.diagnostics_dlg.is_some(),
+        "diagnostics dialog should open: {}",
+        gui.describe()
+    );
+    let dlg = gui.app.diagnostics_dlg.as_ref().unwrap();
+    assert!(
+        dlg.rows
+            .iter()
+            .any(|(k, v)| k == tr("diagnostics.result") && !v.is_empty()),
+        "result row present: {:?}",
+        dlg.rows
+    );
+    assert!(
+        dlg.summary.contains(tr("diagnostics.effective_differences")),
+        "copyable summary uses localized labels: {}",
+        dlg.summary
+    );
+    assert!(
+        !dlg.summary.contains("diagnostics.note_"),
+        "clipboard must not dump i18n keys: {}",
+        dlg.summary
+    );
+    gui.click(tr("btn.copy"));
+    gui.settle();
+    assert!(
+        gui.copied
+            .iter()
+            .any(|t| t.contains(tr("diagnostics.effective_differences"))
+                && !t.contains("diagnostics.note_")),
+        "copy puts localized summary on clipboard: {:?}",
+        gui.copied
+    );
+    gui.click(tr("btn.close"));
+    gui.settle();
+    assert!(gui.app.diagnostics_dlg.is_none());
+}
+
+/// Leaving a text tab for another drops layout and inline caches; edits and navigation stay.
+#[test]
+fn activating_another_tab_releases_inactive_recomputable_caches() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a1.txt", "one\nold\n"),
+            ("b1.txt", "one\nnew\n"),
+            ("a2.txt", "aaa\n"),
+            ("b2.txt", "bbb\n"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "inactive_tab_caches",
+        compare(&[d.join("a1.txt"), d.join("b1.txt")]),
+    );
+    gui.settle();
+    gui.frames(2);
+    let mem = |v: &TextView, key: &str| {
+        v.memory_use()
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, b)| b)
+            .unwrap_or(0)
+    };
+    assert!(
+        mem(gui.text_view(), "layout") > 0,
+        "painted tab should hold layout bytes"
+    );
+    if let Content::Text(v) = &mut gui.app.tabs[0].content {
+        v.panes[1].doc.modified = true;
+        v.cur_block = Some(0);
+    }
+    gui.app
+        .open(compare(&[d.join("a2.txt"), d.join("b2.txt")]).unwrap());
+    gui.settle();
+    assert_eq!(gui.app.tabs.len(), 2);
+    assert_eq!(gui.app.active, 1);
+    let Content::Text(v) = &gui.app.tabs[0].content else {
+        panic!("first tab should still be text");
+    };
+    assert_eq!(mem(v, "layout"), 0, "inactive tab layout cleared");
+    assert_eq!(mem(v, "inline differences"), 0, "inactive inline cache cleared");
+    assert!(v.panes[1].doc.modified, "edit flag kept");
+    assert_eq!(v.cur_block, Some(0), "nav kept");
+    assert!(!v.diff.rows.is_empty(), "diff kept");
+}
+
+/// Only the comparisons checked in the recovery dialog are restored; unchecked ones stay
+/// discarded with the snapshot when Restore selected finishes.
+#[test]
+fn recovery_restores_only_the_comparisons_selected() {
+    use crate::core::recovery;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a1.txt", "one\n"),
+            ("b1.txt", "two\n"),
+            ("a2.txt", "aaa\n"),
+            ("b2.txt", "bbb\n"),
+        ],
+    );
+    let snaps = d.join("recovery");
+    let mut gui = Gui::start(
+        "recovery_pick_build",
+        compare(&[d.join("a1.txt"), d.join("b1.txt")]),
+    );
+    gui.settle();
+    press(&mut gui, crate::ui::commands::Cmd::CopyRight);
+    gui.app.open(compare(&[d.join("a2.txt"), d.join("b2.txt")]).unwrap());
+    gui.settle();
+    press(&mut gui, crate::ui::commands::Cmd::CopyRight);
+    assert_eq!(gui.app.tabs.len(), 2);
+    recovery::write(&snaps, "session-1-1.json", gui.app.recovery_snapshot()).unwrap();
+    let later = std::time::SystemTime::now() + recovery::ABANDONED_AFTER;
+    let found = recovery::abandoned(&snaps, "session-2-2.json", later);
+    let mut offer = RecoveryOffer::new(found);
+    assert_eq!(offer.selected, vec![vec![true, true]]);
+    // Leave only the second comparison checked.
+    offer.selected[0][0] = false;
+    let mut gui = Gui::start("recovery_pick_restore", None);
+    gui.app.recovery_offer = Some(offer);
+    gui.frames(2);
+    assert!(gui.shows(tr("recovery.restore_selected")), "{}", gui.describe());
+    gui.click(tr("recovery.restore_selected"));
+    gui.settle();
+    assert_eq!(gui.app.tabs.len(), 1, "{}", gui.describe());
+    assert!(
+        gui.app.tabs[0].title().contains("a2.txt"),
+        "only the selected tab: {}",
+        gui.app.tabs[0].title()
+    );
+    assert!(gui.text_view().panes[1].doc.modified);
 }
 
 /// Unsaved text whose files can no longer be opened comes back in a new tab of its own, each
@@ -1342,7 +1606,7 @@ fn recovered_text_of_a_missing_file_opens_untitled_and_is_kept_until_saved() {
     gui.app.recovery_dir = Some(snaps.clone());
     gui.app.recovery_offer = Some(RecoveryOffer::new(found));
     gui.frames(2);
-    gui.click(tr("recovery.restore"));
+    gui.click(tr("recovery.restore_selected"));
     gui.settle();
 
     assert_eq!(gui.app.tabs.len(), 1, "{}", gui.describe());
@@ -1400,7 +1664,7 @@ fn a_recovered_comparison_never_goes_into_a_tab_of_another_kind() {
     assert!(matches!(gui.app.tabs[0].content.view(), Content::Binary(_)));
     gui.app.recovery_offer = Some(RecoveryOffer::new(found));
     gui.frames(2);
-    gui.click(tr("recovery.restore"));
+    gui.click(tr("recovery.restore_selected"));
     gui.settle();
 
     assert_eq!(gui.app.tabs.len(), 2, "{}", gui.describe());
@@ -1426,7 +1690,7 @@ fn a_recovered_comparison_reuses_an_unedited_tab_of_its_files() {
     gui.settle();
     gui.app.recovery_offer = Some(RecoveryOffer::new(found));
     gui.frames(2);
-    gui.click(tr("recovery.restore"));
+    gui.click(tr("recovery.restore_selected"));
     gui.settle();
 
     assert_eq!(gui.app.tabs.len(), 1, "{}", gui.describe());
@@ -1457,7 +1721,7 @@ fn a_restore_keeps_its_snapshots_when_its_own_cannot_be_written() {
     gui.app.recovery_dir = Some(a.clone());
     gui.app.recovery_offer = Some(RecoveryOffer::new(found));
     gui.frames(2);
-    gui.click(tr("recovery.restore"));
+    gui.click(tr("recovery.restore_selected"));
     gui.settle();
 
     assert_eq!(gui.app.tabs.len(), 1, "{}", gui.describe());
@@ -1574,9 +1838,9 @@ fn dialog_buttons_fit_a_small_window_in_every_language() {
             &gui,
             "recovery",
             &[
-                tr("recovery.restore"),
+                tr("recovery.restore_selected"),
                 tr("recovery.inspect"),
-                tr("recovery.discard"),
+                tr("recovery.start_fresh"),
                 tr("recovery.later"),
             ],
         );
@@ -6760,11 +7024,7 @@ fn pinned_tabs_stay_first_open_and_pinned_across_runs() {
     assert_eq!(titles(&gui), ["c1.txt ↔ c2.txt"]);
     let recovered = |tab: &crate::config::SessionTab| recovery::RecoveredTab {
         tab: tab.clone(),
-        sources: Vec::new(),
-        unsaved: Vec::new(),
-        block: None,
-        caret: None,
-        bookmarks: Vec::new(),
+        ..Default::default()
     };
     let mut a = session[2].clone();
     a.pinned = false;
@@ -7134,18 +7394,18 @@ fn paging_right_then_left_can_show_the_first_tab_again() {
     );
 }
 
-/// In every language, the start page's six task shortcuts share one row (short labels), rather
-/// than wrapping the last onto a second line.
+/// In every language, the start page's secondary shortcuts share one row (short labels), rather
+/// than wrapping the last onto a second line. Two-way / three-way live on the form as a segmented
+/// control, so they are not part of this row.
 #[test]
 fn start_page_tasks_stay_on_one_line_in_every_language() {
     use accesskit::Role;
     let keys = [
-        "start.task_two_way",
-        "start.task_three_way",
+        "start.task_clipboard",
         "start.task_conflict",
         "start.task_remote",
-        "start.task_clipboard",
         "start.task_sample",
+        "start.task_baselines",
     ];
     let mut failed = Vec::new();
     for lang in i18n::languages().iter().map(|l| l.code.clone()) {
@@ -7155,6 +7415,22 @@ fn start_page_tasks_stay_on_one_line_in_every_language() {
         };
         let mut gui = Gui::with_config("start_tasks_one_line", cfg, None);
         gui.frames(4);
+        // Form mode toggle is a segmented control (radio buttons).
+        for key in ["start.task_two_way", "start.task_three_way"] {
+            let label = tr(key);
+            if !gui
+                .widgets
+                .iter()
+                .any(|w| {
+                    matches!(
+                        w.role,
+                        Role::Button | Role::CheckBox | Role::RadioButton
+                    ) && named(w, label)
+                })
+            {
+                failed.push(format!("{lang}: missing form mode {label:?}"));
+            }
+        }
         let mut ys = Vec::new();
         for key in keys {
             let label = tr(key);
@@ -7178,7 +7454,7 @@ fn start_page_tasks_stay_on_one_line_in_every_language() {
             .fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
         if max_y - min_y > 8.0 {
             failed.push(format!(
-                "{lang}: task row spans y {min_y:.1}..{max_y:.1} ({:?})",
+                "{lang}: secondary row spans y {min_y:.1}..{max_y:.1} ({:?})",
                 ys
             ));
         }
@@ -7322,6 +7598,16 @@ fn open_tabs_distinguishes_comparisons_with_matching_relative_paths() {
     let second = pair("project-b/settings");
     let mut gui = Gui::start("tab_project_labels", compare(&first));
     gui.drop_files(&second);
+    // The strip keeps the shared filename only; Open tabs adds the parent path.
+    assert!(
+        gui.widgets
+            .iter()
+            .filter(|w| w.label == "config.toml" || w.label.starts_with("config.toml  ("))
+            .count()
+            >= 2,
+        "strip shows the filename\n{}",
+        gui.describe()
+    );
     gui.click(tr("tab.switcher"));
     let label = |project: &str| {
         format!(
@@ -7332,6 +7618,143 @@ fn open_tabs_distinguishes_comparisons_with_matching_relative_paths() {
     assert!(gui.shows(&label("project-b")));
     gui.click(&label("project-a"));
     assert_eq!(gui.app.active, 0);
+}
+
+#[test]
+fn a_narrow_window_overlays_the_side_panel_so_the_compare_keeps_its_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a.txt", "one\ntwo\nthree\nfour\nfive\n"),
+            ("b.txt", "one\nTWO\nthree\nfour\nFIVE\n"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "drawer_overlay_narrow",
+        compare(&[d.join("a.txt"), d.join("b.txt")]),
+    );
+    gui.settle();
+    let pane_width = |gui: &Gui| {
+        gui.widgets
+            .iter()
+            .filter(|w| w.role == accesskit::Role::Document)
+            .map(|w| w.rect.width())
+            .sum::<f32>()
+    };
+    gui.click(tr("drawer.toggle"));
+    gui.settle();
+    assert!(gui.shows(tr("changes.title")) || gui.shows(tr("changes.changed")));
+    let wide_panes = pane_width(&gui);
+    // Narrower than compare min + drawer min: the panel overlays instead of pushing.
+    gui.screen.x = 700.0;
+    gui.frames(6);
+    assert!(
+        gui.shows(tr("changes.title")) || gui.shows(tr("changes.changed")),
+        "overlay drawer still open\n{}",
+        gui.describe()
+    );
+    let narrow_panes = pane_width(&gui);
+    // Panes keep nearly the full narrow window; a push drawer would leave far less.
+    assert!(
+        narrow_panes > gui.screen.x * 0.55,
+        "panes {narrow_panes} should stay wide in a {0} window (was {wide_panes} when wide)",
+        gui.screen.x
+    );
+}
+
+#[test]
+fn switch_tabs_overview_pins_closes_and_surfaces_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a1.txt", "a\n1\n"),
+            ("a2.txt", "a\n2\n"),
+            ("b1.txt", "b\n1\n"),
+            ("b2.txt", "b\n2\n"),
+            ("c1.txt", "c\n1\n"),
+            ("c2.txt", "c\n2\n"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "switch_tabs_overview",
+        Some(OpenRequest {
+            paths: vec![d.join("a1.txt"), d.join("a2.txt")],
+            read_only: vec![false, true],
+            ..Default::default()
+        }),
+    );
+    gui.drop_files(&[d.join("b1.txt"), d.join("b2.txt")]);
+    gui.drop_files(&[d.join("c1.txt"), d.join("c2.txt")]);
+    assert_eq!(gui.app.tabs.len(), 3);
+    assert_eq!(gui.app.active, 2);
+
+    gui.click(tr("tab.switcher"));
+    gui.settle();
+    let ro = format!("a1.txt ↔ a2.txt · {}", tr("label.read_only"));
+    assert!(
+        gui.shows(&ro) || gui.shows(tr("label.read_only")),
+        "read-only status should appear in the overview"
+    );
+
+    // Pin the current (last) tab from the overview; the modal stays open.
+    let pin = gui
+        .widgets
+        .iter()
+        .rev()
+        .find(|w| named(w, tr("tab.pin")))
+        .map(|w| w.rect.center())
+        .expect("pin control in Switch tab");
+    gui.click_at(pin);
+    gui.settle();
+    assert!(gui.app.tabs[0].pinned, "pinning moves the tab first");
+    assert!(
+        gui.shows(tr("tab.search")),
+        "pinning must not dismiss the overview"
+    );
+
+    // Dirty a non-pinned tab, close it from the overview, then cancel — edits remain.
+    let dirty = gui
+        .app
+        .tabs
+        .iter()
+        .position(|t| t.title().contains("b1.txt"))
+        .expect("b tab");
+    if let Content::Text(v) = &mut gui.app.tabs[dirty].content {
+        v.panes[1].doc.lines = vec!["edited".into()];
+        v.panes[1].doc.modified = true;
+    }
+    gui.settle();
+    if !gui.shows(tr("tab.search")) {
+        gui.click(tr("tab.switcher"));
+        gui.settle();
+    }
+    let close_label = tr(crate::ui::commands::Cmd::CloseTab.label());
+    let close = gui
+        .widgets
+        .iter()
+        .find(|w| {
+            w.label.contains(close_label) && w.label.contains("b1.txt") && w.rect.top() > 90.0
+        })
+        .map(|w| w.rect.center())
+        .expect("close control for the dirty tab");
+    gui.click_at(close);
+    gui.settle();
+    assert!(gui.shows(tr("dlg.unsaved")));
+    gui.click(tr("btn.cancel"));
+    assert_eq!(gui.app.tabs.len(), 3);
+    let dirty = gui
+        .app
+        .tabs
+        .iter()
+        .position(|t| t.title().contains("b1.txt"))
+        .expect("b tab");
+    if let Content::Text(v) = &gui.app.tabs[dirty].content {
+        assert_eq!(v.panes[1].doc.lines, ["edited"]);
+    }
 }
 
 #[test]
@@ -7848,6 +8271,48 @@ fn shortened_tab_labels_keep_both_filename_suffixes() {
         );
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn copy_change_location_and_goto_paste_selects_the_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a.txt", "one\ntwo\nthree\n"),
+            ("b.txt", "one\nTWO\nthree\n"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "copy_change_location",
+        compare(&[d.join("a.txt"), d.join("b.txt")]),
+    );
+    if let Content::Text(v) = &mut gui.app.tabs[0].content {
+        assert!(!v.diff.blocks.is_empty());
+        v.select_block(0);
+    }
+    gui.settle();
+    gui.app.run(Cmd::CopyChangeLocation, &gui.ctx);
+    gui.settle();
+    assert!(gui.shows(tr("msg.change_location_copied")));
+    let loc = gui
+        .copied
+        .last()
+        .cloned()
+        .expect("change location on clipboard");
+    assert!(
+        loc.starts_with(crate::core::change_explorer::LOCATION_PREFIX),
+        "{loc}"
+    );
+    if let Content::Text(v) = &mut gui.app.tabs[0].content {
+        v.cur_block = None;
+        v.cursor_row = Some(0);
+    }
+    gui.key(CMD, Key::G);
+    gui.type_text(&loc);
+    gui.key(Modifiers::NONE, Key::Enter);
+    assert_eq!(gui.text_view().cur_block, Some(0));
 }
 
 #[test]
@@ -8591,11 +9056,21 @@ fn theme_colors_are_named_and_filtered_by_changed_and_hard_to_read() {
     gui.frames(5);
     // Found by name in the language in use.
     gui.click(tr("theme.low_contrast"));
+    // Search sits on the filter row under the section tabs.
     let tabs = gui.widget(tr("theme.section_syntax")).rect;
     let search = gui
         .widgets
         .iter()
-        .find(|w| w.role == accesskit::Role::TextInput && w.rect.left() >= tabs.right())
+        .find(|w| {
+            w.role == accesskit::Role::TextInput
+                && w.rect.top() >= tabs.bottom() - 2.0
+                && (w.label.contains(tr("theme.search")) || w.label.is_empty())
+        })
+        .or_else(|| {
+            gui.widgets.iter().find(|w| {
+                w.role == accesskit::Role::TextInput && w.rect.top() >= tabs.bottom() - 2.0
+            })
+        })
         .map(|w| w.rect.center())
         .expect("the color filter");
     gui.click_at(search);
@@ -8763,6 +9238,49 @@ fn theme_editor_opens_from_general_and_returns_to_the_options_draft() {
     assert!(matches!(dialog.tab, OptTab::General));
     assert_eq!(dialog.cfg.theme, crate::config::ThemeMode::Dark);
     assert_eq!(dialog.cfg.tab_size, 8);
+}
+
+#[test]
+fn theme_editor_name_and_appearance_stay_on_one_row_without_overlap() {
+    let mut gui = Gui::start("theme_editor_name_row", None);
+    gui.app.cfg.language = "zh-TW".into();
+    crate::i18n::set_language("zh-TW");
+    gui.app.open_theme_editor();
+    gui.frames(12);
+    let name_label = gui.widget(tr("theme.name")).rect;
+    let name = gui
+        .widgets
+        .iter()
+        .find(|w| {
+            w.role == accesskit::Role::TextInput
+                && w.rect.y_range().intersects(name_label.y_range())
+                && w.rect.left() >= name_label.right() - 2.0
+        })
+        .unwrap_or_else(|| panic!("name field\n{}", gui.describe()));
+    let appearance = gui.widget(tr("theme.appearance"));
+    let dark = gui.widget(tr("theme.dark"));
+    let light = gui.widget(tr("theme.light"));
+    assert!(
+        appearance.rect.left() >= name.rect.right() - 1.0,
+        "Appearance overlaps the name field\n{}",
+        gui.describe()
+    );
+    // Dark / Light share a content-sized track: not a strip across the dialog.
+    let track_right = dark.rect.right().max(light.rect.right());
+    assert!(
+        track_right < name.rect.right() + 220.0,
+        "appearance control stretches too far ({track_right})\n{}",
+        gui.describe()
+    );
+    assert!(
+        (dark.rect.height() - light.rect.height()).abs() < 1.0
+            && dark.rect.height() >= 20.0
+            && dark.rect.height() <= widgets::segmented_height() + 2.0,
+        "segment height dark={} light={} track={}",
+        dark.rect.height(),
+        light.rect.height(),
+        widgets::segmented_height()
+    );
 }
 
 #[test]
@@ -11475,7 +11993,7 @@ fn start_page_baselines_open_frozen_binary_bytes_without_original_inputs() {
     std::fs::write(a.join("merge.txt"), "one\n").unwrap();
     std::fs::write(b.join("merge.txt"), "<<<<<<< ours\none\n").unwrap();
     let mut gui = Gui::start("baseline_binary", None);
-    gui.click(tr("start.baselines"));
+    gui.click(tr("start.task_baselines"));
     gui.click(tr("baseline.left"));
     gui.type_text(&format!("folder:{}", a.display()));
     gui.click(tr("baseline.right"));
@@ -11610,6 +12128,69 @@ fn exact_impact_findings_link_to_the_folder_review_workspace() {
     assert!(gui.shows(tr("workspace.next")));
     assert!(gui.shows("src/app.ts"));
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+#[test]
+fn investigate_impact_from_folder_row_focuses_findings_for_that_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/src/util.ts", "export const x = 1;\n"),
+            ("right/src/util.ts", "export const x = 2;\n"),
+            ("left/src/app.ts", "import { x } from \"./util\";\n"),
+            ("right/src/app.ts", "import { x } from \"./util\";\n"),
+            ("left/src/other.ts", "export const y = 1;\n"),
+            ("right/src/other.ts", "export const y = 2;\n"),
+        ],
+    );
+    let mut gui = Gui::with_config(
+        "impact_investigate",
+        config(),
+        compare(&[d.join("left"), d.join("right")]),
+    );
+    gui.click("Expand src");
+    gui.settle();
+    let right_click = |gui: &mut Gui, label: &str| {
+        let pos = gui.widget(label).rect.center();
+        gui.events.push(Event::PointerMoved(pos));
+        gui.frame();
+        for pressed in [true, false] {
+            gui.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            gui.frame();
+        }
+        gui.settle();
+    };
+    right_click(&mut gui, "util.ts");
+    gui.click(tr("impact.investigate"));
+    gui.settle();
+    let Content::Folder(view) = &gui.app.tabs[0].content else {
+        panic!("Expected a folder comparison");
+    };
+    assert!(view.drawer_open);
+    assert_eq!(
+        view.drawer_tab,
+        super::super::folder_view::FolderPanel::Baselines
+    );
+    let finding = format!("{} · src/app.ts:1", tr("impact.exact"));
+    gui.wait_until(&finding, |gui| gui.shows(&finding));
+    let focus = trf("impact.focus", &[("path", "src/util.ts".into())]);
+    assert!(gui.shows(&focus));
+    assert!(gui.shows(tr("impact.clear_focus")));
+    assert!(gui.shows(&finding));
+    gui.scroll_to(tr("impact.clear_focus"));
+    gui.click(tr("impact.clear_focus"));
+    gui.settle();
+    assert!(
+        !gui.shows(&focus),
+        "clearing the focus filter should hide {focus}"
+    );
 }
 
 /// A font's size is typed in points, or picked from the scale stops of the desktop's size;
@@ -12478,6 +13059,123 @@ Y
         "Enter did not step back"
     );
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+/// Every primary comparison mode opens with a finished outcome (portable R1 smoke; also covered
+/// by `scripts/gui-smoke.sh` for a real window). Settings and XML Tree are exercised here too.
+#[test]
+fn primary_comparison_modes_open_with_a_clear_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a.txt", "one\ntwo\nthree\n"),
+            ("b.txt", "one\n2\nthree\n"),
+            ("left.txt", "a\nleft\nc\n"),
+            ("base.txt", "a\nb\nc\n"),
+            ("right.txt", "a\nright\nc\n"),
+            ("left/same.txt", "same\n"),
+            ("right/same.txt", "same\n"),
+            ("left/changed.txt", "left\n"),
+            ("right/changed.txt", "right\n"),
+            ("a.csv", "id,name\n1,one\n2,two\n"),
+            ("b.csv", "id,name\n1,one\n2,TWO\n"),
+            ("a.xml", "<catalog><book id=\"1\"/></catalog>\n"),
+            ("b.xml", "<catalog><book id=\"2\"/></catalog>\n"),
+        ],
+    );
+    std::fs::write(d.join("a.bin"), [0_u8; 64]).unwrap();
+    std::fs::write(d.join("b.bin"), [1_u8; 64]).unwrap();
+    // Tiny distinct PNGs so image compare needs no samples/ checkout.
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([10, 20, 30, 255]))
+        .save(d.join("a.png"))
+        .unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([40, 50, 60, 255]))
+        .save(d.join("b.png"))
+        .unwrap();
+
+    let cases: [(&'static str, Option<OpenRequest>, Outcome); 8] = [
+        (
+            "text",
+            compare(&[d.join("a.txt"), d.join("b.txt")]),
+            Outcome::Different,
+        ),
+        (
+            "three-way",
+            compare(&[d.join("left.txt"), d.join("base.txt"), d.join("right.txt")]),
+            Outcome::Different,
+        ),
+        (
+            "folder",
+            compare(&[d.join("left"), d.join("right")]),
+            Outcome::Different,
+        ),
+        (
+            "table",
+            compare(&[d.join("a.csv"), d.join("b.csv")]),
+            Outcome::Different,
+        ),
+        (
+            "binary",
+            compare(&[d.join("a.bin"), d.join("b.bin")]),
+            Outcome::Different,
+        ),
+        (
+            "xml-text",
+            compare(&[d.join("a.xml"), d.join("b.xml")]),
+            Outcome::Different,
+        ),
+        (
+            "image",
+            compare(&[d.join("a.png"), d.join("b.png")]),
+            Outcome::Different,
+        ),
+        ("identical", compare(&[d.join("a.txt"), d.join("a.txt")]), Outcome::Identical),
+    ];
+    for (name, open, want) in cases {
+        let mut gui = Gui::start(name, open);
+        gui.settle();
+        assert_eq!(gui.app.tabs.len(), 1, "{name}: tab count");
+        assert_eq!(
+            gui.app.tabs[0].content.outcome(),
+            Some(want),
+            "{name}: {}",
+            gui.app.tabs[0].status_line()
+        );
+        assert!(gui.errors().is_empty(), "{name}: {:?}", gui.errors());
+    }
+
+    // XML Tree view: same files, switch mode, still different and no errors.
+    let mut gui = Gui::start(
+        "xml-tree",
+        compare(&[d.join("a.xml"), d.join("b.xml")]),
+    );
+    gui.settle();
+    gui.app.run(
+        Cmd::ShowView(crate::ui::text_view::ViewMode::Tree),
+        &gui.ctx,
+    );
+    gui.settle();
+    assert_eq!(
+        gui.app.tabs[0].content.outcome(),
+        Some(Outcome::Different),
+        "xml-tree: {}",
+        gui.app.tabs[0].status_line()
+    );
+    assert!(gui.errors().is_empty(), "xml-tree: {:?}", gui.errors());
+
+    // Settings: Options opens and closes without a compare.
+    let mut gui = Gui::start("settings", None);
+    gui.settle();
+    assert!(gui.app.tabs.is_empty());
+    gui.app.run(Cmd::Options, &gui.ctx);
+    gui.frames(2);
+    assert!(gui.app.options_dlg.is_some(), "Options did not open");
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.frames(2);
+    assert!(gui.app.options_dlg.is_none(), "Options did not close");
+    assert!(gui.errors().is_empty(), "settings: {:?}", gui.errors());
 }
 
 /// Notes controls of `view` that reach past the window's edges or lie over one another.
@@ -15023,6 +15721,18 @@ fn the_start_pages_buttons_line_up_with_what_is_beside_them() {
     }
 }
 
+/// Top of the docked preview strip, under the folder list.
+///
+/// Uses *Open in tab*: the path label may be truncated or nested (`config/deploy.yaml`), and
+/// the difference counter is announced as “Difference n of m”, not the painted “n / m”.
+fn dock_strip_top(gui: &Gui, _rel: &str) -> f32 {
+    gui.widgets
+        .iter()
+        .filter(|w| named(w, tr("dock.open_tab")))
+        .map(|w| w.rect.top())
+        .fold(f32::MIN, f32::max)
+}
+
 /// Opens the folder comparison of `left/a.txt` and `right/a.txt` (and `extra`) with the file
 /// compare docked below the list, and waits until `a.txt` shows in it.
 fn docked_preview(
@@ -15057,21 +15767,27 @@ fn docked_preview(
 fn the_docked_preview_says_it_is_read_only_and_offers_nothing_that_would_change_the_files() {
     let (mut gui, _dir) = docked_preview("docked_read_only", config(), &[]);
     let list_row = gui.widget("a.txt").rect.top();
-    let header = gui.widget(tr("dock.title")).rect;
-    assert!(header.top() > list_row, "the strip is under the list");
-    // It names the file shown, and says it cannot be changed.
-    let names_file = gui
+    // The strip's path is the primary label (no separate "Preview" title).
+    let header = gui
         .widgets
         .iter()
-        .any(|w| w.label == "a.txt" && w.rect.top() > header.top() - 4.0);
-    assert!(names_file, "{}", gui.describe());
-    assert!(gui.shows(tr("label.read_only")));
+        .filter(|w| w.label == "a.txt")
+        .map(|w| w.rect)
+        .max_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("dock path");
+    assert!(header.top() > list_row, "the strip is under the list");
+    assert!(gui.shows(tr("dock.open_tab")));
+    // Scan strip: path, difference counter (spoken as “Difference n of m”), previous / next.
+    let counter = trf("msg.diff_of", &[("n", "1".into()), ("total", "1".into())]);
+    assert!(gui.shows(&counter), "{}", gui.describe());
+    assert!(gui.shows(tr(Cmd::PrevDiff.label())), "{}", gui.describe());
+    assert!(gui.shows(tr(Cmd::NextDiff.label())), "{}", gui.describe());
     // Nothing is offered that a preview cannot do, not even disabled: no copying, merging or
-    // editing, no lock to open, no line-ending choice.
+    // editing, no lock to open, no line-ending choice, no difference toolbar under the strip.
     let below = |gui: &Gui, label: &str| {
         gui.widgets
             .iter()
-            .any(|w| named(w, label) && w.rect.top() > header.top())
+            .any(|w| named(w, label) && w.rect.top() > header.top() + 2.0)
     };
     for label in [
         tr(Cmd::CopyRight.label()),
@@ -15163,26 +15879,80 @@ fn a_three_way_preview_still_steps_through_conflicts() {
         |gui| matches!(&gui.app.tabs[0].content, Content::Folder(f) if f.docked().is_some()),
     );
     gui.frames(4);
-    let header = gui.widget(tr("dock.title")).rect.top();
+    let header = gui
+        .widgets
+        .iter()
+        .filter(|w| w.label == "a.txt")
+        .map(|w| w.rect.top())
+        .fold(f32::MIN, f32::max);
     let below = |label: &str| {
         gui.widgets
             .iter()
-            .any(|w| named(w, label) && w.rect.top() > header)
+            .any(|w| named(w, label) && w.rect.top() > header + 2.0)
     };
-    // The toolbar's icon buttons, not the one the conflict banner has.
-    let on_toolbar = |label: &str| {
-        gui.widgets
-            .iter()
-            .any(|w| named(w, label) && w.rect.top() > header && w.rect.width() < 48.0)
-    };
-    assert!(
-        on_toolbar(tr(Cmd::NextConflict.label())),
-        "{}",
-        gui.describe()
-    );
-    assert!(on_toolbar(tr(Cmd::PrevConflict.label())));
-    // Nothing that resolves them, though.
+    // The scan strip has previous / next differences; conflict keys still work from the
+    // folder compare. Nothing under the strip resolves or saves a merge.
+    assert!(gui.shows(tr("dock.open_tab")), "{}", gui.describe());
+    assert!(gui.shows(tr(Cmd::PrevDiff.label())), "{}", gui.describe());
+    assert!(gui.shows(tr(Cmd::NextDiff.label())), "{}", gui.describe());
     assert!(!below(tr(Cmd::CopyRight.label())));
+    assert!(!below(tr(Cmd::NextConflict.label())));
+    assert!(!below(tr("merge.next_conflict")));
+    assert!(!below(tr("merge.save_result")));
+}
+
+#[test]
+fn arrow_keys_still_step_the_folder_list_when_a_binary_file_is_previewed() {
+    // A binary preview used to consume Up/Down for its hex cursor, trapping the list on that
+    // file. Text previews already leave those keys to the folder list.
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "a\n"),
+            ("right/a.txt", "A\n"),
+            ("left/z.txt", "z\n"),
+            ("right/z.txt", "Z\n"),
+        ],
+    );
+    std::fs::write(d.join("left/b.bin"), [0u8, 1, 2, 3]).unwrap();
+    std::fs::write(d.join("right/b.bin"), [0u8, 1, 2, 9]).unwrap();
+    let cfg = Config {
+        folder_file_pane: true,
+        tree_mode: false,
+        ..config()
+    };
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::with_config("docked_binary_arrows", cfg, compare_folders(&roots));
+    gui.settle();
+    let docked = |gui: &Gui| match &gui.app.tabs[0].content {
+        Content::Folder(f) => f.docked().map(|(rel, _)| rel),
+        _ => None,
+    };
+    let wait_for = |gui: &mut Gui, rel: &str| {
+        gui.wait_until(rel, |gui| docked(gui).as_deref() == Some(rel));
+        gui.frames(2);
+    };
+    gui.click("a.txt");
+    wait_for(&mut gui, "a.txt");
+    gui.key(Modifiers::NONE, Key::ArrowDown);
+    wait_for(&mut gui, "b.bin");
+    // Click the hex body so focus is there, as a user scanning would after looking at bytes.
+    if let Some(body) = gui
+        .widgets
+        .iter()
+        .find(|w| w.role == accesskit::Role::Document && w.rect.top() > 200.0)
+    {
+        gui.click_at(body.rect.center());
+        gui.frames(2);
+    }
+    gui.key(Modifiers::NONE, Key::ArrowDown);
+    wait_for(&mut gui, "z.txt");
+    gui.key(Modifiers::NONE, Key::ArrowUp);
+    wait_for(&mut gui, "b.bin");
+    gui.key(Modifiers::NONE, Key::ArrowUp);
+    wait_for(&mut gui, "a.txt");
 }
 
 #[test]
@@ -15195,18 +15965,36 @@ fn the_docked_preview_maximizes_restores_and_opens_in_a_tab() {
             .map(|w| w.rect.top())
             .fold(f32::MAX, f32::min)
     };
+    let strip_path = |gui: &Gui| {
+        gui.widgets
+            .iter()
+            .filter(|w| w.label == "a.txt")
+            .map(|w| w.rect)
+            .max_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("dock path")
+    };
     let list_row = row(&gui);
-    let strip = gui.widget(tr("dock.title")).rect.top();
-    gui.click(tr("dock.maximize"));
+    let strip = strip_path(&gui).top();
+    // Double-click the path to maximize; the scan strip has no separate maximize button.
+    let path = strip_path(&gui).center();
+    for pressed in [true, false, true, false] {
+        gui.events.push(Event::PointerButton {
+            pos: path,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        gui.frame();
+    }
     gui.frames(4);
-    // The list is gone: what names a.txt is the strip, now at the top of the view.
-    let max_strip = gui.widget(tr("dock.title")).rect.top();
+    // The list is gone: the strip is at the top of the view.
+    let max_strip = strip_path(&gui).top();
     assert!(max_strip < strip - 100.0, "{max_strip} vs {strip}");
     assert!(row(&gui) >= max_strip - 4.0, "the list row still shows");
     gui.click(tr("dock.restore"));
     gui.frames(4);
     assert!((row(&gui) - list_row).abs() < 1.0);
-    assert!((gui.widget(tr("dock.title")).rect.top() - strip).abs() < 1.0);
+    assert!((strip_path(&gui).top() - strip).abs() < 1.0);
     // Open in tab compares the file in a tab of its own, as Enter does.
     gui.click(tr("dock.open_tab"));
     gui.frames(4);
@@ -15227,7 +16015,7 @@ fn the_docked_preview_keeps_its_share_of_the_view_when_the_window_changes() {
         .unwrap_or_else(|| panic!("no splitter\n{}", gui.describe()))
         .rect;
     let bottom = gui.screen.y;
-    let was = bottom - gui.widget(tr("dock.title")).rect.top();
+    let was = bottom - dock_strip_top(&gui, "a.txt");
     // Dragged up, it takes more of the view.
     let from = splitter.center();
     let to = from - egui::vec2(0.0, 120.0);
@@ -15252,13 +16040,13 @@ fn the_docked_preview_keeps_its_share_of_the_view_when_the_window_changes() {
         modifiers: Modifiers::NONE,
     });
     gui.frames(4);
-    let dock = bottom - gui.widget(tr("dock.title")).rect.top();
+    let dock = bottom - dock_strip_top(&gui, "a.txt");
     assert!(dock > was + 100.0, "{was} then {dock}");
-    let before = gui.widget(tr("dock.title")).rect.top() / gui.screen.y;
+    let before = dock_strip_top(&gui, "a.txt") / gui.screen.y;
     // A shorter window gives it the same share, not the same height.
     gui.screen = egui::vec2(SCREEN.x, 640.0);
     gui.frames(6);
-    let after = gui.widget(tr("dock.title")).rect.top() / gui.screen.y;
+    let after = dock_strip_top(&gui, "a.txt") / gui.screen.y;
     assert!((after - before).abs() < 0.06, "{before} then {after}");
     // A window too short for that share squeezes it, but does not make it the one kept.
     // The share is kept for the next run, as egui keeps what it persists.
@@ -15270,8 +16058,88 @@ fn the_docked_preview_keeps_its_share_of_the_view_when_the_window_changes() {
     gui.screen = SCREEN;
     gui.frames(6);
     assert_eq!(kept(&gui), Some(share));
-    let back = gui.widget(tr("dock.title")).rect.top() / gui.screen.y;
+    let back = dock_strip_top(&gui, "a.txt") / gui.screen.y;
     assert!((back - before).abs() < 0.01, "{before} then {back}");
+}
+
+#[test]
+fn the_docked_strip_keeps_its_controls_when_the_path_is_long() {
+    // A deep relative path must truncate; Prev / Next / Open in tab keep usable width.
+    let deep = "vendor/third_party/packages/very_long_component_name/src/internal/handlers";
+    let rel = format!("{deep}/config.yaml");
+    let (mut gui, _dir) = docked_preview(
+        "docked_long_path",
+        config(),
+        &[
+            (&format!("left/{rel}"), "1\nx\n3\n"),
+            (&format!("right/{rel}"), "1\nX\n3\n"),
+        ],
+    );
+    gui.click("Expand vendor");
+    gui.settle();
+    // Expand each folder segment until the file row is selectable.
+    for part in deep.split('/') {
+        let expand = format!("Expand {part}");
+        if gui.widgets.iter().any(|w| named(w, &expand)) {
+            gui.click(&expand);
+            gui.settle();
+        }
+    }
+    gui.click("config.yaml");
+    gui.wait_until("docked long path", |gui| {
+        matches!(&gui.app.tabs[0].content, Content::Folder(f) if f.docked().is_some())
+            && gui.shows(tr("dock.open_tab"))
+    });
+    gui.frames(4);
+    let min_w = 18.0;
+    for label in [
+        tr("dock.open_tab"),
+        tr(Cmd::PrevDiff.label()),
+        tr(Cmd::NextDiff.label()),
+    ] {
+        let w = gui
+            .widgets
+            .iter()
+            .filter(|w| named(w, label))
+            .map(|w| w.rect.width())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            w >= min_w,
+            "{label} clipped to {w:.1}px with a long dock path\n{}",
+            gui.describe()
+        );
+    }
+}
+
+#[test]
+fn folder_modified_badge_uses_room_without_crowding_the_narrow_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), &[("left/a.txt", "left"), ("right/a.txt", "right")]);
+    let roots = [dir.path().join("left"), dir.path().join("right")];
+    for (root, secs) in roots.iter().zip([1_700_001_001, 1_701_001_001]) {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("a.txt"))
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(
+                std::time::UNIX_EPOCH + Duration::from_secs(secs),
+            ))
+            .unwrap();
+    }
+    let mut gui = Gui::start("folder_modified_badge", None);
+    gui.screen.x = 950.0;
+    gui.app.open(compare_folders(&roots).unwrap());
+    gui.settle();
+    let badge = trf("folder.newer", &[("side", side_name(1, 2).into())]);
+    assert!(gui.shapes.iter().any(|shape| {
+        let egui::Shape::Text(text) = &shape.shape else { return false };
+        text.galley.text() == badge
+            && !text.galley.elided
+            && shape.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2()))
+    }), "{badge} should fit in the Modified column");
+    gui.screen.x = 640.0;
+    gui.settle();
+    assert!(gui.widget(tr("col.ext")).rect.right() <= gui.screen.x);
 }
 
 #[test]
@@ -15604,7 +16472,7 @@ fn the_docked_preview_keeps_its_size_from_file_to_file() {
         modifiers: Modifiers::NONE,
     });
     gui.frames(4);
-    let sized = gui.widget(tr("dock.title")).rect.top();
+    let sized = dock_strip_top(&gui, "a.txt");
     assert!(sized < splitter.top() - 100.0);
     // it stays so for the files shown after, the documents among them.
     for _ in 0..12 {
@@ -15614,7 +16482,8 @@ fn the_docked_preview_keeps_its_size_from_file_to_file() {
             Content::Folder(f) => f.docked().map(|(rel, _)| rel),
             _ => None,
         };
-        let top = gui.widget(tr("dock.title")).rect.top();
+        let rel = shown.as_deref().unwrap_or("a.txt");
+        let top = dock_strip_top(&gui, rel);
         assert!((top - sized).abs() < 1.0, "{shown:?}: {sized} then {top}");
     }
 }

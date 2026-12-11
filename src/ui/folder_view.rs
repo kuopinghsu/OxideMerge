@@ -331,6 +331,8 @@ enum MenuCmd {
     Bookmark(usize),
     Comment(usize),
     SaveReview,
+    /// Open Baselines and focus potential-impact findings for this file.
+    Investigate(usize),
 }
 
 /// How many items a file operation changed, and its errors.
@@ -465,6 +467,12 @@ pub struct FolderView {
     dock_conflicts: bool,
     /// The docked file compare takes the whole of the view, the list hidden.
     pub dock_max: bool,
+    /// Share of the view height the dock takes (`0.1`–`0.95`), as last drawn or restored.
+    pub dock_ratio: f32,
+    /// Apply this dock share on the next draw (session recovery), then clear.
+    pending_dock_ratio: Option<f32>,
+    /// Expanded folder paths from session recovery, applied once the item list is ready.
+    pending_expanded_paths: Option<Vec<String>>,
     /// Open the docked file in a tab of its own, asked from the dock's header, until taken.
     dock_open_tab: bool,
     /// Columns picked from the headings' menu, until the app takes them.
@@ -476,6 +484,12 @@ pub struct FolderView {
     notice: Option<&'static str>,
     /// Text of the "select by name" dialog while it is open.
     select_pattern: Option<String>,
+    /// Text of the "go to change location" dialog while it is open.
+    goto_location: Option<String>,
+    /// Folder actions queued by Go to (ShowAll / FilePane) until the app takes them.
+    pending_actions: Vec<FolderAction>,
+    /// Item to reveal once status chips / the file pane catch up after Go to.
+    pending_reveal: Option<usize>,
     /// A 3-way auto merge being planned, then waiting for confirmation.
     merge_job: Option<JoinHandle<folder_merge::Plan>>,
     merge_plan: Option<folder_merge::Plan>,
@@ -586,18 +600,20 @@ fn column_heading(col: Col, n: usize) -> String {
 const MAX_DIFF_TABS: usize = 30;
 
 /// The share of the folder view the docked file compare takes until it is resized.
-const DOCK_RATIO: f32 = 0.45;
+pub(crate) const DOCK_RATIO: f32 = 0.45;
 
-/// The strip at the top of the docked file compare: what it shows and that it is a read-only
-/// preview, with buttons to open the file in a tab of its own and to give the preview the
-/// whole view or the list back.
+/// Scan strip above the docked preview: relative path, difference counter, previous / next, and
+/// open in a full tab. Editing and deeper views stay in that tab so the list stays high-density.
 fn dock_header(
     ui: &mut Ui,
-    name: Option<&str>,
+    path: Option<&str>,
+    diff: Option<(Option<usize>, usize)>,
     can_open: bool,
     maximized: bool,
     open_tab: &mut bool,
     toggle_max: &mut bool,
+    prev: &mut bool,
+    next: &mut bool,
 ) {
     let p = widgets::pal(ui);
     let strip = egui::Frame::new()
@@ -605,26 +621,10 @@ fn dock_header(
         .inner_margin(egui::Margin::symmetric(theme::space::MD, theme::space::XXS))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // RTL so trailing controls take their natural width first; the path is last and
+            // truncates into whatever width remains (deep trees must not clip Prev/Next/Open).
             widgets::button_row(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(tr("dock.title"))
-                        .font(theme::semibold(theme::size::control()))
-                        .color(p.text),
-                );
-                if let Some(name) = name {
-                    ui.label(egui::RichText::new("·").color(p.text_dim));
-                    ui.add(egui::Label::new(egui::RichText::new(name).color(p.text)).truncate());
-                    widgets::chip(ui, tr("label.read_only"), p.text_dim, p.control_group);
-                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (icon, tip) = if maximized {
-                        (Icon::Restore, tr("dock.restore"))
-                    } else {
-                        (Icon::Maximize, tr("dock.maximize"))
-                    };
-                    if widgets::icon_button(ui, icon, tip).clicked() {
-                        *toggle_max = true;
-                    }
                     if widgets::ghost_icon_button_enabled(
                         ui,
                         can_open,
@@ -635,6 +635,70 @@ fn dock_header(
                     {
                         *open_tab = true;
                     }
+                    // Only while maximized: the scan layout keeps the list visible otherwise.
+                    if maximized
+                        && widgets::icon_button(ui, Icon::Restore, tr("dock.restore")).clicked()
+                    {
+                        *toggle_max = true;
+                    }
+                    if let Some((pos, total)) = diff {
+                        let can_step = total > 0;
+                        if widgets::icon_button_enabled(
+                            ui,
+                            can_step,
+                            Icon::Next,
+                            &Cmd::NextDiff.tip(),
+                        )
+                        .clicked()
+                        {
+                            *next = true;
+                        }
+                        if widgets::icon_button_enabled(
+                            ui,
+                            can_step,
+                            Icon::Prev,
+                            &Cmd::PrevDiff.tip(),
+                        )
+                        .clicked()
+                        {
+                            *prev = true;
+                        }
+                        let counter = match pos {
+                            Some(n) => format!("{} / {total}", n + 1),
+                            None => format!("– / {total}"),
+                        };
+                        let spoken = match pos {
+                            Some(n) => trf(
+                                "msg.diff_of",
+                                &[("n", (n + 1).to_string()), ("total", total.to_string())],
+                            ),
+                            None => trf("msg.diff_count", &[("total", total.to_string())]),
+                        };
+                        let chip = widgets::chip(ui, &counter, p.text, p.control);
+                        widgets::announce_as(ui, &chip, &spoken, false);
+                        chip.on_hover_text(&spoken);
+                    }
+                    // Named for tests and screen readers; the old "Preview" title is omitted so
+                    // the path stays the primary signal.
+                    let label = path.unwrap_or(tr("dock.title"));
+                    let path_resp = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(label)
+                                .font(theme::semibold(theme::size::control()))
+                                .color(p.text),
+                        )
+                        .truncate()
+                        .sense(Sense::click()),
+                    );
+                    // Double-click the path to give the preview the whole view (or the list back).
+                    if path_resp.double_clicked() {
+                        *toggle_max = true;
+                    }
+                    path_resp.on_hover_text(if maximized {
+                        tr("dock.restore")
+                    } else {
+                        tr("dock.maximize")
+                    });
                 });
             });
         });
@@ -673,6 +737,16 @@ impl DockView {
             DockView::Text(v) => v.go_to_diff(n),
             DockView::Binary(v) => v.go_to_diff(n),
             DockView::Image(v) => v.go_to_diff(n),
+        }
+    }
+
+    fn select_block(&mut self, block: usize) -> bool {
+        match self {
+            DockView::Text(v) if block < v.diff.blocks.len() => {
+                v.select_block(block);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -732,6 +806,14 @@ impl DockView {
             }
         }
     }
+
+    fn release_recomputable_caches(&mut self) {
+        match self {
+            DockView::Text(v) => v.release_recomputable_caches(),
+            DockView::Binary(v) => v.release_recomputable_caches(),
+            DockView::Image(v) => v.release_recomputable_caches(),
+        }
+    }
 }
 
 enum Dock {
@@ -763,7 +845,10 @@ struct Land {
 enum LandAt {
     First,
     Last,
+    /// Significant (non-ignored) difference index, as used when reloading a dock.
     Nth(usize),
+    /// Raw `DiffResult` block index from a shareable `oxidemerge:v1:hunk:…` location.
+    Block(usize),
 }
 
 /// Selection and dock target kept across a compare-options rescan (paths, not indices).
@@ -1199,6 +1284,9 @@ impl FolderView {
             dock_forward: true,
             dock_conflicts: false,
             dock_max: false,
+            dock_ratio: DOCK_RATIO,
+            pending_dock_ratio: None,
+            pending_expanded_paths: None,
             dock_open_tab: false,
             columns_request: None,
             list_gen: 0,
@@ -1206,6 +1294,9 @@ impl FolderView {
             stops: Default::default(),
             notice: None,
             select_pattern: None,
+            goto_location: None,
+            pending_actions: Vec::new(),
+            pending_reveal: None,
             merge_job: None,
             merge_plan: None,
             file_job: None,
@@ -1296,20 +1387,7 @@ impl FolderView {
         self.list_gen += 1;
     }
 
-    pub fn save_review(
-        &self,
-        path: &Path,
-        selected_only: bool,
-    ) -> anyhow::Result<Option<std::io::Error>> {
-        if self.running.is_some()
-            || self.file_job.is_some()
-            || self.review_fingerprints.is_some()
-            || (!self.review_checked && !self.workspace.entries.is_empty())
-            || self.stopped
-            || self.failed
-        {
-            anyhow::bail!(tr("review.finish_first"));
-        }
+    fn review_capture_items(&self, selected_only: bool) -> anyhow::Result<Vec<&DirItem>> {
         let selected_paths: Vec<String> = self
             .selected
             .iter()
@@ -1318,7 +1396,7 @@ impl FolderView {
         if selected_only && selected_paths.is_empty() {
             anyhow::bail!(tr("review.select_first"));
         }
-        let items: Vec<&DirItem> = self
+        Ok(self
             .items
             .iter()
             .filter(|item| {
@@ -1330,7 +1408,45 @@ impl FolderView {
                     .iter()
                     .any(|p| path == *p || path.starts_with(&format!("{p}/")))
             })
-            .collect();
+            .collect())
+    }
+
+    fn review_ready_to_save(&self) -> bool {
+        !(self.running.is_some()
+            || self.file_job.is_some()
+            || self.review_fingerprints.is_some()
+            || (!self.review_checked && !self.workspace.entries.is_empty())
+            || self.stopped
+            || self.failed)
+    }
+
+    /// Lower-bound uncompressed payload for a pending review export, when the comparison is ready.
+    pub fn review_export_size_hint(&self, selected_only: bool) -> Option<u64> {
+        if !self.review_ready_to_save() {
+            return None;
+        }
+        let items = self.review_capture_items(selected_only).ok()?;
+        crate::core::review::estimate_capture_bytes(&crate::core::review::Capture {
+            roots: &self.roots,
+            labels: &self.display_roots,
+            items: &items,
+            options: &self.dopts,
+            folder: &self.fopts,
+            filter: &self.filter_spec,
+            notes: &self.notes,
+        })
+        .ok()
+    }
+
+    pub fn save_review(
+        &self,
+        path: &Path,
+        selected_only: bool,
+    ) -> anyhow::Result<Option<std::io::Error>> {
+        if !self.review_ready_to_save() {
+            anyhow::bail!(tr("review.finish_first"));
+        }
+        let items = self.review_capture_items(selected_only)?;
         crate::core::review::save_with_workspace(
             path,
             crate::core::review::Capture {
@@ -1665,6 +1781,8 @@ impl FolderView {
         self.confirm = None;
         self.merge_job = None;
         self.merge_plan = None;
+        self.pending_reveal = None;
+        self.pending_actions.clear();
         self.selected.clear();
         self.anchor = None;
         self.cursor = None;
@@ -1948,6 +2066,15 @@ impl FolderView {
         }
     }
 
+    /// Drops peek and docked-compare caches rebuilt when the tab is drawn again. Keeps the
+    /// folder items, selection, review state and scroll.
+    pub(crate) fn release_recomputable_caches(&mut self) {
+        self.peek_cache = None;
+        if let Some((_, Dock::Ready(Some(view), ..))) = &mut self.dock {
+            view.release_recomputable_caches();
+        }
+    }
+
     fn poll(&mut self) {
         let Some(r) = &mut self.running else { return };
         if r.handle.is_finished() {
@@ -1963,6 +2090,7 @@ impl FolderView {
             self.view_key = None;
             self.list_gen += 1;
             self.peek_cache = None;
+            self.apply_pending_expanded_paths();
             // What an operation that started this comparison did, said first whatever came of it;
             // the status meanwhile said it already, so it is said once, not twice.
             let note = self.op_note.take();
@@ -2190,6 +2318,17 @@ impl FolderView {
             .filter_map(|((i, item), visible)| (visible && !item.is_dir).then_some((i, item)))
     }
 
+    /// Reviewed / total for the tab overview when decisions already exist; never starts a scan.
+    pub fn overview_review_progress(&self, cfg: &Config) -> Option<(usize, usize)> {
+        if self.workspace.entries.is_empty() {
+            return None;
+        }
+        let progress = self
+            .workspace
+            .progress(self.review_candidates(cfg).map(|(_, item)| item.rel_path()));
+        Some((progress.reviewed(), progress.total))
+    }
+
     /// The files the review filter lists, in display order.
     fn review_list(&self, cfg: &Config) -> Vec<usize> {
         self.flat_list(cfg)
@@ -2410,6 +2549,15 @@ impl FolderView {
     fn docked_text(&mut self) -> Option<&mut TextView> {
         match self.docked_view() {
             Some(DockView::Text(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Current difference block of the docked text preview, when one is selected.
+    pub(crate) fn docked_block(&self) -> Option<usize> {
+        let cur = self.cursor_item()?;
+        match &self.dock {
+            Some((i, Dock::Ready(Some(DockView::Text(v)), ..))) if *i == cur => v.cur_block,
             _ => None,
         }
     }
@@ -2662,6 +2810,16 @@ impl FolderView {
     }
 
     // ---------- operations ----------
+
+    /// Relative path of the primary selected item, for shareable change locations.
+    pub fn selected_rel_path(&self) -> Option<String> {
+        // Prefer the docked / cursor row so Copy matches the hunk from docked_block().
+        let i = self
+            .cursor_item()
+            .or_else(|| self.selected.iter().next().copied())?;
+        let path = self.items.get(i)?.rel_path();
+        (!path.is_empty()).then_some(path)
+    }
 
     fn selected_targets(&self) -> Vec<usize> {
         // skip items whose ancestor is also selected
@@ -3215,6 +3373,131 @@ impl FolderView {
         self.select_pattern = Some(String::new());
     }
 
+    pub fn open_goto_location(&mut self) {
+        self.goto_location = Some(String::new());
+    }
+
+    /// Selects the folder item named by a shareable change location.
+    ///
+    /// May queue [`FolderAction::ShowAll`] / [`FolderAction::FilePane`] so chips and the
+    /// file pane catch up on the next frame.
+    pub fn apply_change_location(
+        &mut self,
+        loc: &crate::core::change_explorer::ChangeLocation,
+        cfg: &Config,
+    ) -> Result<(), &'static str> {
+        use crate::core::change_explorer::ChangeLocation;
+        let (file, block) = match loc {
+            ChangeLocation::FolderFile { file } => (file, None),
+            ChangeLocation::TextHunk { file, block } => (file, Some(*block)),
+            // Binary / table / tree locations open the file; precise offsets need the file pane.
+            ChangeLocation::BinaryRange { file, .. }
+            | ChangeLocation::TableRecord { file, .. }
+            | ChangeLocation::StructuredPath { file, .. } => (file, None),
+        };
+        let want = file.replace('\\', "/");
+        let base = (!want.contains('/')).then_some(want.as_str());
+        let matches: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                let rel = item.rel_path().replace('\\', "/");
+                (rel == want
+                    || base.is_some_and(|b| {
+                        std::path::Path::new(&rel)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            == Some(b)
+                    }))
+                .then_some(i)
+            })
+            .collect();
+        let i = match matches.as_slice() {
+            [i] => *i,
+            [] => return Err("msg.change_location_not_found"),
+            many => many
+                .iter()
+                .copied()
+                .find(|&i| self.items[i].rel_path().replace('\\', "/") == want)
+                .ok_or("msg.change_location_not_found")?,
+        };
+        self.search.clear();
+        self.review_filter = None;
+        self.view_key = None;
+        if !self.shown(&self.items[i], cfg) {
+            self.pending_actions.push(FolderAction::ShowAll);
+        }
+        if block.is_some() && !cfg.folder_file_pane {
+            self.pending_actions.push(FolderAction::FilePane(true));
+        }
+        let mut p = self.items[i].parent;
+        while let Some(pi) = p {
+            self.expanded.insert(self.items[pi].rel_path());
+            p = self.items[pi].parent;
+        }
+        if !self.reveal(i, cfg) {
+            self.rebuild_visible(cfg);
+            self.selected = BTreeSet::from([i]);
+            if let Some(v) = self.visible.iter().position(|&x| x == i) {
+                self.anchor = Some(v);
+                self.cursor = Some(v);
+                self.scroll_to = Some(v);
+            } else {
+                self.anchor = None;
+                self.cursor = None;
+                self.pending_reveal = Some(i);
+            }
+        }
+        if let Some(block) = block {
+            let rel = self.items[i].rel_path();
+            match &mut self.dock {
+                Some((dock_i, Dock::Ready(Some(view), ..))) if *dock_i == i => {
+                    let block = match view {
+                        DockView::Text(v) => {
+                            crate::core::change_explorer::resolve_text_hunk_block_filtered(
+                                &rel,
+                                block,
+                                &v.diff,
+                                |b| b < v.diff.blocks.len() && !v.diff.blocks[b].ignored,
+                            )?
+                        }
+                        _ => block,
+                    };
+                    if !view.select_block(block) {
+                        return Err("msg.change_location_not_found");
+                    }
+                    return Ok(());
+                }
+                Some((dock_i, Dock::Ready(None, ..) | Dock::Failed(_))) if *dock_i == i => {
+                    // Same item, but not a text preview — nothing to land on.
+                    return Err("msg.change_location_not_found");
+                }
+                _ => {
+                    self.dock_land = Some(Land {
+                        item: i,
+                        at: LandAt::Block(block),
+                        steps: 0,
+                        conflicts: false,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Finishes a Go to once ShowAll / FilePane from a prior frame have taken effect.
+    fn finish_pending_goto(&mut self, cfg: &Config) {
+        let Some(i) = self.pending_reveal else {
+            return;
+        };
+        if i >= self.items.len() || !self.shown(&self.items[i], cfg) {
+            return;
+        }
+        self.pending_reveal = None;
+        let _ = self.reveal(i, cfg);
+    }
+
     /// Counts of the compared items: a label and a value per row.
     pub fn statistics(&self) -> Vec<(String, String)> {
         let n = self.n();
@@ -3317,6 +3600,7 @@ impl FolderView {
         self.confirm.is_some()
             || self.merge_plan.is_some()
             || self.select_pattern.is_some()
+            || self.goto_location.is_some()
             || self.sync.is_some()
     }
 
@@ -3493,6 +3777,56 @@ impl FolderView {
         }
     }
 
+    fn goto_location_dialog(&mut self, ui: &Ui, cfg: &Config) {
+        let Some(mut text) = self.goto_location.take() else {
+            return;
+        };
+        let (mut keep, mut run) = (true, false);
+        widgets::modal(ui.ctx(), self.id.with("goto_location")).show(ui.ctx(), |ui| {
+            widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
+            let covered = egui::Popup::is_any_open(ui.ctx());
+            let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
+            let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
+            widgets::dialog_heading(ui, tr("dlg.goto_location"));
+            widgets::dialog_hint(ui, tr("hint.goto_location"));
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .hint_text("oxidemerge:v1:file:…")
+                    .desired_width(f32::INFINITY),
+            );
+            if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                run = true;
+            }
+            widgets::dialog_footer(ui, |ui| {
+                let ok = widgets::primary_button(ui, tr("btn.ok"));
+                let cancel = widgets::secondary_button(ui, tr("btn.cancel"));
+                run |= ok.clicked();
+                if cancel.clicked() || (!covered && ui.input(|i| i.key_pressed(Key::Escape))) {
+                    keep = false;
+                }
+                if let Some(keys) = keys {
+                    keys.end(ui.ctx(), &[&r, &ok, &cancel]);
+                }
+            });
+        });
+        if run {
+            match crate::core::change_explorer::parse_location(text.trim()) {
+                Ok(loc) => {
+                    if let Err(msg) = self.apply_change_location(&loc, cfg) {
+                        self.status = tr(msg).to_string();
+                        self.goto_location = Some(text);
+                    }
+                }
+                Err(_) => {
+                    self.status = tr("msg.change_location_not_found").to_string();
+                    self.goto_location = Some(text);
+                }
+            }
+        } else if keep {
+            self.goto_location = Some(text);
+        }
+    }
+
     #[cfg(test)]
     fn dock_view(&self, i: usize, cfg: &Config) -> Option<DockView> {
         load_dock_view(&self.items[i], &self.roots, cfg, &self.dopts)
@@ -3514,7 +3848,9 @@ impl FolderView {
     /// Moves the docked file compare along: it waits for the selection to settle, loads the
     /// files in the background, then shows them.
     fn update_dock(&mut self, ctx: &egui::Context, cfg: &Config) {
-        let cur = self.cursor_item();
+        // Prefer the list cursor; while Go to waits on ShowAll, keep the pending item so a
+        // hunk land is not dropped when the row is still chip-hidden.
+        let cur = self.cursor_item().or(self.pending_reveal);
         if cur != self.dock.as_ref().map(|d| d.0) {
             self.dock = cur.map(|i| (i, Dock::Waiting(Instant::now())));
             self.dock_land = self.dock_land.filter(|l| Some(l.item) == cur);
@@ -3571,9 +3907,36 @@ impl FolderView {
                             (Some(v), LandAt::First) => v.first_diff(),
                             (Some(v), LandAt::Last) => v.last_diff(),
                             (Some(v), LandAt::Nth(n)) => v.go_to_diff(n),
+                            (Some(v), LandAt::Block(block)) => {
+                                let ok = match v {
+                                    DockView::Text(tv) => {
+                                        let rel = self.items[i].rel_path();
+                                        match crate::core::change_explorer::resolve_text_hunk_block_filtered(
+                                            &rel,
+                                            block,
+                                            &tv.diff,
+                                            |b| b < tv.diff.blocks.len() && !tv.diff.blocks[b].ignored,
+                                        ) {
+                                            Ok(b) => {
+                                                tv.select_block(b);
+                                                true
+                                            }
+                                            Err(_) => false,
+                                        }
+                                    }
+                                    _ => v.select_block(block),
+                                };
+                                if !ok {
+                                    self.status =
+                                        tr("msg.change_location_not_found").to_string();
+                                }
+                            }
                             // Not shown as text, so it has no conflicts to stop at.
                             (None, _) if land.conflicts => {
                                 step_on = Some((first, true, land.steps));
+                            }
+                            (None, LandAt::Block(_)) => {
+                                self.status = tr("msg.change_location_not_found").to_string();
                             }
                             (None, _) => {}
                         }
@@ -3654,11 +4017,17 @@ impl FolderView {
         if !same_room {
             ui.data_mut(|d| d.remove::<egui::containers::panel::PanelState>(panel_id));
         }
+        if let Some(r) = self.pending_dock_ratio.take() {
+            let r = r.clamp(0.1, 0.95);
+            self.dock_ratio = r;
+            ui.data_mut(|d| d.insert_persisted(ratio_id, r));
+        }
         let ratio = ui
             .data_mut(|d| d.get_persisted::<f32>(ratio_id))
             .filter(|r| r.is_finite())
-            .unwrap_or(DOCK_RATIO)
+            .unwrap_or(self.dock_ratio)
             .clamp(0.1, 0.95);
+        self.dock_ratio = ratio;
         let most = (avail - 120.0).max(100.0);
         let maximized = self.dock_max;
         let panel = if maximized {
@@ -3673,9 +4042,15 @@ impl FolderView {
         };
         // What the header names: the file docked, or nothing yet.
         let docked_name = self.dock.as_ref().map(|(i, _)| self.items[*i].rel_path());
+        let dock_diff = match &self.dock {
+            Some((_, Dock::Ready(Some(v), ..))) => Some(v.diff_position()),
+            _ => None,
+        };
         let can_open = matches!(self.dock, Some((_, Dock::Ready(..) | Dock::Failed(_))));
         let mut open_tab = false;
         let mut toggle_max = false;
+        let mut header_prev = false;
+        let mut header_next = false;
         let shown = panel.frame(egui::Frame::new()).show(ui, |ui| {
             // The panel keeps the height its contents take, not the one it gave them: a view
             // that draws shorter for a frame (a converted document just loaded) would shrink it
@@ -3684,10 +4059,13 @@ impl FolderView {
             dock_header(
                 ui,
                 docked_name.as_deref(),
+                dock_diff,
                 can_open,
                 maximized,
                 &mut open_tab,
                 &mut toggle_max,
+                &mut header_prev,
+                &mut header_next,
             );
             match &mut self.dock {
                 Some((_, Dock::Ready(Some(DockView::Text(v)), ..))) => {
@@ -3724,7 +4102,7 @@ impl FolderView {
                         v.open_compare_options = false;
                     } else {
                         if let Some(opts) = v.pending_diff.take() {
-                            crate::ui::compare_profile::apply_menu_fields(&mut self.dopts, &opts);
+                            crate::ui::compare_profile::apply_profile_fields(&mut self.dopts, &opts);
                             self.pending_diff = Some(opts);
                             self.rescan_for_diff = true;
                         }
@@ -3798,6 +4176,22 @@ impl FolderView {
         }
         if open_tab {
             self.dock_open_tab = true;
+        }
+        if header_prev {
+            let moved = self
+                .docked_view()
+                .is_some_and(|v| v.prev_diff(false));
+            if !moved {
+                self.step_file(false, cfg);
+            }
+        }
+        if header_next {
+            let moved = self
+                .docked_view()
+                .is_some_and(|v| v.next_diff(false));
+            if !moved {
+                self.step_file(true, cfg);
+            }
         }
         if retry {
             if let Some((i, _)) = self.dock {
@@ -4123,6 +4517,50 @@ impl FolderView {
         self.list_gen += 1;
     }
 
+    /// Expanded folder relative paths, sorted.
+    pub fn expanded_paths(&self) -> Vec<String> {
+        let mut paths: Vec<String> = self.expanded.iter().cloned().collect();
+        paths.sort();
+        paths
+    }
+
+    /// Restores which folders were expanded; applied once the item list is ready.
+    pub fn restore_expanded_paths(&mut self, paths: &[String]) {
+        self.pending_expanded_paths = Some(paths.to_vec());
+        self.apply_pending_expanded_paths();
+    }
+
+    fn apply_pending_expanded_paths(&mut self) {
+        let Some(paths) = self.pending_expanded_paths.take() else {
+            return;
+        };
+        if self.items.is_empty() && self.running.is_some() {
+            // Still scanning: try again when the list arrives.
+            self.pending_expanded_paths = Some(paths);
+            return;
+        }
+        let known: HashSet<String> = self
+            .items
+            .iter()
+            .filter(|i| i.is_dir)
+            .map(|i| i.rel_path())
+            .collect();
+        self.expanded = paths
+            .iter()
+            .filter(|p| known.contains(p.as_str()))
+            .cloned()
+            .collect();
+        self.view_key = None;
+        self.list_gen += 1;
+    }
+
+    /// Queues a dock share to apply on the next draw (session recovery).
+    pub fn set_dock_ratio(&mut self, ratio: f32) {
+        let ratio = ratio.clamp(0.1, 0.95);
+        self.dock_ratio = ratio;
+        self.pending_dock_ratio = Some(ratio);
+    }
+
     // ---------- UI ----------
 
     pub fn focus_search(&mut self) {
@@ -4136,7 +4574,11 @@ impl FolderView {
         named: &[FltFilter],
     ) -> (bool, Option<FolderAction>) {
         if let Some(options) = &self.snapshot_options {
-            let copy = crate::ui::compare_profile::chip_copy(options, true);
+            let copy = crate::ui::compare_profile::chip_copy_with_rules(
+                options,
+                true,
+                Some(self.used_rules()),
+            );
             widgets::toolbar(ui, |ui| {
                 let dense = FontId::proportional(theme::size::dense());
                 ui.label(egui::RichText::new(tr("review.snapshot")).font(dense.clone()));
@@ -4184,7 +4626,11 @@ impl FolderView {
             // Measured again whenever the labels change, shorter or longer.
             let start_x = ui.cursor().min.x;
             let need_id = self.id.with("toolbar_width");
-            let profile = crate::ui::compare_profile::chip_copy(&self.dopts, false);
+            let profile = crate::ui::compare_profile::chip_copy_with_rules(
+                &self.dopts,
+                false,
+                Some(self.used_rules()),
+            );
             let labels = egui::Id::unique((
                 &self.filter_spec,
                 &self.rules,
@@ -4629,7 +5075,7 @@ impl FolderView {
                     let mut draft = self.dopts.clone();
                     let outcome = crate::ui::compare_profile::menu(ui, &mut draft);
                     if outcome.changed {
-                        crate::ui::compare_profile::apply_menu_fields(&mut self.dopts, &draft);
+                        crate::ui::compare_profile::apply_profile_fields(&mut self.dopts, &draft);
                         // Prefer pending_diff over the single `action` slot so a later
                         // OptionsChanged / CompareOptions cannot drop the edit.
                         self.pending_diff = Some(draft);
@@ -5409,7 +5855,7 @@ impl FolderView {
             let tabs = self.panel_tabs();
             let mut tab = self.drawer_tab;
             let mut out = (None, None);
-            widgets::drawer(
+            if widgets::drawer(
                 ui,
                 self.id.with("drawer"),
                 "folder_drawer",
@@ -5418,7 +5864,10 @@ impl FolderView {
                 |ui, tab| {
                     out = self.panels(Some(ui), Some(tab), cfg);
                 },
-            );
+            ) {
+                // Overlay drawer: click the dimmed compare to close and restore full width.
+                self.drawer_open = false;
+            }
             self.drawer_tab = tab;
             out
         } else {
@@ -5430,6 +5879,8 @@ impl FolderView {
             .take()
             .filter(|path| self.items.iter().any(|item| item.rel_path() == *path))
         {
+            // Reviewing from baselines: open the review panel beside (or over) the list.
+            self.drawer_open = true;
             self.drawer_tab = FolderPanel::Review;
             self.workspace.current = Some(path.clone());
             navigate = Some(path);
@@ -5459,8 +5910,14 @@ impl FolderView {
             self.update_visible(ui.ctx(), cfg);
         }
         if self.running.is_none() && self.visible.is_empty() {
+            self.finish_pending_goto(cfg);
+            self.select_pattern_dialog(ui, cfg);
+            self.goto_location_dialog(ui, cfg);
             return captured_action
                 .or(header_action)
+                .or_else(|| {
+                    (!self.pending_actions.is_empty()).then(|| self.pending_actions.remove(0))
+                })
                 .or_else(|| {
                     std::mem::take(&mut self.open_compare_options)
                         .then_some(FolderAction::CompareOptions)
@@ -5468,11 +5925,20 @@ impl FolderView {
                 .or_else(|| self.pending_diff.take().map(FolderAction::DiffOptions))
                 .or_else(|| self.empty_state(ui, cfg, named));
         }
+        // Reveal after ShowAll before the dock runs, and keep a hunk land across a deferred
+        // FilePane enable (the pane-off path would otherwise wipe dock_land first).
+        self.finish_pending_goto(cfg);
+        let pane_pending = self
+            .pending_actions
+            .iter()
+            .any(|a| matches!(a, FolderAction::FilePane(true)));
         if cfg.folder_file_pane {
             self.dock_ui(ui, cfg, c);
         } else {
             self.dock = None;
-            self.dock_land = None;
+            if !pane_pending {
+                self.dock_land = None;
+            }
             self.dock_max = false;
         }
         // Dock chip edits land after the early rescan above.
@@ -5482,6 +5948,9 @@ impl FolderView {
 
         let mut result: Option<FolderAction> = captured_action
             .or(header_action)
+            .or_else(|| {
+                (!self.pending_actions.is_empty()).then(|| self.pending_actions.remove(0))
+            })
             .or_else(|| self.rule_request.take().map(FolderAction::AddRule))
             .or_else(|| self.columns_request.take().map(FolderAction::Columns))
             .or_else(|| {
@@ -5518,6 +5987,7 @@ impl FolderView {
             && self.confirm.is_none()
             && self.merge_plan.is_none()
             && self.select_pattern.is_none()
+            && self.goto_location.is_none()
             && !self.visible.is_empty()
         {
             let last = self.visible.len() - 1;
@@ -5743,6 +6213,16 @@ impl FolderView {
             })
             .unwrap_or(3);
         let scale = eighths as f32 / 8.0;
+        let modified_width = modified.map(|i| {
+            let preferred = widths[i].0;
+            let minimum = (preferred * scale).max(time_w);
+            let with_badge = minimum.max(date_w);
+            let room = budget - (need - preferred) * scale;
+            // Keep separate resizable layouts for the two widths. A wide layout must
+            // not carry its extra badge space into a narrower window in the same step.
+            let badge_fits = with_badge > minimum && with_badge <= room;
+            (if badge_fits { with_badge } else { minimum }, badge_fits)
+        });
         // The header strip is painted under the table: each cell is clipped to its own rect,
         // which would leave the gaps between columns in the view color.
         let strip = ui.painter().add(egui::Shape::Noop);
@@ -5756,6 +6236,7 @@ impl FolderView {
             .id_salt(self.id.with((
                 folder_col,
                 eighths,
+                modified_width.is_some_and(|(_, badge_fits)| badge_fits),
                 font_step,
                 // the Modified column is as wide as its badge in the language shown
                 crate::i18n::current_language(),
@@ -5767,13 +6248,9 @@ impl FolderView {
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
         for (i, (width, least)) in widths.into_iter().enumerate() {
-            let width = if Some(i) == modified {
-                // TableBuilder keeps resizable widths within each step. Use a width that
-                // fits even at the narrow end of this step, and let Extension fill the rest.
-                (width * scale).max(time_w)
-            } else {
-                width * scale
-            };
+            let width = modified_width
+                .filter(|_| Some(i) == modified)
+                .map_or(width * scale, |(width, _)| width);
             table = table.column(Column::initial(width).at_least(least.min(width)).clip(true));
         }
         table = table.column(Column::remainder().at_least(40.0).clip(true));
@@ -6199,6 +6676,37 @@ impl FolderView {
                             {
                                 menu = Some(MenuCmd::SaveReview);
                             }
+                            if !it.is_dir
+                                && self.snapshot_options.is_none()
+                                && self.panel_tabs()
+                                    .iter()
+                                    .any(|(tab, _)| *tab == FolderPanel::Baselines)
+                                && ui.button(tr("impact.investigate")).clicked()
+                            {
+                                menu = Some(MenuCmd::Investigate(idx));
+                            }
+                            if !it.is_dir && ui.button(tr("cmd.copy_change_location")).clicked() {
+                                let file = it.rel_path();
+                                let loc = match self.docked_block().filter(|_| {
+                                    self.cursor_item() == Some(idx)
+                                }) {
+                                    Some(block) => {
+                                        crate::core::change_explorer::ChangeLocation::TextHunk {
+                                            file,
+                                            block,
+                                        }
+                                    }
+                                    None => {
+                                        crate::core::change_explorer::ChangeLocation::FolderFile {
+                                            file,
+                                        }
+                                    }
+                                };
+                                ui.ctx().copy_text(
+                                    crate::core::change_explorer::encode_location(&loc),
+                                );
+                                ui.close();
+                            }
                             if ui.button(tr("cmd.select_pattern")).clicked() {
                                 menu = Some(MenuCmd::SelectPattern);
                             }
@@ -6329,6 +6837,12 @@ impl FolderView {
                     ));
                 }
                 MenuCmd::SaveReview => result = Some(FolderAction::SaveReview(true)),
+                MenuCmd::Investigate(i) => {
+                    let path = self.items[i].rel_path();
+                    self.drawer_open = true;
+                    self.drawer_tab = FolderPanel::Baselines;
+                    self.baseline_panel.investigate_path(path);
+                }
             }
         }
 
@@ -6405,6 +6919,7 @@ impl FolderView {
         }
         self.merge_dialog(ui, cfg);
         self.select_pattern_dialog(ui, cfg);
+        self.goto_location_dialog(ui, cfg);
         if let Some(rescan) = self.sync.as_mut().and_then(|d| d.show(ui)) {
             self.sync = None;
             if rescan {

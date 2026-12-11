@@ -2,7 +2,7 @@ ifdef::backend-pdf[= OxideMerge User Guide: Compare, review and merge files and 
 ifndef::backend-pdf[= OxideMerge User Guide]
 :description: How to compare, review and merge files and folders with OxideMerge.
 :revnumber: 0.9.12
-:revdate: 2026-12-10
+:revdate: 2026-12-11
 :doctype: book
 :toc: left
 :toclevels: 2
@@ -82,10 +82,12 @@ Before you report a problem, see <<troubleshooting>> and <<limitations>>.
 |Version |Date |Changes
 
 |0.9.12
-|2026-12-10
-|The docked file compare below a folder list previews text, binary and image files (not only text).
-HTML reports gained kind filters, a difference-distribution bar, stable change fingerprints and
-aggregate review progress. See the changelog for the full list.
+|2026-12-11
+|Documented *Tools → Comparison diagnostics* and *Operation History*, All Differences kind filters,
+shareable change-location URIs (`file:` / `hunk:` / `table:` / `tree:` / `binary:`), job
+`${input:NAME}` placeholders, RuleSet `schema_version` and compare presets. Earlier 0.9.12 notes:
+docked folder preview for text, binary and image; HTML report kind filters, distribution bar,
+stable change fingerprints and aggregate review progress. See the changelog for the full list.
 
 |0.9.11
 |2026-12-09
@@ -290,12 +292,8 @@ image::start.png[The OxideMerge start page]
 
 The start page has these parts:
 
-Start:: A row of common tasks. *Files / folders* and *3-way* choose a two-way or a three-way
-comparison in the form below. *Conflict* opens a file that contains conflict markers (see
-<<conflict-files>>), *SFTP / FTP* opens the server connection dialog (see <<remote-sftp>>),
-*Clipboard* compares the text on the clipboard, and *Sample* opens the sample folders described
-below.
-Compare files or folders:: Enter a *Left* path and a *Right* path.
+Compare form:: *Two-way* and *Three-way* switch the same form. Enter a *Left* path and a *Right*
+path (and a *Base* path when *Three-way* is chosen).
 +
 --
 * Type or paste a path, or click the file and folder buttons next to the field.
@@ -307,17 +305,18 @@ Compare files or folders:: Enter a *Left* path and a *Right* path.
 * A line under the fields says what is still needed: a side with no path, or a path where nothing
   is found. When every side names something, it says *Ready to compare* and the kind of
   comparison, and *Compare* is shown as the main button.
-* With *3-way* chosen in the *Start* row, the form is titled *3-way merge* and adds a *Base* path
-  for the base both sides started from. *Conflict* is the other way into a 3-way merge: it opens
-  one file that already holds conflict markers.
+* With *Three-way* chosen, the form adds a *Base* path for the base both sides started from.
 * Click *More options…* to open the *Select files or folders* dialog with these paths.
 --
-Open conflict file:: Resolve a file that contains conflict markers. See <<conflict-files>>.
-Release summary / Compare baselines:: Compare two folders or saved reviews as two releases.
-See <<baselines>>.
-Recent:: Your last comparisons, shown as cards. Each card shows the names of the compared files
-or folders. Below them it shows the kind of comparison (for example *Files*, *Folders* or *Web
-pages*) and the folders they are in.
+Other ways:: A compact row under the form, before Recent, so a long history cannot bury it.
+*Clipboard* compares the text on the clipboard. *Conflict* opens a file that contains conflict
+markers (see <<conflict-files>>). *SFTP / FTP* opens the server connection dialog (see
+<<remote-sftp>>). *Sample* opens two small sample folders so you can see how comparisons work; they
+are temporary and are not added to Recent. *Release summary / Compare baselines* expands a panel
+for comparing two folders or saved reviews as two releases (see <<baselines>>).
+Recent:: Your last comparisons, shown as cards below the other shortcuts. Each card shows the names
+of the compared files or folders. Below them it shows the kind of comparison (for example *Files*,
+*Folders* or *Web pages*) and the folders they are in.
 +
 --
 * Click a card to run that comparison again.
@@ -333,11 +332,6 @@ pages*) and the folders they are in.
   comparisons. *File → Open recent → Clear recent comparisons* does the same. A message then
   offers *Undo* for a few seconds.
 --
-
-When the recent list is empty, for example on the first start, the start page shows *Open a sample*.
-This button opens two small sample folders, so that you can see how comparisons work. The sample
-folders are temporary: OxideMerge removes them when you close the tab, and does not add the sample
-to the recent list.
 
 [[first-comparison]]
 === Your first comparison
@@ -372,8 +366,10 @@ switch for the light and dark themes, *Options* and *Help & Shortcuts*. In a nar
 search field becomes an icon, and buttons that do not fit are hidden. The menus have the same
 commands.
 Tabs:: Each comparison opens in its own tab.
-If both sides have the same file name, the tab shows the name once, followed by the folders that are
-different. A dot in place of the close button means that the tab has unsaved changes. Move the
+If both sides have the same file name, the tab shows that name once. When two open tabs would look
+the same, the strip and list still show only the file name; *Open tabs* and the tooltip add a short
+parent path so you can tell them apart. A few tabs keep that natural width; many tabs shrink and
+scroll. A dot in place of the close button means that the tab has unsaved changes. Move the
 pointer over the dot to close the tab.
 *Tab layout* in *View* or in *Options → General* puts the tabs in one row above the comparison
 (*Horizontal*, the default) or in a list on the left (*Vertical*). The icon at the
@@ -395,7 +391,11 @@ To work with tabs:
 
 * kbd:[Ctrl+Tab] and kbd:[Ctrl+Shift+Tab] go to the next and the previous tab.
 * *View → Switch tab…* (kbd:[Ctrl+Shift+A]), or the *Switch tab* button at the end of the tab row,
-  searches the open comparisons by name. Choose one to switch to it.
+  opens a searchable overview of the open comparisons. Each row shows the comparison type and, when
+  available, read-only state, active rules, unresolved conflicts and folder review progress. Choose
+  a row to switch to it, or use the pin and close controls on the row (unsaved work is confirmed
+  before close). Closing the overview without switching restores the keyboard focus that was active
+  before it opened.
 * kbd:[Ctrl+W] or kbd:[Esc] closes the current tab. If a dialog, search bar, preview or editor is
   open, kbd:[Esc] closes it first. If the tab has unsaved changes, OxideMerge asks before it closes
   the tab.
@@ -587,12 +587,15 @@ Each side of the comparison has a header above the text and a footer below it:
 * The footer shows the line-ending style and the encoding that OxideMerge uses when it saves the
   file, together with the current line and the total number of lines.
 
-*Side panel*, at the right end of the toolbar, opens a drawer. Its *Changes* tab lists every
-difference with its line numbers on each side (a dash where a side has no lines) and what changed:
-*Added*, *Removed* or *Changed*, or, in a three-way merge, which side changed, *Conflict* or
-*Resolved conflict*. Click one to go to it. The current difference is checked, and the list scrolls
-to it as you move from one difference to another. The table, Tree and Formatted views have no
-*Changes* tab.
+*Side panel*, at the right end of the toolbar, opens a drawer for inspecting differences
+(*Changes*), hunk review and merge verification. Its *Changes* tab lists every difference with its
+line numbers on each side (a dash where a side has no lines) and what changed: *Added*, *Removed*
+or *Changed*, or, in a three-way merge, which side changed, *Conflict* or *Resolved conflict*.
+Click one to go to it. The current difference is checked, and the list scrolls to it as you move
+from one difference to another. The table, Tree and Formatted views have no *Changes* tab. Opening
+a reviewed file from a folder review opens the hunk review panel. In a narrow window the drawer
+overlays the comparison instead of shrinking the panes, so left and right keep a readable width;
+click the dimmed area to close it.
 
 If you choose a different encoding in the footer, OxideMerge reads the file again using that
 encoding. After you change the encoding, check the text, especially before you edit or save the
@@ -656,11 +659,23 @@ Use these keys to move through a file:
 |Go to the next or previous conflict (three-way comparison)
 
 |kbd:[Ctrl+G]
-|Go to a line number; the text cursor, if there is one, moves to the start of that line
+|Go to a line number, or paste a change location (`oxidemerge:v1:…`) copied with *Edit → Copy change location*
 |===
 
-The *Formatted*, *Tree* and *Semantic* views show no line numbers, so *Go to line* is not available
-in them.
+The *Formatted* and *Semantic* views show no line numbers, so *Go to line* by number is not
+available in them. *Copy change location* (*Edit → Copy change location*) puts a shareable
+`oxidemerge:v1:…` string on the clipboard. Paths stay relative (no absolute paths). The kinds are:
+
+* `file:path` — a folder item (All Differences or a folder comparison)
+* `hunk:path:block` — a text difference block (0-based index in the current compare)
+* `table:path:row` or `table:path:row:key` — a table (CSV) row, with an optional matching key
+* `tree:path:node` — a structured / XML tree node path
+* `binary:path:start:end` — a byte range in a binary compare
+
+Paste that string into *Go to* (kbd:[Ctrl+G]) to open the location. If a filter hides the target,
+OxideMerge clears the filter when needed. A table or tree location that cannot be applied while
+the view is still loading is kept and applied when the view is ready, including after you switch
+tabs and return.
 
 If you opened the file from a folder comparison, navigation continues into the other files. After
 the last difference, kbd:[Alt+↓] opens the next file that has differences. Before the first
@@ -1494,16 +1509,17 @@ pointer.
 .The file compare pane below the folder list
 image::docked.png[Folder comparison with the file compare pane]
 
-The pane is a read-only preview of the file under the cursor. It opens the same kinds a tab would:
-text (including documents OxideMerge converts for comparison), binary and image. Local HTML files
-are previewed as text; a web URL comparison still needs its own tab. Its header shows *Preview*,
-the name of the file and *Read-only*. The pane does not offer copying, merging, editing, the
-read-only locks or the line-ending choice; binary and image previews stay locked too. To change the
-file, open it in a tab. The header has these buttons:
+The pane is a read-only preview for scanning many files quickly. The folder list stays dense above
+it. The preview opens the same kinds a tab would: text (including documents OxideMerge converts for
+comparison), binary and image. Local HTML files are previewed as text; a web URL comparison still
+needs its own tab. Its strip shows only the relative path, the difference counter, *Previous* /
+*Next* difference, and *Open in tab*. It does not offer copying, merging, editing, view modes, the
+read-only locks or the line-ending choice; binary and image previews stay locked too. To edit or
+inspect in depth, open the file in a tab.
 
 * *Open in tab* opens the file in its own tab, as kbd:[Enter] does.
-* *Maximize the preview* gives the pane the whole view. The list is hidden, but the arrow keys
-  still move through it. Click *Show the list again* to restore the list.
+* Double-click the path to give the pane the whole view. The list is hidden, but the arrow keys
+  still move through it. Click *Show the list again* (or double-click the path) to restore the list.
 
 A file larger than 8 MiB on any side, a file missing on a side, or a folder is not loaded in the
 pane; the pane says so and kbd:[Enter] opens a full comparison instead.
@@ -1560,7 +1576,9 @@ The toolbar contains the following commands, from left to right:
 * *Side panel*, at the right end, opens a drawer with the review, verification and baseline panels
   (see <<analysis>>). Drag its left edge to make it wider. The next folder comparison opens with
   the drawer open or closed, and as wide, as it was last left, as does the file compare pane below
-  the list with its height; text comparisons remember their own drawer the same way.
+  the list with its height; text comparisons remember their own drawer the same way. In a narrow
+  window the drawer overlays the comparison so the list and panes keep their reading width; click
+  the dimmed area to close it.
 
 In a narrow window, *All differences* and *Export HTML* are shown as icons, and the chips show only
 their numbers.
@@ -1664,9 +1682,15 @@ review and edit all of the changes in one place. To open it, click *All differen
 comparison toolbar, or choose *Compare → All differences*. The filter and the *Show* settings of the
 folder comparison apply.
 
-* The list on the left shows each file and its number of differences. To shorten the list, use
-  *Filter files…* (kbd:[Ctrl+F]), which selects the text already in the field, so you can type a
-  new one at once. Click a file to scroll to it.
+Kind chips above the list further narrow what is shown: *All*, *Modified*, *Added* and *Removed*
+(from the folder items), and *Conflict* when a three-way compare has open-card hunks that are
+conflicts. The file badge and the “Difference _i_ of _n_” labels count only the differences that
+pass the chip. Copying or undoing a change keeps the selection on a difference that still matches
+the filter when one remains.
+
+* The list on the left shows each file and its number of differences (under the active kind filter).
+  To shorten the list, use *Filter files…* (kbd:[Ctrl+F]), which selects the text already in the
+  field, so you can type a new one at once. Click a file to scroll to it.
 * Each file appears as a card that shows its differences side by side. Click the arrow in a card
   header to collapse or expand the card. The toolbar collapses or expands all cards.
 * kbd:[Alt+↓] and kbd:[Alt+↑] move through the differences of all files. When you open *All
@@ -3001,8 +3025,15 @@ short menu: whitespace, *Ignore blank lines*, *Ignore case*, *Ignore numbers*, *
 is saved in the options and applies to the open text comparisons and to new ones. Other open folder
 comparisons scan again with it, keeping the selected file and the docked comparison where they can.
 *Reset to defaults* restores only the options in this menu; line filters and other settings stay as
-they are. *More compare options…* opens the full options. When options outside the menu differ from
+they are. The *Presets* submenu applies named profiles for source code, configuration files,
+measurement data, release verification and backup comparisons without changing your compare rules
+file. *More compare options…* opens the full options. When options outside the menu differ from
 the defaults, it reads *N more in Options…* and its tooltip lists them.
+
+For each comparison, effective options come from the saved *Options → Compare* settings, updated by
+the chip when you change them; an optional `compare` section in the active `.oxrules` file can store
+more compare fields, and its `ignore_lines`, `substitutions` and `ignore_blocks` always define the
+rules in effect.
 
 The options are:
 
@@ -3106,6 +3137,10 @@ A rules file is a JSON file. The name of the rules is the file name without `.ox
 
 Every field is optional:
 
+`schema_version`:: Format version of this file. OxideMerge writes `1`. A file with a higher version
+is refused; an older or missing version is loaded with defaults for any new fields.
+`compare`:: Compare options stored with these rules, such as *Ignore case* or numeric tolerance.
+Line filters, substitutions and blocks in this section are ignored; use the fields below for rules.
 `description`:: Shown next to the name in *Options → Compare rules*.
 `ignore_lines`:: A list of regular expressions.
 A difference whose lines all match one of them is ignored.
@@ -3405,13 +3440,14 @@ it asks what to do with the snapshot left behind:
 
 * *Restore* reopens the comparisons and puts the unsaved text back in their sides. The restored
   sides are marked as modified and are written to the files only when you save them. A message names
-  every compared file that changed since the snapshot, so you can check the restored edits against
-  it before saving. A comparison of the same files already open as the same kind, with no edits,
-  takes the text rather than opening a second time. The unsaved text of a comparison whose files can
-  no longer be opened (moved, deleted, or on a drive not connected) comes back in a new text
-  compare, each side named after its file, to save where you choose. Until you save it, that text is
-  kept in this window's snapshot like any unsaved edit, so it is offered again if this window does
-  not close normally either.
+  every compared file that changed since the snapshot. When an unsaved side's file also changed on
+  disk, OxideMerge leaves that pane as it is on disk and opens a separate Recovered|On disk compare
+  so you can inspect both, rather than overwriting the pane with the recovered buffer. A comparison
+  of the same files already open as the same kind, with no edits, takes the text rather than opening
+  a second time. The unsaved text of a comparison whose files can no longer be opened (moved,
+  deleted, or on a drive not connected) comes back in a new text compare, each side named after its
+  file, to save where you choose. Until you save it, that text is kept in this window's snapshot like
+  any unsaved edit, so it is offered again if this window does not close normally either.
 * *Show details* lists the snapshot's comparisons, which of their files changed since, and how many
   sides have unsaved edits.
 * *Discard* deletes the snapshot.
@@ -3435,6 +3471,10 @@ Limits:
 To leave out one comparison, right-click its tab and turn off *Keep for recovery*: from the next
 snapshot on, it and its unsaved text are no longer written. Turn the option off for work whose
 unsaved text should not be kept on disk at all.
+
+While OxideMerge is already running, *Tools → Operation History...* lists abandoned session
+snapshots and unfinished folder-synchronization journals so you can restore, undo or discard them
+without waiting for the next start. See <<operation-history>>.
 
 [[saved-comparisons]]
 === Saved comparisons
@@ -3645,6 +3685,36 @@ save dialog.
 * for a text comparison: the identical, changed, added, removed and ignored lines, for each pair of
   sides.
 
+[[comparison-diagnostics]]
+==== Comparison diagnostics
+
+*Tools → Comparison diagnostics...* explains how the current text comparison was read and matched,
+without re-running the compare:
+
+* raw byte lengths, encodings and line endings on each side;
+* the compare rules and options in effect;
+* how many differences were ignored versus how many still count;
+* for a Table view, how rows and columns were matched (keys, warnings);
+* for a Tree view, how nodes were paired and any key warnings;
+* notes when a side came from an extracted document, ELF comparison or similar source.
+
+Use it when a difference looks unexpected: the pane shows whether encodings, rules or matching
+choices explain it.
+
+[[operation-history]]
+==== Operation History
+
+*Tools → Operation History...* lists durable recovery material that is still on disk:
+
+* unfinished folder synchronizations (journals under `sync-recovery`);
+* abandoned session snapshots from windows that did not close normally.
+
+Completed work is not listed. Filter by *All*, *Recoverable* or *Failed*. For a recoverable sync
+journal, *Recover* undoes the recorded changes in reverse (destinations that changed since are
+skipped). For a session snapshot, *Recover* restores the comparisons as at startup. *Discard*
+deletes that journal or snapshot; open files are not changed. *Clear unreadable* removes only
+session snapshots that cannot be read. This is not a full audit log of every save or sync.
+
 ==== XML reports
 
 XML reports are intended for other programs, such as scripts, review tools or a build that checks
@@ -3661,7 +3731,7 @@ The following example shows a text comparison report:
 
 [source,xml]
 ----
-<comparison format="1" tool="OxideMerge" version="0.9.8" type="text" created="…">
+<comparison format="1" tool="OxideMerge" version="0.9.12" type="text" created="…">
   <side index="0" role="left" name="a.txt"/>
   <side index="1" role="right" name="b.txt"/>
   <statistics differences="1" ignored="0" identical-lines="1" changed-lines="1" added-lines="0" removed-lines="0"/>
@@ -4286,7 +4356,10 @@ compatibility.
 
 Potential impact shows you where else a change may have an effect. Turn on *Potential impact* to
 list the places where the changed files may be used. Each finding shows the file, the line, a digest
-of the content and an excerpt.
+of the content and an excerpt. From a file in a folder comparison, choose *Investigate impact* in
+the context menu to open the baselines drawer, run the analysis if needed, and show only the
+findings for that change. *Show all findings* clears the filter. Clicking a release-change row
+also focuses its findings.
 
 ==== Exact findings
 
@@ -4868,13 +4941,18 @@ command. It is a JSON file, usually with the `.oxjob` extension:
 
 [source,sh]
 ----
-oxidemerge --job nightly.oxjob          # runs the first two jobs, refuses the sync
-oxidemerge --job nightly.oxjob --yes    # runs all three
+oxidemerge --job nightly.oxjob --dry-run   # preview resolved inputs and outputs; writes nothing
+oxidemerge --job nightly.oxjob             # runs the first two jobs, refuses the sync
+oxidemerge --job nightly.oxjob --yes       # runs all three
 ----
+
+Sample recipes for release compares, configuration checks and measurement files live in
+`samples/jobs/`. Jobs are the reusable comparison recipes; named workspaces reopen tabs in the
+GUI, and `.oxmreview` holds review evidence separately.
 
 Each job is converted into the options of a command line and runs as that command line would, so a
 job and its command line give the same result. As on the command line, your saved options apply.
-`--job` takes no paths and no other options except `--yes` and `--lang`; the options of each job are
+`--job` takes no paths and no other options except `--yes`, `--dry-run` and `--lang`; the options of each job are
 in the file.
 
 The file has these top-level fields:
@@ -4914,9 +4992,10 @@ writes the changes back to the server.
 
 Paths, including `rules`, are relative to the folder of the job file unless they are absolute paths,
 URLs or server paths. In paths and in `rules`, `${env:NAME}` is replaced with the environment
-variable `NAME`; an unset variable is an error. Nothing else is expanded, and a job file names no
-command and no shell. Comparing a file that one of your unpackers reads (see <<unpackers>>) runs
-that unpacker, as any comparison does.
+variable `NAME`, and `${input:NAME}` with `OXIDEMERGE_INPUT_NAME` if that is set, otherwise
+`NAME`. An unset name is an error. Nothing else is expanded, and a job file names no command and no
+shell. Comparing a file that one of your unpackers reads (see <<unpackers>>) runs that unpacker, as
+any comparison does.
 
 A job writes its report or patch as a new file or over a plain file, never through a symbolic link.
 A report or patch outside the job file's folder, such as `../report.html` or a path under

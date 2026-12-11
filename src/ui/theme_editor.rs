@@ -139,9 +139,13 @@ impl ThemeEditor {
             }
         }
         // The theme's name and the appearance edited, on one row: a theme is both appearances
-        // under one name.
+        // under one name. Left-to-right so the name field cannot run under *Appearance*, and the
+        // Dark / Light control stays as wide as its labels.
         ui.horizontal(|ui| {
-            ui.label(tr("theme.name"));
+            ui.spacing_mut().item_spacing.x = f32::from(theme::space::SM);
+            ui.label(
+                RichText::new(tr("theme.name")).font(FontId::proportional(theme::size::control())),
+            );
             let dark = self.dark;
             let theme = edited(cfg, dark);
             let changed = ui
@@ -158,18 +162,20 @@ impl ThemeEditor {
                 let name = theme.name.clone();
                 edited(cfg, !dark).name = name;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut dark = self.dark;
-                widgets::segmented(
-                    ui,
-                    &mut dark,
-                    &[(true, tr("theme.dark")), (false, tr("theme.light"))],
-                );
-                ui.label(tr("theme.appearance"));
-                if dark != self.dark {
-                    self.choose_appearance(cfg, dark);
-                }
-            });
+            ui.add_space(f32::from(theme::space::MD));
+            ui.label(
+                RichText::new(tr("theme.appearance"))
+                    .font(FontId::proportional(theme::size::control())),
+            );
+            let mut dark = self.dark;
+            widgets::segmented(
+                ui,
+                &mut dark,
+                &[(true, tr("theme.dark")), (false, tr("theme.light"))],
+            );
+            if dark != self.dark {
+                self.choose_appearance(cfg, dark);
+            }
         });
         self.theme_actions(ui, cfg);
         if let Some((error, text)) = &self.message {
@@ -193,7 +199,7 @@ impl ThemeEditor {
                 pal(ui).warning,
             );
         }
-        ui.add_space(f32::from(theme::space::XS));
+        ui.add_space(widgets::SECTION_GAP);
         let preview_open = self
             .preview_open
             .unwrap_or_else(|| ui.ctx().content_rect().height() >= 580.0);
@@ -224,10 +230,10 @@ impl ThemeEditor {
             self.preview_open = Some(!preview_open);
             ui.ctx().request_repaint();
         }
-        ui.add_space(f32::from(theme::space::SM));
+        // Section tabs on their own row; search and filter chips below so long labels wrap cleanly.
+        ui.add_space(widgets::SECTION_GAP);
         let issues = contrast_issues(dark, edited(cfg, dark));
-        ui.horizontal_wrapped(|ui| {
-            // Each section says how many of its colors are set, so changes are found again.
+        let (labels, set) = {
             let theme = edited(cfg, dark);
             let labels = [
                 (Section::Ui, tr("theme.section_ui")),
@@ -235,19 +241,6 @@ impl ThemeEditor {
                 (Section::Syntax, tr("theme.section_syntax")),
             ]
             .map(|(s, name)| (s, section_label(name, theme.colors(s).len())));
-            let options = labels.each_ref().map(|(s, l)| (*s, l.as_str()));
-            // A code typed in the section left is let go of by the color list, which says when it
-            // can't be read.
-            widgets::segmented(ui, &mut self.section, &options);
-            let search = widgets::search_edit_at(
-                ui,
-                &mut self.search,
-                tr("theme.search"),
-                180.0,
-                Some(widgets::segmented_height()),
-            );
-            // The colors set, and those hard to read, each with how many there are in all
-            // sections.
             let set: usize = SECTIONS
                 .iter()
                 .map(|s| {
@@ -257,30 +250,51 @@ impl ThemeEditor {
                         .count()
                 })
                 .sum();
+            (labels, set)
+        };
+        let options = labels.each_ref().map(|(s, l)| (*s, l.as_str()));
+        // A code typed in the section left is let go of by the color list, which says when it
+        // can't be read.
+        widgets::segmented(ui, &mut self.section, &options);
+        ui.add_space(f32::from(theme::space::XS));
+        let mut filter_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = f32::from(theme::space::SM);
+            let search_w = ui.available_width().clamp(160.0, 240.0);
+            let search = widgets::search_edit_at(
+                ui,
+                &mut self.search,
+                tr("theme.search"),
+                search_w,
+                Some(widgets::segmented_height()),
+            );
+            filter_changed |= search.changed();
+            // The colors set, and those hard to read, each with how many there are in all
+            // sections.
             let low = issues.len();
-            let mut narrowed = false;
             let (on, label) = (self.changed_only, tr("theme.changed_only"));
             if widgets::filter_chip(ui, on, label, Some(set), None).clicked() {
                 self.changed_only = !on;
-                narrowed = true;
+                filter_changed = true;
             }
             let (on, label) = (self.low_contrast_only, tr("theme.low_contrast"));
             let dot = (low > 0).then_some(pal(ui).warning);
             if widgets::filter_chip(ui, on, label, Some(low), dot).clicked() {
                 self.low_contrast_only = !on;
                 self.low_contrast_kept.clear();
-                narrowed = true;
-            }
-            // The filters look in every section: changed, they go to one with colors they find
-            // when the section shown has none.
-            if search.changed() || narrowed {
-                let theme = edited(cfg, dark);
-                let finds = self.lists(theme, &issues);
-                if let Some(other) = section_for(finds, self.section) {
-                    self.section = other;
-                }
+                filter_changed = true;
             }
         });
+        // The filters look in every section: changed, they go to one with colors they find
+        // when the section shown has none.
+        if filter_changed {
+            let theme = edited(cfg, dark);
+            let finds = self.lists(theme, &issues);
+            if let Some(other) = section_for(finds, self.section) {
+                self.section = other;
+            }
+        }
+        ui.add_space(f32::from(theme::space::SM));
         self.color_list(ui, cfg, &issues);
     }
 
@@ -522,7 +536,8 @@ impl ThemeEditor {
         stripe: bool,
     ) {
         let (dark, section) = (self.dark, self.section);
-        let mono = &FontId::monospace(theme::size::dense());
+        let mono = &FontId::monospace(theme::size::mono());
+        let key_font = FontId::monospace(theme::size::caption());
         let p = pal(ui);
         let fill = if stripe {
             ui.visuals().faint_bg_color
@@ -558,17 +573,25 @@ impl ThemeEditor {
                     }
                     // Its name, and under it the key a theme file names it by.
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.spacing_mut().item_spacing.y = f32::from(theme::space::XXS) / 2.0;
                         ui.horizontal(|ui| {
                             let (name, tip) = names(section, key);
-                            let name = ui.label(RichText::new(name).strong().color(p.text));
+                            let name = ui.label(
+                                RichText::new(name)
+                                    .font(theme::semibold(theme::size::control()))
+                                    .color(p.text),
+                            );
                             if let Some(tip) = tip {
                                 name.on_hover_text(tip);
                             }
                             if changed {
                                 // A dot says the color is set, not built in.
-                                ui.label(RichText::new("●").small().color(p.accent))
-                                    .on_hover_text(tr("theme.changed"));
+                                ui.label(
+                                    RichText::new("●")
+                                        .font(FontId::proportional(theme::size::caption()))
+                                        .color(p.accent),
+                                )
+                                .on_hover_text(tr("theme.changed"));
                             }
                             if let Some(issue) = issue {
                                 let tip = contrast_tip(issue);
@@ -579,8 +602,11 @@ impl ThemeEditor {
                                 r.on_hover_text(tip);
                             }
                         });
-                        let key = RichText::new(key).font(mono.clone()).small();
-                        ui.label(key.color(p.text_dim));
+                        ui.label(
+                            RichText::new(key)
+                                .font(key_font.clone())
+                                .color(p.text_dim),
+                        );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(changed, |ui| {
@@ -603,8 +629,10 @@ impl ThemeEditor {
                         if !valid {
                             edit = edit.text_color(p.danger);
                         }
-                        // As tall as the color button, so both sit on the row's middle.
-                        let r = ui.add_sized([92.0, ui.spacing().interact_size.y], edit);
+                        // Wide enough for `#RRGGBBAA`; as tall as the color button.
+                        let hex_w = ui.fonts_mut(|f| f.glyph_width(mono, '0')) * 9.0
+                            + f32::from(theme::space::MD) * 2.0;
+                        let r = ui.add_sized([hex_w, ui.spacing().interact_size.y], edit);
                         if r.has_focus() {
                             if r.changed() {
                                 if let Some(c) = theme_file::parse_color(text.trim()) {
@@ -877,11 +905,16 @@ fn theme_entry(
 ) -> egui::Response {
     let p = pal(ui);
     let font = FontId::proportional(theme::size::dense());
-    let (swatch, gap, pad) = (14.0, 2.0, 8.0);
+    // Same height as segmented / search controls; swatches and padding follow the type scale.
+    let row_h = widgets::segmented_height();
+    let swatch = theme::icon_px(14.0);
+    let gap = f32::from(theme::space::XXS);
+    let pad = f32::from(theme::space::MD);
+    let name_gap = f32::from(theme::space::MD);
     let strip = swatches.len() as f32 * (swatch + gap);
     let galley = ui.painter().layout_no_wrap(name.to_string(), font, p.text);
-    let width = (pad * 2.0 + strip + 8.0 + galley.size().x).max(ui.available_width());
-    let (rect, r) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
+    let width = (pad * 2.0 + strip + name_gap + galley.size().x).max(ui.available_width());
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
     let painter = ui.painter();
     if loaded || r.hovered() {
         let fill = if loaded {
@@ -907,13 +940,18 @@ fn theme_entry(
         x += swatch + gap;
     }
     painter.galley(
-        egui::pos2(x + 8.0, rect.center().y - galley.size().y / 2.0),
+        egui::pos2(x + name_gap, rect.center().y - galley.size().y / 2.0),
         galley,
         p.text,
     );
     // Drawn by hand, so it says what it is for screen readers.
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, loaded, name));
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Row height for the comparison samples: dense type plus the same SM pad in every mode.
+fn preview_row_height(ui: &mut egui::Ui, font: &FontId) -> f32 {
+    ui.fonts_mut(|f| f.row_height(font)) + f32::from(theme::space::SM)
 }
 
 /// A section's name with the number of its colors that are set, when some are.
@@ -1254,7 +1292,7 @@ fn current(dark: bool, custom: &CustomTheme, section: Section) -> Vec<Color32> {
 fn folder_preview(ui: &mut egui::Ui, c: &Colors) {
     let p = &c.ui;
     let font = FontId::proportional(theme::size::dense());
-    let row = ui.fonts_mut(|f| f.row_height(&font)) + 8.0;
+    let row = preview_row_height(ui, &font);
     let side = |s: &'static str| trf("status.only", &[("side", tr(s).to_string())]);
     // Name, whether it is a folder, the status said and its color, and the row's fill.
     let selected_row = 3;
@@ -1374,7 +1412,7 @@ fn folder_preview(ui: &mut egui::Ui, c: &Colors) {
 fn table_preview(ui: &mut egui::Ui, c: &Colors) {
     let p = &c.ui;
     let font = FontId::monospace(theme::size::dense());
-    let row = ui.fonts_mut(|f| f.row_height(&font)) + 8.0;
+    let row = preview_row_height(ui, &font);
     let header = ["id", "name", "city", "score"];
     // The cells of each row, the row's fill, and the column of a changed cell in it.
     let rows: [([&str; 4], Color32, Option<usize>); 4] = [
@@ -1435,7 +1473,7 @@ fn table_preview(ui: &mut egui::Ui, c: &Colors) {
         for (n, text) in cells.iter().enumerate() {
             if changed == Some(n) {
                 let cell = Rect::from_min_size(egui::pos2(cell_x(n), top), Vec2::new(column, row));
-                painter.rect_filled(cell.shrink(2.0), 2.0, c.changed_text);
+                painter.rect_filled(cell.shrink(2.0), theme::radius::XS, c.changed_text);
             }
             let at = egui::pos2(cell_x(n) + 8.0, line.center().y);
             painter.text(at, egui::Align2::LEFT_CENTER, *text, font.clone(), c.text);
@@ -1471,7 +1509,7 @@ type PreviewRow = (
 /// appearance.
 fn preview(ui: &mut egui::Ui, c: &Colors, dark: bool) {
     let font = FontId::monospace(theme::size::dense());
-    let row = ui.fonts_mut(|f| f.row_height(&font)) + 4.0;
+    let row = preview_row_height(ui, &font);
     let rows: [PreviewRow; 9] = [
         (
             "1",

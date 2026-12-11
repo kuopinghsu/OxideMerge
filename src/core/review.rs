@@ -120,6 +120,54 @@ pub struct Capture<'a> {
     pub notes: &'a BTreeMap<String, String>,
 }
 
+/// Uncompressed payload size of a capture (file bytes only; ZIP and manifest overhead not included).
+///
+/// Converted documents use their on-disk size as a lower bound because extracted text length is
+/// unknown without reading and unpacking every file.
+pub fn estimate_capture_bytes(capture: &Capture<'_>) -> Result<u64> {
+    let Capture {
+        roots,
+        labels,
+        items,
+        options,
+        folder,
+        ..
+    } = capture;
+    if roots.len() != labels.len() || !(2..=3).contains(&roots.len()) {
+        bail!("A folder review needs 2 or 3 sides");
+    }
+    let mut total = 0u64;
+    for item in *items {
+        if item.status == super::folder::CmpStatus::Error
+            || item.status == super::folder::CmpStatus::Pending
+        {
+            bail!(
+                "Finish a successful comparison before capturing {}",
+                item.rel_path()
+            );
+        }
+        let rel = item.rel_path();
+        if !safe_path(&rel) {
+            bail!("Path cannot be stored portably: {rel}");
+        }
+        for (side, root) in roots.iter().enumerate() {
+            if !item.exists[side] || item.is_dir {
+                continue;
+            }
+            let Some(len) = item.size[side] else {
+                continue;
+            };
+            if len > MAX_BYTES.saturating_sub(total) {
+                bail!("Folder review exceeds 256 MiB");
+            }
+            total += len;
+            let _ = folder.method == super::folder::CompareMethod::FullContents
+                && unpacker::find(options, &item.path(root)).is_some();
+        }
+    }
+    Ok(total)
+}
+
 #[cfg(test)]
 pub fn save(path: &Path, capture: Capture<'_>) -> Result<Option<std::io::Error>> {
     save_with_workspace(path, capture, &super::review_state::Workspace::default())
@@ -480,6 +528,40 @@ mod tests {
         filter::FileFilter,
         folder::{Progress, Scanner},
     };
+    #[test]
+    fn capture_size_estimate_matches_file_bytes() {
+        let original = tempfile::tempdir().unwrap();
+        let roots: Vec<PathBuf> = ["left", "right"]
+            .iter()
+            .map(|p| original.path().join(p))
+            .collect();
+        for root in &roots {
+            std::fs::create_dir_all(root).unwrap();
+        }
+        std::fs::write(roots[0].join("a.txt"), b"abc").unwrap();
+        std::fs::write(roots[1].join("a.txt"), b"abcd").unwrap();
+        let folder = FolderOptions::default();
+        let items = Scanner {
+            roots: &roots,
+            filter: &FileFilter::default(),
+            fopts: &folder,
+            dopts: &DiffOptions::default(),
+            progress: &Progress::default(),
+        }
+        .run();
+        let refs: Vec<&DirItem> = items.iter().filter(|i| i.rel_path() == "a.txt").collect();
+        let capture = Capture {
+            roots: &roots,
+            labels: &["L".into(), "R".into()],
+            items: &refs,
+            options: &DiffOptions::default(),
+            folder: &folder,
+            filter: "",
+            notes: &Default::default(),
+        };
+        assert_eq!(estimate_capture_bytes(&capture).unwrap(), 3 + 4);
+    }
+
     #[test]
     fn portable_folder_review_carries_bytes_options_and_comments() {
         let original = tempfile::tempdir().unwrap();
