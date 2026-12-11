@@ -6204,32 +6204,42 @@ impl FolderView {
             }
         }
         // A list too narrow for them starts them narrower, in steps of an eighth, each step
-        // keeping its own column state, so every column stays in view.
+        // keeping its own column state, so every column stays in view. Modified prefers to keep
+        // the "newer" badge: other columns shrink first; only a tight list drops the badge.
         let need = widths.iter().map(|w| w.0).sum::<f32>();
         let fixed = 40.0
             + ui.spacing().scroll.allocated_width()
             + ui.spacing().item_spacing.x * (widths.len() + 2) as f32;
         let budget = list_rect.width() - fixed;
-        let eighths = (3_u8..=8)
-            .rev()
-            .find(|&step| {
+        let mod_preferred = modified.map(|i| widths[i].0).unwrap_or(0.0);
+        let others = need - mod_preferred;
+        let (eighths, modified_width) = if let Some(_i) = modified {
+            let badge_step = (3_u8..=8)
+                .rev()
+                .find(|&step| others * (step as f32 / 8.0) + date_w <= budget);
+            if let Some(step) = badge_step {
+                (step, Some((date_w, true)))
+            } else {
+                let step = (3_u8..=8)
+                    .rev()
+                    .find(|&step| {
+                        let scale = step as f32 / 8.0;
+                        let extra = (time_w - mod_preferred * scale).max(0.0);
+                        need * scale + extra <= budget
+                    })
+                    .unwrap_or(3);
                 let scale = step as f32 / 8.0;
-                // The Modified column may need more than its scaled width to keep the time.
-                let extra = modified.map_or(0.0, |i| (time_w - widths[i].0 * scale).max(0.0));
-                need * scale + extra <= budget
-            })
-            .unwrap_or(3);
+                let minimum = (mod_preferred * scale).max(time_w);
+                (step, Some((minimum, false)))
+            }
+        } else {
+            let step = (3_u8..=8)
+                .rev()
+                .find(|&step| need * (step as f32 / 8.0) <= budget)
+                .unwrap_or(3);
+            (step, None)
+        };
         let scale = eighths as f32 / 8.0;
-        let modified_width = modified.map(|i| {
-            let preferred = widths[i].0;
-            let minimum = (preferred * scale).max(time_w);
-            let with_badge = minimum.max(date_w);
-            let room = budget - (need - preferred) * scale;
-            // Keep separate resizable layouts for the two widths. A wide layout must
-            // not carry its extra badge space into a narrower window in the same step.
-            let badge_fits = with_badge > minimum && with_badge <= room;
-            (if badge_fits { with_badge } else { minimum }, badge_fits)
-        });
         // The header strip is painted under the table: each cell is clipped to its own rect,
         // which would leave the gaps between columns in the view color.
         let strip = ui.painter().add(egui::Shape::Noop);

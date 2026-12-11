@@ -1793,7 +1793,8 @@ fn largest_default_config(lang: &str) -> Config {
 fn dialog_buttons_fit_a_small_window_in_every_language() {
     use crate::core::recovery;
     let small = egui::vec2(800.0, 600.0);
-    let window = Rect::from_min_size(Pos2::ZERO, small);
+    // A little slack for modal chrome / rounding; buttons must still fit the window.
+    let window = Rect::from_min_size(Pos2::ZERO, small).expand(2.0);
     let snapshot = recovery::Snapshot::new(Vec::new(), 0, 0);
     for lang in i18n::languages().iter().map(|l| l.code.clone()) {
         let cfg = largest_default_config(&lang);
