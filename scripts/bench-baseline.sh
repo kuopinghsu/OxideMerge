@@ -78,8 +78,15 @@ export OXIDEMERGE_BENCH_BUILD=$build_name
 [ -n "$baseline" ] && export OXIDEMERGE_BENCH_BASELINE=$baseline
 
 echo "bench-baseline: building and running with --profile $profile (see docs/benchmarks.md)" >&2
+cargo_cmd=(cargo)
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*)
+    # MSVC dependencies run NMake, which cannot parse GNU Make's flags and overrides.
+    cargo_cmd=(env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES cargo)
+    ;;
+esac
 set +e
-cargo test --profile "$profile" --locked --bin oxidemerge bench -- --ignored --nocapture --test-threads 1
+"${cargo_cmd[@]}" test --profile "$profile" --locked --bin oxidemerge bench -- --ignored --nocapture --test-threads 1
 status=$?
 set -e
 

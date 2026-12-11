@@ -6,8 +6,8 @@
 #   scripts/doc-screenshots.sh [PATH/TO/oxidemerge] [NAME...]
 #
 # With names (start, text, folder, ...) only those pictures are taken. Run it from the project
-# folder on macOS, Linux, or on Windows after `cargo build --release`: Git Bash, or WSL's bash
-# (what `make` finds from PowerShell or cmd). The program captures the window and saves it at
+# folder on macOS, Linux, or on Windows after `cargo build --release` using Git Bash or WSL.
+# On Windows `make update-snapshots` uses Git Bash. The program captures the window and saves it at
 # 1600 pixels wide. On Linux without a display, an Xvfb session is started (install `xvfb` /
 # `xorg-x11-server-Xvfb`) with Mesa software rendering. A Windows build launched from WSL is
 # given Windows paths and the OXIDEMERGE_* variables via WSLENV; otherwise the window opens as

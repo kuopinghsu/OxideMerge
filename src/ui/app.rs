@@ -19590,6 +19590,21 @@ impl eframe::App for OxideMergeApp {
     ///
     /// Also notes whether the frame answers input, which [`FrameFloor`] paces apart from others.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.screenshot.is_some() || self.smoke.is_some() {
+            // Ignore the desktop pointer so it cannot leave hover highlights in a capture.
+            // The screenshot plugin adds scripted clicks later, inside egui's input hook.
+            raw.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::PointerMoved(_)
+                        | egui::Event::MouseMoved(_)
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::PointerGone
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::Touch { .. }
+                )
+            });
+        }
         self.input_frame = !raw.events.is_empty()
             || !raw.dropped_files.is_empty()
             || !raw.hovered_files.is_empty();
@@ -20288,6 +20303,9 @@ impl eframe::App for OxideMergeApp {
         }
         // Whatever has the keyboard is outlined, whatever drew it.
         widgets::paint_focus(ctx);
+        if self.screenshot.is_some() || self.smoke.is_some() {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        }
         self.smoke_report(ctx);
         self.take_screenshot(ctx);
         // Every pass: multi-pass layout keeps the pass-0 start and finalizes on

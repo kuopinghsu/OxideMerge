@@ -7,6 +7,12 @@ scripts/release-notes.sh text eol=lf
 scripts/release-latest.sh text eol=lf
 scripts/build-user-guide.sh text eol=lf
 scripts/doc-screenshots.sh text eol=lf
+scripts/gui-smoke.sh text eol=lf
+scripts/ui-test-baselines.sh text eol=lf
+scripts/bench-baseline.sh text eol=lf
+scripts/check-version.sh text eol=lf
+scripts/docker-test.sh text eol=lf
+docker/*.sh text eol=lf
 *.desktop text eol=lf
 *.appdata.xml text eol=lf
 

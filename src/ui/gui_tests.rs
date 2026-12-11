@@ -16743,6 +16743,7 @@ fn screenshot_steps_select_click_and_type_before_the_picture() {
     assert!(!gui.app.screenshot_step(&hidden, &gui.ctx));
     let steps = "select:sub/c.txt;click:drawer.toggle;click:baseline.title;\
                  click:baseline.important;type:config";
+    let parked = gui.widget(tr("drawer.toggle")).rect.center();
     gui.app.screenshot = Some(Screenshot {
         path: d.join("shot.png"),
         width: None,
@@ -16766,6 +16767,7 @@ fn screenshot_steps_select_click_and_type_before_the_picture() {
             "steps left: {:?}",
             gui.app.screenshot.as_ref().map(|s| &s.steps)
         );
+        gui.events.push(Event::PointerMoved(parked));
         gui.frame();
     }
     // The picture waits for what the last step set going to come to rest.
@@ -16776,6 +16778,9 @@ fn screenshot_steps_select_click_and_type_before_the_picture() {
         .as_ref()
         .is_some_and(|s| s.taken.is_none()));
     gui.frames(40);
+    gui.events.push(Event::PointerMoved(parked));
+    gui.frame();
+    assert!(gui.ctx.input(|input| input.pointer.hover_pos().is_none()));
     let Content::Folder(v) = gui.app.tabs[0].content.view() else {
         panic!("not a folder compare");
     };

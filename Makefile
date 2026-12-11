@@ -16,6 +16,8 @@ HASH    := \#
 VERSION := $(lastword $(subst @, ,$(subst $(HASH), ,$(shell $(CARGO) pkgid))))
 
 ifeq ($(OS),Windows_NT)
+  # Use Git for Windows Bash even when the WSL launcher comes first on PATH.
+  HOST_BASH ?= $(shell git --exec-path)/../../../bin/bash.exe
   EXE      := .exe
   PLATFORM := windows
   # AMD64 or ARM64, named as the CI packages name them; a 32-bit make on 64-bit Windows
@@ -24,6 +26,7 @@ ifeq ($(OS),Windows_NT)
   # Where cargo puts its home: the user profile, whatever HOME a Unix-like shell sets.
   USER_HOME := $(or $(USERPROFILE),$(HOME))
 else
+  HOST_BASH ?= bash
   EXE      :=
   PLATFORM := $(shell uname -s | tr A-Z a-z)
   MACHINE  := $(shell uname -m)
@@ -41,56 +44,64 @@ DIST_DIR    := dist/$(DIST_NAME)
 
 .PHONY: all help build release opt-size run run-release demo demo-text demo-3way demo-3way-merge demo-3way-folder demo-conflict \
         demo-web demo-web-text demo-web-headings demo-web-tables \
-        test gui-smoke ui-baselines bench bench-quick docker-test check check-platforms lint deny release-check fmt fmt-check ci install uninstall shell-register shell-unregister \
+        test gui-smoke ui-smoke ui-baselines ci-baselines bench bench-quick docker-test check check-platforms lint deny release-check fmt fmt-check ci install uninstall shell-register shell-unregister \
         languages dist appimage user-guide user-guide-pdf update-snapshots clean
 
+# Print through Make so the help text is literal in every shell.
+define HELP_TEXT
+OxideMerge $(VERSION) - make targets
+  all               Release build (default, same as release)
+  release           Optimized build in $(RELEASE_BIN), quick to build
+  opt-size          Size-tuned build, as CI packages it, in $(SIZE_BIN)
+  build             Debug build
+                    Add PERF_LOG=1 to include the performance log
+  run               Run the debug build, pass arguments with ARGS="left right"
+  run-release       Run the release build with ARGS
+  demo              Folder compare of samples/left and samples/right
+  demo-text         2-way text compare of the sample main.rs files
+  demo-3way         3-way text compare of samples/three
+  demo-3way-merge   3-way merge of the sample settings files, with conflicts
+  demo-3way-folder  3-way folder compare of samples/three/folders
+  demo-conflict     Resolve the sample Git conflict file
+  demo-web          Web page compare of the sample release notes pages
+  demo-web-text     Web page compare of complex text (try the Formatted mode)
+  demo-web-headings Web page compare of renamed, moved and re-levelled headings
+  demo-web-tables   Web page compare of tables: changed cells, rows and columns
+  test              Run the unit, window and command line tests
+  gui-smoke         Open real windows for each primary compare mode (needs a display or Xvfb)
+  ui-smoke          Same as gui-smoke
+  ui-baselines      Capture/compare --ui-test scenario screenshots (UPDATE=1 to write baselines)
+  ci-baselines      Same as ui-baselines
+  bench             Compare-engine benchmarks (release-size); see docs/benchmarks.md
+  bench-quick       Same benches with --release (faster to build, not package timing)
+                    Pass LARGE=1|2|3 ONLY=text RUNS=5 SAVE=path BASELINE=path
+  docker-test       Check Linux in a Docker container, with real test servers
+  check             Type-check all targets
+  check-platforms   Type-check for Windows, macOS and Linux
+  lint              Clippy with warnings treated as errors
+  deny              cargo-deny: licenses, bans, sources and advisories
+  fmt / fmt-check   Format the code / verify formatting
+  release-check     Before pushing a tag: version, changelog notes and release date
+  ci                check + lint + test + deny (+ release-check on the release tag)
+  install           cargo install into ~/.cargo/bin
+  uninstall         Remove the installed binary
+  shell-register    Install, then add the file manager entries (Explorer, Finder, Linux)
+  shell-unregister  Remove the file manager entries
+  languages         List the available UI languages
+  dist              Size-tuned build packaged into dist/$(DIST_NAME)
+  appimage          Linux AppImage in dist/ for RHEL 8+ (in Docker when it answers)
+  appimage-native   Linux AppImage built on this Linux host (needs its glibc or newer)
+  user-guide        User guide PDF files (English, Traditional Chinese) in dist/
+  user-guide-pdf    The latest user guide PDF files in docs/dist, to commit
+  update-snapshots  Refresh guide images (and README images/ for English)
+                    (macOS, Windows, or Linux; Linux starts Xvfb when needed)
+                    Pass ARGS="start text" to refresh selected images
+  clean             Remove build output and dist/
+endef
+
+# A no-op recipe keeps Make from appending its "Nothing to be done" message.
 help:
-	@echo 'OxideMerge $(VERSION) - make targets'
-	@echo '  all               Release build (default, same as release)'
-	@echo '  release           Optimized build in $(RELEASE_BIN), quick to build'
-	@echo '  opt-size          Size-tuned build, as CI packages it, in $(SIZE_BIN)'
-	@echo '  build             Debug build'
-	@echo '                    Add PERF_LOG=1 to include the performance log'
-	@echo '  run               Run the debug build, pass arguments with ARGS="left right"'
-	@echo '  run-release       Run the release build with ARGS'
-	@echo '  demo              Folder compare of samples/left and samples/right'
-	@echo '  demo-text         2-way text compare of the sample main.rs files'
-	@echo '  demo-3way         3-way text compare of samples/three'
-	@echo '  demo-3way-merge   3-way merge of the sample settings files, with conflicts'
-	@echo '  demo-3way-folder  3-way folder compare of samples/three/folders'
-	@echo '  demo-conflict     Resolve the sample Git conflict file'
-	@echo '  demo-web          Web page compare of the sample release notes pages'
-	@echo '  demo-web-text     Web page compare of complex text (try the Formatted mode)'
-	@echo '  demo-web-headings Web page compare of renamed, moved and re-levelled headings'
-	@echo '  demo-web-tables   Web page compare of tables: changed cells, rows and columns'
-	@echo '  test              Run the unit, window and command line tests'
-	@echo '  gui-smoke         Open real windows for each primary compare mode (needs a display or Xvfb)'
-	@echo '  ui-baselines      Capture/compare --ui-test scenario screenshots (UPDATE=1 to write baselines)'
-	@echo '  bench             Compare-engine benchmarks (release-size); see docs/benchmarks.md'
-	@echo '  bench-quick       Same benches with --release (faster to build, not package timing)'
-	@echo '                    Pass LARGE=1|2|3 ONLY=text RUNS=5 SAVE=path BASELINE=path'
-	@echo '  docker-test       Check Linux in a Docker container, with real test servers'
-	@echo '  check             Type-check all targets'
-	@echo '  check-platforms   Type-check for Windows, macOS and Linux'
-	@echo '  lint              Clippy with warnings treated as errors'
-	@echo '  deny              cargo-deny: licenses, bans, sources and advisories'
-	@echo '  fmt / fmt-check   Format the code / verify formatting'
-	@echo '  release-check     Before pushing a tag: version, changelog notes and release date'
-	@echo '  ci                check + lint + test + deny (+ release-check on the release tag)'
-	@echo '  install           cargo install into ~/.cargo/bin'
-	@echo '  uninstall         Remove the installed binary'
-	@echo '  shell-register    Install, then add the file manager entries (Explorer, Finder, Linux)'
-	@echo '  shell-unregister  Remove the file manager entries'
-	@echo '  languages         List the available UI languages'
-	@echo '  dist              Size-tuned build packaged into dist/$(DIST_NAME)'
-	@echo '  appimage          Linux AppImage in dist/ for RHEL 8+ (in Docker when it answers)'
-	@echo '  appimage-native   Linux AppImage built on this Linux host (needs its glibc or newer)'
-	@echo '  user-guide        User guide PDF files (English, Traditional Chinese) in dist/'
-	@echo '  user-guide-pdf    The latest user guide PDF files in docs/dist, to commit'
-	@echo '  update-snapshots  Refresh guide images (and README images/ for English)'
-	@echo '                    (macOS, Windows, or Linux; Linux starts Xvfb when needed)'
-	@echo '                    Pass ARGS="start text" to refresh selected images'
-	@echo '  clean             Remove build output and dist/'
+	@$(info $(HELP_TEXT))cd .
 
 all: release
 
@@ -139,31 +150,34 @@ test:
 	$(CARGO) test
 
 gui-smoke: release
-	bash scripts/gui-smoke.sh $(RELEASE_BIN)
+	"$(HOST_BASH)" scripts/gui-smoke.sh "$(RELEASE_BIN)"
+
+ui-smoke: gui-smoke
 
 # Per-platform UI screenshot baselines for --ui-test scenarios. UPDATE=1 writes/replaces PNGs.
 ui-baselines: release
-	bash scripts/ui-test-baselines.sh $(RELEASE_BIN) $(if $(UPDATE),--update,) $(ARGS)
+	"$(HOST_BASH)" scripts/ui-test-baselines.sh "$(RELEASE_BIN)" $(if $(UPDATE),--update,) $(ARGS)
+
+ci-baselines: ui-baselines
 
 # Engine benchmarks; host metadata + results under target/bench/. See docs/benchmarks.md.
-bench:
-	bash scripts/bench-baseline.sh \
-		$(if $(LARGE),--large "$(LARGE)",) \
-		$(if $(ONLY),--only "$(ONLY)",) \
-		$(if $(RUNS),--runs "$(RUNS)",) \
-		$(if $(SAVE),--save "$(SAVE)",) \
-		$(if $(BASELINE),--baseline "$(BASELINE)",)
+BENCH_ARGS = $(if $(LARGE),--large "$(LARGE)") \
+             $(if $(ONLY),--only "$(ONLY)") \
+             $(if $(RUNS),--runs "$(RUNS)") \
+             $(if $(SAVE),--save "$(SAVE)") \
+             $(if $(BASELINE),--baseline "$(BASELINE)")
 
-bench-quick:
-	bash scripts/bench-baseline.sh --quick \
-		$(if $(LARGE),--large "$(LARGE)",) \
-		$(if $(ONLY),--only "$(ONLY)",) \
-		$(if $(RUNS),--runs "$(RUNS)",) \
-		$(if $(SAVE),--save "$(SAVE)",) \
-		$(if $(BASELINE),--baseline "$(BASELINE)",)
+ifeq ($(OS),Windows_NT)
+# Resolve Perl before Git Bash adds its own Perl to PATH. The vendored OpenSSL build
+# for MSVC needs the native Perl installation (for example, Strawberry Perl).
+bench bench-quick: export OPENSSL_SRC_PERL ?= $(or $(PERL),$(subst \,/,$(shell powershell -NoProfile -Command "Get-Command perl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source")),perl)
+endif
+
+bench bench-quick:
+	"$(HOST_BASH)" scripts/bench-baseline.sh $(if $(filter bench-quick,$@),--quick) $(BENCH_ARGS)
 
 docker-test:
-	bash scripts/docker-test.sh
+	"$(HOST_BASH)" scripts/docker-test.sh
 
 check:
 	$(CARGO) check --all-targets
@@ -206,7 +220,7 @@ VERSION_TAG := $(shell git tag --points-at HEAD --list 'v$(VERSION)' 2>/dev/null
 endif
 
 release-check:
-	scripts/check-version.sh $(VERSION) $(RELEASE_TAG)
+	"$(HOST_BASH)" scripts/check-version.sh "$(VERSION)" "$(RELEASE_TAG)"
 
 ci: check lint test deny $(if $(VERSION_TAG),release-check)
 
@@ -258,7 +272,7 @@ endif
 ifeq ($(PLATFORM),linux)
 .PHONY: appimage-native
 appimage-native: opt-size
-	VERSION='$(VERSION)' bash scripts/package-appimage.sh
+	VERSION='$(VERSION)' "$(HOST_BASH)" scripts/package-appimage.sh
 endif
 
 ifneq ($(filter 1 auto,$(APPIMAGE_DOCKER)),)
@@ -312,15 +326,15 @@ user-guide-pdf: user-guide-image
 	$(GUIDE_DOCKER) --env UNVERSIONED=1 $(GUIDE_IMAGE) bash scripts/build-user-guide.sh docs/dist
 else
 user-guide:
-	VERSION='$(VERSION)' bash scripts/build-user-guide.sh dist
+	VERSION='$(VERSION)' "$(HOST_BASH)" scripts/build-user-guide.sh dist
 
 # The guides kept in the repository, under names that stay the same from one version to the next.
 user-guide-pdf:
-	UNVERSIONED=1 VERSION='$(VERSION)' bash scripts/build-user-guide.sh docs/dist
+	UNVERSIONED=1 VERSION='$(VERSION)' "$(HOST_BASH)" scripts/build-user-guide.sh docs/dist
 endif
 
 update-snapshots: release
-	bash scripts/doc-screenshots.sh "$(RELEASE_BIN)" $(ARGS)
+	"$(HOST_BASH)" scripts/doc-screenshots.sh "$(RELEASE_BIN)" $(ARGS)
 
 clean:
 	$(CARGO) clean
