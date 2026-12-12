@@ -121,6 +121,7 @@
   "msg.sftp_cannot_read": "{path}：無法讀取",
   "msg.sftp_cannot_list": "{path}：無法列出內容",
   "msg.sftp_cannot_write": "{path}：無法寫入伺服器",
+  "msg.sftp_symlink": "{path}：是符號連結，因此保持不變",
   "msg.sftp_not_regular": "{path} 既不是一般檔案也不是資料夾",
   "msg.sftp_too_many": "已在 {count} 個檔案與資料夾後停止；請取得較小的資料夾",
   "msg.sftp_too_large": "已在 {size} 後停止；請取得較小的檔案或資料夾",

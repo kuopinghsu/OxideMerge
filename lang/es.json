@@ -121,6 +121,7 @@
   "msg.sftp_cannot_read": "{path}: no se puede leer",
   "msg.sftp_cannot_list": "{path}: no se puede listar",
   "msg.sftp_cannot_write": "{path}: no se puede escribir en el servidor",
+  "msg.sftp_symlink": "{path}: es un enlace simbólico, así que se deja como está",
   "msg.sftp_not_regular": "{path} no es un archivo normal ni una carpeta",
   "msg.sftp_too_many": "Se detuvo tras {count} archivos y carpetas; obtenga una carpeta más pequeña",
   "msg.sftp_too_large": "Se detuvo tras {size}; obtenga un archivo o una carpeta más pequeños",

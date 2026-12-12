@@ -1300,10 +1300,7 @@ fn import_rules(files: &[PathBuf]) -> (String, bool) {
     if preview.added.is_empty() && preview.present.is_empty() {
         return copied_rules(&preview, "rules.imported");
     }
-    copied_rules(
-        &rules::import_into(&dir, files, &dirs),
-        "rules.imported",
-    )
+    copied_rules(&rules::import_into(&dir, files, &dirs), "rules.imported")
 }
 
 /// What copying rules files did, the copies named with `added_key`; and whether some failed.
@@ -1561,10 +1558,7 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
             ui.set_min_width(ui.available_width());
             egui::Grid::new("rule_edit_grid")
                 .num_columns(2)
-                .spacing([
-                    theme::space::MD as f32,
-                    theme::space::SM as f32,
-                ])
+                .spacing([theme::space::MD as f32, theme::space::SM as f32])
                 .show(ui, |ui| {
                     ui.label(tr("col.name"));
                     ui.horizontal(|ui| {
@@ -3590,7 +3584,7 @@ struct ArchivePrompt {
 struct AskRequest {
     challenge: remote::Challenge,
     answers: Vec<String>,
-    reply: std::sync::mpsc::Sender<Option<Vec<String>>>,
+    reply: std::sync::mpsc::Sender<Option<Vec<zeroize::Zeroizing<String>>>>,
     /// Set once the connection stopped waiting (it was cancelled), closing the window.
     gone: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Whether the first answer's field still needs focus (only the first frame it shows).
@@ -3654,6 +3648,7 @@ fn asker(
             };
             gone.store(true, std::sync::atomic::Ordering::Relaxed);
             ctx.request_repaint();
+            // Already Zeroizing: wiped if this side drops them after cancel.
             answers
         },
     );
@@ -4626,9 +4621,10 @@ impl Menus {
             (Patch, Folder) => self.sides == 2 && !self.folder_busy,
             (SyncFolders, Folder) => self.sides == 2 && !self.folder_busy && !self.folder_job,
             (Patch, Text) => self.sides == 2,
-            (HtmlReport | Slideshow | ExportPdf | Print | Statistics | ComparisonDiagnostics, Text) => {
-                true
-            }
+            (
+                HtmlReport | Slideshow | ExportPdf | Print | Statistics | ComparisonDiagnostics,
+                Text,
+            ) => true,
             (Refresh, Text | Folder | RemoteFolder | Web) => true,
             (NextDiff | PrevDiff | FirstDiff | LastDiff, Web) => self.formatted,
             (AllDiffs, Folder) => !self.folder_busy,
@@ -5681,10 +5677,7 @@ fn tab_overview_status(
     if let Some((done, total)) = review {
         bits.push(trf(
             "workspace.reviewed_of",
-            &[
-                ("done", done.to_string()),
-                ("total", total.to_string()),
-            ],
+            &[("done", done.to_string()), ("total", total.to_string())],
         ));
     }
     bits.join(" · ")
@@ -7160,7 +7153,11 @@ impl OxideMergeApp {
                 &[("files", changed_files.join(", "))],
             ));
         }
-        self.push_toast(msg, !changed_files.is_empty() || failed > 0 || inspect > 0, None);
+        self.push_toast(
+            msg,
+            !changed_files.is_empty() || failed > 0 || inspect > 0,
+            None,
+        );
     }
 
     /// Opens recovered buffer vs the file on disk so a changed source is inspected, not overwritten.
@@ -7357,11 +7354,7 @@ impl OxideMergeApp {
             });
         });
         if restore {
-            for ((f, changed), pick) in offer
-                .found
-                .iter()
-                .zip(&offer.changed)
-                .zip(&offer.selected)
+            for ((f, changed), pick) in offer.found.iter().zip(&offer.changed).zip(&offer.selected)
             {
                 let Ok(s) = &f.snapshot else { continue };
                 let kept: Vec<usize> = pick
@@ -7378,10 +7371,7 @@ impl OxideMergeApp {
                     .iter()
                     .map(|&i| changed.get(i).cloned().unwrap_or_default())
                     .collect();
-                let active = kept
-                    .iter()
-                    .position(|&i| i == s.active)
-                    .unwrap_or(0);
+                let active = kept.iter().position(|&i| i == s.active).unwrap_or(0);
                 let filtered = recovery::Snapshot {
                     version: s.version,
                     saved: s.saved.clone(),
@@ -7400,9 +7390,7 @@ impl OxideMergeApp {
                         recovery::forget(&f.path);
                     }
                 }
-                Err(e) => {
-                    self.error(trf("recovery.not_written", &[("error", format!("{e:#}"))]))
-                }
+                Err(e) => self.error(trf("recovery.not_written", &[("error", format!("{e:#}"))])),
             }
         } else if discard {
             for f in &offer.found {
@@ -8750,7 +8738,13 @@ impl OxideMergeApp {
         }
         if ok || cancel {
             if let Some(mut a) = self.ask.take() {
-                let answers = ok.then(|| std::mem::take(&mut a.answers));
+                let answers = ok.then(|| {
+                    std::mem::take(&mut a.answers)
+                        .into_iter()
+                        .map(zeroize::Zeroizing::new)
+                        .collect()
+                });
+                // Zeroizing: wiped if the connection already stopped waiting and drops them.
                 let _ = a.reply.send(answers);
             }
         }
@@ -11314,7 +11308,8 @@ impl OxideMergeApp {
             Cmd::ComparisonDiagnostics => self.show_comparison_diagnostics(),
             Cmd::CopyChangeLocation => self.copy_change_location(ctx),
             Cmd::OperationHistory => {
-                self.operation_history = Some(super::operation_history::OperationHistoryDialog::open());
+                self.operation_history =
+                    Some(super::operation_history::OperationHistoryDialog::open());
             }
             Cmd::OpenRemote => {
                 if self.open_dlg.is_none() {
@@ -12966,10 +12961,7 @@ impl OxideMergeApp {
             .map(|bytes| {
                 crate::i18n::trf(
                     "review.save_with_estimate",
-                    &[(
-                        "size",
-                        crate::core::report::fmt_size(Some(bytes)),
-                    )],
+                    &[("size", crate::core::report::fmt_size(Some(bytes)))],
                 )
             })
             .unwrap_or_else(|| tr("review.save").to_string());
@@ -13053,8 +13045,7 @@ impl OxideMergeApp {
                             .or_else(|| {
                                 v.panes.iter().find_map(|p| {
                                     p.doc.path.as_ref().and_then(|path| {
-                                        path.file_name()
-                                            .map(|n| n.to_string_lossy().into_owned())
+                                        path.file_name().map(|n| n.to_string_lossy().into_owned())
                                     })
                                 })
                             })
@@ -14952,12 +14943,7 @@ impl OxideMergeApp {
     }
 
     /// Cheap per-tab status for the workspace overview: no recompare, no screenshots.
-    fn tab_overview_meta(
-        &self,
-        index: usize,
-        tab: &Tab,
-        with_review: bool,
-    ) -> TabOverviewMeta {
+    fn tab_overview_meta(&self, index: usize, tab: &Tab, with_review: bool) -> TabOverviewMeta {
         let read_only = match &tab.content {
             Content::Text(v) => v.panes.iter().any(|p| p.doc.read_only),
             Content::Binary(v) => v.read_only.iter().any(|&r| r),
@@ -15097,8 +15083,7 @@ impl OxideMergeApp {
                     );
                     let selected = face.index == active_index;
                     let keyed = search_focused && row == cursor;
-                    let hovered =
-                        button.hovered() || pin_resp.hovered() || close_resp.hovered();
+                    let hovered = button.hovered() || pin_resp.hovered() || close_resp.hovered();
                     paint_tab_surface(
                         ui.painter(),
                         pill,
@@ -15146,11 +15131,17 @@ impl OxideMergeApp {
                         pill.width() > 36.0 + icon_w + kind_w + end_actions + status_w + 48.0;
                     let show_status = !face.status.is_empty()
                         && pill.width()
-                            > 36.0 + icon_w + status_w + end_actions + if show_kind { kind_w } else { 0.0 } + 40.0;
+                            > 36.0
+                                + icon_w
+                                + status_w
+                                + end_actions
+                                + if show_kind { kind_w } else { 0.0 }
+                                + 40.0;
                     let kind_slot = if show_kind { kind_w + 10.0 } else { 0.0 };
                     let status_slot = if show_status { status_w } else { 0.0 };
-                    let text_w = (pin_rect.left() - 4.0 - dot - kind_slot - status_slot - text_left)
-                        .max(8.0);
+                    let text_w =
+                        (pin_rect.left() - 4.0 - dot - kind_slot - status_slot - text_left)
+                            .max(8.0);
                     let visible = fit_tab_text(ui, &face.row_label, &font, text_w);
                     let galley =
                         egui::WidgetText::from(egui::RichText::new(visible).font(font.clone()))
@@ -15183,9 +15174,11 @@ impl OxideMergeApp {
                     );
                     let mut right = pin_rect.left() - 4.0 - dot;
                     if show_kind {
-                        let kind =
-                            ui.painter()
-                                .layout_no_wrap(face.kind.clone(), kind_font.clone(), p.text_dim);
+                        let kind = ui.painter().layout_no_wrap(
+                            face.kind.clone(),
+                            kind_font.clone(),
+                            p.text_dim,
+                        );
                         right -= kind.size().x;
                         ui.painter().galley(
                             egui::pos2(right, pill.center().y - kind.size().y / 2.0),
@@ -15195,11 +15188,9 @@ impl OxideMergeApp {
                         right -= 8.0;
                     }
                     if show_status {
-                        let status = ui.painter().layout_no_wrap(
-                            face.status.clone(),
-                            kind_font,
-                            p.text_dim,
-                        );
+                        let status =
+                            ui.painter()
+                                .layout_no_wrap(face.status.clone(), kind_font, p.text_dim);
                         right -= status.size().x;
                         ui.painter().galley(
                             egui::pos2(right, pill.center().y - status.size().y / 2.0),
@@ -17466,11 +17457,7 @@ impl OxideMergeApp {
                         ui,
                         &mut self.start_three_way,
                         &[
-                            (
-                                false,
-                                tr("start.task_two_way"),
-                                Some(tr("start.compare")),
-                            ),
+                            (false, tr("start.task_two_way"), Some(tr("start.compare"))),
                             (
                                 true,
                                 tr("start.task_three_way"),
@@ -18523,7 +18510,8 @@ impl OxideMergeApp {
                                             if c.recovery {
                                                 ui.horizontal(|ui| {
                                                     ui.label(tr("opt.recovery_keep"));
-                                                    let mut keep = c.recovery_keep.clamp(1, 50) as i32;
+                                                    let mut keep =
+                                                        c.recovery_keep.clamp(1, 50) as i32;
                                                     if ui
                                                         .add(
                                                             egui::DragValue::new(&mut keep)
@@ -18858,9 +18846,8 @@ impl OxideMergeApp {
         let escape = modal.is_top_modal
             && !modal.any_popup_open
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        let close = leave
-            || (escape && !was_typing)
-            || (!editing_theme && modal.response.should_close());
+        let close =
+            leave || (escape && !was_typing) || (!editing_theme && modal.response.should_close());
         if editing_theme {
             let typing = widgets::typing(ctx);
             ctx.data_mut(|d| d.insert_temp(typing_key, typing));
@@ -19971,7 +19958,9 @@ impl eframe::App for OxideMergeApp {
         // refuses below and unsaved changes ask about. Automated screenshot/smoke closes set
         // `allow_close` and must not be cancelled, or the process can sit open forever.
         #[cfg(target_os = "macos")]
-        crate::ui::macos::set_guarded((unsaved && !self.allow_close) || (syncing && !self.allow_close));
+        crate::ui::macos::set_guarded(
+            (unsaved && !self.allow_close) || (syncing && !self.allow_close),
+        );
         if ctx.input(|i| i.viewport().close_requested()) && syncing && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_queue.clear();

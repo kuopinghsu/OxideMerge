@@ -118,15 +118,25 @@ impl SyncDialog {
             stop.store(true, Ordering::Relaxed);
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let (items, roots, policy, scope) = (
+        let (items, roots, policy, mut scope) = (
             self.items.clone(),
             self.roots.clone(),
             self.policy,
             self.scope.clone(),
         );
+        let writable = self.writable;
         let flag = stop.clone();
         let baseline = self.baseline.clone();
         let job = std::thread::spawn(move || {
+            // Probe here (not during compare) so ordinary compares stay read-only. Skew each
+            // root's clock back to compared_at so a delayed sync still settles correctly.
+            if scope.content_checked {
+                if let Some(at) = scope.compared_at {
+                    let (clocks, devs) = folder_sync::probe_compare_roots(&roots, writable, at);
+                    scope.root_clocks = clocks;
+                    scope.root_devs = devs;
+                }
+            }
             if policy.mode == SyncMode::TwoWay {
                 let baseline =
                     baseline.ok_or_else(|| tr("folder_sync.choose_baseline").to_owned())?;

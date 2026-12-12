@@ -102,6 +102,21 @@ release on GitHub uses its section of this file as the release notes.
 - `make update-snapshots` from PowerShell or cmd, where `bash` is WSL, now passes the screenshot
   settings through to `oxidemerge.exe` and writes the pictures on a Windows path. The window was
   opening as a normal session, saving nothing, and staying open.
+- Saving a remote file in place over SFTP restores the original bytes through the same write
+  handle when the upload fails after writing has started, and reports the file as only partly
+  written when that restore fails. A symbolic link at the temporary path used for a parked copy is
+  refused so the server's file is left unchanged.
+- Folder synchronization after a Quick or Binary contents compare no longer re-reads every
+  identical pair when both sides still match the size and time the compare saw and those times are
+  old enough for the file system's clock (including a slow network share, probed when the sync
+  plan is built). A same-size rewrite still inside the clock's resolution is hashed again. Ordinary
+  compares do not write into the folders.
+- Comparing a Git revision no longer runs the repository's hooks, askPass, credential helpers,
+  fsmonitor, gpg helpers or custom filter drivers. The Git LFS filter is pinned to `git-lfs` when
+  that program is installed, and cleared otherwise so pointer files are written as they are. LFS
+  download URLs and custom transfer helpers are blocked for the export.
+- Passwords and keyboard-interactive answers for SSH, and RAR archive passwords, are kept wiped
+  from process memory once used, including answers left unread when a connection is cancelled.
 
 ### Changed
 

@@ -898,7 +898,11 @@ LookAndFeelPackage=org.kde.breezedark.desktop
             ("unchanged", c.unchanged),
         ] {
             let r = crate::ui::theme::contrast_ratio(ink, c.text_background);
-            assert!(r >= 4.5, "{name} {ink:?} on {:?}: {r:.2}:1", c.text_background);
+            assert!(
+                r >= 4.5,
+                "{name} {ink:?} on {:?}: {r:.2}:1",
+                c.text_background
+            );
         }
         // A light scheme goes to the light appearance.
         let light = BREEZE_DARK

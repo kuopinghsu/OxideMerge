@@ -232,6 +232,41 @@ struct StagedCopy {
     digest: [u8; 32],
 }
 
+/// A temporary upload beside the target: path, verified size, and SHA-256 of the bytes on the
+/// server. The caller must refuse a symlink at `path`, hash the handle again before writing
+/// over the target, then stream only after that digest matches.
+#[derive(Debug)]
+pub(crate) struct Parked {
+    pub path: String,
+    pub size: u64,
+    pub digest: [u8; 32],
+}
+
+/// Uploads `local` to a new file beside `target` and checks the bytes. `Ok(None)` when a
+/// temporary cannot be created or kept (permission, quota, and the like), with nothing left
+/// behind, so the caller can write the file in place. A temporary left on the server is still
+/// an error, so that file is not forgotten.
+pub(crate) fn park(
+    s: &dyn Stage,
+    local: &Path,
+    target: &str,
+    cancel: &AtomicBool,
+) -> Result<Option<Parked>> {
+    match stage(s, local, target, 0o600, None, cancel) {
+        Ok(Some(staged)) => Ok(Some(Parked {
+            path: staged.path,
+            size: staged.meta.stamp.size,
+            digest: staged.digest,
+        })),
+        Ok(None) => Ok(None),
+        // A temp left behind must be reported. Only permission denied falls back to writing
+        // in place: a full disk or lost connection would fail that write part way too.
+        Err(e) if e.downcast_ref::<LeftOver>().is_some() => Err(e),
+        Err(e) if denied(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Writes `local` beside `target`, verifies the bytes, and applies the requested ownership and
 /// permissions. Returns the staging path, metadata and digest. Removes the copy on failure.
 /// With `keep`, failure to create the file or preserve its attributes can return `Ok(None)`.
@@ -1457,6 +1492,39 @@ mod tests {
         let e = create(&s, &path, TARGET, &AtomicBool::new(false)).unwrap_err();
         assert!(has::<LeftOver>(&e), "{e:#}");
         assert!(s.bytes(TARGET).is_none());
+    }
+
+    #[test]
+    fn park_falls_back_only_when_create_is_denied_and_reports_a_leftover() {
+        let (_dir, path) = local(NEW);
+        let mut s = Mem::new();
+        s.mkfile = false;
+        assert!(park(&s, &path, TARGET, &AtomicBool::new(false))
+            .unwrap()
+            .is_none());
+
+        // Other create failures (full disk, refused) must not fall back to an in-place write.
+        let s = Mem::new().fault("create new", Fault::Refuse);
+        assert!(park(&s, &path, TARGET, &AtomicBool::new(false)).is_err());
+
+        // A connection lost mid-write leaves the temp; that must not be reported as "no temp".
+        let s = Mem::new().fault("write new", Fault::DropAt(50));
+        let e = park(&s, &path, TARGET, &AtomicBool::new(false)).unwrap_err();
+        assert!(has::<LeftOver>(&e), "{e:#}");
+        assert_eq!(s.others().len(), 1);
+    }
+
+    #[test]
+    fn park_returns_the_verified_size_and_digest() {
+        let (_dir, path) = local(NEW);
+        let s = Mem::new();
+        let parked = park(&s, &path, TARGET, &AtomicBool::new(false))
+            .unwrap()
+            .expect("temp");
+        assert_eq!(parked.size, NEW.len() as u64);
+        use sha2::{Digest, Sha256};
+        assert_eq!(parked.digest, Sha256::digest(NEW).as_slice());
+        assert!(s.bytes(&parked.path).is_some());
     }
 
     #[test]

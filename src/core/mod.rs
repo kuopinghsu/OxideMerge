@@ -22,13 +22,13 @@ pub mod html_report;
 pub mod image_cmp;
 pub mod job;
 pub mod net;
+pub mod operation_history;
 pub mod parallel;
 pub mod patch;
 pub mod pdf_report;
 pub mod prettify;
 pub mod problem;
 pub mod project;
-pub mod operation_history;
 pub mod recovery;
 #[cfg(test)]
 mod regress;

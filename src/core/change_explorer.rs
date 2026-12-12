@@ -43,11 +43,7 @@ pub enum ChangeLocation {
     /// A difference block inside a text file of All Differences / a text tab.
     TextHunk { file: String, block: usize },
     /// A byte range inside a binary compare.
-    BinaryRange {
-        file: String,
-        start: u64,
-        end: u64,
-    },
+    BinaryRange { file: String, start: u64, end: u64 },
     /// A table (CSV) match row; `key` is optional matching-key evidence when known.
     TableRecord {
         file: String,
@@ -227,10 +223,9 @@ pub fn kind_from_folder_item(status: CmpStatus, exists: &[bool]) -> Option<Chang
     match status {
         CmpStatus::Different => Some(ChangeKind::Modified),
         CmpStatus::Unique => Some(unique_kind(exists)),
-        CmpStatus::Identical
-        | CmpStatus::Error
-        | CmpStatus::NotCompared
-        | CmpStatus::Pending => None,
+        CmpStatus::Identical | CmpStatus::Error | CmpStatus::NotCompared | CmpStatus::Pending => {
+            None
+        }
     }
 }
 
@@ -439,7 +434,10 @@ mod tests {
         use crate::core::diff::{self, DiffOptions};
         let opts = DiffOptions::default();
         let result = diff::compute(
-            &[&["base\n".to_string(), "line\n".to_string()], &["base\n".to_string(), "diff\n".to_string()]],
+            &[
+                &["base\n".to_string(), "line\n".to_string()],
+                &["base\n".to_string(), "diff\n".to_string()],
+            ],
             &opts,
         );
         assert_eq!(kind_from_block(&result, 0), ChangeKind::Modified);

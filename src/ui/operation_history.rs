@@ -149,7 +149,10 @@ impl OperationHistoryDialog {
                         .count();
                     if failed_n > 0
                         && ui
-                            .add_enabled(!self.busy(), egui::Button::new(tr("op_history.clear_failed")))
+                            .add_enabled(
+                                !self.busy(),
+                                egui::Button::new(tr("op_history.clear_failed")),
+                            )
                             .on_hover_text(tr("op_history.clear_failed_tip"))
                             .clicked()
                     {

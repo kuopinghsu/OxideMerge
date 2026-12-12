@@ -7,8 +7,49 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// `core.hooksPath` value so repository hooks (including `post-index-change` on `read-tree`)
+/// never run. On Unix, `/dev/null` is never a directory. On Windows, this executable's path
+/// (a file) can never be a hooks directory; `\\.\NUL` if that path is unknown.
+fn hooks_path_override() -> String {
+    #[cfg(unix)]
+    {
+        "core.hooksPath=/dev/null".into()
+    }
+    #[cfg(windows)]
+    {
+        match std::env::current_exe() {
+            Ok(exe) => format!("core.hooksPath={}", exe.display()),
+            Err(_) => "core.hooksPath=\\\\.\\NUL".into(),
+        }
+    }
+}
+
 fn command(dir: &Path) -> Command {
-    tool("git", dir)
+    let mut cmd = tool("git", dir);
+    // Block network transports for every invocation: `GIT_NO_LAZY_FETCH` alone is ignored on
+    // git before 2.44, and `protocol.<scheme>.allow` in the repository can override
+    // `protocol.allow=never`. An empty allow-list wins over config.
+    cmd.env("GIT_NO_LAZY_FETCH", "1");
+    cmd.env("GIT_ALLOW_PROTOCOL", "");
+    // Programs an untrusted `.git/config` can name (fsmonitor on `ls-files`, askPass when
+    // Git LFS or `git credential` prompts, sshCommand, credential helpers, gpg on `git log`).
+    for key in [
+        "core.fsmonitor",
+        "core.askPass",
+        "core.sshCommand",
+        "credential.helper",
+        "gpg.program",
+        "gpg.ssh.program",
+        "gpg.x509.program",
+    ] {
+        cmd.arg("-c").arg(format!("{key}="));
+    }
+    // `log.showSignature=true` would still run those programs for each signed commit.
+    cmd.arg("-c").arg("log.showSignature=false");
+    // `read-tree` / index writes run `post-index-change` from `core.hooksPath` or
+    // `$GIT_DIR/hooks`.
+    cmd.arg("-c").arg(hooks_path_override());
+    cmd
 }
 
 /// A command for `program` run in `dir`, with no console window on Windows.
@@ -343,7 +384,9 @@ pub fn save_file(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Re
             MAX_EXPORT_BYTES >> 30
         );
     }
+    let filters = filter_overrides(&root, cancel)?;
     let mut cmd = command(&root);
+    cmd.args(&filters);
     cmd.args(["cat-file", "--filters", &object]);
     // Git LFS may write more than the pointer `cat-file -s` reported: counted as it is written.
     run_to_file(cmd, dest, MAX_EXPORT_BYTES, cancel)
@@ -587,13 +630,20 @@ fn checkout_into(
 ) -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let index = scratch.path().join("index");
+    // A repository's own smudge or clean command is not run: an untrusted `.git/config` can
+    // name any program. Git LFS is pinned to `git-lfs` when that binary is on PATH; otherwise
+    // the filter is cleared. The overrides have to precede the subcommand, as `-c` does.
+    let filters = filter_overrides(root, cancel)?;
     let with_index = |args: &[&str]| {
         let mut cmd = command(root);
         // `protectNTFS` would refuse a whole-tree `read-tree` for one bad name elsewhere in
         // the revision; the scratch index never reaches the real work tree, and names this
         // volume cannot store are dropped below before `checkout-index`.
         cmd.env("GIT_INDEX_FILE", &index)
-            .args(["-c", "core.protectNTFS=false", "--literal-pathspecs"])
+            .arg("-c")
+            .arg("core.protectNTFS=false")
+            .args(&filters)
+            .arg("--literal-pathspecs")
             .args(args);
         cmd
     };
@@ -794,6 +844,172 @@ fn checkout_into(
         bail!("git was stopped");
     }
     Ok(())
+}
+
+/// Whether `name` is safe to put in a `-c filter.<name>.*` override. Dots are allowed: Git
+/// filter subsections can be `a.b`, listed as `filter.a.b.smudge`.
+fn filter_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+}
+
+/// Driver names from `git config --null --get-regexp ^filter\.`. A name that is not safe to
+/// put in `-c` is an error: it would otherwise still run.
+fn filter_drivers(out: &[u8]) -> Result<Vec<String>, ()> {
+    let mut names = Vec::new();
+    for rec in out.split(|b| *b == 0) {
+        if rec.is_empty() {
+            continue;
+        }
+        let key = rec.split(|b| *b == b'\n').next().unwrap_or(rec);
+        let Ok(key) = std::str::from_utf8(key) else {
+            return Err(());
+        };
+        let Some(rest) = key.strip_prefix("filter.") else {
+            continue;
+        };
+        // `filter.a.b.smudge` → name `a.b`. The attribute is the last segment.
+        let Some((name, _)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        if !filter_name_ok(name) {
+            return Err(());
+        }
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    Ok(names)
+}
+
+/// Whether `git-lfs` can be started. Export pins the LFS filter to it when it can; otherwise
+/// the filter is cleared so checkout writes pointers and never runs a repository-named program.
+fn git_lfs_on_path() -> bool {
+    Command::new("git-lfs")
+        .arg("version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// `-c` arguments that pin `lfs` to `git-lfs` when that binary is available, and clear every
+/// other listed filter driver (and LFS itself when `git-lfs` is missing).
+fn filter_override_args(names: &[String]) -> Vec<String> {
+    filter_override_args_with(names, git_lfs_on_path())
+}
+
+fn filter_override_args_with(names: &[String], pin_lfs: bool) -> Vec<String> {
+    let mut args = Vec::new();
+    for name in names {
+        if name == "lfs" && pin_lfs {
+            for (key, value) in [
+                ("smudge", "git-lfs smudge -- %f"),
+                ("clean", "git-lfs clean -- %f"),
+                ("process", "git-lfs filter-process"),
+                ("required", "false"),
+            ] {
+                args.push("-c".into());
+                args.push(format!("filter.lfs.{key}={value}"));
+            }
+        } else {
+            for key in ["smudge", "clean", "process"] {
+                args.push("-c".into());
+                args.push(format!("filter.{name}.{key}="));
+            }
+            args.push("-c".into());
+            args.push(format!("filter.{name}.required=false"));
+        }
+    }
+    args
+}
+
+/// Runs `git config --null --get-regexp` for `pattern`. Empty when nothing matches (exit 1).
+fn config_regexp(root: &Path, pattern: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    let mut cmd = command(root);
+    cmd.args(["config", "--null", "--get-regexp", pattern]);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().with_context(|| "git could not be started")?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let status = wait(&mut child, "git", cancel)?;
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if status.success() {
+        Ok(stdout)
+    } else if status.code() == Some(1) && stdout.is_empty() {
+        // No matching keys. Exit 1 is the same in every language; the message is not.
+        Ok(Vec::new())
+    } else {
+        match finish("git", status, stdout, &stderr) {
+            Err(e) => Err(e),
+            Ok(_) => unreachable!("git status was not success"),
+        }
+    }
+}
+
+/// Keys from a null-separated `git config --get-regexp` listing, each `key` or `key\\nvalue`.
+fn config_keys(out: &[u8]) -> Result<Vec<String>, ()> {
+    let mut keys = Vec::new();
+    for rec in out.split(|b| *b == 0) {
+        if rec.is_empty() {
+            continue;
+        }
+        let key = rec.split(|b| *b == b'\n').next().unwrap_or(rec);
+        let Ok(key) = std::str::from_utf8(key) else {
+            return Err(());
+        };
+        if !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+        {
+            return Err(());
+        }
+        keys.push(key.to_string());
+    }
+    Ok(keys)
+}
+
+/// Filter drivers and LFS transfer settings that can run a program, as `-c` overrides for
+/// export. Baseline disarming (`core.fsmonitor`, `core.askPass`, protocols, …) is applied by
+/// [`command`] to every git invocation.
+fn filter_overrides(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
+    let out = config_regexp(root, r"^filter\.", cancel)?;
+    let names = filter_drivers(&out).map_err(|()| {
+        anyhow::anyhow!("a Git filter in this repository has a name that cannot be overridden")
+    })?;
+    let mut args = filter_override_args(&names);
+    // Local LFS objects still smudge; nothing is downloaded from `lfs.url` / `.lfsconfig`.
+    args.push("-c".into());
+    args.push("lfs.standalonetransferagent=".into());
+    args.push("-c".into());
+    args.push("lfs.url=".into());
+    args.push("-c".into());
+    args.push("lfs.fetchexclude=*".into());
+    // `lfs.url=` and `lfs.fetchexclude=*` already stop downloads; do not list
+    // `remote.*.lfsurl` (a remote name may contain `/`, which we cannot put in `-c`).
+    for pattern in [
+        r"^lfs\.customtransfer\..+\.path$",
+        r"^lfs\.extension\..+\.(smudge|clean)$",
+    ] {
+        let listed = config_regexp(root, pattern, cancel)?;
+        let keys = config_keys(&listed).map_err(|()| {
+            anyhow::anyhow!("a Git LFS setting in this repository cannot be overridden")
+        })?;
+        for key in keys {
+            args.push("-c".into());
+            args.push(format!("{key}="));
+        }
+    }
+    Ok(args)
 }
 
 /// Whether the repository at `root` has the Git LFS filter set up, so that a checkout writes
@@ -1240,6 +1456,207 @@ mod tests {
         assert!(
             err.contains("submodule b") && err.contains("stopped after"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn every_git_command_disarms_hooks_and_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmd = command(dir.path());
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-c" && w[1] == "core.fsmonitor="));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-c" && w[1] == "core.askPass="));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-c" && w[1] == "core.sshCommand="));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-c" && w[1] == "credential.helper="));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-c" && w[1] == "log.showSignature=false"));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-c" && w[1] == "gpg.program="));
+        assert!(args.windows(2).any(|w| {
+            w[0] == "-c"
+                && (w[1] == "core.hooksPath=/dev/null" || w[1].starts_with("core.hooksPath="))
+        }));
+        // Must not be an empty hooksPath (Git would use $GIT_DIR/hooks).
+        assert!(!args
+            .windows(2)
+            .any(|w| w[0] == "-c" && w[1] == "core.hooksPath="));
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.iter().any(|(k, v)| {
+            *k == "GIT_ALLOW_PROTOCOL" && v.map(|v| v.is_empty()).unwrap_or(false)
+        }));
+        assert!(envs
+            .iter()
+            .any(|(k, v)| { *k == "GIT_NO_LAZY_FETCH" && v.map(|v| v == "1").unwrap_or(false) }));
+    }
+
+    #[test]
+    fn filter_overrides_with_no_filters_still_disarm_lfs_transfer() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        if git(repo, &["init", "-q"]).is_err() {
+            return; // git is not installed
+        }
+        let never = AtomicBool::new(false);
+        let args = filter_overrides(repo, &never).unwrap();
+        assert!(args.iter().any(|a| a == "lfs.standalonetransferagent="));
+        assert!(args.iter().any(|a| a == "lfs.url="));
+        assert!(args.iter().any(|a| a == "lfs.fetchexclude=*"));
+        assert!(!args.iter().any(|a| a.starts_with("filter.")));
+    }
+
+    #[test]
+    fn filter_overrides_clear_lfs_extension_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        git(
+            repo,
+            &["config", "lfs.extension.evil.smudge", "touch pwned"],
+        )
+        .unwrap();
+        git(repo, &["config", "lfs.extension.evil.clean", "true"]).unwrap();
+        let never = AtomicBool::new(false);
+        let args = filter_overrides(repo, &never).unwrap();
+        assert!(args.iter().any(|a| a == "lfs.extension.evil.smudge="));
+        assert!(args.iter().any(|a| a == "lfs.extension.evil.clean="));
+    }
+
+    #[test]
+    fn filter_overrides_pin_lfs_and_clear_other_drivers() {
+        let listed = b"filter.evil.smudge touch x\0filter.evil.clean true\0filter.lfs.process git-lfs filter-process\0";
+        assert_eq!(filter_drivers(listed).unwrap(), ["evil", "lfs"]);
+        // A subsection with a dot is the whole name, not only the first segment.
+        assert_eq!(
+            filter_drivers(b"filter.a.b.smudge touch x\0").unwrap(),
+            ["a.b"]
+        );
+        assert!(filter_drivers(b"filter.bad name.smudge x\0").is_err());
+        let args = filter_override_args_with(&["evil".into(), "a.b".into(), "lfs".into()], true);
+        assert!(args.iter().any(|a| a == "filter.evil.smudge="));
+        assert!(args.iter().any(|a| a == "filter.evil.clean="));
+        assert!(args.iter().any(|a| a == "filter.evil.process="));
+        assert!(args.iter().any(|a| a == "filter.evil.required=false"));
+        assert!(args.iter().any(|a| a == "filter.a.b.smudge="));
+        assert!(args.iter().any(|a| a == "filter.a.b.required=false"));
+        assert!(args
+            .iter()
+            .any(|a| a == "filter.lfs.smudge=git-lfs smudge -- %f"));
+        assert!(args
+            .iter()
+            .any(|a| a == "filter.lfs.clean=git-lfs clean -- %f"));
+        assert!(args
+            .iter()
+            .any(|a| a == "filter.lfs.process=git-lfs filter-process"));
+        assert!(args.iter().any(|a| a == "filter.lfs.required=false"));
+        let cleared = filter_override_args_with(&["lfs".into()], false);
+        assert!(cleared.iter().any(|a| a == "filter.lfs.smudge="));
+        assert!(cleared.iter().any(|a| a == "filter.lfs.process="));
+        assert!(!cleared.iter().any(|a| a.contains("git-lfs")));
+    }
+
+    /// A filter subsection whose name contains a dot is cleared on export, not mistaken for a
+    /// shorter name.
+    #[cfg(unix)]
+    #[test]
+    fn a_dotted_filter_subsection_is_not_run_on_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        let marker = repo.join("pwned");
+        run(&["config", "filter.a.b.clean", "cat"]);
+        run(&["config", "filter.a.b.smudge", "cat"]);
+        run(&["config", "filter.a.b.required", "true"]);
+        std::fs::write(repo.join(".gitattributes"), "*.txt filter=a.b\n").unwrap();
+        std::fs::write(repo.join("hello.txt"), "hello\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "first"]);
+        run(&[
+            "config",
+            "filter.a.b.smudge",
+            &format!("touch {}", marker.display()),
+        ]);
+        let never = AtomicBool::new(false);
+        let out = tempfile::tempdir().unwrap();
+        save_file(
+            &repo.join("hello.txt"),
+            "HEAD",
+            &out.path().join("hello.txt"),
+            &never,
+        )
+        .unwrap();
+        assert!(!marker.exists());
+    }
+
+    /// A smudge command in the repository's own config is not run when a file or folder is
+    /// exported. The blob is written as it is stored.
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_smudge_filter_is_not_run_on_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        if git(repo, &["init", "-q"]).is_err() {
+            return; // git is not installed
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        let marker = repo.join("pwned");
+        let script = format!("touch {}", marker.display());
+        // `cat` while committing, so the clean filter stores the file as it is. The smudge
+        // command is switched to one that leaves a marker only after that, which an export
+        // must not run.
+        run(&["config", "filter.evil.clean", "cat"]);
+        run(&["config", "filter.evil.smudge", "cat"]);
+        run(&["config", "filter.evil.required", "true"]);
+        std::fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        std::fs::write(repo.join("hello.txt"), "hello\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "first"]);
+        run(&["config", "filter.evil.smudge", &script]);
+        let never = AtomicBool::new(false);
+        let out = tempfile::tempdir().unwrap();
+        let dest = out.path().join("hello.txt");
+        save_file(&repo.join("hello.txt"), "HEAD", &dest, &never).unwrap();
+        assert!(!marker.exists(), "smudge ran for cat-file");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"hello\n");
+        let exported = tempfile::tempdir().unwrap();
+        let mut budget = ExportBudget::new(u64::MAX, usize::MAX);
+        checkout_into(
+            repo,
+            "HEAD",
+            "",
+            exported.path(),
+            &never,
+            &mut budget,
+            ("", &mut Vec::new()),
+        )
+        .unwrap();
+        assert!(!marker.exists(), "smudge ran for checkout-index");
+        assert_eq!(
+            std::fs::read(exported.path().join("hello.txt")).unwrap(),
+            b"hello\n"
         );
     }
 

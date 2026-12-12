@@ -111,10 +111,7 @@ fn pairs() -> Vec<(Slot, Vec<(Slot, f32)>)> {
     for key in ["side_left", "side_middle", "side_right"] {
         v.push((
             (Ui, key),
-            ui(
-                &["background", "view_background", "frame_background"],
-                MARK,
-            ),
+            ui(&["background", "view_background", "frame_background"], MARK),
         ));
     }
     for key in [
@@ -326,7 +323,7 @@ mod tests {
         let black = Color32::BLACK;
         let light_gray = Color32::from_gray(180); // ~2.1:1 on white, fine on black
         let dark_gray = Color32::from_gray(60); // ~2.4:1 on black, fine on white
-        // Plain white/black text backgrounds only, so the mix target is clear.
+                                                // Plain white/black text backgrounds only, so the mix target is clear.
         let light_backs = [(white, TEXT)];
         let dark_backs = [(black, TEXT)];
         assert_eq!(legible_on(black, &light_backs, false), black);

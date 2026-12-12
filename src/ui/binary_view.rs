@@ -949,12 +949,14 @@ impl BinaryView {
     }
 
     /// Cursor (or current difference) as a shareable binary range, when a relative file name is known.
-    pub fn change_location(&self, file: String) -> Option<crate::core::change_explorer::ChangeLocation> {
-        let start = self.cursor.or_else(|| {
-            self.cur
-                .and_then(|i| self.diffs.get(i))
-                .map(|r| r.start)
-        })? as u64;
+    pub fn change_location(
+        &self,
+        file: String,
+    ) -> Option<crate::core::change_explorer::ChangeLocation> {
+        let start = self
+            .cursor
+            .or_else(|| self.cur.and_then(|i| self.diffs.get(i)).map(|r| r.start))?
+            as u64;
         let end = self
             .hit
             .as_ref()
@@ -1366,149 +1368,149 @@ impl BinaryView {
         }
         // A folder docked preview uses the strip above for path / count / prev / next.
         if !self.preview {
-        widgets::toolbar(ui, |ui| {
-            let pal = widgets::pal(ui);
-            let key = widgets::with_key;
-            // Grouped and captioned as the text view's toolbar is.
-            let wide = ui.available_width() > 1250.0;
-            let caption = |k: &'static str| wide.then(|| tr(k));
-            widgets::tool_group(ui, caption("toolbar.differences"), |ui| {
-                if widgets::icon_button(ui, Icon::First, &Cmd::FirstDiff.tip()).clicked() {
-                    self.first_diff();
-                }
-                if widgets::icon_button_hint(
-                    ui,
-                    Icon::Prev,
-                    &Cmd::PrevDiff.tip(),
-                    tr("tip.nav_diff"),
-                )
-                .clicked()
-                    && !self.prev_diff()
-                {
-                    self.step_file = Some(false);
-                }
-                let counter = match self.cur {
-                    Some(c) => format!("{} / {}", c + 1, self.diffs.len()),
-                    None => format!("– / {}", self.diffs.len()),
-                };
-                widgets::chip(ui, &counter, pal.text, pal.control);
-                if widgets::icon_button_hint(
-                    ui,
-                    Icon::Next,
-                    &Cmd::NextDiff.tip(),
-                    tr("tip.nav_diff"),
-                )
-                .clicked()
-                    && !self.next_diff()
-                {
-                    self.step_file = Some(true);
-                }
-                if widgets::icon_button(ui, Icon::Last, &Cmd::LastDiff.tip()).clicked() {
-                    self.last_diff();
-                }
-            });
-            widgets::tool_group(ui, caption("toolbar.copy"), |ui| {
-                if widgets::icon_button(ui, Icon::CopyRight, &Cmd::CopyRight.tip()).clicked() {
-                    self.copy_current(true);
-                }
-                if widgets::icon_button(ui, Icon::CopyLeft, &Cmd::CopyLeft.tip()).clicked() {
-                    self.copy_current(false);
-                }
-            });
-            widgets::tool_group(ui, caption("menu.edit"), |ui| {
-                if widgets::icon_button_enabled(
-                    ui,
-                    !self.undo.is_empty(),
-                    Icon::Undo,
-                    &Cmd::Undo.tip(),
-                )
-                .clicked()
-                {
-                    self.undo();
-                }
-                if widgets::icon_button_enabled(
-                    ui,
-                    !self.redo.is_empty(),
-                    Icon::Redo,
-                    &Cmd::Redo.tip(),
-                )
-                .clicked()
-                {
-                    self.redo();
-                }
-                if widgets::toggle_button(
-                    ui,
-                    &mut self.insert,
-                    tr("label.insert_mode"),
-                    &key(tr("tip.insert_mode"), "Insert"),
-                )
-                .clicked()
-                {
-                    self.nibble = None;
-                }
-            });
-            widgets::tool_group(ui, caption("menu.view"), |ui| {
-                if widgets::icon_button(ui, Icon::Search, &Cmd::Find.tip()).clicked() {
-                    self.open_find();
-                }
-                if widgets::icon_button(
-                    ui,
-                    Icon::Method,
-                    &key(tr("cmd.goto_offset"), Cmd::GotoLine.key()),
-                )
-                .clicked()
-                {
-                    self.goto = Some(String::new());
-                }
-                ui.add_enabled_ui(self.detect_moved, |ui| {
-                    if widgets::layout_choice(ui, &mut self.layout) {
-                        self.layout_choice = Some(self.layout);
+            widgets::toolbar(ui, |ui| {
+                let pal = widgets::pal(ui);
+                let key = widgets::with_key;
+                // Grouped and captioned as the text view's toolbar is.
+                let wide = ui.available_width() > 1250.0;
+                let caption = |k: &'static str| wide.then(|| tr(k));
+                widgets::tool_group(ui, caption("toolbar.differences"), |ui| {
+                    if widgets::icon_button(ui, Icon::First, &Cmd::FirstDiff.tip()).clicked() {
+                        self.first_diff();
+                    }
+                    if widgets::icon_button_hint(
+                        ui,
+                        Icon::Prev,
+                        &Cmd::PrevDiff.tip(),
+                        tr("tip.nav_diff"),
+                    )
+                    .clicked()
+                        && !self.prev_diff()
+                    {
+                        self.step_file = Some(false);
+                    }
+                    let counter = match self.cur {
+                        Some(c) => format!("{} / {}", c + 1, self.diffs.len()),
+                        None => format!("– / {}", self.diffs.len()),
+                    };
+                    widgets::chip(ui, &counter, pal.text, pal.control);
+                    if widgets::icon_button_hint(
+                        ui,
+                        Icon::Next,
+                        &Cmd::NextDiff.tip(),
+                        tr("tip.nav_diff"),
+                    )
+                    .clicked()
+                        && !self.next_diff()
+                    {
+                        self.step_file = Some(true);
+                    }
+                    if widgets::icon_button(ui, Icon::Last, &Cmd::LastDiff.tip()).clicked() {
+                        self.last_diff();
                     }
                 });
+                widgets::tool_group(ui, caption("toolbar.copy"), |ui| {
+                    if widgets::icon_button(ui, Icon::CopyRight, &Cmd::CopyRight.tip()).clicked() {
+                        self.copy_current(true);
+                    }
+                    if widgets::icon_button(ui, Icon::CopyLeft, &Cmd::CopyLeft.tip()).clicked() {
+                        self.copy_current(false);
+                    }
+                });
+                widgets::tool_group(ui, caption("menu.edit"), |ui| {
+                    if widgets::icon_button_enabled(
+                        ui,
+                        !self.undo.is_empty(),
+                        Icon::Undo,
+                        &Cmd::Undo.tip(),
+                    )
+                    .clicked()
+                    {
+                        self.undo();
+                    }
+                    if widgets::icon_button_enabled(
+                        ui,
+                        !self.redo.is_empty(),
+                        Icon::Redo,
+                        &Cmd::Redo.tip(),
+                    )
+                    .clicked()
+                    {
+                        self.redo();
+                    }
+                    if widgets::toggle_button(
+                        ui,
+                        &mut self.insert,
+                        tr("label.insert_mode"),
+                        &key(tr("tip.insert_mode"), "Insert"),
+                    )
+                    .clicked()
+                    {
+                        self.nibble = None;
+                    }
+                });
+                widgets::tool_group(ui, caption("menu.view"), |ui| {
+                    if widgets::icon_button(ui, Icon::Search, &Cmd::Find.tip()).clicked() {
+                        self.open_find();
+                    }
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Method,
+                        &key(tr("cmd.goto_offset"), Cmd::GotoLine.key()),
+                    )
+                    .clicked()
+                    {
+                        self.goto = Some(String::new());
+                    }
+                    ui.add_enabled_ui(self.detect_moved, |ui| {
+                        if widgets::layout_choice(ui, &mut self.layout) {
+                            self.layout_choice = Some(self.layout);
+                        }
+                    });
+                });
             });
-        });
-        widgets::toolbar(ui, |ui| {
-            if widgets::checkbox(ui, &mut self.detect_moved, tr("binary.moved_blocks"))
-                .on_hover_text(tr("binary.moved_hint"))
-                .changed()
-            {
-                self.moved_choice = Some(self.detect_moved);
-                self.invalidate_moved();
-                self.moved_due = Some(0.0);
-                ui.ctx().request_repaint();
-            }
-            if self.detect_moved {
-                ui.add_space(6.0);
-                let pal = widgets::pal(ui);
-                widgets::chip(ui, &self.moved.len().to_string(), pal.text, pal.control)
-                    .on_hover_text(trf(
-                        "binary.moved_count",
-                        &[("n", self.moved.len().to_string())],
-                    ));
-                widgets::toolbar_sep(ui);
-                if widgets::bar_button(
-                    ui,
-                    self.moved_partner().is_some(),
-                    None,
-                    tr("binary.moved_partner"),
-                    false,
-                )
-                .clicked()
+            widgets::toolbar(ui, |ui| {
+                if widgets::checkbox(ui, &mut self.detect_moved, tr("binary.moved_blocks"))
+                    .on_hover_text(tr("binary.moved_hint"))
+                    .changed()
                 {
-                    self.go_to_moved_partner();
-                    ui.memory_mut(|m| m.request_focus(self.id.with("body")));
+                    self.moved_choice = Some(self.detect_moved);
+                    self.invalidate_moved();
+                    self.moved_due = Some(0.0);
+                    ui.ctx().request_repaint();
                 }
-                if let Some((p, at)) = self.moved_partner() {
-                    ui.label(trf(
-                        "binary.moved_at",
-                        &[
-                            ("side", crate::core::report::side_name(p, self.n()).into()),
-                            ("offset", format!("{at:08X}")),
-                        ],
-                    ));
+                if self.detect_moved {
+                    ui.add_space(6.0);
+                    let pal = widgets::pal(ui);
+                    widgets::chip(ui, &self.moved.len().to_string(), pal.text, pal.control)
+                        .on_hover_text(trf(
+                            "binary.moved_count",
+                            &[("n", self.moved.len().to_string())],
+                        ));
+                    widgets::toolbar_sep(ui);
+                    if widgets::bar_button(
+                        ui,
+                        self.moved_partner().is_some(),
+                        None,
+                        tr("binary.moved_partner"),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        self.go_to_moved_partner();
+                        ui.memory_mut(|m| m.request_focus(self.id.with("body")));
+                    }
+                    if let Some((p, at)) = self.moved_partner() {
+                        ui.label(trf(
+                            "binary.moved_at",
+                            &[
+                                ("side", crate::core::report::side_name(p, self.n()).into()),
+                                ("offset", format!("{at:08X}")),
+                            ],
+                        ));
+                    }
                 }
-            }
-        });
+            });
         }
         self.align();
         if self.find.open {

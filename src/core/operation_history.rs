@@ -166,12 +166,7 @@ fn session_summary(found: Found) -> OperationSummary {
 /// Lines describing what restoring a session would reopen, including changed sources.
 pub fn session_preview(found: &Found) -> Vec<String> {
     let Ok(snapshot) = &found.snapshot else {
-        return vec![found
-            .snapshot
-            .as_ref()
-            .err()
-            .cloned()
-            .unwrap_or_default()];
+        return vec![found.snapshot.as_ref().err().cloned().unwrap_or_default()];
     };
     let mut lines = Vec::new();
     for (i, tab) in snapshot.tabs.iter().enumerate() {
@@ -218,7 +213,10 @@ pub fn sync_preview(u: &Unfinished) -> Vec<String> {
     };
     vec![
         direction,
-        trf("op_history.sync_preview_changes", &[("n", u.changes.to_string())]),
+        trf(
+            "op_history.sync_preview_changes",
+            &[("n", u.changes.to_string())],
+        ),
         crate::i18n::tr("op_history.sync_preview_note").to_string(),
     ]
 }
@@ -226,9 +224,9 @@ pub fn sync_preview(u: &Unfinished) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::SessionTab;
     use crate::core::folder_sync;
     use crate::core::recovery;
-    use crate::config::SessionTab;
 
     #[test]
     fn list_includes_unfinished_sync_and_abandoned_session() {
@@ -277,14 +275,18 @@ mod tests {
             rows.push(session_summary(found));
         }
         assert!(
-            rows.iter().any(|r| r.kind == OpKind::FolderSync && r.recoverable),
+            rows.iter()
+                .any(|r| r.kind == OpKind::FolderSync && r.recoverable),
             "{rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.kind == OpKind::Session && r.recoverable),
+            rows.iter()
+                .any(|r| r.kind == OpKind::Session && r.recoverable),
             "{rows:?}"
         );
-        assert!(rows.iter().all(|r| r.state != OpState::Failed || !r.recoverable));
+        assert!(rows
+            .iter()
+            .all(|r| r.state != OpState::Failed || !r.recoverable));
     }
 
     #[test]
@@ -305,10 +307,7 @@ mod tests {
                 paths: vec![a.display().to_string(), b.display().to_string()],
                 ..Default::default()
             },
-            sources: vec![
-                recovery::Fingerprint::of(&a),
-                recovery::Fingerprint::of(&b),
-            ],
+            sources: vec![recovery::Fingerprint::of(&a), recovery::Fingerprint::of(&b)],
             unsaved: vec![None, Some("edited\n".into())],
             ..Default::default()
         };

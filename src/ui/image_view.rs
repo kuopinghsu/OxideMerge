@@ -624,130 +624,130 @@ impl ImageView {
         let mut recompute = false;
         // A folder docked preview uses the strip above for path / count / prev / next.
         if !self.preview {
-        widgets::toolbar(ui, |ui| {
-            let pal = widgets::pal(ui);
-            let compact = ui.available_width() < 1180.0;
-            // Grouped as the text view's toolbar is; captioned only where there is room, as
-            // the mode switch and the highlight settings already take much of the row.
-            let roomy = ui.available_width() > 1500.0;
-            let group_caption = |k: &'static str| roomy.then(|| tr(k));
-            widgets::segmented(
-                ui,
-                &mut self.mode,
-                &[
-                    (ImgMode::SideBySide, tr("img.side_by_side")),
-                    (ImgMode::Overlay, tr("img.overlay")),
-                    (ImgMode::Swipe, tr("img.swipe")),
-                    (ImgMode::Blink, tr("img.blink")),
-                    (ImgMode::Difference, tr("img.difference")),
-                ],
-            );
-            widgets::tool_group(ui, group_caption("menu.view"), |ui| {
-                if widgets::icon_button(ui, Icon::ZoomOut, tr("cmd.zoom_out")).clicked() {
-                    self.zoom_to = Some(self.zoom / 1.25);
-                }
-                // The zoom is only how large the images are drawn: say so, and at which size
-                // they are compared, so a fitted view is not taken for a resampled compare.
-                let zoom = format!("{:.0}%", self.zoom * 100.0);
-                let zoom = if self.fitted && !compact {
-                    format!("{} · {zoom}", tr("img.fit"))
-                } else {
-                    zoom
-                };
-                widgets::chip(ui, &zoom, pal.text, pal.control).on_hover_text(trf(
-                    "img.native",
+            widgets::toolbar(ui, |ui| {
+                let pal = widgets::pal(ui);
+                let compact = ui.available_width() < 1180.0;
+                // Grouped as the text view's toolbar is; captioned only where there is room, as
+                // the mode switch and the highlight settings already take much of the row.
+                let roomy = ui.available_width() > 1500.0;
+                let group_caption = |k: &'static str| roomy.then(|| tr(k));
+                widgets::segmented(
+                    ui,
+                    &mut self.mode,
                     &[
-                        ("w", self.diff.width.to_string()),
-                        ("h", self.diff.height.to_string()),
+                        (ImgMode::SideBySide, tr("img.side_by_side")),
+                        (ImgMode::Overlay, tr("img.overlay")),
+                        (ImgMode::Swipe, tr("img.swipe")),
+                        (ImgMode::Blink, tr("img.blink")),
+                        (ImgMode::Difference, tr("img.difference")),
                     ],
-                ));
-                if widgets::icon_button(ui, Icon::ZoomIn, tr("cmd.zoom_in")).clicked() {
-                    self.zoom_to = Some(self.zoom * 1.25);
-                }
-                let mut fitted = self.fitted;
-                let label = if compact { "" } else { tr("img.fit") };
-                if widgets::toggle_icon_button(
-                    ui,
-                    &mut fitted,
-                    Some(Icon::Fit),
-                    label,
-                    tr("img.fit"),
-                )
-                .clicked()
-                {
-                    self.fit = true;
-                }
-                if widgets::ghost_button(ui, "1:1").clicked() {
-                    self.zoom_to = Some(1.0);
-                }
-            });
-            // The highlight and how differences are found, in a group as the others are.
-            widgets::tool_group(ui, group_caption("img.compare_options"), |ui| {
-                widgets::toggle_icon_button(
-                    ui,
-                    &mut self.show_blocks,
-                    Some(Icon::Table),
-                    if compact { "" } else { tr("img.show_blocks") },
-                    tr("img.show_blocks"),
                 );
-                let r = widgets::icon_button(ui, Icon::Settings, tr("img.advanced"));
-                let shown = egui::Popup::from_toggle_button_response(&r)
-                    .id(self.id.with("advanced"))
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .frame(widgets::pick_frame(ui))
-                    .show(|ui| recompute |= self.advanced_ui(ui));
-                widgets::chip_open(ui, &r, shown.is_some());
+                widgets::tool_group(ui, group_caption("menu.view"), |ui| {
+                    if widgets::icon_button(ui, Icon::ZoomOut, tr("cmd.zoom_out")).clicked() {
+                        self.zoom_to = Some(self.zoom / 1.25);
+                    }
+                    // The zoom is only how large the images are drawn: say so, and at which size
+                    // they are compared, so a fitted view is not taken for a resampled compare.
+                    let zoom = format!("{:.0}%", self.zoom * 100.0);
+                    let zoom = if self.fitted && !compact {
+                        format!("{} · {zoom}", tr("img.fit"))
+                    } else {
+                        zoom
+                    };
+                    widgets::chip(ui, &zoom, pal.text, pal.control).on_hover_text(trf(
+                        "img.native",
+                        &[
+                            ("w", self.diff.width.to_string()),
+                            ("h", self.diff.height.to_string()),
+                        ],
+                    ));
+                    if widgets::icon_button(ui, Icon::ZoomIn, tr("cmd.zoom_in")).clicked() {
+                        self.zoom_to = Some(self.zoom * 1.25);
+                    }
+                    let mut fitted = self.fitted;
+                    let label = if compact { "" } else { tr("img.fit") };
+                    if widgets::toggle_icon_button(
+                        ui,
+                        &mut fitted,
+                        Some(Icon::Fit),
+                        label,
+                        tr("img.fit"),
+                    )
+                    .clicked()
+                    {
+                        self.fit = true;
+                    }
+                    if widgets::ghost_button(ui, "1:1").clicked() {
+                        self.zoom_to = Some(1.0);
+                    }
+                });
+                // The highlight and how differences are found, in a group as the others are.
+                widgets::tool_group(ui, group_caption("img.compare_options"), |ui| {
+                    widgets::toggle_icon_button(
+                        ui,
+                        &mut self.show_blocks,
+                        Some(Icon::Table),
+                        if compact { "" } else { tr("img.show_blocks") },
+                        tr("img.show_blocks"),
+                    );
+                    let r = widgets::icon_button(ui, Icon::Settings, tr("img.advanced"));
+                    let shown = egui::Popup::from_toggle_button_response(&r)
+                        .id(self.id.with("advanced"))
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .frame(widgets::pick_frame(ui))
+                        .show(|ui| recompute |= self.advanced_ui(ui));
+                    widgets::chip_open(ui, &r, shown.is_some());
+                });
+                if self.mode == ImgMode::Overlay {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(tr("img.alpha")).color(pal.text_dim));
+                    ui.add(egui::Slider::new(&mut self.overlay_alpha, 0.0..=1.0).show_value(false));
+                }
+                widgets::tool_group(ui, group_caption("toolbar.differences"), |ui| {
+                    if widgets::icon_button_hint(
+                        ui,
+                        Icon::Prev,
+                        &Cmd::PrevDiff.tip(),
+                        tr("tip.nav_diff"),
+                    )
+                    .clicked()
+                        && !self.prev_diff()
+                    {
+                        self.step_file = Some(false);
+                    }
+                    if widgets::icon_button_hint(
+                        ui,
+                        Icon::Next,
+                        &Cmd::NextDiff.tip(),
+                        tr("tip.nav_diff"),
+                    )
+                    .clicked()
+                        && !self.next_diff()
+                    {
+                        self.step_file = Some(true);
+                    }
+                });
+                widgets::tool_group(ui, group_caption("toolbar.copy"), |ui| {
+                    if widgets::icon_button(ui, Icon::CopyRight, &Cmd::CopyRight.tip()).clicked() {
+                        self.copy_current(true);
+                    }
+                    if widgets::icon_button(ui, Icon::CopyLeft, &Cmd::CopyLeft.tip()).clicked() {
+                        self.copy_current(false);
+                    }
+                });
+                widgets::tool_group(ui, group_caption("menu.edit"), |ui| {
+                    if widgets::icon_button_enabled(
+                        ui,
+                        !self.undo.is_empty(),
+                        Icon::Undo,
+                        &Cmd::Undo.tip(),
+                    )
+                    .clicked()
+                    {
+                        self.undo();
+                    }
+                });
             });
-            if self.mode == ImgMode::Overlay {
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new(tr("img.alpha")).color(pal.text_dim));
-                ui.add(egui::Slider::new(&mut self.overlay_alpha, 0.0..=1.0).show_value(false));
-            }
-            widgets::tool_group(ui, group_caption("toolbar.differences"), |ui| {
-                if widgets::icon_button_hint(
-                    ui,
-                    Icon::Prev,
-                    &Cmd::PrevDiff.tip(),
-                    tr("tip.nav_diff"),
-                )
-                .clicked()
-                    && !self.prev_diff()
-                {
-                    self.step_file = Some(false);
-                }
-                if widgets::icon_button_hint(
-                    ui,
-                    Icon::Next,
-                    &Cmd::NextDiff.tip(),
-                    tr("tip.nav_diff"),
-                )
-                .clicked()
-                    && !self.next_diff()
-                {
-                    self.step_file = Some(true);
-                }
-            });
-            widgets::tool_group(ui, group_caption("toolbar.copy"), |ui| {
-                if widgets::icon_button(ui, Icon::CopyRight, &Cmd::CopyRight.tip()).clicked() {
-                    self.copy_current(true);
-                }
-                if widgets::icon_button(ui, Icon::CopyLeft, &Cmd::CopyLeft.tip()).clicked() {
-                    self.copy_current(false);
-                }
-            });
-            widgets::tool_group(ui, group_caption("menu.edit"), |ui| {
-                if widgets::icon_button_enabled(
-                    ui,
-                    !self.undo.is_empty(),
-                    Icon::Undo,
-                    &Cmd::Undo.tip(),
-                )
-                .clicked()
-                {
-                    self.undo();
-                }
-            });
-        });
         }
         if self.outcome() == Outcome::Identical {
             let color = widgets::pal(ui).success;
@@ -1139,10 +1139,7 @@ impl ImageView {
                     let tint = c.change_marker.gamma_multiply(MASK_TINT);
                     // Same mapping as frames: cover this pane's image only.
                     let dest = if map_frames {
-                        Rect::from_min_size(
-                            origin,
-                            vec2(pane_w as f32, pane_h as f32) * self.zoom,
-                        )
+                        Rect::from_min_size(origin, vec2(pane_w as f32, pane_h as f32) * self.zoom)
                     } else {
                         whole
                     };
@@ -1223,9 +1220,8 @@ impl ImageView {
             if resp.clicked() {
                 if let Some(pos) = resp.interact_pointer_pos() {
                     if view.contains(pos) {
-                        let frames = (0..self.diff.regions.len()).filter_map(|i| {
-                            frame_of(i).map(|r| (i, r))
-                        });
+                        let frames = (0..self.diff.regions.len())
+                            .filter_map(|i| frame_of(i).map(|r| (i, r)));
                         self.cur = region_at(frames, pos);
                     }
                 }
@@ -1784,12 +1780,20 @@ fn bounds_on_image(
     if canvas_w == 0 || canvas_h == 0 {
         return None;
     }
-    let map_x = |v: u32| ((u64::from(v) * u64::from(img_w) + u64::from(canvas_w) / 2) / u64::from(canvas_w)) as u32;
-    let map_y = |v: u32| ((u64::from(v) * u64::from(img_h) + u64::from(canvas_h) / 2) / u64::from(canvas_h)) as u32;
+    let map_x = |v: u32| {
+        ((u64::from(v) * u64::from(img_w) + u64::from(canvas_w) / 2) / u64::from(canvas_w)) as u32
+    };
+    let map_y = |v: u32| {
+        ((u64::from(v) * u64::from(img_h) + u64::from(canvas_h) / 2) / u64::from(canvas_h)) as u32
+    };
     let x0 = map_x(bounds[0]).min(img_w);
     let y0 = map_y(bounds[1]).min(img_h);
-    let x1 = map_x(bounds[0].saturating_add(bounds[2])).min(img_w).max(x0);
-    let y1 = map_y(bounds[1].saturating_add(bounds[3])).min(img_h).max(y0);
+    let x1 = map_x(bounds[0].saturating_add(bounds[2]))
+        .min(img_w)
+        .max(x0);
+    let y1 = map_y(bounds[1].saturating_add(bounds[3]))
+        .min(img_h)
+        .max(y0);
     if x0 >= x1 || y0 >= y1 {
         None
     } else {
@@ -1935,14 +1939,7 @@ fn pixels_apart(pixels: &[Option<[u8; 4]>]) -> Option<u8> {
 fn approx_background(img: &RgbaImage) -> [u8; 4] {
     let w = img.width().saturating_sub(1);
     let h = img.height().saturating_sub(1);
-    let pts = [
-        (0, 0),
-        (w, 0),
-        (0, h),
-        (w, h),
-        (w / 2, 0),
-        (0, h / 2),
-    ];
+    let pts = [(0, 0), (w, 0), (0, h), (w, h), (w / 2, 0), (0, h / 2)];
     let mut sum = [0u32; 4];
     let mut n = 0u32;
     for (x, y) in pts {
@@ -2299,7 +2296,10 @@ mod tests {
         assert!(v.diff.diff_pixels > 0);
         let ctx = egui::Context::default();
         v.ensure_textures(&ctx);
-        assert!(v.mask_tex.is_some(), "size mismatch must build the pixel mask");
+        assert!(
+            v.mask_tex.is_some(),
+            "size mismatch must build the pixel mask"
+        );
         assert!(
             v.region_info.iter().any(|r| r.kind == RegionKind::Changed),
             "expected a changed region from the shifted ink"
@@ -2354,7 +2354,9 @@ mod tests {
         assert!(
             only_left && only_right,
             "expected one-sided frames, got {:?}",
-            info.iter().map(|r| (r.kind, r.pane_bounds.clone())).collect::<Vec<_>>()
+            info.iter()
+                .map(|r| (r.kind, r.pane_bounds.clone()))
+                .collect::<Vec<_>>()
         );
     }
 
@@ -2380,9 +2382,15 @@ mod tests {
     /// the frame; a different aspect clips top-left.
     #[test]
     fn frames_on_a_smaller_side_stay_inside_its_image() {
-        assert_eq!(clip_bounds([0, 0, 1600, 1025], 1280, 820), Some([0, 0, 1280, 820]));
+        assert_eq!(
+            clip_bounds([0, 0, 1600, 1025], 1280, 820),
+            Some([0, 0, 1280, 820])
+        );
         assert_eq!(clip_bounds([1400, 100, 50, 50], 1280, 820), None);
-        assert_eq!(clip_bounds([1200, 800, 100, 100], 1280, 820), Some([1200, 800, 80, 20]));
+        assert_eq!(
+            clip_bounds([1200, 800, 100, 100], 1280, 820),
+            Some([1200, 800, 80, 20])
+        );
         // 1280×820 and 1600×1025 share an aspect: a canvas-wide region maps onto the whole
         // smaller image, and a chrome box scales with it.
         assert!(images_share_aspect(&[
@@ -2408,7 +2416,8 @@ mod tests {
         );
         let origin = egui::pos2(0.0, 0.0);
         let zoom = 0.5;
-        let mapped = bounds_on_image([0, 0, 1600, 1025], 1280, 820, 1600, 1025, true, true).unwrap();
+        let mapped =
+            bounds_on_image([0, 0, 1600, 1025], 1280, 820, 1600, 1025, true, true).unwrap();
         let frame = frame_rect(origin, zoom, mapped);
         let image = Rect::from_min_size(origin, vec2(1280.0, 820.0) * zoom);
         assert!(

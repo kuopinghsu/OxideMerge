@@ -121,6 +121,7 @@
   "msg.sftp_cannot_read": "{path}: 읽을 수 없습니다",
   "msg.sftp_cannot_list": "{path}: 목록을 가져올 수 없습니다",
   "msg.sftp_cannot_write": "{path}: 서버에 쓸 수 없습니다",
+  "msg.sftp_symlink": "{path}: 심볼릭 링크이므로 그대로 둡니다",
   "msg.sftp_not_regular": "{path}은(는) 일반 파일도 폴더도 아닙니다",
   "msg.sftp_too_many": "파일과 폴더 {count}개에서 멈췄습니다. 더 작은 폴더를 가져오세요",
   "msg.sftp_too_large": "{size}에서 멈췄습니다. 더 작은 파일이나 폴더를 가져오세요",

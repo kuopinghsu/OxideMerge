@@ -431,10 +431,7 @@ fn tally_kind(counts: &mut [usize; 4], result: &DiffResult, b: usize) {
 
 /// How many of the given blocks fall into each CSS kind (`add` / `del` / `chg` / `conf`).
 /// Pass only the hunks actually emitted so chips match filterable `.hunk` nodes.
-fn kind_counts_blocks(
-    result: &DiffResult,
-    blocks: impl IntoIterator<Item = usize>,
-) -> [usize; 4] {
+fn kind_counts_blocks(result: &DiffResult, blocks: impl IntoIterator<Item = usize>) -> [usize; 4] {
     let mut counts = [0usize; 4];
     for b in blocks {
         tally_kind(&mut counts, result, b);

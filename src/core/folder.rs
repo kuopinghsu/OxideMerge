@@ -44,6 +44,17 @@ impl CompareMethod {
             CompareMethod::Size => "method.size",
         }
     }
+
+    /// Whether an Identical result means the file bytes match, so a sync plan can skip hashing
+    /// a pair whose size and time still match the compare. Only quick and binary compares prove
+    /// that: a full compare can call files identical after decoding, document extraction, or
+    /// ignore options while the bytes still differ.
+    pub fn trusts_identical_bytes(self) -> bool {
+        matches!(
+            self,
+            CompareMethod::QuickContents | CompareMethod::BinaryContents
+        )
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
@@ -1929,6 +1940,14 @@ mod tests {
         item.status = CmpStatus::Pending;
         let status = compare_files(&paths, &item, &fopts, &dopts, &Normalizer::new(&dopts));
         assert_eq!(status.unwrap().0, CmpStatus::Identical);
+    }
+
+    #[test]
+    fn only_byte_exact_compares_trust_an_identical_result() {
+        assert!(CompareMethod::QuickContents.trusts_identical_bytes());
+        assert!(CompareMethod::BinaryContents.trusts_identical_bytes());
+        assert!(!CompareMethod::FullContents.trusts_identical_bytes());
+        assert!(!CompareMethod::DateSize.trusts_identical_bytes());
     }
 
     /// A folder copied through a filter is copied without what the filter leaves out, at paths

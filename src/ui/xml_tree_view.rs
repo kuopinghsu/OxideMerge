@@ -536,7 +536,12 @@ impl XmlTreeView {
                 self.filter = None;
             }
             for (f, key, n, dot) in [
-                (Filter::Added, "analysis.added", c.added, colors.added_marker),
+                (
+                    Filter::Added,
+                    "analysis.added",
+                    c.added,
+                    colors.added_marker,
+                ),
                 (
                     Filter::Removed,
                     "analysis.removed",

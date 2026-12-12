@@ -109,12 +109,20 @@ impl Drop for Reader {
 }
 
 /// `text` as the wide characters of the C library (UTF-16 on Windows, UTF-32 elsewhere),
-/// without an ending.
+/// without an ending. Pre-sized so a password is not copied into freed realloc buffers.
 fn wide(text: &str) -> Vec<sys::WCHAR> {
     #[cfg(windows)]
-    return text.encode_utf16().collect();
+    {
+        let mut out = Vec::with_capacity(text.encode_utf16().count());
+        out.extend(text.encode_utf16());
+        out
+    }
     #[cfg(not(windows))]
-    return text.chars().map(|c| c as u32 as sys::WCHAR).collect();
+    {
+        let mut out = Vec::with_capacity(text.chars().count());
+        out.extend(text.chars().map(|c| c as u32 as sys::WCHAR));
+        out
+    }
 }
 
 /// The text of the wide characters in `buf`, up to its ending.
@@ -276,10 +284,19 @@ extern "C" fn callback(
                     state.asked = true;
                     return -1;
                 };
-                // SAFETY: the library passes a buffer of `p2` wide characters at `p1`.
-                let buf =
-                    unsafe { std::slice::from_raw_parts_mut(p1 as *mut sys::WCHAR, p2 as usize) };
-                let n = password.len().min(buf.len() - 1);
+                // No longer than the buffer the library asked for, the password, and a fixed
+                // cap: a huge `p2` is not turned into a slice.
+                let len = (p2 as usize)
+                    .min(4096)
+                    .min(password.len().saturating_add(1));
+                if len == 0 {
+                    state.asked = true;
+                    return -1;
+                }
+                // SAFETY: `len` is at most the `p2` wide characters the library passes at
+                // `p1`, and at most one past the password that is written.
+                let buf = unsafe { std::slice::from_raw_parts_mut(p1 as *mut sys::WCHAR, len) };
+                let n = password.len().min(len - 1);
                 buf[..n].copy_from_slice(&password[..n]);
                 buf[n] = 0;
                 1
@@ -303,13 +320,21 @@ extern "C" fn callback(
                 {
                     return -1;
                 }
-                // SAFETY: the library passes `p2` bytes of unpacked data at `p1`.
-                let data = unsafe { std::slice::from_raw_parts(p1 as *const u8, p2 as usize) };
-                let Some(left) = state.left.checked_sub(data.len() as u64) else {
+                // Capped before a slice is made. A length past what this file may still take,
+                // or past one chunk, is refused rather than read.
+                const MAX_CHUNK: usize = 8 * 1024 * 1024;
+                let claimed = p2 as usize;
+                let left = usize::try_from(state.left).unwrap_or(usize::MAX);
+                let len = claimed.min(left).min(MAX_CHUNK);
+                if len == 0 || claimed > MAX_CHUNK || (claimed as u64) > state.left {
                     state.over = true;
                     return -1;
-                };
-                state.left = left;
+                }
+                // SAFETY: the early return above keeps `len == claimed`, so this is at most
+                // `MAX_CHUNK` and at most the bytes still allowed; the library passes that many
+                // at `p1`.
+                let data = unsafe { std::slice::from_raw_parts(p1 as *const u8, len) };
+                state.left -= data.len() as u64;
                 match out.write_all(data) {
                     Ok(()) => 1,
                     Err(e) => {

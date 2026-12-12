@@ -379,7 +379,9 @@ impl XmlDoc {
                 siblings.clear();
                 for &id in list {
                     let node = &self.nodes[id];
-                    let (first, count) = siblings.entry((node.kind, node.name.as_str())).or_insert((id, 0));
+                    let (first, count) = siblings
+                        .entry((node.kind, node.name.as_str()))
+                        .or_insert((id, 0));
                     *count += 1;
                     if *count > 1 {
                         positions[*first] = 1;

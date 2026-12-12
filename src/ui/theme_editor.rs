@@ -616,11 +616,7 @@ impl ThemeEditor {
                                 r.on_hover_text(tip);
                             }
                         });
-                        ui.label(
-                            RichText::new(key)
-                                .font(key_font.clone())
-                                .color(p.text_dim),
-                        );
+                        ui.label(RichText::new(key).font(key_font.clone()).color(p.text_dim));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(changed, |ui| {

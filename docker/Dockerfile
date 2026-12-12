@@ -3,7 +3,7 @@
 # libraries the program loads, Xvfb with Mesa, Git, Subversion and Mercurial, and the servers
 # docker/servers.sh starts: OpenSSH, vsftpd, ProFTPD, Dante and tinyproxy.
 
-ARG RUST_VERSION=1.99.1
+ARG RUST_VERSION=1.100.1
 
 FROM rust:${RUST_VERSION}-slim-bookworm
 # Installed services are not started: the tests start their own.

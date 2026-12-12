@@ -4065,7 +4065,9 @@ impl TextView {
         let blocks = &self.diff.blocks;
         let end = blocks.partition_point(|block| block.first_row < row);
         let found = (0..end).rev().find(|&b| {
-            Some(b) != containing && !blocks[b].ignored && (!conflicts_only || self.is_open_conflict(b))
+            Some(b) != containing
+                && !blocks[b].ignored
+                && (!conflicts_only || self.is_open_conflict(b))
         });
         if let Some(b) = found {
             self.select_block(b);
@@ -6838,10 +6840,7 @@ impl TextView {
     /// with localized effective-rule labels from the compare profile chip.
     pub fn comparison_diagnostics(
         &self,
-    ) -> (
-        crate::core::diagnostics::ComparisonDiagnostics,
-        Vec<String>,
-    ) {
+    ) -> (crate::core::diagnostics::ComparisonDiagnostics, Vec<String>) {
         let docs: Vec<&crate::core::text::TextDoc> = self.panes.iter().map(|p| &p.doc).collect();
         let mut d = crate::core::diagnostics::for_text(&docs, &self.diff, &self.opts);
         d.extras
@@ -6849,8 +6848,10 @@ impl TextView {
         match self.view_mode() {
             ViewMode::Table => match self.table.keyed.as_deref() {
                 Some(Ok(diff)) => {
-                    d.extras
-                        .extend(crate::core::diagnostics::table_extras(diff, &self.table_match));
+                    d.extras.extend(crate::core::diagnostics::table_extras(
+                        diff,
+                        &self.table_match,
+                    ));
                 }
                 Some(Err(problem)) => {
                     d.extras.push(crate::core::diagnostics::DiagnosticRow {
@@ -6883,7 +6884,12 @@ impl TextView {
             ViewMode::Semantic | ViewMode::Text => {}
         }
         let mut rules = crate::ui::compare_profile::parts(&self.opts);
-        if let Some(name) = self.rules.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        if let Some(name) = self
+            .rules
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
             rules.insert(
                 0,
                 crate::i18n::trf("compare.profile_rules", &[("name", name.to_string())]),
@@ -13378,7 +13384,10 @@ impl TextView {
                 let (_, _, Ok(result)) = self.tree.cache.as_ref()? else {
                     return None;
                 };
-                result.diff.path(0, row).or_else(|| result.diff.path(1, row))
+                result
+                    .diff
+                    .path(0, row)
+                    .or_else(|| result.diff.path(1, row))
             })?;
             return Some(ChangeLocation::StructuredPath { file, path });
         }
@@ -13465,9 +13474,11 @@ impl TextView {
                     format.map(|f| f.label()).unwrap_or(""),
                     self.tree.view.applied_keys.trim()
                 );
-                let cache_current = self.tree.cache.as_ref().is_some_and(|(g, k, r)| {
-                    *g == self.layout_gen && *k == keys && r.is_ok()
-                });
+                let cache_current = self
+                    .tree
+                    .cache
+                    .as_ref()
+                    .is_some_and(|(g, k, r)| *g == self.layout_gen && *k == keys && r.is_ok());
                 if cache_current {
                     let Some((_, _, Ok(result))) = self.tree.cache.as_ref() else {
                         return Err("msg.change_location_not_found");
@@ -13511,9 +13522,10 @@ impl TextView {
             path.len() >= suffix.len() && path[path.len() - suffix.len()..] == suffix[..]
         };
         self.panes.iter().any(|p| {
-            p.doc.path.as_ref().is_some_and(|path| {
-                path_ok(&path.to_string_lossy().replace('\\', "/"))
-            })
+            p.doc
+                .path
+                .as_ref()
+                .is_some_and(|path| path_ok(&path.to_string_lossy().replace('\\', "/")))
         }) || self.title().split(" ↔ ").any(|part| {
             let name = part.trim().trim_end_matches('*');
             name == want || (!want.contains('/') && name == base)

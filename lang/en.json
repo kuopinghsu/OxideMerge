@@ -121,6 +121,7 @@
   "msg.sftp_cannot_read": "{path}: cannot read it",
   "msg.sftp_cannot_list": "{path}: cannot list it",
   "msg.sftp_cannot_write": "{path}: cannot write it on the server",
+  "msg.sftp_symlink": "{path}: is a symbolic link, so it is left unchanged",
   "msg.sftp_not_regular": "{path} is neither a regular file nor a folder",
   "msg.sftp_too_many": "Stopped after {count} files and folders; fetch a smaller folder",
   "msg.sftp_too_large": "Stopped after {size}; fetch a smaller file or folder",

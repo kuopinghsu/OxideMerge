@@ -115,10 +115,7 @@ impl BaselinePanel {
         self.focus_change_id = None;
         self.clear_investigate_miss();
         self.pending_investigate = Some(path);
-        let needs_impact = self
-            .result
-            .as_ref()
-            .is_none_or(|r| r.impact.is_none());
+        let needs_impact = self.result.as_ref().is_none_or(|r| r.impact.is_none());
         if needs_impact {
             // Drop an in-flight compare that cannot produce impact findings, then restart.
             if self.job.take().is_some() {
@@ -146,9 +143,12 @@ impl BaselinePanel {
         // Result is in: either we focused a change, or the path is not in the summary.
         // Clear pending either way so findings are not filtered into an empty list forever.
         self.pending_investigate = None;
-        if let Some(change) = result.summary.changes.iter().find(|c| {
-            c.path == path || c.old_path.as_deref() == Some(path.as_str())
-        }) {
+        if let Some(change) = result
+            .summary
+            .changes
+            .iter()
+            .find(|c| c.path == path || c.old_path.as_deref() == Some(path.as_str()))
+        {
             self.clear_investigate_miss();
             self.focus_change_id = Some(change.id.clone());
         } else {

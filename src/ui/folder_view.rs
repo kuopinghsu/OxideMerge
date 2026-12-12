@@ -345,6 +345,8 @@ struct Running {
     progress: Arc<Progress>,
     handle: JoinHandle<Vec<DirItem>>,
     started: Instant,
+    /// Wall clock when the compare began (for sync `compared_at`).
+    started_at: std::time::SystemTime,
     updated: Instant,
 }
 
@@ -546,6 +548,8 @@ pub struct FolderView {
     failed: bool,
     /// The last comparison listed every subfolder, also those on one side only.
     whole_tree: bool,
+    /// When the last comparison started, for sync plans that trust identical bytes.
+    compared_at: Option<std::time::SystemTime>,
     id: egui::Id,
 }
 
@@ -1328,6 +1332,7 @@ impl FolderView {
             stopped: false,
             failed: false,
             whole_tree: false,
+            compared_at: None,
             id: egui::Id::unique(("folderview", std::time::Instant::now())),
         };
         v.read_only = read_only;
@@ -1747,6 +1752,10 @@ impl FolderView {
         let work = self.revision.as_ref().map(|(work, _)| work.clone());
         let only = self.only.clone();
         let fetched_filter = self.fetched_filter.clone();
+        // Wall clock before the scan thread starts: sync plans trust mtimes against this.
+        // Share-clock probes run only when a sync is requested, so compares stay read-only.
+        let started = Instant::now();
+        let started_at = std::time::SystemTime::now();
         let handle = std::thread::spawn(move || {
             // Asked here, off the window's thread, each time the folders are compared.
             let filter = match work {
@@ -1775,7 +1784,8 @@ impl FolderView {
         self.running = Some(Running {
             progress,
             handle,
-            started: Instant::now(),
+            started,
+            started_at,
             updated: Instant::now(),
         });
         self.items.clear();
@@ -2090,6 +2100,7 @@ impl FolderView {
             self.failed = joined.is_err();
             self.items = joined.unwrap_or_default();
             self.stopped = aborted || self.failed;
+            self.compared_at = (!self.stopped).then_some(r.started_at);
             self.elapsed = Some(r.started.elapsed());
             self.selected.retain(|&i| i < self.items.len());
             self.view_key = None;
@@ -3641,6 +3652,11 @@ impl FolderView {
             filter: self.filter_spec.clone(),
             skip_hidden: self.fopts.skip_hidden,
             copy_links: false,
+            content_checked: self.fopts.method.trusts_identical_bytes(),
+            compared_at: self.compared_at,
+            // Clocks are probed on the planning thread when the dialog opens.
+            root_clocks: [None, None],
+            root_devs: [None, None],
         };
         let writable = [self.writable(0), self.writable(1)];
         self.sync = Some(Box::new(SyncDialog::new(
@@ -3932,8 +3948,7 @@ impl FolderView {
                                     _ => v.select_block(block),
                                 };
                                 if !ok {
-                                    self.status =
-                                        tr("msg.change_location_not_found").to_string();
+                                    self.status = tr("msg.change_location_not_found").to_string();
                                 }
                             }
                             // Not shown as text, so it has no conflicts to stop at.
@@ -4109,7 +4124,10 @@ impl FolderView {
                         v.open_compare_options = false;
                     } else {
                         if let Some(opts) = v.pending_diff.take() {
-                            crate::ui::compare_profile::apply_profile_fields(&mut self.dopts, &opts);
+                            crate::ui::compare_profile::apply_profile_fields(
+                                &mut self.dopts,
+                                &opts,
+                            );
                             self.pending_diff = Some(opts);
                             self.rescan_for_diff = true;
                         }
@@ -4185,17 +4203,13 @@ impl FolderView {
             self.dock_open_tab = true;
         }
         if header_prev {
-            let moved = self
-                .docked_view()
-                .is_some_and(|v| v.prev_diff(false));
+            let moved = self.docked_view().is_some_and(|v| v.prev_diff(false));
             if !moved {
                 self.step_file(false, cfg);
             }
         }
         if header_next {
-            let moved = self
-                .docked_view()
-                .is_some_and(|v| v.next_diff(false));
+            let moved = self.docked_view().is_some_and(|v| v.next_diff(false));
             if !moved {
                 self.step_file(true, cfg);
             }
@@ -5955,9 +5969,7 @@ impl FolderView {
 
         let mut result: Option<FolderAction> = captured_action
             .or(header_action)
-            .or_else(|| {
-                (!self.pending_actions.is_empty()).then(|| self.pending_actions.remove(0))
-            })
+            .or_else(|| (!self.pending_actions.is_empty()).then(|| self.pending_actions.remove(0)))
             .or_else(|| self.rule_request.take().map(FolderAction::AddRule))
             .or_else(|| self.columns_request.take().map(FolderAction::Columns))
             .or_else(|| {
@@ -6697,7 +6709,8 @@ impl FolderView {
                             }
                             if !it.is_dir
                                 && self.snapshot_options.is_none()
-                                && self.panel_tabs()
+                                && self
+                                    .panel_tabs()
                                     .iter()
                                     .any(|(tab, _)| *tab == FolderPanel::Baselines)
                                 && ui.button(tr("impact.investigate")).clicked()
@@ -6706,9 +6719,10 @@ impl FolderView {
                             }
                             if !it.is_dir && ui.button(tr("cmd.copy_change_location")).clicked() {
                                 let file = it.rel_path();
-                                let loc = match self.docked_block().filter(|_| {
-                                    self.cursor_item() == Some(idx)
-                                }) {
+                                let loc = match self
+                                    .docked_block()
+                                    .filter(|_| self.cursor_item() == Some(idx))
+                                {
                                     Some(block) => {
                                         crate::core::change_explorer::ChangeLocation::TextHunk {
                                             file,
@@ -6721,9 +6735,8 @@ impl FolderView {
                                         }
                                     }
                                 };
-                                ui.ctx().copy_text(
-                                    crate::core::change_explorer::encode_location(&loc),
-                                );
+                                ui.ctx()
+                                    .copy_text(crate::core::change_explorer::encode_location(&loc));
                                 ui.close();
                             }
                             if ui.button(tr("cmd.select_pattern")).clicked() {
@@ -7426,6 +7439,7 @@ mod tests {
             progress: Arc::new(Progress::live()),
             handle: std::thread::spawn(|| panic!("comparison broke off")),
             started: Instant::now(),
+            started_at: std::time::SystemTime::now(),
             updated: Instant::now(),
         });
         while v.running.is_some() {

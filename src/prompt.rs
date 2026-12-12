@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 /// Asks `challenge` on the terminal, an answer whose question is not to be echoed typed
 /// without showing it. What the server wrote is shown without the control characters that
 /// would make the terminal do something else than show it.
-pub fn ask(challenge: &Challenge, cancel: &AtomicBool) -> Option<Vec<String>> {
+pub fn ask(challenge: &Challenge, cancel: &AtomicBool) -> Option<Vec<zeroize::Zeroizing<String>>> {
     // One question at a time, whatever thread asks (each connection signs in on its own): the
     // questions would mix on the one terminal, and the state the signal handlers read (see
     // `on_signal::STATE` and `on_ctrl`) is written by one asker only. A connection waiting
@@ -43,12 +43,12 @@ pub fn ask(challenge: &Challenge, cancel: &AtomicBool) -> Option<Vec<String>> {
     for prompt in &challenge.prompts {
         show(&mut output, &shown(&prompt.text))?;
         let hidden = (!prompt.echo).then(|| Hidden::new(&input));
-        let line = read_line(&mut input);
+        let line = zeroize::Zeroizing::new(read_line(&mut input)?);
         drop(hidden);
         if !prompt.echo {
             show(&mut output, "\n")?;
         }
-        answers.push(line?);
+        answers.push(line);
     }
     Some(answers)
 }

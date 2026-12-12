@@ -230,7 +230,7 @@ impl Reason {
 }
 
 /// What a path held when the plan was made.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Precondition {
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -240,7 +240,21 @@ pub struct Precondition {
     pub modified: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// Volume of the path when read (planning only; not stored in plans).
+    #[serde(skip)]
+    device: Option<u64>,
 }
+
+impl PartialEq for Precondition {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.size == other.size
+            && self.modified == other.modified
+            && self.sha256 == other.sha256
+    }
+}
+
+impl Eq for Precondition {}
 
 impl Precondition {
     fn of(kind: Kind) -> Precondition {
@@ -249,6 +263,7 @@ impl Precondition {
             size: None,
             modified: None,
             sha256: None,
+            device: None,
         }
     }
 
@@ -293,6 +308,7 @@ impl Precondition {
                 size: Some(target.as_os_str().len() as u64),
                 modified: None,
                 sha256,
+                device: None,
             };
         }
         if kind != Kind::File {
@@ -303,6 +319,7 @@ impl Precondition {
             size: Some(md.len()),
             modified: nanos(md.modified().ok()),
             sha256: None,
+            device: volume_of(&md, path),
         };
         if hash {
             match hash_file(path, &md, stop) {
@@ -1034,6 +1051,44 @@ pub struct Scope {
     pub skip_hidden: bool,
     /// Synchronize symbolic links as links rather than leave them alone.
     pub copy_links: bool,
+    /// The compare established matching bytes (quick or binary). A date, size, or full compare
+    /// did not, so the plan hashes every pair.
+    pub content_checked: bool,
+    /// When the compare started. Used so a same-size rewrite after a file was read, still
+    /// within the file system's time resolution, is hashed rather than trusted. Missing means
+    /// hash.
+    pub compared_at: Option<SystemTime>,
+    /// Each root's filesystem clock as of [`Self::compared_at`] (temp-file probe, skewed back
+    /// from sync/plan time). Indexed left then right. Missing means that side is hashed.
+    pub root_clocks: [Option<SystemTime>; 2],
+    /// Device id of each root when probed. Pairs on another volume under the root are hashed
+    /// (a nested mount can have a different clock).
+    pub root_devs: [Option<u64>; 2],
+}
+
+/// Probes each root for its filesystem clock and device id, projecting the clock back to
+/// `at` (compare start) via local-clock skew. Call when a sync is about to be planned—not on
+/// every compare—so ordinary compares stay read-only. `sides[i]` false skips that root
+/// (e.g. marked read-only), leaving `None` so pairs there are hashed.
+pub fn probe_compare_roots(
+    roots: &[PathBuf],
+    sides: [bool; 2],
+    at: SystemTime,
+) -> ([Option<SystemTime>; 2], [Option<u64>; 2]) {
+    let mut clocks = [None, None];
+    let mut devs = [None, None];
+    for (i, root) in roots.iter().take(2).enumerate() {
+        if !sides[i] {
+            continue;
+        }
+        let local_now = SystemTime::now();
+        clocks[i] = share_clock(root).and_then(|probe| match probe.duration_since(local_now) {
+            Ok(ahead) => at.checked_add(ahead),
+            Err(e) => at.checked_sub(e.duration()),
+        });
+        devs[i] = volume_id(root);
+    }
+    (clocks, devs)
 }
 
 /// Folders known in plans by a name rather than by where they are: copies of folders on a
@@ -1326,6 +1381,131 @@ fn prefetch_meta(
     paths.into_iter().zip(found).collect()
 }
 
+/// Compare-time clocks/devices and prefetched metadata used to trust identical pairs.
+struct TrustCtx<'a> {
+    content_checked: bool,
+    compared_at: Option<SystemTime>,
+    side_clock: [Option<SystemTime>; 2],
+    root_dev: [Option<u64>; 2],
+    meta: &'a HashMap<PathBuf, Precondition>,
+}
+
+/// Whether the compare already proved matching bytes for this pair and both files are still
+/// the size and time it saw. An edit after the compare that changes the size or time is hashed.
+fn contents_trusted(
+    it: &DirItem,
+    source: usize,
+    dest: usize,
+    trust: &TrustCtx<'_>,
+    source_path: &Path,
+    dest_path: &Path,
+) -> bool {
+    if !trust.content_checked || it.status != CmpStatus::Identical {
+        return false;
+    }
+    if it.size[source] != it.size[dest] || it.mtime[source] != it.mtime[dest] {
+        return false;
+    }
+    // Settle/size first (cheap, from prefetch_meta); volume check uses the device already
+    // recorded there so nested mounts do not need another canonicalize/open per pair.
+    snapshot_holds(
+        trust.meta.get(source_path),
+        it.size[source],
+        it.mtime[source],
+        trust.compared_at,
+        trust.side_clock[0],
+    ) && snapshot_holds(
+        trust.meta.get(dest_path),
+        it.size[dest],
+        it.mtime[dest],
+        trust.compared_at,
+        trust.side_clock[1],
+    ) && on_probed_volume(trust.meta.get(source_path), trust.root_dev[0])
+        && on_probed_volume(trust.meta.get(dest_path), trust.root_dev[1])
+}
+
+/// Whether `now` is still the file the compare recorded: a regular file of that size and time,
+/// and the mtime was already settled when the compare ran (FAT 2 s, many network shares 1 s).
+fn snapshot_holds(
+    now: Option<&Precondition>,
+    size: Option<u64>,
+    mtime: Option<SystemTime>,
+    compared_at: Option<SystemTime>,
+    side_clock: Option<SystemTime>,
+) -> bool {
+    let Some(now) = now else {
+        return false;
+    };
+    now.kind == Kind::File
+        && now.size == size
+        && now.modified == nanos(mtime)
+        && mtime_is_settled(mtime, compared_at, side_clock)
+}
+
+/// Whether `mtime` is old enough that a same-size rewrite would show a new time on coarse
+/// file systems. Checked against the compare start (local clock) and a probe of that folder's
+/// own clock (so a slow network-share clock still works). Missing either reference means the
+/// pair is hashed instead of trusted.
+fn mtime_is_settled(
+    mtime: Option<SystemTime>,
+    compared_at: Option<SystemTime>,
+    side_clock: Option<SystemTime>,
+) -> bool {
+    settled_before(mtime, compared_at) && settled_before(mtime, side_clock)
+}
+
+fn settled_before(mtime: Option<SystemTime>, reference: Option<SystemTime>) -> bool {
+    let (Some(mtime), Some(reference)) = (mtime, reference) else {
+        return false;
+    };
+    match reference.duration_since(mtime) {
+        Ok(age) => age.as_secs() >= 3,
+        Err(_) => false,
+    }
+}
+
+/// "Now" on `root`'s filesystem clock, from a temporary file created there. Preserved mtimes
+/// on existing files are not used: they often come from another machine (`cp -p`, `rsync -a`,
+/// unpacked archives) and would defeat the slow-share settle check. `None` if the root is not
+/// writable; callers then refuse the hash shortcut.
+fn share_clock(root: &Path) -> Option<SystemTime> {
+    let file = tempfile::Builder::new()
+        .prefix(".oxidemerge-clock-")
+        .tempfile_in(root)
+        .ok()?;
+    file.as_file().metadata().ok()?.modified().ok()
+}
+
+fn volume_id(path: &Path) -> Option<u64> {
+    // Follow a final symlink so the id matches files under the real folder (`ObjectId::at`
+    // uses lstat). Canonicalize also collapses intermediate links.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    ObjectId::at(&path).ok().map(|id| id.device)
+}
+
+fn volume_of(md: &std::fs::Metadata, path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = path;
+        Some(md.dev())
+    }
+    #[cfg(windows)]
+    {
+        let _ = md;
+        ObjectId::at(path).ok().map(|id| id.device)
+    }
+}
+
+/// Whether the prefetched file is on the volume probed for that root. A missing probe id
+/// skips the check; a different device means a nested mount with its own clock.
+fn on_probed_volume(now: Option<&Precondition>, root_dev: Option<u64>) -> bool {
+    match root_dev {
+        None => true,
+        Some(want) => now.and_then(|p| p.device) == Some(want),
+    }
+}
+
 /// Files the plan will fingerprint, from the compare: a copy, a delete, or a pair whose
 /// bytes may differ. The plan still hashes anything this misses when it reaches that file.
 fn prefetch_hashes(
@@ -1334,6 +1514,7 @@ fn prefetch_hashes(
     source: usize,
     dest: usize,
     policy: SyncPolicy,
+    trust: &TrustCtx<'_>,
     stop: &AtomicBool,
 ) -> HashMap<PathBuf, Precondition> {
     let mut paths = Vec::new();
@@ -1346,10 +1527,7 @@ fn prefetch_hashes(
         let dp = under(&roots[dest], &rel);
         let (on_s, on_d) = (it.exists[source], it.exists[dest]);
         if on_s && on_d {
-            let same = it.status == CmpStatus::Identical
-                && it.size[source] == it.size[dest]
-                && it.mtime[source] == it.mtime[dest];
-            if !same {
+            if !contents_trusted(it, source, dest, trust, &sp, &dp) {
                 paths.push(sp);
                 paths.push(dp);
             }
@@ -1389,7 +1567,15 @@ pub fn plan(
         return Err(tr("folder_sync.err_stopped").to_string());
     }
     let meta = prefetch_meta(items, roots, s, d);
-    let hashed = prefetch_hashes(items, roots, s, d, policy, stop);
+    // Clocks and devices were probed before plan(); planning must not write into the roots.
+    let trust = TrustCtx {
+        content_checked: scope.content_checked,
+        compared_at: scope.compared_at,
+        side_clock: [scope.root_clocks[s], scope.root_clocks[d]],
+        root_dev: [scope.root_devs[s], scope.root_devs[d]],
+        meta: &meta,
+    };
+    let hashed = prefetch_hashes(items, roots, s, d, policy, &trust, stop);
     if stop.load(Ordering::Relaxed) {
         return Err(tr("folder_sync.err_stopped").to_string());
     }
@@ -1612,13 +1798,11 @@ pub fn plan(
                     fingerprint(&sp),
                     Precondition::of(Kind::Missing),
                 )),
-                // The compare may call files the same that differ in ignored ways, such as line
-                // endings: unless size and time agree too, the contents decide.
-                (true, true, false)
-                    if !(it.status == CmpStatus::Identical
-                        && it.size[s] == it.size[d]
-                        && it.mtime[s] == it.mtime[d]) =>
-                {
+                // Identical under a compare that did not prove matching bytes (date/size, or a
+                // full compare that ignores whitespace, case, structure, and so on) is hashed.
+                // When the compare did prove matching bytes and the size and time still match
+                // what it saw, the pair is left alone.
+                (true, true, false) if !contents_trusted(it, s, d, &trust, &sp, &dp) => {
                     let (a, b) = (fingerprint(&sp), fingerprint(&dp));
                     (a.sha256 != b.sha256 || a.kind != b.kind).then_some((
                         Action::Replace,
@@ -4463,12 +4647,18 @@ pub(crate) fn mirror_then_crash(roots: &[PathBuf], journal_root: &Path) -> SyncO
         mode: SyncMode::Mirror,
         source: Side::Left,
     };
+    let compared_at = SystemTime::now();
+    let (root_clocks, root_devs) = probe_compare_roots(roots, [true, true], compared_at);
     let scope = Scope {
         complete: true,
         excluded: false,
         filter: String::new(),
         skip_hidden: false,
         copy_links: false,
+        content_checked: true,
+        compared_at: Some(compared_at),
+        root_clocks,
+        root_devs,
     };
     let (stop, done) = (AtomicBool::new(false), AtomicUsize::new(0));
     let plan = plan(&items, roots, policy, scope, &stop).unwrap();
@@ -4552,6 +4742,10 @@ mod tests {
         filter: String::new(),
         skip_hidden: false,
         copy_links: false,
+        content_checked: true,
+        compared_at: None,
+        root_clocks: [None, None],
+        root_devs: [None, None],
     };
 
     fn make(f: &Folders, policy: SyncPolicy) -> SyncPlan {
@@ -6949,6 +7143,10 @@ mod tests {
             filter: "!*.log".into(),
             skip_hidden: false,
             copy_links: false,
+            content_checked: true,
+            compared_at: None,
+            root_clocks: [None, None],
+            root_devs: [None, None],
         };
         let plan = plan(&items, &f.roots, MIRROR, scope, &AtomicBool::new(false)).unwrap();
         assert!(plan.warnings.contains(&PlanWarning::Excluded));
@@ -7001,6 +7199,84 @@ mod tests {
         assert_eq!(items[0].status, CmpStatus::Different);
         let plan = plan(&items, &f.roots, MIRROR, ALL, &AtomicBool::new(false)).unwrap();
         assert!(plan.operations.is_empty(), "{:?}", ops(&plan));
+    }
+
+    /// A date-and-size compare can call two files identical when the bytes differ. The plan
+    /// hashes them and replaces the destination.
+    #[test]
+    fn a_date_and_size_compare_replaces_different_bytes() {
+        let f = folders();
+        write(&f.roots[0], "a.txt", "aaaa");
+        write(&f.roots[1], "a.txt", "bbbb");
+        let stamp =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for root in &f.roots {
+            std::fs::File::options()
+                .write(true)
+                .open(root.join("a.txt"))
+                .unwrap()
+                .set_modified(stamp)
+                .unwrap();
+        }
+        let items = Scanner {
+            roots: &f.roots,
+            filter: &FileFilter::default(),
+            fopts: &FolderOptions {
+                method: crate::core::folder::CompareMethod::DateSize,
+                ..FolderOptions::default()
+            },
+            dopts: &DiffOptions::default(),
+            progress: &Progress::default(),
+        }
+        .run();
+        let item = items.iter().find(|it| it.name == "a.txt").unwrap();
+        assert_eq!(item.status, CmpStatus::Identical);
+        let plan = plan(
+            &items,
+            &f.roots,
+            MIRROR,
+            Scope {
+                content_checked: false,
+                ..ALL
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(
+            plan.operations
+                .iter()
+                .any(|o| o.path == "a.txt" && o.action == Action::Replace),
+            "{:?}",
+            ops(&plan)
+        );
+    }
+
+    /// A file edited after a compare that did read the bytes is hashed again, because its
+    /// time no longer matches the compare, and replaced.
+    #[test]
+    fn a_file_changed_after_a_content_compare_is_replaced() {
+        let f = folders();
+        write(&f.roots[0], "a.txt", "same\n");
+        write(&f.roots[1], "a.txt", "same\n");
+        let items = scan(&f.roots);
+        let item = items.iter().find(|it| it.name == "a.txt").unwrap();
+        assert_eq!(item.status, CmpStatus::Identical);
+        write(&f.roots[1], "a.txt", "changed\n");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(f.roots[1].join("a.txt"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let plan = plan(&items, &f.roots, MIRROR, ALL, &AtomicBool::new(false)).unwrap();
+        assert!(
+            plan.operations
+                .iter()
+                .any(|o| o.path == "a.txt" && o.action == Action::Replace),
+            "{:?}",
+            ops(&plan)
+        );
     }
 
     /// Makes `dir` read-only; false, with it made writable again, where that does not stop

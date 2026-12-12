@@ -143,7 +143,8 @@ fn copy_fixture(src: &Path, dest: &Path) -> Result<(), String> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::copy(src, dest).map_err(|e| format!("copy {} → {}: {e}", src.display(), dest.display()))?;
+        std::fs::copy(src, dest)
+            .map_err(|e| format!("copy {} → {}: {e}", src.display(), dest.display()))?;
         Ok(())
     }
 }
@@ -154,7 +155,9 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<(), String> {
         let entry = entry.map_err(|e| format!("{}: {e}", src.display()))?;
         let path = entry.path();
         let to = dest.join(entry.file_name());
-        let ty = entry.file_type().map_err(|e| format!("{}: {e}", path.display()))?;
+        let ty = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if ty.is_dir() {
             copy_dir_all(&path, &to)?;
         } else if ty.is_file() {
@@ -187,7 +190,9 @@ fn walkdir_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
         for entry in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
             let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
             let path = entry.path();
-            let ty = entry.file_type().map_err(|e| format!("{}: {e}", path.display()))?;
+            let ty = entry
+                .file_type()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             if ty.is_dir() {
                 stack.push(path.clone());
                 out.push(path);
@@ -252,9 +257,7 @@ pub fn parse_geometry(spec: &str) -> Result<WindowGeometry, String> {
     let (size_src, pos_src) = match spec.as_bytes().first() {
         Some(b'+' | b'-') => (None, Some(spec.as_str())),
         _ => {
-            let x_at = spec
-                .find(['x', 'X'])
-                .ok_or_else(|| geometry_error(&spec))?;
+            let x_at = spec.find(['x', 'X']).ok_or_else(|| geometry_error(&spec))?;
             let width = spec[..x_at].trim();
             let after = spec[x_at + 1..].trim_start();
             let height_len = leading_number(after).ok_or_else(|| geometry_error(&spec))?;
@@ -288,9 +291,7 @@ pub fn parse_geometry(spec: &str) -> Result<WindowGeometry, String> {
 }
 
 fn geometry_error(spec: &str) -> String {
-    format!(
-        "--geometry expects WIDTHxHEIGHT+X+Y, for example 1280x800+100+100, got {spec:?}"
-    )
+    format!("--geometry expects WIDTHxHEIGHT+X+Y, for example 1280x800+100+100, got {spec:?}")
 }
 
 fn leading_number(s: &str) -> Option<usize> {
@@ -317,16 +318,12 @@ fn parse_corner(s: &str) -> Result<egui::Pos2, String> {
     // A minus offset in X11 is measured from the far edge. That needs the
     // screen size, so only +X+Y, from the top left, is accepted.
     if s.contains('-') {
-        return Err(
-            "--geometry position is +X+Y, the outer corner from the top left".to_string(),
-        );
+        return Err("--geometry position is +X+Y, the outer corner from the top left".to_string());
     }
     let (x, rest) = signed_number(s).ok_or_else(|| geometry_error(s))?;
     let (y, rest) = signed_number(rest).ok_or_else(|| geometry_error(s))?;
     if !rest.trim().is_empty() || !x.is_finite() || !y.is_finite() {
-        return Err(
-            "--geometry position is +X+Y, the outer corner from the top left".to_string(),
-        );
+        return Err("--geometry position is +X+Y, the outer corner from the top left".to_string());
     }
     Ok(egui::pos2(x, y))
 }
@@ -408,10 +405,7 @@ pub fn ensure_isolated_config_dir() -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("OXIDEMERGE_CONFIG_DIR") {
         return Ok(PathBuf::from(dir));
     }
-    let dir = std::env::temp_dir().join(format!(
-        "oxidemerge-ui-test-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("oxidemerge-ui-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("ui-test config dir: {e}"))?;
     // SAFETY: single-threaded startup before Config::load; parent owns the process env.
     unsafe {
@@ -462,7 +456,10 @@ pub fn diff_screenshot_files(actual: &Path, baseline: &Path) -> Result<Screensho
     diff_screenshot_pngs(&a, &b)
 }
 
-pub fn diff_screenshot_pngs(actual_png: &[u8], baseline_png: &[u8]) -> Result<ScreenshotDiff, String> {
+pub fn diff_screenshot_pngs(
+    actual_png: &[u8],
+    baseline_png: &[u8],
+) -> Result<ScreenshotDiff, String> {
     let a = image::load_from_memory(actual_png)
         .map_err(|e| format!("actual PNG: {e}"))?
         .to_rgba8();

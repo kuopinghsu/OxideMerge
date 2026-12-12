@@ -121,6 +121,7 @@
   "msg.sftp_cannot_read": "{path}: kann nicht gelesen werden",
   "msg.sftp_cannot_list": "{path}: Inhalt kann nicht aufgelistet werden",
   "msg.sftp_cannot_write": "{path}: kann auf dem Server nicht geschrieben werden",
+  "msg.sftp_symlink": "{path}: ist ein symbolischer Link und bleibt unverändert",
   "msg.sftp_not_regular": "{path} ist weder eine normale Datei noch ein Ordner",
   "msg.sftp_too_many": "Nach {count} Dateien und Ordnern angehalten; rufen Sie einen kleineren Ordner ab",
   "msg.sftp_too_large": "Nach {size} angehalten; rufen Sie eine kleinere Datei oder einen kleineren Ordner ab",

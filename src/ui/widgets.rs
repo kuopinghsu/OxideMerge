@@ -2699,8 +2699,7 @@ fn drawer_overlay<T: PartialEq + Copy>(
     ui.painter()
         .rect_filled(full, 0.0, Color32::from_black_alpha(48));
 
-    let drawer_rect =
-        Rect::from_min_max(egui::pos2(full.right() - width, full.top()), full.max);
+    let drawer_rect = Rect::from_min_max(egui::pos2(full.right() - width, full.top()), full.max);
     // Same id as Panel::right so a later push panel keeps this width.
     ui.ctx().data_mut(|d| {
         d.insert_persisted(

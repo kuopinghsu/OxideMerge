@@ -155,8 +155,8 @@ pub fn table_extras(
     diff: &super::table_match::TableDiff,
     matching: &super::table_match::TableMatch,
 ) -> Vec<DiagnosticRow> {
-    use crate::i18n::{tr, trf};
     use super::table_match::{ColumnPolicy, KeyColumn, Warning};
+    use crate::i18n::{tr, trf};
     let mut extras = Vec::new();
     let strategy = if matching.keys.is_empty() {
         tr("diagnostics.match_by_position").to_string()
@@ -169,10 +169,7 @@ pub fn table_extras(
                 KeyColumn::Index(i) => format!("#{i}"),
             })
             .collect();
-        trf(
-            "diagnostics.match_by_key",
-            &[("keys", keys.join(", "))],
-        )
+        trf("diagnostics.match_by_key", &[("keys", keys.join(", "))])
     };
     extras.push(DiagnosticRow {
         label: "diagnostics.matching_strategy",
@@ -217,10 +214,7 @@ pub fn table_extras(
         let value = match w {
             Warning::DuplicateHeader { side, column } => trf(
                 "diagnostics.warn_dup_header",
-                &[
-                    ("side", (side + 1).to_string()),
-                    ("column", column.clone()),
-                ],
+                &[("side", (side + 1).to_string()), ("column", column.clone())],
             ),
             Warning::UnpairedColumns { side, columns } => trf(
                 "diagnostics.warn_unpaired",
@@ -231,17 +225,11 @@ pub fn table_extras(
             ),
             Warning::DuplicateKeys { side, records } => trf(
                 "diagnostics.warn_dup_keys",
-                &[
-                    ("side", (side + 1).to_string()),
-                    ("n", records.to_string()),
-                ],
+                &[("side", (side + 1).to_string()), ("n", records.to_string())],
             ),
             Warning::EmptyKeys { side, records } => trf(
                 "diagnostics.warn_empty_keys",
-                &[
-                    ("side", (side + 1).to_string()),
-                    ("n", records.to_string()),
-                ],
+                &[("side", (side + 1).to_string()), ("n", records.to_string())],
             ),
         };
         extras.push(DiagnosticRow {
@@ -357,7 +345,10 @@ pub fn tree_extras(diff: &super::semantic::xml_tree::TreeDiff) -> Vec<Diagnostic
             ),
         });
     }
-    if !extras.iter().any(|r| r.label == "diagnostics.matching_strategy") {
+    if !extras
+        .iter()
+        .any(|r| r.label == "diagnostics.matching_strategy")
+    {
         extras.insert(
             1,
             DiagnosticRow {
@@ -486,8 +477,7 @@ mod tests {
         assert!(
             extras
                 .iter()
-                .any(|r| r.value.contains("comparison only")
-                    || r.label == "diagnostics.note"),
+                .any(|r| r.value.contains("comparison only") || r.label == "diagnostics.note"),
             "{extras:?}"
         );
     }
@@ -526,8 +516,14 @@ mod tests {
         assert!(labels.contains(&"diagnostics.completeness"), "{extras:?}");
         assert!(labels.contains(&"diagnostics.tree_counts"), "{extras:?}");
         assert!(labels.contains(&"diagnostics.tree_keyed"), "{extras:?}");
-        assert!(labels.contains(&"diagnostics.matching_strategy"), "{extras:?}");
-        assert!(labels.contains(&"diagnostics.tree_key_warning"), "{extras:?}");
+        assert!(
+            labels.contains(&"diagnostics.matching_strategy"),
+            "{extras:?}"
+        );
+        assert!(
+            labels.contains(&"diagnostics.tree_key_warning"),
+            "{extras:?}"
+        );
         let completeness = extras
             .iter()
             .find(|r| r.label == "diagnostics.completeness")
@@ -540,9 +536,7 @@ mod tests {
 
     #[test]
     fn table_extras_report_keys_counts_and_warnings() {
-        use crate::core::table_match::{
-            Counts, KeyColumn, TableDiff, TableMatch, Warning,
-        };
+        use crate::core::table_match::{Counts, KeyColumn, TableDiff, TableMatch, Warning};
         let matching = TableMatch {
             keys: vec![KeyColumn::Name("id".into())],
             ..Default::default()

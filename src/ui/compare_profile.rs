@@ -20,11 +20,7 @@ pub struct ChipCopy {
 ///
 /// The rules name stays visible in the summary even when other option deltas would otherwise
 /// collapse to `Custom (N)`.
-pub fn chip_copy_with_rules(
-    opts: &DiffOptions,
-    frozen: bool,
-    rules: Option<&str>,
-) -> ChipCopy {
+pub fn chip_copy_with_rules(opts: &DiffOptions, frozen: bool, rules: Option<&str>) -> ChipCopy {
     let opt_parts = parts(opts);
     let rules_label = rules
         .map(str::trim)
@@ -148,8 +144,8 @@ pub fn menu(ui: &mut Ui, opts: &mut DiffOptions) -> MenuOutcome {
         more_label.as_str(),
     ];
     let width = widgets::pick_width(ui, labels, 220.0, 360.0);
-    let can_reset =
-        !menu_parts(opts).is_empty() || ComparePreset::active(opts) != Some(ComparePreset::SourceCode);
+    let can_reset = !menu_parts(opts).is_empty()
+        || ComparePreset::active(opts) != Some(ComparePreset::SourceCode);
     widgets::pick_list(ui, width, |ui| {
         widgets::submenu(ui, tr("compare.menu_presets"), |ui| {
             for preset in ComparePreset::ALL {

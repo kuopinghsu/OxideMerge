@@ -891,6 +891,7 @@ fn preview_sync(dir: &Path) -> String {
     };
     let scope = Scope {
         complete: true,
+        content_checked: true,
         ..Scope::default()
     };
     let stop = std::sync::atomic::AtomicBool::new(false);
@@ -931,6 +932,7 @@ fn apply_sync(dir: &Path) -> String {
     };
     let scope = Scope {
         complete: true,
+        content_checked: true,
         ..Scope::default()
     };
     let stop = std::sync::atomic::AtomicBool::new(false);

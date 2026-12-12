@@ -33,7 +33,7 @@ use crate::i18n::{tr, trf};
 use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -128,6 +128,13 @@ impl Protocol {
     }
 }
 
+/// Moves the `String` out of `secret`. Dropping `secret` then wipes only the empty buffer
+/// left behind. The returned string is not wiped: ssh2 copies it and frees its own copy
+/// without clearing it.
+fn expose(mut secret: zeroize::Zeroizing<String>) -> String {
+    std::mem::take(&mut *secret)
+}
+
 /// Overwrites `s` with zeros before emptying it, so a password does not linger in freed
 /// memory.
 pub fn wipe(s: &mut String) {
@@ -195,7 +202,8 @@ pub struct Challenge {
 
 /// Answers a [`Challenge`] by asking the user, one answer for each question, or `None` when
 /// the user declined, or once the flag (*Cancel*) is set.
-pub type Asker = dyn Fn(&Challenge, &AtomicBool) -> Option<Vec<String>> + Send + Sync;
+pub type Asker =
+    dyn Fn(&Challenge, &AtomicBool) -> Option<Vec<zeroize::Zeroizing<String>>> + Send + Sync;
 
 static ASKER: std::sync::RwLock<Option<std::sync::Arc<Asker>>> = std::sync::RwLock::new(None);
 
@@ -208,7 +216,7 @@ pub fn set_asker(asker: Option<std::sync::Arc<Asker>>) {
 }
 
 /// Puts `challenge` to the user, as [`set_asker`] says.
-fn ask(challenge: &Challenge, cancel: &AtomicBool) -> Option<Vec<String>> {
+fn ask(challenge: &Challenge, cancel: &AtomicBool) -> Option<Vec<zeroize::Zeroizing<String>>> {
     if QUIET.with(|q| q.get()) {
         return None;
     }
@@ -1587,7 +1595,7 @@ fn ask_secret(shown: &str, text: String, cancel: &AtomicBool) -> Option<String> 
         instructions: String::new(),
         prompts: vec![Prompt { text, echo: false }],
     };
-    ask(&challenge, cancel)?.into_iter().next()
+    ask(&challenge, cancel)?.drain(..).next().map(expose)
 }
 
 /// Whether the private key file at `path` needs a passphrase: an OpenSSH key with a cipher, or
@@ -1763,7 +1771,7 @@ const MAX_ROUNDS: usize = 8;
 struct Answerer<'a> {
     server: &'a str,
     password: Option<&'a str>,
-    ask: &'a dyn Fn(&Challenge) -> Option<Vec<String>>,
+    ask: &'a dyn Fn(&Challenge) -> Option<Vec<zeroize::Zeroizing<String>>>,
     declined: bool,
     rounds: usize,
 }
@@ -1772,7 +1780,7 @@ impl<'a> Answerer<'a> {
     fn new(
         server: &'a str,
         password: Option<&'a str>,
-        ask: &'a dyn Fn(&Challenge) -> Option<Vec<String>>,
+        ask: &'a dyn Fn(&Challenge) -> Option<Vec<zeroize::Zeroizing<String>>>,
     ) -> Self {
         Self {
             server,
@@ -1799,7 +1807,9 @@ impl ssh2::KeyboardInteractivePrompt for Answerer<'_> {
         if let [only] = prompts {
             if !only.echo && only.text.to_lowercase().contains("password") {
                 if let Some(password) = self.password.take() {
-                    return vec![password.to_string()];
+                    // ssh2 needs a plain `String` and does not wipe its copy. Wrapping here
+                    // only clears the temporary Zeroizing shell after the move.
+                    return vec![expose(zeroize::Zeroizing::new(password.to_string()))];
                 }
             }
         }
@@ -1816,7 +1826,12 @@ impl ssh2::KeyboardInteractivePrompt for Answerer<'_> {
                 .collect(),
         };
         match (self.ask)(&challenge) {
-            Some(answers) if answers.len() == prompts.len() => answers,
+            // Answers are wiped while held in `Zeroizing`. Handed to ssh2 as plain `String`s
+            // (it copies and frees without clearing). Declined or wrong-length answers stay
+            // in `Zeroizing` and are wiped on drop.
+            Some(answers) if answers.len() == prompts.len() => {
+                answers.into_iter().map(expose).collect()
+            }
             _ => {
                 self.declined = true;
                 blank()
@@ -1833,6 +1848,21 @@ pub(crate) fn check(cancel: &AtomicBool) -> Result<()> {
         bail!(tr("msg.sftp_cancelled"));
     }
     Ok(())
+}
+
+/// Copies `from` to `to` in chunks, stopping at the next chunk once `cancel` is set.
+fn copy_chunks(from: &mut impl Read, to: &mut impl Write, cancel: &AtomicBool) -> Result<u64> {
+    let mut buf = vec![0u8; CHUNK];
+    let mut total = 0u64;
+    loop {
+        check(cancel)?;
+        let n = from.read(&mut buf)?;
+        if n == 0 {
+            return Ok(total);
+        }
+        to.write_all(&buf[..n])?;
+        total += n as u64;
+    }
 }
 
 pub(crate) const CHUNK: usize = 64 * 1024;
@@ -3575,8 +3605,7 @@ pub fn refetch(
 
 /// Writes `local_path`'s bytes to `remote_path` on the server, for *Save* of a file opened
 /// with [`fetch`], returning how the file is on the server now, and what the upload left on
-/// the server for the user to delete. A link on the server is kept, and the file it names is
-/// written instead.
+/// the server for the user to delete. A symbolic link is left unchanged.
 ///
 /// Refused when the file is not as `expected` (how it was fetched or last uploaded) any more:
 /// someone else changed or deleted it on the server meanwhile, and writing over it would lose
@@ -3596,8 +3625,10 @@ pub fn refetch(
 /// [`ConnOptions::in_place`] asks for it (on servers with access-control lists or hard links,
 /// which a replacement loses), when it cannot be replaced keeping its owner, group and
 /// permissions, when no file can be created in its folder or the server renames no files,
-/// and over FTP. Cancelling then stops the upload only before it starts writing, and a failed
-/// write may leave the file partly written; its error then carries [`PartlyWritten`].
+/// and over FTP. The original is copied aside first, and the new bytes go to a temporary file
+/// on the server when one can be created, so cancelling before the original is opened for
+/// writing leaves it as it was. A failed write copies the original back; when that copy fails
+/// too, the error carries [`PartlyWritten`].
 pub fn upload(
     conn: &RemoteConnection,
     local_path: &Path,
@@ -3668,7 +3699,8 @@ impl RemoteWrite for ssh2::Sftp {
 /// [`upload`] over the open session `sftp`: through a staged copy (see
 /// [`super::remote_stage`]) unless `in_place`, or the file cannot be replaced keeping its
 /// owner, group and permissions, or the server renames no files; otherwise written over in
-/// place.
+/// place, after a copy of the original that is put back if that write fails. A symbolic link
+/// is not followed.
 fn upload_on(
     sftp: &ssh2::Sftp,
     local_path: &Path,
@@ -3689,15 +3721,8 @@ fn upload_on(
             &[("path", remote_path.to_string())]
         ))
     };
-    let real = match sftp.lstat(Path::new(remote_path)) {
-        Ok(s) if s.file_type().is_symlink() => sftp
-            .realpath(Path::new(remote_path))
-            .with_context(cannot_write)?
-            .to_string_lossy()
-            .into_owned(),
-        _ => remote_path.to_string(),
-    };
-    let target = Path::new(&real);
+    refuse_symlink(sftp, remote_path)?;
+    let target = Path::new(remote_path);
     let now = match sftp.stat(target) {
         Ok(s) => Some(s),
         Err(e) => {
@@ -3721,74 +3746,417 @@ fn upload_on(
     }
     let Some(stamp_now) = stamp_now else {
         // A new file has no access controls to preserve.
-        return super::remote_stage::create(sftp, local_path, &real, cancel)
+        return super::remote_stage::create(sftp, local_path, remote_path, cancel)
             .with_context(cannot_write);
     };
     if !in_place {
         if let Some(saved) =
-            super::remote_stage::replace(sftp, local_path, &real, stamp_now, cancel)
+            super::remote_stage::replace(sftp, local_path, remote_path, stamp_now, cancel)
                 .with_context(cannot_write)?
         {
             return Ok(saved);
         }
     }
-    let mut from = std::fs::File::open(local_path).with_context(|| {
+    overwrite_in_place(sftp, local_path, remote_path, stamp_now, cancel)
+}
+
+/// Writes `local_path` over the existing file `remote_path`, which must still be `stamp_now`.
+/// The original is downloaded first. The new bytes are uploaded to a temporary file when the
+/// folder allows one, and only then copied onto `remote_path`, so cancelling before that copy
+/// leaves the original. A failed copy puts the original back; when that fails too, the error
+/// carries [`PartlyWritten`].
+fn overwrite_in_place(
+    sftp: &ssh2::Sftp,
+    local_path: &Path,
+    remote_path: &str,
+    stamp_now: RemoteStamp,
+    cancel: &AtomicBool,
+) -> Result<super::remote_stage::Saved> {
+    let cannot_write = || {
         trf(
-            "msg.sftp_cannot_read",
-            &[("path", local_path.display().to_string())],
+            "msg.sftp_cannot_write",
+            &[("path", remote_path.to_string())],
         )
-    })?;
-    let mut to = sftp
-        .open_mode(target, ssh2::OpenFlags::WRITE, 0, ssh2::OpenType::File)
+    };
+    let changed = || {
+        anyhow::anyhow!(trf(
+            "msg.sftp_changed_on_server",
+            &[("path", remote_path.to_string())]
+        ))
+    };
+    let target = Path::new(remote_path);
+    // `open` follows a link. Check before and after: a link that appears between the two
+    // means the handle is the target, which must not be read or written as this path.
+    refuse_symlink(sftp, remote_path)?;
+    let mut backup = tempfile::NamedTempFile::new().with_context(cannot_write)?;
+    // Identity from before any write: atime for restore, and owner/mode so a symlink swap
+    // during restore cannot point the write handle at another file.
+    let prior;
+    {
+        let mut remote = sftp.open(target).with_context(cannot_write)?;
+        refuse_symlink(sftp, remote_path)?;
+        // Stat the handle (not only the path): a symlink swapped between the two lstats
+        // would otherwise be read as the target.
+        let stat = remote.stat().with_context(cannot_write)?;
+        if !stat.is_file() || RemoteStamp::of(&stat) != stamp_now {
+            return Err(changed());
+        }
+        prior = PriorFile {
+            atime: stat.atime,
+            uid: stat.uid,
+            gid: stat.gid,
+            perm: stat.perm,
+        };
+        copy_chunks(&mut remote, backup.as_file_mut(), cancel).with_context(cannot_write)?;
+    }
+    backup.as_file_mut().flush().with_context(cannot_write)?;
+    // A short or long read means the file changed while it was copied, so the backup is not
+    // what `stamp_now` named and must not be written back on failure.
+    let got = backup
+        .as_file()
+        .metadata()
+        .map(|m| m.len())
         .with_context(cannot_write)?;
-    // Validate the handle before writing so the check and the write use the same file.
-    let stat = to.stat().with_context(cannot_write)?;
-    if !stat.is_file() || RemoteStamp::of(&stat) != stamp_now {
+    if got != stamp_now.size {
         return Err(changed());
     }
-    check(cancel)?;
-    // Not cancelled once writing has started: stopping then would leave the file partly
-    // written on the server.
-    let written = (|| -> Result<()> {
-        let mut op = crate::perf_monitor::op("remote.upload.send");
-        op.set("path", remote_path);
-        op.set("mode", "inplace");
-        let copied = std::io::copy(&mut from, &mut to);
-        if let Ok(size) = copied {
+    let parked = super::remote_stage::park(sftp, local_path, remote_path, cancel)
+        .with_context(cannot_write)?;
+    // Every exit after `park` must remove the temp (or report [`LeftOver`]): early `?` here
+    // would leave a full copy of the new contents beside the file with no warning.
+    let outcome = (|| -> Result<RemoteStamp> {
+        refuse_symlink(sftp, remote_path)?;
+        let mut started = false;
+        let open_target = || -> Result<ssh2::File> {
+            refuse_symlink(sftp, remote_path)?;
+            let mut to = sftp
+                .open_mode(target, ssh2::OpenFlags::WRITE, 0, ssh2::OpenType::File)
+                .with_context(cannot_write)?;
+            refuse_symlink(sftp, remote_path)?;
+            let stat = to.stat().with_context(cannot_write)?;
+            if !stat.is_file() || RemoteStamp::of(&stat) != stamp_now {
+                return Err(changed());
+            }
+            Ok(to)
+        };
+        // Writes into `to` without closing it, so a failed write can restore through the same
+        // handle (reopening by path can follow a swapped symlink).
+        let send = |from: &mut dyn Read,
+                    expect_digest: Option<[u8; 32]>,
+                    expect_size: u64,
+                    to: &mut ssh2::File,
+                    started: &mut bool|
+         -> Result<u64> {
+            let mut buf = vec![0u8; CHUNK];
+            let mut size = 0u64;
+            let mut hasher = expect_digest.map(|_| Sha256::new());
+            let mut op = crate::perf_monitor::op("remote.upload.send");
+            op.set("path", remote_path);
+            op.set("mode", "inplace");
+            loop {
+                check(cancel)?;
+                let n = from.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                *started = true;
+                if let Some(h) = hasher.as_mut() {
+                    h.update(&buf[..n]);
+                }
+                to.write_all(&buf[..n])?;
+                size += n as u64;
+            }
             op.set_bytes(size);
-        }
-        let size = copied?;
-        drop(op);
-        if size < stamp_now.size {
-            to.setstat(ssh2::FileStat {
-                size: Some(size),
-                uid: None,
-                gid: None,
-                perm: None,
-                atime: None,
-                mtime: None,
+            drop(op);
+            if size != expect_size {
+                bail!(trf(
+                    "msg.remote_verify_failed",
+                    &[("path", remote_path.to_string())]
+                ));
+            }
+            if let (Some(want), Some(h)) = (expect_digest, hasher) {
+                let got: [u8; 32] = h.finalize().into();
+                if got != want {
+                    bail!(trf(
+                        "msg.remote_verify_failed",
+                        &[("path", remote_path.to_string())]
+                    ));
+                }
+            }
+            if size < stamp_now.size {
+                // Truncating is a write: a failure here has to put the original back.
+                *started = true;
+                to.setstat(ssh2::FileStat {
+                    size: Some(size),
+                    uid: None,
+                    gid: None,
+                    perm: None,
+                    atime: None,
+                    mtime: None,
+                })?;
+            }
+            // Some servers acknowledge truncate but leave the old tail; mismatch restores.
+            let got = to.stat().ok().and_then(|s| s.size);
+            if got != Some(size) {
+                *started = true;
+                bail!(trf(
+                    "msg.remote_verify_failed",
+                    &[("path", remote_path.to_string())]
+                ));
+            }
+            let mut op = crate::perf_monitor::op("remote.upload.fsync");
+            op.set("path", remote_path);
+            op.set("mode", "inplace");
+            let _ = to.fsync();
+            drop(op);
+            Ok(size)
+        };
+        // SHA-256 of what `from` reads, stopping when `cancel` is set.
+        let hash_of = |from: &mut dyn Read| -> Result<[u8; 32]> {
+            let mut buf = vec![0u8; CHUNK];
+            let mut hasher = Sha256::new();
+            loop {
+                check(cancel)?;
+                let n = from.read(&mut buf)?;
+                if n == 0 {
+                    return Ok(hasher.finalize().into());
+                }
+                hasher.update(&buf[..n]);
+            }
+        };
+        let finish = |to: &mut ssh2::File, _size: u64| -> Result<RemoteStamp> {
+            // Prefer the write handle, then a path stat. If neither works, report the write
+            // as partly written with an unknown stamp so the caller refreshes it.
+            let stamp = match to.stat() {
+                Ok(s) => Some(RemoteStamp::of(&s)),
+                Err(_) => sftp.stat(target).ok().map(|s| RemoteStamp::of(&s)),
+            };
+            match (to.close(), stamp) {
+                (Ok(()), Some(stamp)) => Ok(stamp),
+                (Ok(()), None) => Err(anyhow::anyhow!(cannot_write()).context(PartlyWritten {
+                    path: remote_path.to_string(),
+                    stamp: None,
+                })),
+                (Err(e), stamp) => {
+                    Err(anyhow::Error::from(e)
+                        .context(cannot_write())
+                        .context(PartlyWritten {
+                            path: remote_path.to_string(),
+                            stamp,
+                        }))
+                }
+            }
+        };
+        let mut after_send = |to: &mut ssh2::File,
+                              written: Result<u64>,
+                              started: bool|
+         -> Result<RemoteStamp> {
+            match written {
+                Ok(size) => finish(to, size),
+                Err(e) if !started => Err(e),
+                // Restore through the same handle; only a failed restore is partly written.
+                Err(e) => match restore_on_handle(to, backup.as_file_mut(), stamp_now, &prior) {
+                    Ok(()) => {
+                        // Bytes match the original again. Keep the caller's `sent` hash:
+                        // do not attach PartlyWritten (that clears it). A time the server
+                        // would not restore makes the next save say "changed on server".
+                        let stamp = to.stat().ok().map(|s| RemoteStamp::of(&s));
+                        match to.close() {
+                            Ok(()) => Err(e),
+                            Err(close_err) => Err(anyhow::Error::from(close_err)
+                                .context(cannot_write())
+                                .context(PartlyWritten {
+                                    path: remote_path.to_string(),
+                                    stamp: stamp.or(Some(stamp_now)),
+                                })),
+                        }
+                    }
+                    Err(_) => {
+                        let stamp = to.stat().ok().map(|s| RemoteStamp::of(&s));
+                        let _ = to.close();
+                        Err(e.context(cannot_write()).context(PartlyWritten {
+                            path: remote_path.to_string(),
+                            stamp,
+                        }))
+                    }
+                },
+            }
+        };
+        if let Some(ref parked) = parked {
+            // `open` follows a link. Refuse one at the temp path, hash the whole handle before
+            // touching the target, then stream (and hash again) so a same-size swap cannot
+            // leave attacker bytes on the target without a restore.
+            refuse_symlink(sftp, &parked.path)?;
+            let mut from = sftp
+                .open(Path::new(&parked.path))
+                .with_context(cannot_write)?;
+            refuse_symlink(sftp, &parked.path)?;
+            let from_stat = from.stat().with_context(cannot_write)?;
+            if !from_stat.is_file() || from_stat.size != Some(parked.size) {
+                bail!(trf(
+                    "msg.remote_verify_failed",
+                    &[("path", remote_path.to_string())]
+                ));
+            }
+            let digest = hash_of(&mut from)?;
+            if digest != parked.digest {
+                bail!(trf(
+                    "msg.remote_verify_failed",
+                    &[("path", remote_path.to_string())]
+                ));
+            }
+            from.seek(SeekFrom::Start(0)).with_context(cannot_write)?;
+            let mut to = open_target()?;
+            let written = send(
+                &mut from,
+                Some(parked.digest),
+                parked.size,
+                &mut to,
+                &mut started,
+            );
+            after_send(&mut to, written, started)
+        } else {
+            let mut from = std::fs::File::open(local_path).with_context(|| {
+                trf(
+                    "msg.sftp_cannot_read",
+                    &[("path", local_path.display().to_string())],
+                )
             })?;
+            let expect = from.metadata().map(|m| m.len()).with_context(|| {
+                trf(
+                    "msg.sftp_cannot_read",
+                    &[("path", local_path.display().to_string())],
+                )
+            })?;
+            let mut to = open_target()?;
+            let written = send(&mut from, None, expect, &mut to, &mut started);
+            after_send(&mut to, written, started)
         }
-        let mut op = crate::perf_monitor::op("remote.upload.fsync");
-        op.set("path", remote_path);
-        op.set("mode", "inplace");
-        let _ = to.fsync();
-        drop(op);
-        to.close()?;
-        Ok(())
     })();
-    let after = sftp.stat(target).map(|s| RemoteStamp::of(&s));
-    match (written, after) {
-        (Ok(()), Ok(stamp)) => Ok(super::remote_stage::Saved {
-            stamp,
-            left_over: None,
+    let left_over = match parked.as_ref().map(|p| p.path.as_str()) {
+        Some(path) => match sftp.unlink(Path::new(path)) {
+            Ok(()) => None,
+            Err(_) => Some(super::remote_stage::LeftOver {
+                path: path.to_string(),
+            }),
+        },
+        None => None,
+    };
+    match outcome {
+        Ok(stamp) => Ok(super::remote_stage::Saved { stamp, left_over }),
+        Err(e) => Err(match left_over {
+            Some(left) => e.context(left),
+            None => e,
         }),
-        (Ok(()), Err(e)) => Err(anyhow::Error::from(e).context(cannot_write())),
-        (Err(e), after) => Err(e.context(cannot_write()).context(PartlyWritten {
-            path: remote_path.to_string(),
-            stamp: after.ok(),
-        })),
     }
+}
+
+/// Refuses `path` when it is a symbolic link: opening it would write through to its target.
+/// Other `lstat` failures are reported; only a missing path is ignored (a create still to come).
+fn refuse_symlink(sftp: &ssh2::Sftp, path: &str) -> Result<()> {
+    match sftp.lstat(Path::new(path)) {
+        Ok(s) if s.file_type().is_symlink() => {
+            bail!(trf("msg.sftp_symlink", &[("path", path.to_string())]));
+        }
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let e = std::io::Error::from(e);
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(anyhow::Error::from(e)
+                    .context(trf("msg.sftp_cannot_write", &[("path", path.to_string())])))
+            }
+        }
+    }
+}
+
+/// Owner, group, mode and access time of the target before an in-place write.
+struct PriorFile {
+    atime: Option<u64>,
+    uid: Option<u32>,
+    gid: Option<u32>,
+    perm: Option<u32>,
+}
+
+/// Mode bits that a non-root SFTP write can clear (setuid/setgid); ignored when matching
+/// identity after a partial write.
+const STICKY_IDS: u32 = 0o6000;
+
+/// Whether `stat` is still the file opened for the in-place write: a regular file whose
+/// owner/group match, and whose mode matches aside from setuid/setgid bits a write may clear.
+fn same_file_identity(stat: &ssh2::FileStat, prior: &PriorFile) -> bool {
+    if !stat.is_file() {
+        return false;
+    }
+    if prior.uid.is_some() && stat.uid != prior.uid {
+        return false;
+    }
+    if prior.gid.is_some() && stat.gid != prior.gid {
+        return false;
+    }
+    !matches!(
+        (prior.perm, stat.perm),
+        (Some(want), Some(got)) if (want & !STICKY_IDS) != (got & !STICKY_IDS)
+    )
+}
+
+/// Puts the backup back through the same write handle used for the failed in-place save.
+/// Size is the success test; mode and times are best-effort (a file the user does not own
+/// often refuses those, while the bytes and size already match the original).
+fn restore_on_handle(
+    to: &mut ssh2::File,
+    backup: &mut std::fs::File,
+    stamp: RemoteStamp,
+    prior: &PriorFile,
+) -> Result<()> {
+    let stat = to.stat()?;
+    if !same_file_identity(&stat, prior) {
+        bail!("remote file identity changed during in-place write");
+    }
+    backup.seek(SeekFrom::Start(0))?;
+    to.seek(SeekFrom::Start(0))?;
+    let size = std::io::copy(backup, to)?;
+    if size != stamp.size {
+        bail!("restored size did not match the original");
+    }
+    // Truncate to the original length first: that is what makes the restore succeed.
+    to.setstat(ssh2::FileStat {
+        size: Some(size),
+        uid: None,
+        gid: None,
+        perm: None,
+        atime: None,
+        mtime: None,
+    })?;
+    if to.stat().ok().and_then(|s| s.size) != Some(size) {
+        bail!("restored size did not match the original");
+    }
+    let _ = to.fsync();
+    // Mode and times when the server allows (not owned files often refuse).
+    if prior.perm.is_some() {
+        let _ = to.setstat(ssh2::FileStat {
+            size: None,
+            uid: None,
+            gid: None,
+            perm: prior.perm,
+            atime: None,
+            mtime: None,
+        });
+    }
+    let mtime = (stamp.modified != 0).then_some(stamp.modified);
+    if mtime.is_some() {
+        let _ = to.setstat(ssh2::FileStat {
+            size: None,
+            uid: None,
+            gid: None,
+            perm: None,
+            atime: mtime.and(prior.atime).or(mtime),
+            mtime,
+        });
+    }
+    let _ = to.fsync();
+    Ok(())
 }
 
 impl super::remote_stage::Stage for ssh2::Sftp {
@@ -4946,7 +5314,7 @@ mod tests {
         set_asker(Some(std::sync::Arc::new(
             move |c: &Challenge, _: &AtomicBool| {
                 seen.lock().unwrap().push(c.prompts[0].text.clone());
-                Some(vec!["pw".to_string()])
+                Some(vec![zeroize::Zeroizing::new("pw".to_string())])
             },
         )));
         let conn = RemoteConnection {
@@ -4985,7 +5353,11 @@ mod tests {
         set_asker(Some(std::sync::Arc::new(
             move |c: &Challenge, _: &AtomicBool| {
                 seen.lock().unwrap().push(c.prompts[0].text.clone());
-                given.lock().unwrap().clone().map(|a| vec![a])
+                given
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .map(|a| vec![zeroize::Zeroizing::new(a)])
             },
         )));
         let conn = |auth: Auth| RemoteConnection {
@@ -6807,10 +7179,11 @@ mod tests {
     fn a_servers_sign_in_questions_are_answered_or_asked() {
         use ssh2::KeyboardInteractivePrompt;
         let asked = std::sync::Mutex::new(Vec::new());
-        let ask = |c: &Challenge| -> Option<Vec<String>> {
+        let ask = |c: &Challenge| -> Option<Vec<zeroize::Zeroizing<String>>> {
             asked.lock().unwrap().push(c.clone());
             let first = c.prompts.first()?;
-            (!first.text.contains("decline")).then(|| vec!["123456".to_string(); c.prompts.len()])
+            (!first.text.contains("decline"))
+                .then(|| vec![zeroize::Zeroizing::new("123456".to_string()); c.prompts.len()])
         };
         let prompt = |text: &'static str, echo: bool| ssh2::Prompt {
             text: text.into(),

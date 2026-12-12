@@ -246,7 +246,10 @@ impl Cmd {
             ShowView(ViewMode::Tree) => Icon::ExpandAll,
             HtmlReport => Icon::Export,
             GitCompare | TakeBoth(_) | AllDiffs | SyncPoint => Icon::Compare,
-            Statistics | ComparisonDiagnostics | OperationHistory | GotoLine
+            Statistics
+            | ComparisonDiagnostics
+            | OperationHistory
+            | GotoLine
             | CopyChangeLocation => Icon::Method,
             Indent(false) | NextBookmark | FindNext | NextDiff | NextTab => Icon::Next,
             Indent(true) | PrevBookmark | FindPrev | PrevDiff | PrevTab => Icon::Prev,

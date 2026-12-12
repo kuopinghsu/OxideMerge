@@ -1087,12 +1087,9 @@ impl DiffsView {
             }
             let item = &self.cards[f].item;
             let rel = item.rel_path();
-            if let Some(e) = change_explorer::folder_file_entry(
-                &rel,
-                item.status,
-                &item.exists[..n],
-                f,
-            ) {
+            if let Some(e) =
+                change_explorer::folder_file_entry(&rel, item.status, &item.exists[..n], f)
+            {
                 if self.kind_filter.is_none_or(|want| want == e.kind) {
                     out.push(e);
                 }
@@ -1144,10 +1141,7 @@ impl DiffsView {
     }
 
     /// Applies a shareable change location inside this All Differences tab.
-    pub fn apply_change_location(
-        &mut self,
-        loc: &ChangeLocation,
-    ) -> Result<(), &'static str> {
+    pub fn apply_change_location(&mut self, loc: &ChangeLocation) -> Result<(), &'static str> {
         self.clear_location_filters();
         match loc {
             ChangeLocation::FolderFile { file } => {
@@ -1212,12 +1206,10 @@ impl DiffsView {
         let Some(d) = self.cards[f].diffs() else {
             return Err("msg.change_location_not_found");
         };
-        let block = change_explorer::resolve_text_hunk_block_filtered(
-            &rel,
-            block,
-            &d.result,
-            |b| Self::block_to_hunk(d, b).is_some(),
-        )?;
+        let block =
+            change_explorer::resolve_text_hunk_block_filtered(&rel, block, &d.result, |b| {
+                Self::block_to_hunk(d, b).is_some()
+            })?;
         Self::block_to_hunk(d, block).ok_or("msg.change_location_not_found")
     }
 
@@ -1651,11 +1643,8 @@ impl DiffsView {
 
     /// 1-based ordinal of hunk `h` among filter-matching hunks of file `f`.
     fn matching_hunk_ordinal(&self, f: usize, h: usize) -> Option<usize> {
-        self.hunk_matches_filter(f, h).then(|| {
-            (0..=h)
-                .filter(|&i| self.hunk_matches_filter(f, i))
-                .count()
-        })
+        self.hunk_matches_filter(f, h)
+            .then(|| (0..=h).filter(|&i| self.hunk_matches_filter(f, i)).count())
     }
 
     /// Drops or remaps `current` when the kind filter hides the selected hunk.
@@ -2050,13 +2039,21 @@ impl DiffsView {
                 let stroke = if active { p.accent } else { p.border };
                 let text = if active { p.accent } else { p.text_dim };
                 ui.add(
-                    egui::Button::new(egui::RichText::new(label).color(text).size(theme::size::small()))
-                        .fill(fill)
-                        .stroke(Stroke::new(1.0, stroke)),
+                    egui::Button::new(
+                        egui::RichText::new(label)
+                            .color(text)
+                            .size(theme::size::small()),
+                    )
+                    .fill(fill)
+                    .stroke(Stroke::new(1.0, stroke)),
                 )
                 .clicked()
             };
-            if chip(ui, tr("change_explorer.filter_all"), self.kind_filter.is_none()) {
+            if chip(
+                ui,
+                tr("change_explorer.filter_all"),
+                self.kind_filter.is_none(),
+            ) {
                 self.kind_filter = None;
                 self.stale = true;
                 self.listed_selection = None;
@@ -2064,20 +2061,12 @@ impl DiffsView {
             }
             // Folder adapters produce Modified/Added/Removed; Conflict comes from open-card
             // 3-way hunks. Moved/Ambiguous stay off until a viewer adapter emits them.
-            let mut kinds = vec![
-                ChangeKind::Modified,
-                ChangeKind::Added,
-                ChangeKind::Removed,
-            ];
+            let mut kinds = vec![ChangeKind::Modified, ChangeKind::Added, ChangeKind::Removed];
             if self.n() == 3 {
                 kinds.push(ChangeKind::Conflict);
             }
             for kind in kinds {
-                if chip(
-                    ui,
-                    tr(kind.label_key()),
-                    self.kind_filter == Some(kind),
-                ) {
+                if chip(ui, tr(kind.label_key()), self.kind_filter == Some(kind)) {
                     self.kind_filter = Some(kind);
                     self.stale = true;
                     self.listed_selection = None;
@@ -2532,16 +2521,11 @@ impl DiffsView {
             .join("  ↔  ");
         let mut job = LayoutJob::default();
         let filtered_n = self.matching_hunk_count(f);
-        let filtered_i = self
-            .matching_hunk_ordinal(f, h)
-            .unwrap_or(h + 1);
+        let filtered_i = self.matching_hunk_ordinal(f, h).unwrap_or(h + 1);
         job.append(
             &trf(
                 "report.diff_n",
-                &[
-                    ("i", filtered_i.to_string()),
-                    ("n", filtered_n.to_string()),
-                ],
+                &[("i", filtered_i.to_string()), ("n", filtered_n.to_string())],
             ),
             0.0,
             TextFormat::simple(theme::semibold(theme::size::small()), fg),
@@ -2889,7 +2873,10 @@ mod tests {
         assert_eq!(added[0].kind, ChangeKind::Added);
         // Conflict is hunk-level: Differents stay listed, but folder entries are not Conflicts.
         v.kind_filter = Some(ChangeKind::Conflict);
-        assert!(v.shown(0), "content-differing file stays visible for Conflict");
+        assert!(
+            v.shown(0),
+            "content-differing file stays visible for Conflict"
+        );
         assert!(!v.shown(1), "unique files are not Conflict candidates");
         assert!(file_entries(&v).is_empty());
     }

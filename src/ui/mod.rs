@@ -14,12 +14,12 @@ pub mod job_dialog;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod markdown_view;
+pub mod operation_history;
 mod os_cursor;
 pub mod page_images;
 pub mod palette;
 pub(crate) mod remote_folder;
 pub mod screenshot_steps;
-pub mod operation_history;
 pub mod sync_dialog;
 pub mod syntax;
 pub mod system_fonts;

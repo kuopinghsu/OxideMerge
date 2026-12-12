@@ -895,10 +895,7 @@ mod tests {
         set.save().unwrap();
         let loaded = RuleSet::load(&set.path).unwrap();
         assert_eq!(loaded.compare.as_ref().map(|c| c.ignore_case), Some(true));
-        assert_eq!(
-            loaded.compare.as_ref().map(|c| c.prettify),
-            Some(true)
-        );
+        assert_eq!(loaded.compare.as_ref().map(|c| c.prettify), Some(true));
         assert_eq!(loaded.schema_version, SCHEMA_VERSION);
         let opts = options_with(&DiffOptions::default(), Some(&loaded));
         assert!(opts.ignore_case && opts.prettify);

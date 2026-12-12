@@ -1315,7 +1315,13 @@ fn recovery_restores_scroll_and_expanded_folds() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let lines: String = (0..80).map(|i| format!("line {i}\n")).collect();
-    write(d, &[("a.txt", &lines), ("b.txt", &lines.replace("line 40", "LINE 40"))]);
+    write(
+        d,
+        &[
+            ("a.txt", &lines),
+            ("b.txt", &lines.replace("line 40", "LINE 40")),
+        ],
+    );
     let (a, b) = (d.join("a.txt"), d.join("b.txt"));
     let snaps = d.join("recovery");
     {
@@ -1355,7 +1361,13 @@ fn recovery_restores_scroll_and_expanded_folds() {
 fn recovery_opens_recovered_vs_disk_when_the_edited_source_changed() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    write(d, &[("a.txt", "same\nold\nsame\n"), ("b.txt", "same\nnew\nsame\n")]);
+    write(
+        d,
+        &[
+            ("a.txt", "same\nold\nsame\n"),
+            ("b.txt", "same\nnew\nsame\n"),
+        ],
+    );
     let (a, b) = (d.join("a.txt"), d.join("b.txt"));
     let snaps = d.join("recovery");
     let found = leave_edited_snapshot(&snaps, &a, &b);
@@ -1375,7 +1387,10 @@ fn recovery_opens_recovered_vs_disk_when_the_edited_source_changed() {
         Content::Text(v) => v,
         _ => panic!("expected text tab"),
     };
-    assert_eq!(restored.panes[1].doc.lines, ["same", "disk", "same", "extra"]);
+    assert_eq!(
+        restored.panes[1].doc.lines,
+        ["same", "disk", "same", "extra"]
+    );
     assert!(!restored.panes[1].doc.modified);
 
     // Inspect tab: recovered edit vs what is on disk now.
@@ -1395,16 +1410,23 @@ fn recovery_opens_recovered_vs_disk_when_the_edited_source_changed() {
         "{:?}",
         inspect.panes[0].doc.description
     );
-    assert_eq!(inspect.panes[1].doc.lines, ["same", "disk", "same", "extra"]);
+    assert_eq!(
+        inspect.panes[1].doc.lines,
+        ["same", "disk", "same", "extra"]
+    );
     assert!(inspect.panes[1].doc.read_only);
     assert!(
-        gui.toasts().iter().any(|(_, t)| {
-            t.contains(&trf("recovery.inspect_opened", &[("n", "1".into())]))
-        }),
+        gui.toasts()
+            .iter()
+            .any(|(_, t)| { t.contains(&trf("recovery.inspect_opened", &[("n", "1".into())])) }),
         "{:?}",
         gui.toasts()
     );
-    assert_eq!(read(&b), "same\ndisk\nsame\nextra\n", "restoring writes no file");
+    assert_eq!(
+        read(&b),
+        "same\ndisk\nsame\nextra\n",
+        "restoring writes no file"
+    );
 }
 
 /// A snapshot of `a` and `b` with `b` edited by copying the first difference over, written
@@ -1464,7 +1486,8 @@ fn comparison_diagnostics_dialog_shows_result_and_copies_summary() {
         dlg.rows
     );
     assert!(
-        dlg.summary.contains(tr("diagnostics.effective_differences")),
+        dlg.summary
+            .contains(tr("diagnostics.effective_differences")),
         "copyable summary uses localized labels: {}",
         dlg.summary
     );
@@ -1532,7 +1555,11 @@ fn activating_another_tab_releases_inactive_recomputable_caches() {
         panic!("first tab should still be text");
     };
     assert_eq!(mem(v, "layout"), 0, "inactive tab layout cleared");
-    assert_eq!(mem(v, "inline differences"), 0, "inactive inline cache cleared");
+    assert_eq!(
+        mem(v, "inline differences"),
+        0,
+        "inactive inline cache cleared"
+    );
     assert!(v.panes[1].doc.modified, "edit flag kept");
     assert_eq!(v.cur_block, Some(0), "nav kept");
     assert!(!v.diff.rows.is_empty(), "diff kept");
@@ -1561,7 +1588,8 @@ fn recovery_restores_only_the_comparisons_selected() {
     );
     gui.settle();
     press(&mut gui, crate::ui::commands::Cmd::CopyRight);
-    gui.app.open(compare(&[d.join("a2.txt"), d.join("b2.txt")]).unwrap());
+    gui.app
+        .open(compare(&[d.join("a2.txt"), d.join("b2.txt")]).unwrap());
     gui.settle();
     press(&mut gui, crate::ui::commands::Cmd::CopyRight);
     assert_eq!(gui.app.tabs.len(), 2);
@@ -1575,7 +1603,11 @@ fn recovery_restores_only_the_comparisons_selected() {
     let mut gui = Gui::start("recovery_pick_restore", None);
     gui.app.recovery_offer = Some(offer);
     gui.frames(2);
-    assert!(gui.shows(tr("recovery.restore_selected")), "{}", gui.describe());
+    assert!(
+        gui.shows(tr("recovery.restore_selected")),
+        "{}",
+        gui.describe()
+    );
     gui.click(tr("recovery.restore_selected"));
     gui.settle();
     assert_eq!(gui.app.tabs.len(), 1, "{}", gui.describe());
@@ -6433,9 +6465,11 @@ fn a_servers_sign_in_questions_are_asked_in_a_window_until_answered_declined_or_
     gui.tab(false);
     gui.type_text("phone");
     gui.click(tr("btn.ok"));
+    let got = answered.join().unwrap();
     assert_eq!(
-        answered.join().unwrap(),
-        Some(vec!["123456".to_string(), "phone".to_string()])
+        got.as_ref()
+            .map(|v| v.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
+        Some(vec!["123456", "phone"])
     );
     gui.frames(2);
     assert!(!shown(&gui));
@@ -7419,16 +7453,10 @@ fn start_page_tasks_stay_on_one_line_in_every_language() {
         // Form mode toggle is a segmented control (radio buttons).
         for key in ["start.task_two_way", "start.task_three_way"] {
             let label = tr(key);
-            if !gui
-                .widgets
-                .iter()
-                .any(|w| {
-                    matches!(
-                        w.role,
-                        Role::Button | Role::CheckBox | Role::RadioButton
-                    ) && named(w, label)
-                })
-            {
+            if !gui.widgets.iter().any(|w| {
+                matches!(w.role, Role::Button | Role::CheckBox | Role::RadioButton)
+                    && named(w, label)
+            }) {
                 failed.push(format!("{lang}: missing form mode {label:?}"));
             }
         }
@@ -13181,7 +13209,11 @@ fn primary_comparison_modes_open_with_a_clear_outcome() {
             compare(&[d.join("a.png"), d.join("b.png")]),
             Outcome::Different,
         ),
-        ("identical", compare(&[d.join("a.txt"), d.join("a.txt")]), Outcome::Identical),
+        (
+            "identical",
+            compare(&[d.join("a.txt"), d.join("a.txt")]),
+            Outcome::Identical,
+        ),
     ];
     for (name, open, want) in cases {
         let mut gui = Gui::start(name, open);
@@ -13197,10 +13229,7 @@ fn primary_comparison_modes_open_with_a_clear_outcome() {
     }
 
     // XML Tree view: same files, switch mode, still different and no errors.
-    let mut gui = Gui::start(
-        "xml-tree",
-        compare(&[d.join("a.xml"), d.join("b.xml")]),
-    );
+    let mut gui = Gui::start("xml-tree", compare(&[d.join("a.xml"), d.join("b.xml")]));
     gui.settle();
     gui.app.run(
         Cmd::ShowView(crate::ui::text_view::ViewMode::Tree),
@@ -15028,13 +15057,7 @@ fn theme_editor_edits_survive_a_stray_click_and_quitting() {
 #[test]
 fn theme_editor_escape_closes_like_cancel_after_leaving_a_hex_field() {
     let mut gui = Gui::start("theme_editor_escape", None);
-    let original = gui
-        .app
-        .cfg
-        .light_colors
-        .ui
-        .get("accent")
-        .cloned();
+    let original = gui.app.cfg.light_colors.ui.get("accent").cloned();
     gui.menu(&[tr("menu.view"), tr("view.theme"), tr("theme.edit")]);
     gui.settle();
     gui.app
@@ -16213,16 +16236,20 @@ fn the_docked_strip_keeps_its_controls_when_the_path_is_long() {
 #[test]
 fn folder_modified_badge_uses_room_without_crowding_the_narrow_layout() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), &[("left/a.txt", "left"), ("right/a.txt", "right")]);
+    write(
+        dir.path(),
+        &[("left/a.txt", "left"), ("right/a.txt", "right")],
+    );
     let roots = [dir.path().join("left"), dir.path().join("right")];
     for (root, secs) in roots.iter().zip([1_700_001_001, 1_701_001_001]) {
         std::fs::File::options()
             .write(true)
             .open(root.join("a.txt"))
             .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(
-                std::time::UNIX_EPOCH + Duration::from_secs(secs),
-            ))
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)),
+            )
             .unwrap();
     }
     let mut gui = Gui::start("folder_modified_badge", None);
@@ -16230,12 +16257,19 @@ fn folder_modified_badge_uses_room_without_crowding_the_narrow_layout() {
     gui.app.open(compare_folders(&roots).unwrap());
     gui.settle();
     let badge = trf("folder.newer", &[("side", side_name(1, 2).into())]);
-    assert!(gui.shapes.iter().any(|shape| {
-        let egui::Shape::Text(text) = &shape.shape else { return false };
-        text.galley.text() == badge
-            && !text.galley.elided
-            && shape.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2()))
-    }), "{badge} should fit in the Modified column");
+    assert!(
+        gui.shapes.iter().any(|shape| {
+            let egui::Shape::Text(text) = &shape.shape else {
+                return false;
+            };
+            text.galley.text() == badge
+                && !text.galley.elided
+                && shape
+                    .clip_rect
+                    .contains_rect(text.galley.rect.translate(text.pos.to_vec2()))
+        }),
+        "{badge} should fit in the Modified column"
+    );
     gui.screen.x = 640.0;
     gui.settle();
     assert!(gui.widget(tr("col.ext")).rect.right() <= gui.screen.x);
@@ -16902,13 +16936,7 @@ fn screenshot_steps_select_click_and_type_before_the_picture() {
 fn screenshot_click_still_runs_after_a_long_settle() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    write(
-        d,
-        &[
-            ("left/a.txt", "a\n"),
-            ("right/a.txt", "b\n"),
-        ],
-    );
+    write(d, &[("left/a.txt", "a\n"), ("right/a.txt", "b\n")]);
     let roots = [d.join("left"), d.join("right")];
     let mut gui = Gui::start("screenshot_click_after_settle", compare_folders(&roots));
     gui.settle();

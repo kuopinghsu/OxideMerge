@@ -31,12 +31,12 @@ impl<T: Send + 'static> Task<T> {
         if !self.handle.as_ref()?.is_finished() {
             return None;
         }
-        let result = self
-            .handle
-            .take()
-            .unwrap()
-            .join()
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("{}", crate::i18n::tr("analysis.worker_failed"))));
+        let result = self.handle.take().unwrap().join().unwrap_or_else(|_| {
+            Err(anyhow::anyhow!(
+                "{}",
+                crate::i18n::tr("analysis.worker_failed")
+            ))
+        });
         Some(if self.cancel.load(Ordering::Relaxed) {
             Err(anyhow::anyhow!("{}", crate::i18n::tr("analysis.cancelled")))
         } else {

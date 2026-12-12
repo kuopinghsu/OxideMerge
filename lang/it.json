@@ -121,6 +121,7 @@
   "msg.sftp_cannot_read": "{path}: impossibile leggerlo",
   "msg.sftp_cannot_list": "{path}: impossibile elencarne il contenuto",
   "msg.sftp_cannot_write": "{path}: impossibile scriverlo sul server",
+  "msg.sftp_symlink": "{path}: è un collegamento simbolico, quindi resta com'è",
   "msg.sftp_not_regular": "{path} non è né un file normale né una cartella",
   "msg.sftp_too_many": "Interrotto dopo {count} file e cartelle; recupera una cartella più piccola",
   "msg.sftp_too_large": "Interrotto dopo {size}; recupera un file o una cartella più piccoli",

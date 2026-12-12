@@ -1108,11 +1108,14 @@ fn analysis_output<T: serde::Serialize>(
     }
 }
 /// Plans the synchronization of the two folders of the command line, as of a fresh compare.
+/// `probe_sides` selects which roots may receive a clock-probe temp file; pass `[false, false]`
+/// for a read-only `--sync-plan` so nothing is written.
 fn sync_plan(
     cli: &Cli,
     cfg: &Config,
     policy: core::folder_sync::SyncPolicy,
     copy_links: bool,
+    probe_sides: [bool; 2],
 ) -> anyhow::Result<core::folder_sync::SyncPlan> {
     use std::sync::atomic::AtomicBool;
     anyhow::ensure!(
@@ -1125,6 +1128,13 @@ fn sync_plan(
     folder.include_unique_subfolders = true;
     let spec = cli.filter.as_deref().unwrap_or(&cfg.filter);
     let mask = FileFilter::resolve(spec, &core::filter::load_all_filters());
+    let compared_at = std::time::SystemTime::now();
+    let content_checked = folder.method.trusts_identical_bytes();
+    let (root_clocks, root_devs) = if content_checked && probe_sides != [false, false] {
+        core::folder_sync::probe_compare_roots(&cli.paths, probe_sides, compared_at)
+    } else {
+        ([None, None], [None, None])
+    };
     let items = Scanner {
         roots: &cli.paths,
         filter: &mask,
@@ -1139,6 +1149,10 @@ fn sync_plan(
         filter: spec.to_string(),
         skip_hidden: folder.skip_hidden,
         copy_links,
+        content_checked,
+        compared_at: Some(compared_at),
+        root_clocks,
+        root_devs,
     };
     core::folder_sync::plan(&items, &cli.paths, policy, scope, &AtomicBool::new(false))
         .map_err(anyhow::Error::msg)
@@ -1175,6 +1189,7 @@ fn run_sync(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
                 source: Side::Left,
             },
             cli.sync_links,
+            [false, false],
         )?;
         let code = u8::from(plan.changes() > 0 || plan.estimate.conflicts > 0);
         let json = plan.to_json()?;
@@ -1216,7 +1231,9 @@ fn run_sync(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
     let text = String::from_utf8(core::analysis::read(path)?)?;
     let planned = SyncPlan::from_json(&text).map_err(anyhow::Error::msg)?;
     // Planned again as the plan was: copying links or not is the plan's, not the command's.
-    let fresh = sync_plan(cli, cfg, planned.policy, planned.copy_links)?;
+    // No clock probe: trust needs both sides, and the original --sync-plan was unprobed, so
+    // identical pairs are hashed on this check either way.
+    let fresh = sync_plan(cli, cfg, planned.policy, planned.copy_links, [false, false])?;
     anyhow::ensure!(
         (&planned.filter, planned.skip_hidden) == (&fresh.filter, fresh.skip_hidden),
         "The plan was made with another filter or hidden-file setting; use the same --filter and settings, or make a new plan with --sync-plan"
@@ -1617,9 +1634,7 @@ fn run_jobs(file: &std::path::Path, yes: bool, base: &Config) -> anyhow::Result<
 /// Prints resolved job inputs and outputs without comparing or writing.
 fn preview_jobs(file: &std::path::Path) -> anyhow::Result<()> {
     let jobs = core::job::JobFile::read(file).map_err(anyhow::Error::msg)?;
-    let text = jobs
-        .preview(&job_dir(file)?)
-        .map_err(anyhow::Error::msg)?;
+    let text = jobs.preview(&job_dir(file)?).map_err(anyhow::Error::msg)?;
     println!("{text}");
     Ok(())
 }
@@ -1825,15 +1840,12 @@ fn sync_now(
         Some(SyncArg::Update) => SyncMode::Update,
         _ => SyncMode::Mirror,
     };
-    let plan = sync_plan(
-        cli,
-        cfg,
-        SyncPolicy {
-            mode,
-            source: Side::Left,
-        },
-        cli.sync_links,
-    )?;
+    // Jobs apply immediately; probe both roots so identical pairs can skip a second hash.
+    let policy = SyncPolicy {
+        mode,
+        source: Side::Left,
+    };
+    let plan = sync_plan(cli, cfg, policy, cli.sync_links, [true, true])?;
     anyhow::ensure!(
         allow_large || !plan.large_deletion(),
         "{}",
@@ -2366,12 +2378,7 @@ mod tests {
         ]);
         assert_eq!(
             args,
-            [
-                "oxidemerge",
-                "--geometry",
-                "1280x800+100+100",
-                "left"
-            ]
+            ["oxidemerge", "--geometry", "1280x800+100+100", "left"]
         );
     }
 

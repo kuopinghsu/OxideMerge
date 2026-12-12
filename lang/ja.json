@@ -121,6 +121,7 @@
   "msg.sftp_cannot_read": "{path}: 読み込めません",
   "msg.sftp_cannot_list": "{path}: 一覧を取得できません",
   "msg.sftp_cannot_write": "{path}: サーバーに書き込めません",
+  "msg.sftp_symlink": "{path}: シンボリックリンクなので、そのままにします",
   "msg.sftp_not_regular": "{path} は通常のファイルでもフォルダーでもありません",
   "msg.sftp_too_many": "{count} 個のファイルとフォルダーで停止しました。小さいフォルダーを取得してください",
   "msg.sftp_too_large": "{size} で停止しました。小さいファイルかフォルダーを取得してください",

@@ -937,7 +937,8 @@ mod tests {
     #[test]
     fn preview_lists_resolved_inputs_and_marks_when_yes_is_required() {
         let dir = tempfile::tempdir().unwrap();
-        let file = JobFile::parse(include_str!("../../samples/jobs/compare-releases.oxjob")).unwrap();
+        let file =
+            JobFile::parse(include_str!("../../samples/jobs/compare-releases.oxjob")).unwrap();
         let text = file.preview(dir.path()).unwrap();
         assert!(text.contains("compare two releases"));
         assert!(text.contains("kind: compare"));
@@ -952,7 +953,10 @@ mod tests {
             ..Default::default()
         };
         assert!(sync.needs_yes(dir.path()));
-        assert!(sync.preview(dir.path()).unwrap().contains("requires: --yes"));
+        assert!(sync
+            .preview(dir.path())
+            .unwrap()
+            .contains("requires: --yes"));
     }
 
     #[test]

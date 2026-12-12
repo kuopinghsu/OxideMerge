@@ -121,6 +121,7 @@
   "msg.sftp_cannot_read": "{path}: não é possível ler",
   "msg.sftp_cannot_list": "{path}: não é possível listar",
   "msg.sftp_cannot_write": "{path}: não é possível gravar no servidor",
+  "msg.sftp_symlink": "{path}: é um link simbólico, então fica como está",
   "msg.sftp_not_regular": "{path} não é um arquivo comum nem uma pasta",
   "msg.sftp_too_many": "Parou após {count} arquivos e pastas; busque uma pasta menor",
   "msg.sftp_too_large": "Parou após {size}; busque um arquivo ou pasta menor",
