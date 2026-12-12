@@ -931,8 +931,16 @@ fn filter_override_args_with(names: &[String], pin_lfs: bool) -> Vec<String> {
 }
 
 /// Runs `git config --null --get-regexp` for `pattern`. Empty when nothing matches (exit 1).
+///
+/// Only this repository's config is read, including a worktree config. The `git-lfs` filter
+/// that ships in the system Git config stays available to the checkout; an export overrides
+/// drivers the repository itself configured.
 fn config_regexp(root: &Path, pattern: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
     let mut cmd = command(root);
+    // `/dev/null` is an empty config file for Git on Windows too, and it stands in for
+    // both `~/.gitconfig` and the XDG config.
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null");
     cmd.args(["config", "--null", "--get-regexp", pattern]);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
