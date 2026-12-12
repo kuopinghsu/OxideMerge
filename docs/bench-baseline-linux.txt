@@ -1,0 +1,30 @@
+# OxideMerge compare-engine baseline: unknown CPU, linux aarch64, 12 threads, 11 GB memory, release-size, 2026-12-12.
+# OxideMerge 0.9.12 (commit 678b648, dirty; rustc 1.100.1; LARGE=0, RUNS=5, WARMUP=1).
+# Compare: make bench BASELINE=docs/bench-baseline-linux.txt
+# That reads this file and does not rewrite it. To replace it: make bench SAVE=docs/bench-baseline-linux.txt
+text-10mb 0.0636
+text-repeated 0.0327
+text-view-10mb 0.5978
+table-10k 0.0127
+table-10k-position 0.0159
+table-100k 0.1859
+table-100k-position 0.2047
+table-cancel-1m 0.6329
+xml-tree-12k 0.1187
+xml-tree-12k-keyed 0.1387
+xml-tree-view-12k 0.3817
+xml-semantic-12k 0.1247
+merge3-10mb 0.1751
+binary-10mb 0.0021
+binary-moved-unrelated 0.0361
+binary-moved-swap 0.0107
+binary-moved-large 0.1331
+binary-moved-short-shift 0.0058
+binary-moved-wide-shift 0.0019
+binary-moved-firmware 0.0008
+image-4k 0.1032
+folder-small-files 0.2455
+sync-preview-20k 0.6292
+folder-navigation-20k 0.3102
+folder-large-files 0.0276
+folder-mixed 0.0275
