@@ -1994,28 +1994,7 @@ fn ansi_round_trips(_text: &str) -> bool {
 
 #[cfg(windows)]
 fn ansi_round_trips(text: &str) -> bool {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetACP() -> u32;
-        fn WideCharToMultiByte(
-            code_page: u32,
-            flags: u32,
-            wide: *const u16,
-            wide_len: i32,
-            multi: *mut u8,
-            multi_len: i32,
-            default_char: *const u8,
-            used_default: *mut i32,
-        ) -> i32;
-        fn MultiByteToWideChar(
-            code_page: u32,
-            flags: u32,
-            multi: *const u8,
-            multi_len: i32,
-            wide: *mut u16,
-            wide_len: i32,
-        ) -> i32;
-    }
+    use windows_sys::Win32::Globalization::{GetACP, MultiByteToWideChar, WideCharToMultiByte};
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     wide.push(0);
     // SAFETY: takes no arguments and only reads a system setting.

@@ -23,13 +23,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-#[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetACP() -> u32;
-    fn GetShortPathNameW(long_path: *const u16, short_path: *mut u16, buffer: u32) -> u32;
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Vcs {
     Git,
@@ -985,6 +978,7 @@ fn decode_tool_text(bytes: &[u8], ansi: &'static encoding_rs::Encoding) -> Strin
 
 #[cfg(windows)]
 fn ansi_encoding() -> &'static encoding_rs::Encoding {
+    use windows_sys::Win32::Globalization::GetACP;
     // The code page `hg` uses for arguments and output: GetACP, not the console's.
     // SAFETY: takes no arguments and only reads a system setting.
     match unsafe { GetACP() } {
@@ -1019,6 +1013,7 @@ fn argv_path(path: &Path) -> PathBuf {
 #[cfg(windows)]
 fn short_ascii_path(path: &Path) -> Option<PathBuf> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut buf = vec![0u16; 32768];
     // SAFETY: `wide` is NUL-terminated, and `buf` has room for the `buf.len()` units given.
