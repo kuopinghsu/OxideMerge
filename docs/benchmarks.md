@@ -283,8 +283,10 @@ machine, five runs each:
 
 The size figures are also kept in [`analysis-benchmarks.json`](analysis-benchmarks.json) under
 `executable_size`. Since 2026-11-17 the last row is the `release-size` profile, which CI uses to
-build and package the releases; `cargo build --release` is a quick profile for development
-(`opt-level = 3`, no fat LTO, `strip`).
+build and package the releases; `cargo build --release` is the everyday development profile
+(`opt-level = 3`, no fat LTO, `strip`, incremental). Incremental compilation splits the
+crate into 256 codegen units and reuses unchanged ones on a later build. The quick-release
+figures on this page were measured before that, with 16 codegen units and no reuse.
 
 On 0.9.9 (2026-11-18, the Windows machine, three runs each), the two profiles take the same time
 except where noted:

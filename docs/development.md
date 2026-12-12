@@ -59,7 +59,7 @@ The [Makefile](../Makefile) has short commands for common tasks. It requires GNU
 
 | Command | What it does |
 | --- | --- |
-| `make` or `make release` | Builds an optimized program, quickly: `target/release/oxidemerge`. |
+| `make` or `make release` | Builds an optimized program into `target/release/oxidemerge`. A later build reuses the previous compile instead of optimizing the whole program again. |
 | `make opt-size` | Builds the program tuned for size, as CI packages it (the `release-size` profile: `opt-level = "s"`, fat LTO, one codegen unit), into `target/release-size/`. It takes much longer. |
 | `make build` | Builds a debug program. |
 | `make run ARGS="a.txt b.txt"`, `make run-release ARGS="a.txt b.txt"` | Runs the debug or the release build with the given paths. |

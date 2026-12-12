@@ -52,7 +52,7 @@ DIST_DIR    := dist/$(DIST_NAME)
 define HELP_TEXT
 OxideMerge $(VERSION) - make targets
   all               Release build (default, same as release)
-  release           Optimized build in target/release/, quick to build
+  release           Optimized build in target/release/; a later one reuses it
   opt-size          Size-tuned build in target/release-size/, as CI packages
   build             Debug build
                     Add PERF_LOG=1 to include the performance log

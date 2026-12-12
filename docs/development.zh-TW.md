@@ -55,7 +55,7 @@ macOS 與 Linux 的程式位於 `target/release/oxidemerge`，Windows 則為
 
 | 指令 | 用途 |
 | --- | --- |
-| `make` 或 `make release` | 快速建置最佳化的程式：`target/release/oxidemerge`。 |
+| `make` 或 `make release` | 建置最佳化的程式到 `target/release/oxidemerge`。之後再建置會沿用上次的編譯，不必把整個程式重新最佳化。 |
 | `make opt-size` | 建置最佳化檔案大小的程式，與 CI 打包的相同（`release-size` 設定檔：`opt-level = "s"`、fat LTO、單一 codegen unit），輸出到 `target/release-size/`。建置時間長得多。 |
 | `make build` | 建置偵錯版本。 |
 | `make run ARGS="a.txt b.txt"`、`make run-release ARGS="a.txt b.txt"` | 以指定的路徑執行偵錯版本或最佳化版本。 |

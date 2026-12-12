@@ -105,6 +105,9 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- `make` and `cargo build --release` reuse the previous compile, so a change does not optimize
+  the whole program again. The packaged build (`make opt-size`) is unchanged: one codegen unit,
+  fat LTO, and no reuse.
 - The folder compare's docked preview strip shows only the relative path, difference counter,
   previous / next difference and *Open in tab*. View modes, edit toolbars and the three-way merge
   bar stay out of the preview so the list above stays dense for scanning; double-click the path

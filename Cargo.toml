@@ -106,10 +106,14 @@ lzma-rs = "0.3"
 [build-dependencies]
 winresource = "0.1"
 
-# `cargo build --release` (`make release`) is the everyday optimized build, quick to build.
-# `panic = "abort"` must not be used in either profile: stopping a job unwinds out of it
-# (`core::cancel`).
+# `cargo build --release` (`make release`) is the everyday optimized build. Incremental
+# compilation keeps a later build from optimizing this whole crate again: `app.rs` and
+# `text_view.rs` are each about a megabyte, and one crate is one compilation. Cargo then
+# splits that crate into 256 codegen units so an unchanged part is reused. The first build
+# after a clean still optimizes everything. `panic = "abort"` must not be used in either
+# profile: stopping a job unwinds out of it (`core::cancel`).
 [profile.release]
+incremental = true
 strip = true
 
 # Tuned for size, for the packages CI builds: `cargo build --profile release-size` (`make
@@ -117,11 +121,14 @@ strip = true
 # 44.2 MB, and the benchmarks in `src/core/bench.rs` run as fast as with `opt-level = 3` and
 # thin LTO, within noise, but it builds much more slowly. Image decoding stays at
 # `opt-level = 3`: the size setting made a 4K compare about 25% slower (0.11 s to 0.14 s).
+# Incremental compilation stays off, so this does not inherit the everyday profile's reuse
+# or its 256 codegen units.
 [profile.release-size]
 inherits = "release"
 opt-level = "s"
 lto = "fat"
 codegen-units = 1
+incremental = false
 
 [profile.release-size.package.image]
 opt-level = 3
