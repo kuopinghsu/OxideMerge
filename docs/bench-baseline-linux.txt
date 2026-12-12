@@ -1,4 +1,4 @@
-# OxideMerge compare-engine baseline: unknown CPU, linux aarch64, 12 threads, 11 GB memory, release-size, 2026-12-12.
+# OxideMerge compare-engine baseline: QEMU VM on this Apple M5 Max, Ubuntu 26.04, linux aarch64, 12 threads, 11 GB memory, release-size, 2026-12-12.
 # OxideMerge 0.9.12 (commit 678b648, dirty; rustc 1.100.1; LARGE=0, RUNS=5, WARMUP=1).
 # Compare: make bench BASELINE=docs/bench-baseline-linux.txt
 # That reads this file and does not rewrite it. To replace it: make bench SAVE=docs/bench-baseline-linux.txt
