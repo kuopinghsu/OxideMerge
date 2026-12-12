@@ -591,7 +591,7 @@ mod tests {
         for p in &paths {
             assert!(p.exists(), "{}", p.display());
             assert!(
-                !p.starts_with(&root.join("samples")),
+                !p.starts_with(root.join("samples")),
                 "must not open the repo samples in place: {}",
                 p.display()
             );
