@@ -200,15 +200,36 @@ fn walkdir_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 fn set_mtime(path: &Path) -> Result<(), String> {
-    let file = if path.is_dir() {
-        std::fs::File::open(path)
-    } else {
-        std::fs::File::options().write(true).open(path)
-    }
-    .map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = open_to_stamp(path).map_err(|e| format!("{}: {e}", path.display()))?;
     file.set_modified(fixture_mtime())
         .map_err(|e| format!("mtime {}: {e}", path.display()))?;
     Ok(())
+}
+
+/// Opens `path` so its modification time can be changed.
+///
+/// Windows opens a folder only with `FILE_FLAG_BACKUP_SEMANTICS`, and `SetFileTime` only
+/// when the handle is writable. A plain read open returns access denied (os error 5).
+fn open_to_stamp(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        if path.is_dir() {
+            // FILE_FLAG_BACKUP_SEMANTICS: a folder handle cannot be opened without it.
+            options.custom_flags(0x0200_0000);
+        }
+        options.open(path)
+    }
+    #[cfg(not(windows))]
+    {
+        if path.is_dir() {
+            std::fs::File::open(path)
+        } else {
+            std::fs::File::options().write(true).open(path)
+        }
+    }
 }
 
 /// Inner size and outer corner from an X11-style geometry string.

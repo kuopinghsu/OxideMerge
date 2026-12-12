@@ -9213,6 +9213,34 @@ fn settings_fit(ui_pt: f32, size: egui::Vec2) {
 }
 
 #[test]
+fn theme_chooser_lines_up_with_the_editor_button() {
+    let mut gui = Gui::start("theme_chooser_align", None);
+    gui.app.cfg.language = "zh-TW".into();
+    crate::i18n::set_language("zh-TW");
+    gui.app.open_options(OptTab::General);
+    gui.settle();
+    let edit = gui.widget(tr("theme.edit"));
+    let combo = gui
+        .widgets
+        .iter()
+        .rev()
+        .find(|w| {
+            w.role == accesskit::Role::ComboBox
+                && w.rect.right() <= edit.rect.left()
+                && w.rect.y_range().intersects(edit.rect.y_range().expand(8.0))
+        })
+        .unwrap_or_else(|| panic!("theme chooser\n{}", gui.describe()));
+    let dy = (combo.rect.center().y - edit.rect.center().y).abs();
+    assert!(
+        dy < 1.0,
+        "theme chooser {:?} and editor {:?} differ by {dy}\n{}",
+        combo.rect,
+        edit.rect,
+        gui.describe()
+    );
+}
+
+#[test]
 fn theme_editor_opens_from_general_and_returns_to_the_options_draft() {
     let mut gui = Gui::start("theme_editor_from_general", None);
     gui.app.open_options(OptTab::General);
@@ -9267,11 +9295,31 @@ fn theme_editor_name_and_appearance_stay_on_one_row_without_overlap() {
         "Appearance overlaps the name field\n{}",
         gui.describe()
     );
-    // Dark / Light share a content-sized track: not a strip across the dialog.
+    // Dark / Light stay a content-sized track at the right edge of the row, in line
+    // with the dialog's close button, not a strip across the dialog or beside the name.
+    let track_left = dark.rect.left().min(light.rect.left());
     let track_right = dark.rect.right().max(light.rect.right());
     assert!(
-        track_right < name.rect.right() + 220.0,
+        track_right - track_left < 220.0,
         "appearance control stretches too far ({track_right})\n{}",
+        gui.describe()
+    );
+    assert!(
+        (appearance.rect.center().y - dark.rect.center().y).abs() < 2.0
+            && appearance.rect.right() <= track_left + 1.0,
+        "Appearance is not just left of Dark / Light\n{}",
+        gui.describe()
+    );
+    let close = gui
+        .widgets
+        .iter()
+        .filter(|w| named(w, tr("btn.cancel")))
+        .min_by(|a, b| a.rect.top().total_cmp(&b.rect.top()))
+        .expect("close button");
+    let gap = close.rect.right() - track_right;
+    assert!(
+        (0.0..=16.0).contains(&gap),
+        "appearance is not at the right edge (gap {gap})\n{}",
         gui.describe()
     );
     assert!(

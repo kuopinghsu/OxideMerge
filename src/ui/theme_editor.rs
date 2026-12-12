@@ -138,21 +138,28 @@ impl ThemeEditor {
                 edited(cfg, dark).syntax.insert(key, theme_file::hex(c));
             }
         }
-        // The theme's name and the appearance edited, on one row: a theme is both appearances
-        // under one name. Left-to-right so the name field cannot run under *Appearance*, and the
-        // Dark / Light control stays as wide as its labels.
+        // The name stays on the left. Appearance — its label and Dark / Light — sits on the
+        // right edge of the same row. The choice stays as wide as its labels, and the name
+        // field leaves that width so it cannot run underneath.
         ui.horizontal(|ui| {
+            // As tall as the choice from the start, so the label is centered on it rather
+            // than the taller control growing only downward.
+            ui.set_min_height(widgets::segmented_height());
             ui.spacing_mut().item_spacing.x = f32::from(theme::space::SM);
             ui.label(
                 RichText::new(tr("theme.name")).font(FontId::proportional(theme::size::control())),
             );
+            let slot = ui.scope_id().with("theme_appearance_w");
+            let reserved: f32 = ui.data(|d| d.get_temp(slot)).unwrap_or(0.0);
+            let name_w = 220.0_f32
+                .min((ui.available_width() - reserved - f32::from(theme::space::LG)).max(80.0));
             let dark = self.dark;
             let theme = edited(cfg, dark);
             let changed = ui
                 .add(
                     egui::TextEdit::singleline(&mut theme.name)
                         .hint_text(tr("theme.name_hint"))
-                        .desired_width(220.0)
+                        .desired_width(name_w)
                         // As tall as the Light and Dark choice on its row.
                         .min_size(Vec2::new(0.0, widgets::segmented_height()))
                         .align(egui::Align2::LEFT_CENTER),
@@ -162,20 +169,27 @@ impl ThemeEditor {
                 let name = theme.name.clone();
                 edited(cfg, !dark).name = name;
             }
-            ui.add_space(f32::from(theme::space::MD));
-            ui.label(
-                RichText::new(tr("theme.appearance"))
-                    .font(FontId::proportional(theme::size::control())),
-            );
-            let mut dark = self.dark;
-            widgets::segmented(
-                ui,
-                &mut dark,
-                &[(true, tr("theme.dark")), (false, tr("theme.light"))],
-            );
-            if dark != self.dark {
-                self.choose_appearance(cfg, dark);
-            }
+            // Rightmost first, so the label sits to the left of Dark / Light.
+            let appearance_w = ui
+                .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = f32::from(theme::space::SM);
+                    let mut dark = self.dark;
+                    widgets::segmented(
+                        ui,
+                        &mut dark,
+                        &[(true, tr("theme.dark")), (false, tr("theme.light"))],
+                    );
+                    if dark != self.dark {
+                        self.choose_appearance(cfg, dark);
+                    }
+                    ui.label(
+                        RichText::new(tr("theme.appearance"))
+                            .font(FontId::proportional(theme::size::control())),
+                    );
+                    ui.min_rect().width()
+                })
+                .inner;
+            ui.data_mut(|d| d.insert_temp(slot, appearance_w));
         });
         self.theme_actions(ui, cfg);
         if let Some((error, text)) = &self.message {

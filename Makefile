@@ -352,9 +352,12 @@ endif
 update-snapshots: release
 	"$(HOST_BASH)" scripts/doc-screenshots.sh "$(RELEASE_BIN)" $(ARGS)
 
+# Remove-Item stops inside a path longer than MAX_PATH. Benchmark trees under
+# target/bench-data nest about 60 folders. cmd rmdir rewrites \\?\ into 8.3
+# names that are not there, so Windows uses robocopy. See scripts/clean-windows.ps1.
 clean:
 ifeq ($(OS),Windows_NT)
-	powershell -NoProfile -Command "foreach ($$p in '$(TARGET_DIR)', 'dist') { if (Test-Path -LiteralPath $$p) { Remove-Item -LiteralPath $$p -Recurse -Force } }"
+	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/clean-windows.ps1 "$(TARGET_DIR)" dist
 else
 	rm -rf '$(TARGET_DIR)' dist
 endif

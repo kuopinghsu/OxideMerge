@@ -18280,6 +18280,24 @@ impl OxideMergeApp {
                                                     }
                                                 });
                                             ui.horizontal_wrapped(|ui| {
+                                                // The editor button is taller than the theme
+                                                // chooser. A wrapping row centers each control
+                                                // in the height reached so far and lets a taller
+                                                // one grow only downward, which left the button
+                                                // below the selection. Both are centered in a
+                                                // row as tall as the taller of the two.
+                                                let text_h = ui.fonts_mut(|f| {
+                                                    f.row_height(&egui::FontId::proportional(
+                                                        theme::size::body(),
+                                                    ))
+                                                });
+                                                let combo_h = ui.spacing().interact_size.y.max(
+                                                    text_h + 2.0 * ui.spacing().button_padding.y,
+                                                );
+                                                let row =
+                                                    widgets::icon_button_size(ui).y.max(combo_h);
+                                                ui.set_min_height(row);
+                                                ui.set_row_height(row);
                                                 egui::ComboBox::from_label(tr("view.theme"))
                                                     .icon(widgets::combo_chevron)
                                                     .selected_text(tr(c.theme.key()))
