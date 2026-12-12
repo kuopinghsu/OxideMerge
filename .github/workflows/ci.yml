@@ -906,8 +906,10 @@ jobs:
     if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch')
     name: macOS universal
     runs-on: macos-15
-    # Two slices built, and the tests besides: without a cache that takes over 45 minutes.
-    timeout-minutes: 60
+    # Two slices, then the tests. A cold Apple silicon test build has taken about 50
+    # minutes, and the Intel slice is compiled after it; 60 minutes was cancelling
+    # that build while it was still compiling dependencies.
+    timeout-minutes: 120
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
