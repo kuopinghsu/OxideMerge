@@ -438,6 +438,8 @@ fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result
     }
 
     let pattern = super::fsutil::windows_path(&dir.join("*"));
+    // SAFETY: WIN32_FIND_DATAW is plain integers and arrays; all zeroes is a valid empty record
+    // before FindFirstFileExW fills it.
     let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
     // SAFETY: `pattern` is NUL-terminated and outlives the call; `data` is a writable record
     // of the size the call fills. FindExInfoBasic skips the short name, which is not used.
@@ -1758,15 +1760,13 @@ mod tests {
 
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         // SAFETY: `wide` is NUL-terminated and outlives the call.
-        assert_ne!(
-            unsafe {
-                SetFileAttributesW(
-                    wide.as_ptr(),
-                    FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_ARCHIVE,
-                )
-            },
-            0
-        );
+        let set = unsafe {
+            SetFileAttributesW(
+                wide.as_ptr(),
+                FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_ARCHIVE,
+            )
+        };
+        assert_ne!(set, 0);
         let skipped = list_dir(dir.path(), true, false).unwrap();
         assert!(skipped
             .iter()
