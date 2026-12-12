@@ -41,6 +41,21 @@ impl Scenario {
         })
     }
 
+    /// Stable directory name for materialized fixtures (shown in the window chrome).
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Text => "text-compare",
+            Self::ThreeWay => "three-way",
+            Self::Folder => "folder",
+            Self::Identical => "identical",
+            Self::Table => "table",
+            Self::Binary => "binary",
+            Self::Xml => "xml",
+            Self::Image => "image",
+        }
+    }
+
     /// Paths relative to the repository root (empty = start page).
     pub fn relative_paths(self) -> &'static [&'static str] {
         match self {
@@ -84,6 +99,116 @@ impl Scenario {
         }
         Ok(out)
     }
+
+    /// Copies this scenario's fixtures into a private tree with fixed modification times.
+    ///
+    /// Screenshots must not depend on checkout mtimes (git does not preserve them) or on
+    /// accidental edits under `samples/`. The repo samples are never written.
+    pub fn materialize_paths(self, repo: &Path) -> Result<Vec<PathBuf>, String> {
+        let sources = self.resolve_paths(repo)?;
+        if sources.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Path must be identical across runs: it appears in the tab title / path bar.
+        // No process id — that alone made consecutive captures of folder differ.
+        let root = std::env::temp_dir()
+            .join("oxidemerge-ui-fixtures")
+            .join(self.slug());
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).map_err(|e| format!("ui-test fixtures: {e}"))?;
+        let mut out = Vec::with_capacity(sources.len());
+        for (rel, src) in self.relative_paths().iter().zip(sources) {
+            let dest = root.join(rel);
+            copy_fixture(&src, &dest)?;
+            out.push(dest);
+        }
+        // Stamp the whole tree after every copy. Parent dirs (e.g. `samples/`) are created by
+        // `create_dir_all` and get a wall-clock mtime when children are written; stamping only
+        // each dest would leave those intermediates wrong. Deepest paths first so a child's
+        // stamp does not bump a parent we already fixed.
+        stamp_fixture(&root)?;
+        Ok(out)
+    }
+}
+
+/// Stable mtime for every copied ui-test fixture (`2023-11-14 22:13:20 UTC`).
+fn fixture_mtime() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)
+}
+
+fn copy_fixture(src: &Path, dest: &Path) -> Result<(), String> {
+    if src.is_dir() {
+        copy_dir_all(src, dest)
+    } else {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::copy(src, dest).map_err(|e| format!("copy {} → {}: {e}", src.display(), dest.display()))?;
+        Ok(())
+    }
+}
+
+fn copy_dir_all(src: &Path, dest: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    for entry in std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", src.display()))?;
+        let path = entry.path();
+        let to = dest.join(entry.file_name());
+        let ty = entry.file_type().map_err(|e| format!("{}: {e}", path.display()))?;
+        if ty.is_dir() {
+            copy_dir_all(&path, &to)?;
+        } else if ty.is_file() {
+            std::fs::copy(&path, &to)
+                .map_err(|e| format!("copy {} → {}: {e}", path.display(), to.display()))?;
+        }
+        // Symlinks and specials are skipped: samples are plain files and folders.
+    }
+    Ok(())
+}
+
+fn stamp_fixture(path: &Path) -> Result<(), String> {
+    let mut entries = if path.is_dir() {
+        walkdir_entries(path)?
+    } else {
+        Vec::new()
+    };
+    entries.push(path.to_path_buf());
+    entries.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    for entry in entries {
+        set_mtime(&entry)?;
+    }
+    Ok(())
+}
+
+fn walkdir_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let path = entry.path();
+            let ty = entry.file_type().map_err(|e| format!("{}: {e}", path.display()))?;
+            if ty.is_dir() {
+                stack.push(path.clone());
+                out.push(path);
+            } else if ty.is_file() {
+                out.push(path);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn set_mtime(path: &Path) -> Result<(), String> {
+    let file = if path.is_dir() {
+        std::fs::File::open(path)
+    } else {
+        std::fs::File::options().write(true).open(path)
+    }
+    .map_err(|e| format!("{}: {e}", path.display()))?;
+    file.set_modified(fixture_mtime())
+        .map_err(|e| format!("mtime {}: {e}", path.display()))?;
+    Ok(())
 }
 
 /// Inner size and outer corner from an X11-style geometry string.
@@ -446,6 +571,62 @@ mod tests {
                 .resolve_paths(&root)
                 .unwrap_or_else(|e| panic!("{scenario:?}: {e}"));
         }
+    }
+
+    #[test]
+    fn materialized_fixtures_are_copies_with_fixed_mtime() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let paths = Scenario::Folder
+            .materialize_paths(&root)
+            .expect("materialize folder samples");
+        assert_eq!(paths.len(), 2);
+        let fixture_root = std::env::temp_dir()
+            .join("oxidemerge-ui-fixtures")
+            .join(Scenario::Folder.slug());
+        assert!(
+            paths.iter().all(|p| p.starts_with(&fixture_root)),
+            "expected paths under {}",
+            fixture_root.display()
+        );
+        for p in &paths {
+            assert!(p.exists(), "{}", p.display());
+            assert!(
+                !p.starts_with(&root.join("samples")),
+                "must not open the repo samples in place: {}",
+                p.display()
+            );
+        }
+        // Every file and directory under the private tree, including parents created by
+        // create_dir_all (e.g. `samples/`), must carry the fixed mtime.
+        let mut stack = vec![fixture_root];
+        let mut checked = 0usize;
+        while let Some(dir) = stack.pop() {
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().modified().unwrap(),
+                fixture_mtime(),
+                "{}",
+                dir.display()
+            );
+            checked += 1;
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.is_file() {
+                    assert_eq!(
+                        std::fs::metadata(&path).unwrap().modified().unwrap(),
+                        fixture_mtime(),
+                        "{}",
+                        path.display()
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 2, "expected a full tree, checked {checked}");
+        // Repo samples stay untouched (still present).
+        assert!(root.join("samples/left").is_dir());
+        assert!(root.join("samples/right").is_dir());
     }
 
     #[test]

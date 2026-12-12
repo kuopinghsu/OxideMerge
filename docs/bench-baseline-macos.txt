@@ -1,30 +1,30 @@
-# OxideMerge compare-engine baseline: Apple M5 Max, release-size, 2026-12-11.
-# From target/bench/results.md (commit 5f0c0e1, dirty; rustc 1.100.1; LARGE=0, RUNS=3).
+# OxideMerge compare-engine baseline: Apple M5 Max, macos aarch64, 18 threads, 64 GB memory, release-size, 2026-12-12.
+# OxideMerge 0.9.12 (commit 1bde91a, dirty; rustc 1.100.1; LARGE=0, RUNS=5, WARMUP=1).
 # Compare: make bench BASELINE=docs/bench-baseline-macos.txt
 # That reads this file and does not rewrite it. To replace it: make bench SAVE=docs/bench-baseline-macos.txt
-text-10mb 0.0470
-text-repeated 0.0160
-text-view-10mb 0.4650
-table-10k 0.0080
+text-10mb 0.0469
+text-repeated 0.0162
+text-view-10mb 0.4763
+table-10k 0.0075
 table-10k-position 0.0110
-table-100k 0.1070
-table-100k-position 0.1500
-table-cancel-1m 0.3610
-xml-tree-12k 0.1010
-xml-tree-12k-keyed 0.1180
-xml-tree-view-12k 0.4650
-xml-semantic-12k 0.1050
-merge3-10mb 0.1420
-binary-10mb 0.0020
-binary-moved-unrelated 0.0300
-binary-moved-swap 0.0090
-binary-moved-large 0.1300
-binary-moved-short-shift 0.0050
-binary-moved-wide-shift 0.0020
-binary-moved-firmware 0.0010
-image-4k 0.0820
-folder-small-files 0.3960
-sync-preview-20k 1.6840
-folder-navigation-20k 0.4290
+table-100k 0.1094
+table-100k-position 0.1534
+table-cancel-1m 0.3707
+xml-tree-12k 0.1024
+xml-tree-12k-keyed 0.1176
+xml-tree-view-12k 0.3376
+xml-semantic-12k 0.1049
+merge3-10mb 0.1445
+binary-10mb 0.0021
+binary-moved-unrelated 0.0294
+binary-moved-swap 0.0092
+binary-moved-large 0.1278
+binary-moved-short-shift 0.0043
+binary-moved-wide-shift 0.0015
+binary-moved-firmware 0.0007
+image-4k 0.0798
+folder-small-files 0.3921
+sync-preview-20k 1.2781
+folder-navigation-20k 0.4357
 folder-large-files 0.0080
-folder-mixed 0.0400
+folder-mixed 0.0408

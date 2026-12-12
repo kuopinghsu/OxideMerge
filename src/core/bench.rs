@@ -1190,18 +1190,26 @@ fn linux_memory() -> Option<u64> {
         })
 }
 
+// Same shape as `vcs`: `#[link]` must sit under `#[cfg(windows)]`. A runtime
+// `if !cfg!(windows)` around an unguarded `#[link]` still asks the linker for
+// `kernel32` on macOS/Linux.
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetPhysicallyInstalledSystemMemory(total_kb: *mut u64) -> i32;
+}
+
+#[cfg(windows)]
 fn windows_memory() -> Option<u64> {
-    if !cfg!(windows) {
-        return None;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetPhysicallyInstalledSystemMemory(total_kb: *mut u64) -> i32;
-    }
     let mut kb = 0u64;
     // SAFETY: `kb` is a live slot and the call only writes that integer.
     let ok = unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) };
     (ok != 0 && kb > 0).then_some(kb.saturating_mul(1024))
+}
+
+#[cfg(not(windows))]
+fn windows_memory() -> Option<u64> {
+    None
 }
 
 fn memory_label() -> String {

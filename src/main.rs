@@ -1976,7 +1976,9 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            match scenario.resolve_paths(&root) {
+            // Copy into a private tree with fixed mtimes so captures do not depend on
+            // checkout times or edits under samples/, and never write the repo fixtures.
+            match scenario.materialize_paths(&root) {
                 Ok(p) => paths = p,
                 Err(e) => {
                     eprintln!("error: {e}");

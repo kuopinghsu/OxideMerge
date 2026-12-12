@@ -23,6 +23,19 @@ artifacts=${2:-$work/artifacts}
 mkdir -p "$artifacts"
 artifacts=$(cd "$artifacts" && pwd)
 failed=0
+ok_n=0
+fail_n=0
+skip_n=0
+summary=()
+record() {
+  # record STATUS NAME [DETAIL] — STATUS is ok, FAIL, or SKIP
+  local status=$1 name=$2 detail=${3-}
+  case "$status" in
+    ok) ok_n=$((ok_n + 1)); summary+=("$name  ok${detail:+  ($detail)}") ;;
+    FAIL) fail_n=$((fail_n + 1)); failed=1; summary+=("$name  FAIL${detail:+  $detail}") ;;
+    SKIP) skip_n=$((skip_n + 1)); summary+=("$name  SKIP${detail:+  $detail}") ;;
+  esac
+}
 xvfb=
 cleanup() {
   local status=$?
@@ -117,7 +130,7 @@ check() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     echo "gui-smoke: $name: no answer after ${waited}s"
-    failed=1
+    record FAIL "$name" "no answer after ${waited}s"
     return
   fi
   wait "$pid" || status=$?
@@ -126,28 +139,32 @@ check() {
       grep -qiE 'opengl|glutin|egl|wgl|glx|no suitable|display|winit' "$log"; then
       echo "::warning::gui-smoke: $name: no usable display or OpenGL here; the window was not checked"
       sed 's/^/    /' "$log"
+      record SKIP "$name" "no usable display or OpenGL"
       return
     fi
     echo "gui-smoke: $name: exited with $status before showing anything"
     sed 's/^/    /' "$log"
-    failed=1
+    record FAIL "$name" "exited with $status before showing anything"
     return
   fi
   for p in "${patterns[@]}"; do
     if ! grep -qE -- "$p" "$report"; then
       echo "gui-smoke: $name: expected a line matching: $p"
       sed 's/^/    /' "$report"
-      failed=1
+      record FAIL "$name" "missing expected report line"
       return
     fi
   done
   if grep -q '^error ' "$report"; then
     echo "gui-smoke: $name: the window showed an error"
     sed 's/^/    /' "$report"
-    failed=1
+    record FAIL "$name" "window showed an error"
     return
   fi
-  echo "gui-smoke: $name: ok ($(head -n 1 "$report"))"
+  local detail
+  detail=$(head -n 1 "$report")
+  echo "gui-smoke: $name: ok ($detail)"
+  record ok "$name" "$detail"
 }
 
 check start-page '^busy false' '^view start$' --
@@ -184,11 +201,12 @@ crash_recovery() {
     wait "$pid" 2>/dev/null || true
     if [ "${GUI_SMOKE_STRICT:-0}" != 1 ] && grep -qiE 'opengl|glutin|egl|wgl|glx|no suitable|display|winit' "$log"; then
       echo "::warning::gui-smoke: crash: no usable display or OpenGL here; not checked"
+      record SKIP crash "no usable display or OpenGL"
       return
     fi
     echo "gui-smoke: crash: the program ended before it was killed"
     sed 's/^/    /' "$log"
-    failed=1
+    record FAIL crash "program ended before it was killed"
     return
   fi
   kill -9 "$pid"
@@ -196,7 +214,7 @@ crash_recovery() {
   if [ -z "$snapshot" ] || ! grep -q 'a\.txt' "$snapshot" || ! grep -q 'b\.txt' "$snapshot"; then
     echo "gui-smoke: crash: no snapshot naming a.txt and b.txt after ${waited}s"
     ls -la "$config" "$config/recovery" 2>/dev/null | sed 's/^/    /'
-    failed=1
+    record FAIL crash "no snapshot naming a.txt and b.txt after ${waited}s"
     return
   fi
   # As if the crash were minutes ago, so no running program could still be writing it.
@@ -205,19 +223,37 @@ crash_recovery() {
   if ! grep -qE '^recovery offered \| .*a\.txt ↔ .*b\.txt' "$report" 2>/dev/null; then
     echo "gui-smoke: crash: the next start did not offer the snapshot"
     sed 's/^/    /' "$report" 2>/dev/null || true
-    failed=1
+    record FAIL crash "next start did not offer the snapshot"
     return
   fi
-  [ -f "$snapshot" ] || { echo "gui-smoke: crash: the snapshot went before it was answered"; failed=1; return; }
+  if [ ! -f "$snapshot" ]; then
+    echo "gui-smoke: crash: the snapshot went before it was answered"
+    record FAIL crash "snapshot went before it was answered"
+    return
+  fi
   echo "gui-smoke: crash: ok (snapshot after ${waited}s, offered at the next start)"
+  record ok crash "snapshot after ${waited}s, offered at the next start"
 }
 
 case "$(uname -s)" in
-  MINGW* | MSYS* | CYGWIN*) echo "gui-smoke: crash: skipped on Windows" ;;
+  MINGW* | MSYS* | CYGWIN*)
+    echo "gui-smoke: crash: skipped on Windows"
+    record SKIP crash "Windows"
+    ;;
   *) crash_recovery ;;
 esac
+
+echo
+echo "gui-smoke: summary"
+if [ ${#summary[@]} -gt 0 ]; then
+  for line in "${summary[@]}"; do
+    printf '  %s\n' "$line"
+  done
+fi
+echo "gui-smoke: $ok_n ok, $fail_n failed, $skip_n skipped"
 
 if [ "$failed" != 0 ]; then
   echo "gui-smoke: failed; logs and reports in $artifacts"
   exit 1
 fi
+echo "gui-smoke: ok"

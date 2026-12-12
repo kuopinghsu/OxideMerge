@@ -6153,6 +6153,8 @@ impl FolderView {
         let font_step = (grow * 10.0).round() as u8;
         // The Modified column starts wide enough for a time and the widest "newer" badge, at
         // any font; narrowed with the others, it keeps the whole time and cuts the badge.
+        // A fixed probe (same shape as [`fmt_time`]) keeps the width off the wall clock:
+        // proportional digits vary (1 vs 8), which would shift Size/Ext between captures.
         let (time_w, date_w) = {
             let measure = |text: String, font: FontId| {
                 ui.painter()
@@ -6161,7 +6163,7 @@ impl FolderView {
                     .x
             };
             let time = measure(
-                fmt_time(Some(std::time::SystemTime::now())),
+                "2020-08-08 08:08:08".into(),
                 egui::TextStyle::Body.resolve(ui.style()),
             );
             let badge = (0..n)

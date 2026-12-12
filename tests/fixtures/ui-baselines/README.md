@@ -21,7 +21,9 @@ oxidemerge --diff-screenshots actual.png tests/fixtures/ui-baselines/macos/text-
 ```
 
 The capture script passes `--geometry 1280x800+100+100`, so the window size and outer
-corner stay the same and text antialiasing does not change between runs.
+corner stay the same and text antialiasing does not change between runs. `--ui-test`
+also copies scenario fixtures into a private tree with fixed modification times (the
+repo `samples/` tree is never written) and clears mouse hover so captures stay stable.
 
 Default tolerance: sizes must match; at most 0.2% of pixels may differ; mean absolute
 channel delta ≤ 3. Override with `--diff-tolerance-ratio` / `--diff-tolerance-mean`.

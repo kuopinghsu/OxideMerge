@@ -230,9 +230,10 @@ when both set a size, the program stops. The scripts use `1280x820+100+100`, exc
 baselines, which keep `1280x800+100+100`.
 
 For a single named sample scenario with a fixed theme, locale and window size (developer harness),
-use `--ui-test`. It isolates settings under a temporary `OXIDEMERGE_CONFIG_DIR` when unset, opens
-fixtures from `samples/`, and can save a picture via `--screenshot` (the same path as
-`OXIDEMERGE_SCREENSHOT`):
+use `--ui-test`. It isolates settings under a temporary `OXIDEMERGE_CONFIG_DIR` when unset, copies
+scenario fixtures into a private tree under a fixed name (`oxidemerge-ui-fixtures/<scenario>/…`)
+with fixed modification times (the repo `samples/` tree is never written), clears mouse hover for
+captures, and can save a picture via `--screenshot` (the same path as `OXIDEMERGE_SCREENSHOT`):
 
 ```bash
 oxidemerge --ui-test --scenario text-compare --theme light \
@@ -240,7 +241,8 @@ oxidemerge --ui-test --scenario text-compare --theme light \
 ```
 
 Scenarios: `start`, `text-compare`, `three-way`, `folder`, `identical`, `table`, `binary`, `xml`,
-`image`. Extra paths on the command line replace the scenario fixtures.
+`image`. Extra paths on the command line replace the scenario fixtures and skip that private copy
+(so those runs use the paths you pass, including live `samples/` if you point there).
 
 To compare a capture against a per-platform baseline (without opening the GUI):
 
@@ -263,7 +265,9 @@ it, without a screen grab, once the comparison is done, and then closes. Set
 first; `cmd.view_tree`, `cmd.view_semantic`, `cmd.view_table`, `cmd.view_formatted` and
 `cmd.view_text` show a text compare in that view. Use `OXIDEMERGE_CONFIG_DIR` with a
 `config.json` that sets `language` to take a picture in another language, and `"theme": "Light"`
-for the light pictures of the guide, whatever the system's appearance. For example:
+for the light pictures of the guide, whatever the system's appearance. Hand-run examples that open
+live `samples/` paths (as below) are fine for a one-off picture; they are not mtime-stamped the way
+`make update-snapshots` and `--ui-test` are. For example:
 
 ```bash
 OXIDEMERGE_CONFIG_DIR=/tmp/shots OXIDEMERGE_SCREENSHOT=xml-tree.png \
@@ -296,19 +300,23 @@ OXIDEMERGE_SCREENSHOT=review.png \
 
 Run `make update-snapshots` from the repository root on macOS, Linux, or on Windows (Git Bash, or
 PowerShell or cmd, where `bash` is often WSL) with GNU Make installed. It builds the release binary
-and refreshes the English and Traditional Chinese user guide screenshots. English captures that
-also appear in the top-level `images/` folder (the README screenshots) are copied there too. Run
-`make update-snapshots ARGS="start text"` to refresh selected images in both languages. The command
-validates the requested names before capturing and replaces the guide images after all requested
-captures succeed. On Linux without a display, the script starts Xvfb (install `xvfb` or
-`xorg-x11-server-Xvfb`) and uses Mesa software rendering. On Windows without GNU Make, run
-`cargo build --release`, then `bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`.
-From WSL that command runs the Windows build: the script shares `OXIDEMERGE_SCREENSHOT` and the
-other capture settings through `WSLENV` and uses a Windows path, so the window takes the picture
-and closes. A capture that does not finish within about two minutes is ended with `taskkill` on
-Windows (Git Bash cannot `SIGKILL` a native `.exe`; WSL's process id is not a Win32 pid either)
-and with `kill -KILL` elsewhere; the program also ends itself after a wall-clock deadline if the
-window close is ignored. The three P4V pictures are taken by hand in Perforce.
+and refreshes the English and Traditional Chinese user guide screenshots. As with `--ui-test`, the
+script copies `samples/` into a fixed-name private tree (`oxidemerge-doc-fixtures/…`, separate
+from the ui-test tree) with stamped mtimes, clears hover, and uses `--geometry`, so consecutive
+runs match aside from normal OS font/GPU variance. Path chrome shows that absolute fixture tree,
+not relative `samples/…`. English captures that also appear in the top-level `images/` folder
+(the README screenshots) are copied there too. Run `make update-snapshots ARGS="start text"` to
+refresh selected images in both languages. The command validates the requested names before
+capturing and replaces the guide images after all requested captures succeed. On Linux without a
+display, the script starts Xvfb (install `xvfb` or `xorg-x11-server-Xvfb`) and uses Mesa software
+rendering. On Windows without GNU Make, run `cargo build --release`, then
+`bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`. From WSL that command runs the
+Windows build: the script shares `OXIDEMERGE_SCREENSHOT` and the other capture settings through
+`WSLENV` and uses a Windows path, so the window takes the picture and closes. A capture that does
+not finish within about two minutes is ended with `taskkill` on Windows (Git Bash cannot `SIGKILL`
+a native `.exe`; WSL's process id is not a Win32 pid either) and with `kill -KILL` elsewhere; the
+program also ends itself after a wall-clock deadline if the window close is ignored. The three P4V
+pictures are taken by hand in Perforce.
 
 OxideMerge saves guide screenshots at 1600 pixels wide while preserving their aspect ratio.
 Direct captures with `OXIDEMERGE_SCREENSHOT` use the window's rendered size unless

@@ -205,8 +205,9 @@ Linux 沒有顯示環境時，會自動啟動 Xvfb。設定 `OXIDEMERGE_SMOKE_RE
 `make update-snapshots` 會傳入 `--geometry`，讓視窗每次都以相同大小與外框位置開啟。視窗每次出現在不同位置時，對齊像素格的方式不同，同一段文字的反鋸齒也會不同。`--geometry` 使用 X11 形式：`1280x800` 設定內框大小，`+100+100` 設定外框左上角（從螢幕左上算起），`1280x800+100+100` 則兩者都設定。`-geometry` 與 `-geometry=WIDTHxHEIGHT+X+Y` 是同一個選項。未加此參數時，一般啟動仍會還原上次的位置。加上之後，這次執行會採用該大小與位置（蓋過已儲存的位置），且不會寫入下次啟動。`--window-size` 可與只有位置的值（例如 `+100+100`）併用；兩者都指定大小時，程式會停止。指令稿使用 `1280x820+100+100`，UI 基準圖則維持 `1280x800+100+100`。
 
 若要以固定主題、語系與視窗大小開啟具名的樣本情境（開發用測試框架），請使用 `--ui-test`。
-未設定 `OXIDEMERGE_CONFIG_DIR` 時會隔離到暫存設定目錄，從 `samples/` 開啟樣本，並可用
-`--screenshot` 存圖（等同 `OXIDEMERGE_SCREENSHOT`）：
+未設定 `OXIDEMERGE_CONFIG_DIR` 時會隔離到暫存設定目錄，並把該情境的樣本複製到固定名稱的私有樹
+（`oxidemerge-ui-fixtures/<scenario>/…`），加上固定的修改時間（不會寫入儲存庫的 `samples/`），
+擷取時會清除滑鼠懸停，並可用 `--screenshot` 存圖（等同 `OXIDEMERGE_SCREENSHOT`）：
 
 ```bash
 oxidemerge --ui-test --scenario text-compare --theme light \
@@ -214,7 +215,8 @@ oxidemerge --ui-test --scenario text-compare --theme light \
 ```
 
 情境：`start`、`text-compare`、`three-way`、`folder`、`identical`、`table`、`binary`、`xml`、
-`image`。若命令列另給路徑，會取代該情境的預設樣本。
+`image`。若命令列另給路徑，會取代該情境的預設樣本，並略過上述私有複製（因此會使用你傳入的
+路徑；若指向活的 `samples/`，則直接開啟那裡）。
 
 要比對擷取結果與各平台基準圖（不開啟 GUI）：
 
@@ -236,7 +238,9 @@ oxidemerge --diff-screenshots actual.png tests/fixtures/ui-baselines/macos/text-
 設為命令的標籤鍵（例如 `cmd.sync_folders`），會先執行該命令；`cmd.view_tree`、`cmd.view_semantic`、
 `cmd.view_table`、`cmd.view_formatted` 與 `cmd.view_text` 會將文字比較切換到對應的檢視。搭配
 `OXIDEMERGE_CONFIG_DIR` 與設定 `language` 的 `config.json`，即可擷取其他語言的畫面；設定
-`"theme": "Light"` 則不論系統外觀，都能擷取使用手冊所用的淺色畫面。例如：
+`"theme": "Light"` 則不論系統外觀，都能擷取使用手冊所用的淺色畫面。下列手動範例直接開啟活的
+`samples/` 路徑，適合臨時擷取一張圖；它們不會像 `make update-snapshots` 與 `--ui-test` 那樣
+蓋上固定的修改時間。例如：
 
 ```bash
 OXIDEMERGE_CONFIG_DIR=/tmp/shots OXIDEMERGE_SCREENSHOT=xml-tree.png \
@@ -267,9 +271,13 @@ OXIDEMERGE_SCREENSHOT=review.png \
 
 在 macOS、Linux，或在 Windows（Git Bash，或 PowerShell／cmd；後者的 `bash` 通常是 WSL）上，
 於已安裝 GNU Make 的環境從儲存庫根目錄執行 `make update-snapshots`，即可建置發行版並更新英文與
-繁體中文使用手冊的畫面截圖。英文截圖若已存在於頂層的 `images/`（README 用圖），也會一併更新到
-該處。若只要更新兩種語言的指定圖片，請執行 `make update-snapshots ARGS="start text"`。指令會先
-檢查指定的圖片名稱，等所有截圖都成功後才替換手冊中的圖片。在沒有顯示器的 Linux 上，腳本會啟動 Xvfb（請安裝 `xvfb` 或
+繁體中文使用手冊的畫面截圖。與 `--ui-test` 相同，腳本會把 `samples/` 複製到固定名稱的私有樹
+（`oxidemerge-doc-fixtures/…`，與 ui-test 的樹分開）並蓋上固定的修改時間、清除懸停，並傳入
+`--geometry`，因此連續執行的畫面會一致（仍可能有一般的作業系統字型／GPU 差異）。路徑列顯示的是
+該私有樹的絕對路徑，不是相對的 `samples/…`。英文截圖若已存在於頂層的 `images/`（README 用圖），
+也會一併更新到該處。若只要更新兩種語言的指定圖片，請執行
+`make update-snapshots ARGS="start text"`。指令會先檢查指定的圖片名稱，等所有截圖都成功後才替換
+手冊中的圖片。在沒有顯示器的 Linux 上，腳本會啟動 Xvfb（請安裝 `xvfb` 或
 `xorg-x11-server-Xvfb`），並使用 Mesa 軟體繪製。若 Windows 未安裝 GNU Make，請先執行
 `cargo build --release`，再執行 `bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`。
 從 WSL 執行時跑的是 Windows 版程式：腳本會透過 `WSLENV` 傳入 `OXIDEMERGE_SCREENSHOT` 與其餘截圖

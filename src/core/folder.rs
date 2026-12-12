@@ -949,7 +949,7 @@ impl<'a> Scanner<'a> {
                 is_dir && self.fopts.recursive && (all || self.fopts.include_unique_subfolders);
             items.push(item);
             if descend || listed.full() {
-                listed.flush(&self.progress, walk.queue);
+                listed.flush(self.progress, walk.queue);
             }
             if descend {
                 // A folder on another volume than its parent (one mounted there) may match
@@ -984,7 +984,7 @@ impl<'a> Scanner<'a> {
                 }
             }
         }
-        listed.flush(&self.progress, walk.queue);
+        listed.flush(self.progress, walk.queue);
     }
 
     /// Marks a folder as fully scanned; `aggregate` derives its status from the children.

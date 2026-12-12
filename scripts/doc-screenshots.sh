@@ -12,9 +12,11 @@
 # `xorg-x11-server-Xvfb`) with Mesa software rendering. A Windows build launched from WSL is
 # given Windows paths and the OXIDEMERGE_* variables via WSLENV; otherwise the window opens as
 # a normal session and never takes the picture or closes.
-# The steps of OXIDEMERGE_SCREENSHOT_COMMAND set up what each picture shows; see "Window tests"
-# in docs/development.md. The three P4V pictures are of Perforce's own program and are not
-# taken here.
+# Each run copies samples/ into a fixed-name private tree with stamped mtimes (repo fixtures are
+# never written), clears hover via OXIDEMERGE_SCREENSHOT, and uses --geometry so captures stay
+# identical across runs. The steps of OXIDEMERGE_SCREENSHOT_COMMAND set up what each picture
+# shows; see "Window tests" in docs/development.md. The three P4V pictures are of Perforce's
+# own program and are not taken here.
 set -euo pipefail
 
 exe=
@@ -40,6 +42,8 @@ esac
 
 # Keep generated fixture paths out of the home folder shown in the screenshots.
 # On WSL the folder is on the Windows drive, so the .exe gets a drive path rather than \\wsl$.
+# Fixture copies use a fixed directory name (no mktemp suffix) so path chrome stays identical
+# across runs; config/logs/pngs still go under a disposable work dir.
 if [ "$wsl_windows" = 1 ]; then
   win_temp=$(cmd.exe /c 'echo %TEMP%')
   win_temp=${win_temp//$'\r'/}
@@ -47,14 +51,17 @@ if [ "$wsl_windows" = 1 ]; then
   win_temp=${win_temp%"${win_temp##*[![:space:]]}"}
   win_temp=${win_temp%\\}
   [ -n "$win_temp" ] || { echo "could not find the Windows TEMP folder" >&2; exit 2; }
-  work=$(mktemp -d "$(wslpath -u "$win_temp" | tr -d '\r\n')/oxidemerge-shots.XXXXXX")
+  win_temp_u=$(wslpath -u "$win_temp" | tr -d '\r\n')
+  work=$(mktemp -d "$win_temp_u/oxidemerge-shots.XXXXXX")
+  fixtures=$win_temp_u/oxidemerge-doc-fixtures
 else
   work=$(mktemp -d)
+  fixtures=${TMPDIR:-/tmp}/oxidemerge-doc-fixtures
 fi
 xvfb=
 cleanup() {
   [ -z "$xvfb" ] || kill "$xvfb" 2>/dev/null || true
-  rm -rf "$work"
+  rm -rf "$work" "$fixtures"
 }
 trap cleanup EXIT
 
@@ -96,14 +103,17 @@ if [ "$wsl_windows" = 0 ] && [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] 
 fi
 
 native_work=$work
+native_fixtures=$fixtures
 if [ -n "$exe" ]; then
   native_work=$(cygpath -am "$work")
+  native_fixtures=$(cygpath -am "$fixtures")
   # The app receives native paths for absolute arguments and keeps the screenshot steps verbatim
   # (including `select:src/...` and `click:...` values that look like Unix paths to MSYS).
   export MSYS2_ARG_CONV_EXCL='*'
   export MSYS2_ENV_CONV_EXCL='OXIDEMERGE_CONFIG_DIR;OXIDEMERGE_SCREENSHOT;OXIDEMERGE_SCREENSHOT_COMMAND;OXIDEMERGE_SCREENSHOT_WIDTH'
 elif [ "$wsl_windows" = 1 ]; then
   native_work=$(wslpath -w "$work" | tr -d '\r\n')
+  native_fixtures=$(wslpath -w "$fixtures" | tr -d '\r\n')
   # Already Windows paths. A /p flag would translate them a second time.
   # Screenshot steps stay verbatim: `select:src/...` must not be rewritten as a path.
   spec="OXIDEMERGE_CONFIG_DIR:OXIDEMERGE_SCREENSHOT:OXIDEMERGE_SCREENSHOT_WIDTH:OXIDEMERGE_SCREENSHOT_COMMAND"
@@ -121,6 +131,35 @@ elif [ "$wsl_windows" = 1 ]; then
   fi
   export WSLENV="$spec${rest:+:$rest}"
 fi
+
+# Private copies of samples/ with fixed mtimes (matches ui-test: 2023-11-14 22:13:20 UTC).
+# Repo samples are never written; Modified-column chrome stays identical across runs.
+rm -rf "$fixtures"
+mkdir -p "$fixtures"
+for tree in samples/left samples/right samples/three samples/tables samples/sync \
+  samples/web samples/xml samples/rules; do
+  mkdir -p "$fixtures/$(dirname "$tree")"
+  cp -R "$tree" "$fixtures/$tree"
+done
+p4demo=$fixtures/p4demo
+mkdir -p "$p4demo"
+printf '# Server settings\nhost = localhost\nport = 8080\ntimeout = 30\nlog_level = info\n' \
+  > "$p4demo/tmp.4821.base.txt"
+printf '# Server settings\nhost = localhost\nport = 9090\ntimeout = 30\nlog_level = warn\n' \
+  > "$p4demo/tmp.4821.theirs.txt"
+printf '# Server settings\nhost = localhost\nport = 8081\ntimeout = 60\nlog_level = info\n' \
+  > "$p4demo/yours.txt"
+stamp_mtime() {
+  local path=$1
+  if touch -d '@1700000000' "$path" 2>/dev/null; then
+    return 0
+  fi
+  TZ=UTC touch -t 202311142213.20 "$path"
+}
+# Directories first so files keep the stamp after parent updates on some platforms.
+find "$fixtures" \( -type d -o -type f \) -print | awk '{ print length, $0 }' | sort -nr | while read -r _ path; do
+  stamp_mtime "$path"
+done
 
 # Whether a background OxideMerge started from this shell is still alive.
 pid_alive() {
@@ -168,15 +207,6 @@ stop_pid() {
   wait "$pid" 2>/dev/null || true
   return 0
 }
-p4demo=$work/p4demo
-mkdir -p "$p4demo"
-printf '# Server settings\nhost = localhost\nport = 8080\ntimeout = 30\nlog_level = info\n' \
-  > "$p4demo/tmp.4821.base.txt"
-printf '# Server settings\nhost = localhost\nport = 9090\ntimeout = 30\nlog_level = warn\n' \
-  > "$p4demo/tmp.4821.theirs.txt"
-printf '# Server settings\nhost = localhost\nport = 8081\ntimeout = 60\nlog_level = info\n' \
-  > "$p4demo/yours.txt"
-
 recent='"recent_compares":[["samples/left","samples/right"],["samples/left/src/main.rs","samples/right/src/main.rs"],["samples/three/left.txt","samples/three/base.txt","samples/three/right.txt"],["samples/left/picture.png","samples/right/picture.png"]]'
 remote='"recent_remotes":[{"protocol":"sftp","host":"build.example.com","port":"2222","user":"ann","sign_in":"password"}]'
 failed=0
@@ -223,41 +253,46 @@ shot() {
 }
 
 # Use the same recipes to validate requests and to take the pictures.
+# Paths point at the stamped fixture copies (absolute), not the live samples/ tree.
 guide_shots() {
-  local recipe=$1 L=samples/left R=samples/right
+  local recipe=$1
+  local L=$native_fixtures/samples/left R=$native_fixtures/samples/right
+  local three=$native_fixtures/samples/three tables=$native_fixtures/samples/tables
+  local sync=$native_fixtures/samples/sync web=$native_fixtures/samples/web
+  local xml=$native_fixtures/samples/xml p4=$native_fixtures/p4demo
   "$recipe" start "$recent" ""
   "$recipe" dialog "$recent" "menu.open"
   "$recipe" sftp-connect "$recent,$remote" "menu.open_remote"
-  "$recipe" text "" "" $L/src/main.rs $R/src/main.rs
-  "$recipe" inline "" "click:cmd.inline_view" $L/src/main.rs $R/src/main.rs
-  "$recipe" p4-diff "" "" --dl Depot --dr Workspace $L/src/main.rs $R/src/main.rs
-  "$recipe" theme-editor "" "theme.edit" $L/src/main.rs $R/src/main.rs
-  "$recipe" csv "" "cmd.next_diff" samples/tables/orders.oxmproj
-  "$recipe" three "" "" samples/three/left.txt samples/three/base.txt samples/three/right.txt
+  "$recipe" text "" "" "$L/src/main.rs" "$R/src/main.rs"
+  "$recipe" inline "" "click:cmd.inline_view" "$L/src/main.rs" "$R/src/main.rs"
+  "$recipe" p4-diff "" "" --dl Depot --dr Workspace "$L/src/main.rs" "$R/src/main.rs"
+  "$recipe" theme-editor "" "theme.edit" "$L/src/main.rs" "$R/src/main.rs"
+  "$recipe" csv "" "cmd.next_diff" "$tables/orders.oxmproj"
+  "$recipe" three "" "" "$three/left.txt" "$three/base.txt" "$three/right.txt"
   "$recipe" verify "" "click:drawer.toggle;click:analysis.merge_verification;click:analysis.preview_merge" \
-    samples/three/left.txt samples/three/base.txt samples/three/right.txt
-  "$recipe" conflict "" "" samples/three/conflict.txt
-  "$recipe" p4-merge "" "" "$native_work/p4demo/tmp.4821.base.txt" "$native_work/p4demo/tmp.4821.theirs.txt" \
-    "$native_work/p4demo/yours.txt" "$native_work/p4demo/tmp.4821.result.txt"
-  "$recipe" folder "" "" $L $R
-  "$recipe" docked '"folder_file_pane":true' "select:src/main.rs" $L $R
-  "$recipe" review "" "select:src/main.rs;click:drawer.toggle" $L $R
-  "$recipe" baseline "" "select:src/main.rs;click:drawer.toggle;click:baseline.title;click:impact.title;click:baseline.important;type:config;click:baseline.compare" $L $R
-  "$recipe" alldiffs "" "cmd.all_diffs" -r $L $R
-  "$recipe" sync "" "cmd.sync_folders" samples/sync/source samples/sync/destination
-  "$recipe" binary-compact '"text_layout":"Compact"' "" $L/bin/firmware.bin $R/bin/firmware.bin
-  "$recipe" binary-aligned '"text_layout":"Aligned"' "" $L/bin/firmware.bin $R/bin/firmware.bin
-  "$recipe" image "" "" $L/picture.png $R/picture.png
-  "$recipe" web "" "" samples/web/left.html samples/web/right.html
-  "$recipe" rules-off "" "" $L/logs/build.log $R/logs/build.log
-  RULES=1 "$recipe" rules-on '"rules":"Build logs"' "" $L/logs/build.log $R/logs/build.log
-  RULES=1 "$recipe" rules '"rules":"Build logs"' "cmd.edit_rules" $L/logs/build.log $R/logs/build.log
+    "$three/left.txt" "$three/base.txt" "$three/right.txt"
+  "$recipe" conflict "" "" "$three/conflict.txt"
+  "$recipe" p4-merge "" "" "$p4/tmp.4821.base.txt" "$p4/tmp.4821.theirs.txt" \
+    "$p4/yours.txt" "$p4/tmp.4821.result.txt"
+  "$recipe" folder "" "" "$L" "$R"
+  "$recipe" docked '"folder_file_pane":true' "select:src/main.rs" "$L" "$R"
+  "$recipe" review "" "select:src/main.rs;click:drawer.toggle" "$L" "$R"
+  "$recipe" baseline "" "select:src/main.rs;click:drawer.toggle;click:baseline.title;click:impact.title;click:baseline.important;type:config;click:baseline.compare" "$L" "$R"
+  "$recipe" alldiffs "" "cmd.all_diffs" -r "$L" "$R"
+  "$recipe" sync "" "cmd.sync_folders" "$sync/source" "$sync/destination"
+  "$recipe" binary-compact '"text_layout":"Compact"' "" "$L/bin/firmware.bin" "$R/bin/firmware.bin"
+  "$recipe" binary-aligned '"text_layout":"Aligned"' "" "$L/bin/firmware.bin" "$R/bin/firmware.bin"
+  "$recipe" image "" "" "$L/picture.png" "$R/picture.png"
+  "$recipe" web "" "" "$web/left.html" "$web/right.html"
+  "$recipe" rules-off "" "" "$L/logs/build.log" "$R/logs/build.log"
+  RULES=1 "$recipe" rules-on '"rules":"Build logs"' "" "$L/logs/build.log" "$R/logs/build.log"
+  RULES=1 "$recipe" rules '"rules":"Build logs"' "cmd.edit_rules" "$L/logs/build.log" "$R/logs/build.log"
   RULES=1 "$recipe" rules-editor '"rules":"Build logs"' "cmd.edit_rules;click:btn.edit" \
-    $L/logs/build.log $R/logs/build.log
-  "$recipe" semantic "" "cmd.view_semantic" $L/config/app.json $R/config/app.json
-  "$recipe" xml-tree "" "cmd.view_tree" samples/xml/catalog-left.xml samples/xml/catalog-right.xml
+    "$L/logs/build.log" "$R/logs/build.log"
+  "$recipe" semantic "" "cmd.view_semantic" "$L/config/app.json" "$R/config/app.json"
+  "$recipe" xml-tree "" "cmd.view_tree" "$xml/catalog-left.xml" "$xml/catalog-right.xml"
   "$recipe" xml-collection "" "cmd.view_tree;click:analysis.tree_matching;click:analysis.tree_keys;type:book@id;key:Escape;click:<cat:catalog>;click:analysis.tree_collection" \
-    samples/xml/catalog-left.xml samples/xml/catalog-right.xml
+    "$xml/catalog-left.xml" "$xml/catalog-right.xml"
 }
 
 contains_name() {

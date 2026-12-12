@@ -14940,7 +14940,7 @@ fn options_keep_their_size(screen: egui::Vec2) {
 /// The theme editor closes only by its own buttons: a click on the backdrop, as when a color
 /// picker is dismissed, or Escape keeps it open with its edits; and quitting keeps its colors.
 #[test]
-fn theme_editor_edits_survive_a_stray_click_escape_and_quitting() {
+fn theme_editor_edits_survive_a_stray_click_and_quitting() {
     let mut gui = Gui::start("theme_editor_stray", None);
     gui.menu(&[tr("menu.view"), tr("view.theme"), tr("theme.edit")]);
     gui.settle();
@@ -14953,12 +14953,6 @@ fn theme_editor_edits_survive_a_stray_click_escape_and_quitting() {
         .ui
         .insert("accent".into(), "#123456".into());
     gui.settle();
-    gui.key(Modifiers::NONE, Key::Escape);
-    gui.settle();
-    assert!(
-        gui.shows_text(tr("theme.editor")),
-        "Escape keeps the editor open"
-    );
     // A click in a corner of the window, on the backdrop.
     let corner = egui::pos2(4.0, gui.screen.y - 4.0);
     gui.click_at(corner);
@@ -14978,6 +14972,61 @@ fn theme_editor_edits_survive_a_stray_click_escape_and_quitting() {
             .map(String::as_str),
         Some("#123456"),
         "quitting keeps the colors"
+    );
+}
+
+/// Escape closes the theme editor like Cancel, unless a hex code is focused — then it leaves
+/// the field first so an unread code is said rather than the whole edit dropped.
+#[test]
+fn theme_editor_escape_closes_like_cancel_after_leaving_a_hex_field() {
+    let mut gui = Gui::start("theme_editor_escape", None);
+    let original = gui
+        .app
+        .cfg
+        .light_colors
+        .ui
+        .get("accent")
+        .cloned();
+    gui.menu(&[tr("menu.view"), tr("view.theme"), tr("theme.edit")]);
+    gui.settle();
+    gui.app
+        .options_dlg
+        .as_mut()
+        .unwrap()
+        .cfg
+        .light_colors
+        .ui
+        .insert("accent".into(), "#123456".into());
+    gui.settle();
+    let hex = gui
+        .widgets
+        .iter()
+        .find(|w| w.label.starts_with('#'))
+        .map(|w| w.label.clone())
+        .expect("a color field");
+    gui.click(&hex);
+    gui.settle();
+    gui.key(CMD, Key::A);
+    gui.type_text("#12");
+    gui.settle();
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.settle();
+    assert!(
+        gui.shows_text(tr("theme.editor")),
+        "Escape leaves the hex field first"
+    );
+    let bad = crate::ui::theme_file::ThemeError::BadColor {
+        key: "ui.bar_background".into(),
+        value: "#12".into(),
+    };
+    assert!(gui.shows_text(&bad.to_string()), "no message for #12");
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.settle();
+    assert!(gui.app.options_dlg.is_none(), "Escape closes like Cancel");
+    assert_eq!(
+        gui.app.cfg.light_colors.ui.get("accent").cloned(),
+        original,
+        "Cancel puts the colors back"
     );
 }
 

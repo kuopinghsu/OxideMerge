@@ -18825,16 +18825,30 @@ impl OxideMergeApp {
                 });
             });
         });
-        // The theme editor closes only by its own buttons: a click beside a color picker, which
-        // lands on the backdrop, or Escape typed to leave a hex code would drop every edit. The
-        // options close with Escape, but not with a click beside them, which would drop their
-        // draft, theme edits kept in it included.
-        let escape = || {
-            modal.is_top_modal
-                && !modal.any_popup_open
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        };
-        let close = leave || (!editing_theme && (modal.response.should_close() || escape()));
+        // Escape closes like Cancel. A click beside a color picker lands on the backdrop and must
+        // not drop every edit, so the theme editor ignores that. Escape while a field is focused
+        // leaves it first (egui already clears focus; an unread hex code is said rather than the
+        // whole edit dropped); a second Escape then closes. Typing is remembered from last
+        // frame, because Escape has already cleared focus by the time this runs. The options
+        // close with Escape, but not with a click beside them, which would drop their draft,
+        // theme edits kept in it included.
+        let typing_key = egui::Id::unique("theme_editor_was_typing");
+        let was_typing = editing_theme
+            && ctx
+                .data(|d| d.get_temp::<bool>(typing_key))
+                .unwrap_or(false);
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let close = leave
+            || (escape && !was_typing)
+            || (!editing_theme && modal.response.should_close());
+        if editing_theme {
+            let typing = widgets::typing(ctx);
+            ctx.data_mut(|d| d.insert_temp(typing_key, typing));
+        } else {
+            ctx.data_mut(|d| d.remove_temp::<bool>(typing_key));
+        }
         if editing_theme && (apply || close) {
             if let Some((tab, original)) = d.theme_return.take() {
                 d.tab = tab;
@@ -19714,7 +19728,7 @@ impl eframe::App for OxideMergeApp {
     /// modifiers, which would leave a button focused and the view's keys off.
     ///
     /// Also notes whether the frame answers input, which [`FrameFloor`] paces apart from others.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.screenshot.is_some() || self.smoke.is_some() {
             // Ignore the desktop pointer so it cannot leave hover highlights in a capture.
             // The screenshot plugin adds scripted clicks later, inside egui's input hook.
@@ -19729,6 +19743,15 @@ impl eframe::App for OxideMergeApp {
                         | egui::Event::Touch { .. }
                 )
             });
+            // Clear any prior hover every frame unless a scripted click is in flight
+            // (PointerGone before that click would drop its position). Filtering moves alone
+            // leaves the last position in egui, so a real cursor would tint rows/buttons.
+            let scripting = ctx
+                .with_plugin(|p: &mut super::screenshot_steps::StepPlugin| p.clicking())
+                .unwrap_or(false);
+            if !scripting {
+                raw.events.push(egui::Event::PointerGone);
+            }
         }
         self.input_frame = !raw.events.is_empty()
             || !raw.dropped_files.is_empty()

@@ -48,11 +48,12 @@ DIST_DIR    := dist/$(DIST_NAME)
         languages dist appimage user-guide user-guide-pdf update-snapshots clean
 
 # Print through Make so the help text is literal in every shell.
+# Keep every help line ≤ 80 columns (only $(VERSION) expands).
 define HELP_TEXT
 OxideMerge $(VERSION) - make targets
   all               Release build (default, same as release)
-  release           Optimized build in $(RELEASE_BIN), quick to build
-  opt-size          Size-tuned build, as CI packages it, in $(SIZE_BIN)
+  release           Optimized build in target/release/, quick to build
+  opt-size          Size-tuned build in target/release-size/, as CI packages
   build             Debug build
                     Add PERF_LOG=1 to include the performance log
   run               Run the debug build, pass arguments with ARGS="left right"
@@ -68,32 +69,44 @@ OxideMerge $(VERSION) - make targets
   demo-web-headings Web page compare of renamed, moved and re-levelled headings
   demo-web-tables   Web page compare of tables: changed cells, rows and columns
   test              Run the unit, window and command line tests
-  gui-smoke         Open real windows for each primary compare mode (needs a display or Xvfb)
+  gui-smoke         Open real windows for each primary compare mode
+                    (needs a display or Xvfb)
   ui-smoke          Same as gui-smoke
-  ui-baselines      Capture/compare --ui-test scenario screenshots (UPDATE=1 to write baselines)
+  ui-baselines      Capture/compare --ui-test scenario screenshots
+                    (UPDATE=1 to write baselines)
   ci-baselines      Same as ui-baselines
-  bench             Compare-engine benchmarks (release-size); see docs/benchmarks.md
-  bench-quick       Same benches with --release (faster to build, not package timing)
+  bench             Compare-engine benchmarks (release-size);
+                    see docs/benchmarks.md
+  bench-quick       Same benches with --release
+                    (faster to build, not package timing)
                     Pass LARGE=1|2|3 ONLY=text RUNS=5 WARMUP=1
-                    SAVE=path writes a baseline with the machine and run; BASELINE=path only compares
-                    Default is 5 measured runs after 1 uncounted warmup (RUNS=3 WARMUP=0 for the old timing)
+                    SAVE=path writes a baseline with the machine and run;
+                    BASELINE=path only compares
+                    Default is 5 measured runs after 1 uncounted warmup
+                    (RUNS=3 WARMUP=0 for the old timing)
   docker-test       Check Linux in a Docker container, with real test servers
   check             Type-check all targets
   check-platforms   Type-check for Windows, macOS and Linux
   lint              Clippy with warnings treated as errors
   deny              cargo-deny: licenses, bans, sources and advisories
   fmt / fmt-check   Format the code / verify formatting
-  release-check     Before pushing a tag: version, changelog notes and release date
-  ci                check + lint + test + deny (+ release-check on the release tag)
+  release-check     Before pushing a tag: version, changelog notes and
+                    release date
+  ci                check + lint + test + deny
+                    (+ release-check on the release tag)
   install           cargo install into ~/.cargo/bin
   uninstall         Remove the installed binary
-  shell-register    Install, then add the file manager entries (Explorer, Finder, Linux)
+  shell-register    Install, then add the file manager entries
+                    (Explorer, Finder, Linux)
   shell-unregister  Remove the file manager entries
   languages         List the available UI languages
-  dist              Size-tuned build packaged into dist/$(DIST_NAME)
-  appimage          Linux AppImage in dist/ for RHEL 8+ (in Docker when it answers)
-  appimage-native   Linux AppImage built on this Linux host (needs its glibc or newer)
-  user-guide        User guide PDF files (English, Traditional Chinese) in dist/
+  dist              Size-tuned build packaged into dist/<name>-<os>-<arch>
+  appimage          Linux AppImage in dist/ for RHEL 8+
+                    (in Docker when it answers)
+  appimage-native   Linux AppImage built on this Linux host
+                    (needs its glibc or newer)
+  user-guide        User guide PDF files (English, Traditional Chinese)
+                    in dist/
   user-guide-pdf    The latest user guide PDF files in docs/dist, to commit
   update-snapshots  Refresh guide images (and README images/ for English)
                     (macOS, Windows, or Linux; Linux starts Xvfb when needed)

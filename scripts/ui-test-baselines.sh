@@ -59,6 +59,11 @@ if [ -z "${DISPLAY:-}" ] && [ "$(uname -s)" = Linux ]; then
 fi
 
 failed=0
+ok_n=0
+fail_n=0
+skip_n=0
+wrote_n=0
+summary=()
 for scenario in "${scenarios[@]}"; do
   actual=$work/$scenario.png
   baseline=$base_dir/$scenario.png
@@ -68,27 +73,53 @@ for scenario in "${scenarios[@]}"; do
     --geometry 1280x800+100+100 --screenshot "$actual"; then
     echo "ui-test-baselines: $scenario: capture failed" >&2
     failed=1
+    fail_n=$((fail_n + 1))
+    summary+=("$scenario  FAIL  capture failed")
     continue
   fi
   if [ ! -f "$actual" ]; then
     echo "ui-test-baselines: $scenario: no screenshot written" >&2
     failed=1
+    fail_n=$((fail_n + 1))
+    summary+=("$scenario  FAIL  no screenshot written")
     continue
   fi
   if [ "$update" -eq 1 ]; then
     cp "$actual" "$baseline"
     echo "ui-test-baselines: $scenario: wrote $baseline"
+    wrote_n=$((wrote_n + 1))
+    summary+=("$scenario  wrote $baseline")
     continue
   fi
   if [ ! -f "$baseline" ]; then
     echo "ui-test-baselines: $scenario: no baseline at $baseline (run with --update)"
+    skip_n=$((skip_n + 1))
+    summary+=("$scenario  SKIP  no baseline (run with --update)")
     continue
   fi
   if ! "$bin" --diff-screenshots "$actual" "$baseline"; then
     echo "ui-test-baselines: $scenario: differs from baseline" >&2
     failed=1
+    fail_n=$((fail_n + 1))
+    summary+=("$scenario  FAIL  differs from baseline")
+  else
+    ok_n=$((ok_n + 1))
+    summary+=("$scenario  ok")
   fi
 done
+
+echo
+echo "ui-test-baselines: summary ($platform)"
+if [ ${#summary[@]} -gt 0 ]; then
+  for line in "${summary[@]}"; do
+    printf '  %s\n' "$line"
+  done
+fi
+if [ "$update" -eq 1 ]; then
+  echo "ui-test-baselines: $wrote_n wrote, $fail_n failed"
+else
+  echo "ui-test-baselines: $ok_n ok, $fail_n failed, $skip_n skipped"
+fi
 
 if [ "$failed" -ne 0 ]; then
   echo "ui-test-baselines: failed" >&2
