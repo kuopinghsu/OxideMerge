@@ -2839,6 +2839,9 @@ fn a_read_only_side_is_not_offered_as_the_destination() {
         !g.shows_text(tr("folder_sync.planning"))
     });
     assert!(gui.shows(tr("folder_sync.apply")));
+    // The new plan changes the dialog's height, and it recenters over the next frames. A click
+    // taken before that lands beside Close and leaves the preview up.
+    assert!(gui.resting_rect(tr("btn.close")).is_some());
     gui.click(tr("btn.close"));
     assert!(!gui.shows_text(tr("folder_sync.preview_only")));
 }
