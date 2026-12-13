@@ -23,6 +23,12 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use ui::app::{OpenRequest, OxideMergeApp};
 
+// glibc and the Windows system allocator are slow for the many small strings a
+// compare builds. Linux and Windows use mimalloc; macOS keeps its own.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Clone, Copy, ValueEnum)]
 enum MethodArg {
     Full,

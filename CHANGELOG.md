@@ -7,6 +7,11 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- On Linux and Windows the program allocates with mimalloc. A compare builds many small
+  strings (lines, table cells, keys), and the system allocator is slow at that. In a 12-thread
+  aarch64 container, a release build compares 300,000 repeated lines in 0.015 s instead of
+  0.026 s, matches 100,000 keyed rows in 0.100 s instead of 0.154 s, and stops a match of
+  about two million records in 0.232 s instead of 0.472 s.
 - A folder sync plan no longer opens every file to learn its size, time and volume. macOS reads
   the directory in one bulk listing. Windows reads the directory listing and takes the volume
   from one open of that directory. A symbolic link is still read on its own, and on Windows a

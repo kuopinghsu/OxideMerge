@@ -85,6 +85,11 @@ webpki-roots = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+# glibc and the Windows system allocator are slow for the many small strings a
+# compare builds (a line, a table cell, a key). Linux and Windows use mimalloc.
+mimalloc = { version = "0.1.52", default-features = false }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "0.6"
 winit = { version = "0.30", default-features = false, features = ["x11"] }
