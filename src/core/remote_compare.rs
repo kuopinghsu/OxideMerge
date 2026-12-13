@@ -829,6 +829,7 @@ fn verify_file(
             depth: 0,
             parent: None,
             children: Vec::new(),
+            byte_sha256: [None, None, None],
         };
         folder::compare_files_with_cancel(&paths, &item, fopts, dopts, norm, Some(stop))?.0
             == CmpStatus::Identical

@@ -874,12 +874,14 @@ fn diff_images(dir: &Path) -> String {
 }
 
 fn preview_sync(dir: &Path) -> String {
-    use super::folder_sync::{self, Scope, Side, SyncMode, SyncPolicy};
+    use super::folder_sync::{self, Side, SyncMode, SyncPolicy};
     let roots = [dir.join("left"), dir.join("right")];
+    let fopts = FolderOptions::default();
+    let compared_at = std::time::SystemTime::now();
     let items = Scanner {
         roots: &roots,
         filter: &FileFilter::parse_mask("*.*"),
-        fopts: &FolderOptions::default(),
+        fopts: &fopts,
         dopts: &DiffOptions::default(),
         progress: &Progress::default(),
     }
@@ -889,11 +891,7 @@ fn preview_sync(dir: &Path) -> String {
         mode: SyncMode::Mirror,
         source: Side::Left,
     };
-    let scope = Scope {
-        complete: true,
-        content_checked: true,
-        ..Scope::default()
-    };
+    let scope = sync_scope(&roots, compared_at, fopts.method.trusts_identical_bytes());
     let stop = std::sync::atomic::AtomicBool::new(false);
     let plan = folder_sync::plan(&items, &roots, policy, scope, &stop).unwrap();
     format!(
@@ -904,9 +902,29 @@ fn preview_sync(dir: &Path) -> String {
     )
 }
 
+/// The scope a folder sync uses after this compare: clocks probed, and identical bytes trusted
+/// only when the compare method proved them.
+fn sync_scope(
+    roots: &[PathBuf],
+    compared_at: std::time::SystemTime,
+    content_checked: bool,
+) -> super::folder_sync::Scope {
+    use super::folder_sync::Scope;
+    let (root_clocks, root_devs) =
+        super::folder_sync::probe_compare_roots(roots, [true, true], compared_at);
+    Scope {
+        complete: true,
+        content_checked,
+        compared_at: Some(compared_at),
+        root_clocks,
+        root_devs,
+        ..Scope::default()
+    }
+}
+
 /// Plans and applies a mirror into a fresh copy of the right folder, so every run starts the same.
 fn apply_sync(dir: &Path) -> String {
-    use super::folder_sync::{self, Scope, Side, SyncMode, SyncOutcome, SyncPolicy};
+    use super::folder_sync::{self, Side, SyncMode, SyncOutcome, SyncPolicy};
     let work = dir.join("work");
     let journal = dir.join("journal");
     let _ = std::fs::remove_dir_all(&work);
@@ -917,11 +935,13 @@ fn apply_sync(dir: &Path) -> String {
         std::fs::copy(entry.path(), work.join(entry.file_name())).unwrap();
     }
     let roots = [dir.join("left"), work.clone()];
+    let fopts = FolderOptions::default();
+    let compared_at = std::time::SystemTime::now();
     let started = Instant::now();
     let items = Scanner {
         roots: &roots,
         filter: &FileFilter::parse_mask("*.*"),
-        fopts: &FolderOptions::default(),
+        fopts: &fopts,
         dopts: &DiffOptions::default(),
         progress: &Progress::default(),
     }
@@ -930,11 +950,7 @@ fn apply_sync(dir: &Path) -> String {
         mode: SyncMode::Mirror,
         source: Side::Left,
     };
-    let scope = Scope {
-        complete: true,
-        content_checked: true,
-        ..Scope::default()
-    };
+    let scope = sync_scope(&roots, compared_at, fopts.method.trusts_identical_bytes());
     let stop = std::sync::atomic::AtomicBool::new(false);
     let plan = folder_sync::plan(&items, &roots, policy, scope, &stop).unwrap();
     let previewed = started.elapsed();

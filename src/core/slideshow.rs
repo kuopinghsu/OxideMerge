@@ -799,6 +799,7 @@ mod tests {
             depth: 0,
             parent: None,
             children: Vec::new(),
+            byte_sha256: [None, None, None],
         };
         let (a, b) = (item("a.txt"), item("b.txt"));
         let html = folder_slideshow(

@@ -117,6 +117,10 @@ pub struct DirItem {
     pub depth: usize,
     pub parent: Option<usize>,
     pub children: Vec<usize>,
+    /// SHA-256 of the raw bytes read on this side during a full compare, for a file small
+    /// enough to hash then. A sync plan reuses it while the size and time still match, instead
+    /// of reading the file again. Empty when this side was not read in full.
+    pub byte_sha256: [Option<String>; 3],
 }
 
 impl DirItem {
@@ -196,6 +200,8 @@ pub struct Outcome {
     pub diff_side: Option<usize>,
     pub binary: bool,
     pub error: Option<String>,
+    /// See [`DirItem::byte_sha256`].
+    pub byte_sha256: [Option<String>; 3],
 }
 
 impl Outcome {
@@ -205,6 +211,7 @@ impl Outcome {
         it.diff_side = self.diff_side;
         it.binary = self.binary;
         it.error = self.error;
+        it.byte_sha256 = self.byte_sha256;
     }
 }
 
@@ -257,6 +264,10 @@ struct Entry {
     special: bool,
     size: u64,
     mtime: Option<SystemTime>,
+    /// Volume of this entry, from the same listing that found it. An ordinary file or folder
+    /// matches `stat`. The tests compare the two listings on this.
+    #[cfg_attr(not(test), allow(dead_code))]
+    device: Option<u64>,
 }
 
 pub(super) fn is_hidden(e: &std::fs::DirEntry) -> bool {
@@ -320,7 +331,14 @@ fn list_dir(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Ent
     {
         list_dir_windows(dir, skip_hidden, top)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        match list_dir_macos(dir, skip_hidden, top) {
+            Err(e) if bulk_list_unsupported(&e) => list_dir_portable(dir, skip_hidden, top),
+            other => other,
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         list_dir_portable(dir, skip_hidden, top)
     }
@@ -350,14 +368,7 @@ fn list_dir_portable(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Resul
             // A link is listed as a file, not walked into, and compared by what it points to:
             // its size and date are the target's, as the compare reads it and a refresh
             // finds them. A link to anything but a file (or to nothing) cannot be compared.
-            let target = std::fs::metadata(e.path()).ok().filter(|t| t.is_file());
-            v.push(Entry {
-                name,
-                is_dir: false,
-                special: target.is_none(),
-                size: target.as_ref().map_or(0, |t| t.len()),
-                mtime: target.and_then(|t| t.modified().ok()),
-            });
+            v.push(link_entry(dir, name));
             continue;
         }
         v.push(Entry {
@@ -366,9 +377,292 @@ fn list_dir_portable(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Resul
             special: !md.is_dir() && !md.is_file(),
             size: if md.is_dir() { 0 } else { md.len() },
             mtime: md.modified().ok(),
+            device: Some(std::os::unix::fs::MetadataExt::dev(&md)),
         });
     }
     Ok(v)
+}
+
+/// A symbolic link listed as the file it points at, matching [`list_dir_portable`]. A link to
+/// anything but a file, or to nothing, cannot be compared.
+#[cfg(not(windows))]
+fn link_entry(dir: &Path, name: String) -> Entry {
+    let target = std::fs::metadata(dir.join(&name))
+        .ok()
+        .filter(|t| t.is_file());
+    Entry {
+        name,
+        is_dir: false,
+        special: target.is_none(),
+        size: target.as_ref().map_or(0, |t| t.len()),
+        mtime: target.and_then(|t| t.modified().ok()),
+        device: None,
+    }
+}
+
+/// `getattrlistbulk` is missing or this file system refuses it. The caller lists with `stat`.
+#[cfg(target_os = "macos")]
+fn bulk_list_unsupported(err: &std::io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(code)
+            if code == libc::ENOTSUP || code == libc::EOPNOTSUPP || code == libc::ENOTTY
+    )
+}
+
+/// Directory listing from `getattrlistbulk`. One call returns the name, type, size and time of
+/// many entries. A symbolic link is still resolved on its own: the compare uses the target's
+/// size and time, and the bulk call describes the link itself.
+#[cfg(target_os = "macos")]
+fn list_dir_macos(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Entry>> {
+    let mut v = Vec::new();
+    for entry in bulk_entries(dir)? {
+        let hidden = entry.name.starts_with('.');
+        let undo = top && entry.is_dir && entry.name.starts_with(UNDO_PREFIX);
+        if (skip_hidden && hidden) || undo || entry.name == "." || entry.name == ".." {
+            continue;
+        }
+        if entry.symlink {
+            v.push(link_entry(dir, entry.name));
+        } else {
+            v.push(Entry {
+                name: entry.name,
+                is_dir: entry.is_dir,
+                special: entry.special,
+                size: entry.size,
+                mtime: entry.mtime,
+                device: entry.device,
+            });
+        }
+    }
+    Ok(v)
+}
+
+#[cfg(target_os = "macos")]
+fn bulk_entries(dir: &Path) -> std::io::Result<Vec<BulkParsed>> {
+    use std::os::unix::io::AsRawFd;
+    /// Not in the libc crate. Placed immediately after `ATTR_CMN_RETURNED_ATTRS` in the buffer.
+    const ATTR_CMN_ERROR: u32 = 0x2000_0000;
+    /// `enum vtype` in `<sys/vnode.h>`.
+    const VREG: u32 = 1;
+    const VDIR: u32 = 2;
+    const VLNK: u32 = 5;
+
+    let file = std::fs::File::open(dir)?;
+    let mut list = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_RETURNED_ATTRS
+            | ATTR_CMN_ERROR
+            | libc::ATTR_CMN_NAME
+            | libc::ATTR_CMN_DEVID
+            | libc::ATTR_CMN_OBJTYPE
+            | libc::ATTR_CMN_MODTIME,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: libc::ATTR_FILE_DATALENGTH,
+        forkattr: 0,
+    };
+    // The record length is 8-byte aligned, so the buffer is too.
+    let mut buf = vec![0u64; 8 * 1024];
+    let mut v = Vec::new();
+    loop {
+        // SAFETY: `file` is a directory opened for reading, `list` is a filled attrlist, and
+        // `buf` is writable for its whole length. The call only reads the directory and writes
+        // that buffer.
+        let n = unsafe {
+            libc::getattrlistbulk(
+                file.as_raw_fd(),
+                &mut list as *mut libc::attrlist as *mut libc::c_void,
+                buf.as_mut_ptr() as *mut libc::c_void,
+                buf.len() * std::mem::size_of::<u64>(),
+                0,
+            )
+        };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            if err.raw_os_error() == Some(libc::ERANGE) && buf.len() < 1024 * 1024 / 8 {
+                buf.resize(buf.len() * 2, 0);
+                continue;
+            }
+            return Err(err);
+        }
+        if n == 0 {
+            break;
+        }
+        // SAFETY: `buf` is live and this slice covers it. Parsing stays inside each record's
+        // declared length and rejects a record that runs off the end.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                buf.as_ptr() as *const u8,
+                buf.len() * std::mem::size_of::<u64>(),
+            )
+        };
+        let mut at = 0usize;
+        for _ in 0..n {
+            let (next, entry) = parse_bulk_entry(bytes, at, ATTR_CMN_ERROR, VREG, VDIR, VLNK)?;
+            at = next;
+            if let Some(entry) = entry {
+                v.push(entry);
+            }
+        }
+    }
+    Ok(v)
+}
+
+#[cfg(target_os = "macos")]
+struct BulkParsed {
+    name: String,
+    is_dir: bool,
+    symlink: bool,
+    special: bool,
+    size: u64,
+    mtime: Option<SystemTime>,
+    device: Option<u64>,
+}
+
+/// One directory entry as a sync plan needs it: the link itself, not the file it points at.
+#[cfg(target_os = "macos")]
+pub(super) struct PlanEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub is_file: bool,
+    pub is_link: bool,
+    pub size: u64,
+    pub mtime: Option<SystemTime>,
+    pub device: Option<u64>,
+}
+
+/// Lists `dir` for a sync plan. Unlike [`list_dir`], a symbolic link stays a link, hidden names
+/// are included, and each file carries its device id.
+#[cfg(target_os = "macos")]
+pub(super) fn list_for_plan(dir: &Path) -> std::io::Result<Vec<PlanEntry>> {
+    Ok(bulk_entries(dir)?
+        .into_iter()
+        .filter(|e| e.name != "." && e.name != "..")
+        .map(|e| PlanEntry {
+            name: e.name,
+            is_dir: e.is_dir,
+            is_file: !e.is_dir && !e.symlink && !e.special,
+            is_link: e.symlink,
+            size: e.size,
+            mtime: e.mtime,
+            device: e.device,
+        })
+        .collect())
+}
+
+/// One `getattrlistbulk` record at `at` in `buf`: the index of the next record, and the entry
+/// when it has a name and no per-entry error.
+#[cfg(target_os = "macos")]
+fn parse_bulk_entry(
+    buf: &[u8],
+    at: usize,
+    attr_error: u32,
+    vreg: u32,
+    vdir: u32,
+    vlnk: u32,
+) -> std::io::Result<(usize, Option<BulkParsed>)> {
+    let invalid = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why);
+    let length = buf
+        .get(at..at + 4)
+        .ok_or_else(|| invalid("directory record is short"))?;
+    let length = u32::from_ne_bytes(length.try_into().unwrap()) as usize;
+    if length < 4 || at.checked_add(length).is_none_or(|end| end > buf.len()) {
+        return Err(invalid("directory record length is wrong"));
+    }
+    let rec = &buf[at..at + length];
+    let mut i = 4usize;
+    let read_u32 = |i: &mut usize| -> std::io::Result<u32> {
+        let end = i
+            .checked_add(4)
+            .filter(|end| *end <= rec.len())
+            .ok_or_else(|| invalid("attribute truncated"))?;
+        let n = u32::from_ne_bytes(rec[*i..end].try_into().unwrap());
+        *i = end;
+        Ok(n)
+    };
+    let read_i64 = |i: &mut usize| -> std::io::Result<i64> {
+        let end = i
+            .checked_add(8)
+            .filter(|end| *end <= rec.len())
+            .ok_or_else(|| invalid("attribute truncated"))?;
+        let n = i64::from_ne_bytes(rec[*i..end].try_into().unwrap());
+        *i = end;
+        Ok(n)
+    };
+    // attribute_set_t: five attrgroup_t values. commonattr is first, fileattr fourth.
+    let common = read_u32(&mut i)?;
+    let _vol = read_u32(&mut i)?;
+    let _dir = read_u32(&mut i)?;
+    let fileattr = read_u32(&mut i)?;
+    let _fork = read_u32(&mut i)?;
+    let mut error = 0u32;
+    if common & attr_error != 0 {
+        error = read_u32(&mut i)?;
+    }
+    let name = if common & libc::ATTR_CMN_NAME != 0 {
+        let offset = read_u32(&mut i)? as i32;
+        let name_len = read_u32(&mut i)? as usize;
+        // The offset is from the start of the attrreference, which begins 8 bytes back.
+        let base = i - 8;
+        let start = (base as i64 + offset as i64) as usize;
+        let end = start.saturating_add(name_len).min(rec.len());
+        if start >= rec.len() || end < start {
+            return Err(invalid("file name is outside the directory record"));
+        }
+        let raw = &rec[start..end];
+        let raw = raw.strip_suffix(&[0]).unwrap_or(raw);
+        Some(String::from_utf8(raw.to_vec()).map_err(|_| invalid("file name is not Unicode"))?)
+    } else {
+        None
+    };
+    if error != 0 {
+        return Err(std::io::Error::from_raw_os_error(error as i32));
+    }
+    let device = if common & libc::ATTR_CMN_DEVID != 0 {
+        Some(u64::from(read_u32(&mut i)?))
+    } else {
+        None
+    };
+    let Some(name) = name else {
+        return Ok((at + length, None));
+    };
+    let obj = if common & libc::ATTR_CMN_OBJTYPE != 0 {
+        read_u32(&mut i)?
+    } else {
+        0
+    };
+    let mtime = if common & libc::ATTR_CMN_MODTIME != 0 {
+        let sec = read_i64(&mut i)?;
+        let nsec = read_i64(&mut i)?;
+        (sec >= 0 && (0..1_000_000_000).contains(&nsec))
+            .then(|| SystemTime::UNIX_EPOCH + std::time::Duration::new(sec as u64, nsec as u32))
+    } else {
+        None
+    };
+    let size = if fileattr & libc::ATTR_FILE_DATALENGTH != 0 {
+        read_i64(&mut i)?.max(0) as u64
+    } else {
+        0
+    };
+    let is_dir = obj == vdir;
+    let symlink = obj == vlnk;
+    Ok((
+        at + length,
+        Some(BulkParsed {
+            name,
+            is_dir,
+            symlink,
+            special: !is_dir && obj != vreg && !symlink,
+            size: if is_dir { 0 } else { size },
+            mtime,
+            device,
+        }),
+    ))
 }
 
 /// Directory listing from `FindFirstFileEx`. The enumeration already carries the size, the
@@ -429,6 +723,7 @@ fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result
                 special: target.is_none(),
                 size: target.as_ref().map_or(0, |t| t.len()),
                 mtime: target.and_then(|t| t.modified().ok()),
+                device: None,
             });
         }
         Ok(Entry {
@@ -437,6 +732,7 @@ fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result
             special: !md.is_dir() && !md.is_file(),
             size: if md.is_dir() { 0 } else { md.len() },
             mtime: md.modified().ok(),
+            device: None,
         })
     }
 
@@ -492,6 +788,7 @@ fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result
                     special: !is_dir && attrs & FILE_ATTRIBUTE_DEVICE != 0,
                     size: if is_dir { 0 } else { size },
                     mtime: filetime_to_system(data.ftLastWriteTime),
+                    device: None,
                 });
             }
         }
@@ -780,12 +1077,13 @@ impl<'a> Scanner<'a> {
                 norm,
                 Some(&self.progress.abort),
             ) {
-                Ok((status, diff_side, binary)) => Outcome {
+                Ok((status, diff_side, binary, byte_sha256)) => Outcome {
                     index,
                     status,
                     diff_side,
                     binary,
                     error: None,
+                    byte_sha256,
                 },
                 Err(e) => Outcome {
                     index,
@@ -793,6 +1091,7 @@ impl<'a> Scanner<'a> {
                     diff_side: None,
                     binary: false,
                     error: Some(format!("{e:#}")),
+                    byte_sha256: [None, None, None],
                 },
             };
             if self.progress.live {
@@ -853,6 +1152,7 @@ impl<'a> Scanner<'a> {
                             depth,
                             parent: None,
                             children: Vec::new(),
+                            byte_sha256: [None, None, None],
                         };
                         if self.progress.live {
                             self.progress
@@ -872,6 +1172,7 @@ impl<'a> Scanner<'a> {
                             diff_side: None,
                             binary: false,
                             error: Some(error),
+                            byte_sha256: [None, None, None],
                         });
                     }
                     return;
@@ -907,6 +1208,7 @@ impl<'a> Scanner<'a> {
                     depth,
                     parent,
                     children: Vec::new(),
+                    byte_sha256: [None, None, None],
                 });
                 item.exists[side] = true;
                 if !e.is_dir {
@@ -1013,6 +1315,7 @@ impl<'a> Scanner<'a> {
                 diff_side: None,
                 binary: false,
                 error: None,
+                byte_sha256: [None, None, None],
             };
             self.progress.updates.lock().unwrap().results.push(o);
         }
@@ -1141,6 +1444,22 @@ const CHUNK: usize = 1 << 20;
 /// files whose bytes differ are loaded to apply the ignore options.
 const LOAD_LIMIT: u64 = 16 << 20;
 
+/// A full compare hashes files up to this size while it already holds their bytes, so a sync
+/// plan can reuse the digest. Larger files are left unhashed: hashing them would slow compares
+/// that never become a sync, and a plan reads those few files itself.
+const COMPARE_HASH_LIMIT: u64 = 256 * 1024;
+
+/// SHA-256 of `bytes` when that is the whole file `size` describes and it is small enough to
+/// keep. The hex matches the digest a sync plan computes if it has to read the file itself.
+fn content_hash(bytes: &[u8], size: Option<u64>) -> Option<String> {
+    let n = bytes.len() as u64;
+    if n > COMPARE_HASH_LIMIT || size.is_some_and(|s| s != n) {
+        return None;
+    }
+    use sha2::{Digest, Sha256};
+    Some(format!("{:x}", Sha256::digest(bytes)))
+}
+
 struct Loaded {
     bytes: Vec<u8>,
     binary: bool,
@@ -1267,7 +1586,7 @@ fn full_contents(
     norm: &Normalizer,
     (dopts, structured): (&DiffOptions, bool),
     load_limit: u64,
-) -> Result<(CmpStatus, Option<usize>, bool)> {
+) -> Result<(CmpStatus, Option<usize>, bool, [Option<String>; 3])> {
     let equal = |a: &Loaded, b: &Loaded, path: &Path| {
         text_equal(a, b, norm, dopts, path) || structured && same_structure(a, b, path)
     };
@@ -1282,16 +1601,21 @@ fn full_contents(
             .map(|(p, size)| Loaded::read(p, size))
             .collect::<Result<_>>()?;
         let any_bin = loaded.iter().any(|l| l.binary);
-        return pairwise(n, any_bin, |a, b| {
+        let mut sha = [None, None, None];
+        for (i, (file, size)) in loaded.iter().zip(item.size).enumerate() {
+            sha[i] = content_hash(&file.bytes, size);
+        }
+        let (status, diff_side, binary) = pairwise(n, any_bin, |a, b| {
             Ok(equal(&loaded[a], &loaded[b], &paths[a]))
-        });
+        })?;
+        return Ok((status, diff_side, binary, sha));
     }
     let binary: Vec<bool> = paths
         .iter()
         .map(|p| head_is_binary(p))
         .collect::<Result<_>>()?;
     let mut loaded: Vec<Option<Loaded>> = paths.iter().map(|_| None).collect();
-    pairwise(n, binary.contains(&true), |a, b| {
+    let compared = pairwise(n, binary.contains(&true), |a, b| {
         if same_bytes(&paths[a], &paths[b], item.size[a], item.size[b])? {
             return Ok(true);
         }
@@ -1305,7 +1629,16 @@ fn full_contents(
         }
         let (la, lb) = (loaded[a].as_ref().unwrap(), loaded[b].as_ref().unwrap());
         Ok(equal(la, lb, &paths[a]))
-    })
+    })?;
+    // Over the load limit the bytes were streamed and not kept, so there is no digest to reuse.
+    Ok((compared.0, compared.1, compared.2, [None, None, None]))
+}
+
+/// A comparison that did not read the raw bytes, so it has no digest to hand to a sync plan.
+fn without_hash(
+    compared: Result<(CmpStatus, Option<usize>, bool)>,
+) -> Result<(CmpStatus, Option<usize>, bool, [Option<String>; 3])> {
+    compared.map(|(status, diff_side, binary)| (status, diff_side, binary, [None, None, None]))
 }
 
 /// Returns (status, differing side for 3-way, is binary). `norm` must be built from `dopts`.
@@ -1316,7 +1649,9 @@ pub fn compare_files(
     dopts: &DiffOptions,
     norm: &Normalizer,
 ) -> Result<(CmpStatus, Option<usize>, bool)> {
-    compare_files_with_cancel(paths, item, fopts, dopts, norm, None)
+    let (status, diff_side, binary, _) =
+        compare_files_with_cancel(paths, item, fopts, dopts, norm, None)?;
+    Ok((status, diff_side, binary))
 }
 
 pub(super) fn compare_files_with_cancel(
@@ -1326,7 +1661,7 @@ pub(super) fn compare_files_with_cancel(
     dopts: &DiffOptions,
     norm: &Normalizer,
     cancel: Option<&AtomicBool>,
-) -> Result<(CmpStatus, Option<usize>, bool)> {
+) -> Result<(CmpStatus, Option<usize>, bool, [Option<String>; 3])> {
     let mut perf = crate::perf_monitor::op("folder.compare.file").total();
     if perf.active() {
         let rel = item.rel_path();
@@ -1359,26 +1694,28 @@ pub(super) fn compare_files_with_cancel(
             .iter()
             .map(|p| super::unpacker::load_compare_doc(p, dopts, cancel))
             .collect::<Result<Vec<_>>>()?;
-        return pairwise(n, false, |a, b| {
+        return without_hash(pairwise(n, false, |a, b| {
             let refs = [docs[a].lines.as_slice(), docs[b].lines.as_slice()];
             let mut result = super::diff::compute_with(&refs, dopts, comments::for_path(&paths[a]));
             super::diff::include_doc_formats(&mut result, &[&docs[a], &docs[b]], dopts);
             Ok(result.is_identical())
-        });
+        }));
     }
     let tol = fopts.time_tolerance_secs;
     let (size, mtime) = (&item.size, &item.mtime);
     match fopts.method {
-        CompareMethod::Size => pairwise(n, false, |a, b| Ok(size[a] == size[b])),
-        CompareMethod::Date => pairwise(n, false, |a, b| Ok(time_eq(mtime[a], mtime[b], tol))),
-        CompareMethod::DateSize => pairwise(n, false, |a, b| {
+        CompareMethod::Size => without_hash(pairwise(n, false, |a, b| Ok(size[a] == size[b]))),
+        CompareMethod::Date => without_hash(pairwise(n, false, |a, b| {
+            Ok(time_eq(mtime[a], mtime[b], tol))
+        })),
+        CompareMethod::DateSize => without_hash(pairwise(n, false, |a, b| {
             Ok(size[a] == size[b] && time_eq(mtime[a], mtime[b], tol))
-        }),
+        })),
         CompareMethod::QuickContents | CompareMethod::BinaryContents => {
             let binary = fopts.method == CompareMethod::BinaryContents;
-            pairwise(n, binary, |a, b| {
+            without_hash(pairwise(n, binary, |a, b| {
                 same_bytes(&paths[a], &paths[b], size[a], size[b])
-            })
+            }))
         }
         CompareMethod::FullContents => {
             full_contents(paths, item, norm, (dopts, fopts.structured), LOAD_LIMIT)
@@ -1447,12 +1784,13 @@ pub fn refresh_file_item(
                 let paths: Vec<PathBuf> = roots.iter().map(|r| it.path(r)).collect();
                 let snapshot = it.clone();
                 let norm = Normalizer::new(dopts);
-                match compare_files(&paths, &snapshot, fopts, dopts, &norm) {
-                    Ok((st, side, bin)) => {
+                match compare_files_with_cancel(&paths, &snapshot, fopts, dopts, &norm, None) {
+                    Ok((st, side, bin, sha)) => {
                         it.status = st;
                         it.diff_side = side;
                         it.binary = bin;
                         it.error = None;
+                        it.byte_sha256 = sha;
                     }
                     Err(e) => {
                         it.status = CmpStatus::Error;
@@ -1460,6 +1798,7 @@ pub fn refresh_file_item(
                         it.binary = false;
                         // With its cause, as the scan gives it.
                         it.error = Some(format!("{e:#}"));
+                        it.byte_sha256 = [None, None, None];
                     }
                 }
             } else {
@@ -1467,6 +1806,7 @@ pub fn refresh_file_item(
                 it.diff_side = None;
                 it.binary = false;
                 it.error = None;
+                it.byte_sha256 = [None, None, None];
             }
         }
     }
@@ -1833,6 +2173,7 @@ mod tests {
                 depth: 0,
                 parent: None,
                 children: Vec::new(),
+                byte_sha256: [None, None, None],
             };
             for (side, path) in paths.iter().enumerate() {
                 item.size[side] = Some(std::fs::metadata(path).unwrap().len());
@@ -1882,6 +2223,7 @@ mod tests {
             depth: 0,
             parent: None,
             children: Vec::new(),
+            byte_sha256: [None, None, None],
         }];
         let (fopts, dopts) = (FolderOptions::default(), DiffOptions::default());
         refresh_file_item(&mut items, 0, &roots, &fopts, &dopts);
@@ -1931,6 +2273,7 @@ mod tests {
             depth: 0,
             parent: None,
             children: Vec::new(),
+            byte_sha256: [None, None, None],
         };
         let fopts = FolderOptions::default();
         assert_eq!(fopts.method, CompareMethod::FullContents);
@@ -2547,6 +2890,7 @@ mod tests {
                 depth: 0,
                 parent: None,
                 children: Vec::new(),
+                byte_sha256: [None, None, None],
             };
             let expected = if equal {
                 CmpStatus::Identical
@@ -2554,7 +2898,7 @@ mod tests {
                 CmpStatus::Different
             };
             for limit in [0, LOAD_LIMIT] {
-                let (status, _, _) =
+                let (status, _, _, _) =
                     full_contents(&paths, &item, &norm, (&dopts, false), limit).unwrap();
                 assert_eq!(status, expected, "{name} with load limit {limit}");
             }
@@ -2580,8 +2924,58 @@ mod tests {
             depth: 0,
             parent: None,
             children: Vec::new(),
+            byte_sha256: [None, None, None],
         }];
         aggregate(&mut items, 2);
         assert_eq!(items[0].status, CmpStatus::Pending);
+    }
+
+    /// The bulk listing has to agree with `stat` on type, size and time, including a link.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_directory_listing_matches_stat() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("plain.txt"), b"hello").unwrap();
+        std::fs::write(root.join("café.txt"), "é".as_bytes()).unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join(".hidden"), b"h").unwrap();
+        std::fs::create_dir(root.join(".oxidemerge-undo-1")).unwrap();
+        std::os::unix::fs::symlink("plain.txt", root.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink("missing", root.join("gone.txt")).unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("plain.txt"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let mut bulk = super::list_dir_macos(root, true, true).unwrap();
+        let mut portable = super::list_dir_portable(root, true, true).unwrap();
+        let key = |e: &super::Entry| e.name.clone();
+        bulk.sort_by(|a, b| key(a).cmp(&key(b)));
+        portable.sort_by(|a, b| key(a).cmp(&key(b)));
+        let show = |e: &super::Entry| {
+            format!(
+                "{} dir={} special={} size={} mtime={:?} dev={:?}",
+                e.name, e.is_dir, e.special, e.size, e.mtime, e.device
+            )
+        };
+        let bulk: Vec<_> = bulk.iter().map(show).collect();
+        let portable: Vec<_> = portable.iter().map(show).collect();
+        assert_eq!(bulk, portable);
+        assert!(portable.iter().any(|s| s.starts_with("plain.txt")));
+        assert!(portable.iter().any(|s| s.starts_with("café.txt")));
+        assert!(portable.iter().all(|s| !s.starts_with('.')));
+        use std::os::unix::fs::MetadataExt;
+        let plan = super::list_for_plan(root).unwrap();
+        let plain = plan.iter().find(|e| e.name == "plain.txt").unwrap();
+        let dev = std::fs::symlink_metadata(root.join("plain.txt"))
+            .unwrap()
+            .dev();
+        assert_eq!(plain.device, Some(dev));
+        assert!(plain.is_file && !plain.is_link);
+        let link = plan.iter().find(|e| e.name == "link.txt").unwrap();
+        assert!(link.is_link && !link.is_file);
     }
 }

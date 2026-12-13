@@ -1196,18 +1196,38 @@ pub fn check_roots(roots: &[PathBuf]) -> Result<(), String> {
 /// The names in each folder, to tell whether a path names its entry exactly or only reaches
 /// it through a file system that ignores case or Unicode form.
 #[derive(Default)]
-struct Names(HashMap<PathBuf, Option<HashSet<OsString>>>);
+struct Names {
+    listed: HashMap<PathBuf, Option<HashSet<OsString>>>,
+    /// Folded name to the one spelling that folds to it, or `None` when several do.
+    /// Built once per folder: a mirror asks this for every file, and folding every sibling
+    /// each time is most of the cost on a wide directory.
+    folded: HashMap<PathBuf, HashMap<String, Option<String>>>,
+}
 
 impl Names {
+    /// Names and folded spellings already taken from a directory listing, so the plan does not
+    /// list those folders again.
+    fn with_cache(
+        listed: HashMap<PathBuf, HashSet<OsString>>,
+        folded: HashMap<PathBuf, HashMap<String, Option<String>>>,
+    ) -> Self {
+        Self {
+            listed: listed
+                .into_iter()
+                .map(|(dir, names)| (dir, Some(names)))
+                .collect(),
+            folded,
+        }
+    }
+
     fn of(&mut self, dir: &Path) -> Option<&HashSet<OsString>> {
-        self.0
-            .entry(dir.to_path_buf())
-            .or_insert_with(|| {
-                std::fs::read_dir(dir)
-                    .ok()
-                    .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect())
-            })
-            .as_ref()
+        if !self.listed.contains_key(dir) {
+            let names = std::fs::read_dir(dir)
+                .ok()
+                .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect());
+            self.listed.insert(dir.to_path_buf(), names);
+        }
+        self.listed.get(dir).and_then(Option::as_ref)
     }
 
     fn exact(&mut self, path: &Path) -> bool {
@@ -1220,16 +1240,34 @@ impl Names {
     /// How the one entry in `path`'s folder whose name folds as `path`'s does is spelled, if
     /// exactly one does.
     fn spelling(&mut self, path: &Path) -> Option<String> {
-        let (dir, name) = (path.parent()?, path.file_name()?.to_str()?);
+        let dir = path.parent()?;
+        let name = path.file_name()?.to_str()?;
+        if !self.folded.contains_key(dir) {
+            let map = fold_spellings(self.of(dir).cloned());
+            self.folded.insert(dir.to_path_buf(), map);
+        }
         let key = fold(name);
-        let mut alike = self
-            .of(dir)?
-            .iter()
-            .filter_map(|n| n.to_str())
-            .filter(|n| fold(n) == key);
-        let one = alike.next()?.to_string();
-        alike.next().is_none().then_some(one)
+        self.folded.get(dir)?.get(&key)?.clone()
     }
+}
+
+/// Folded name to the one spelling that folds to it, or `None` when several do.
+fn fold_spellings(names: Option<HashSet<OsString>>) -> HashMap<String, Option<String>> {
+    let Some(names) = names else {
+        return HashMap::new();
+    };
+    let mut map = HashMap::with_capacity(names.len());
+    for text in names.iter().filter_map(|n| n.to_str()) {
+        match map.entry(fold(text)) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(Some(text.to_string()));
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                *slot.get_mut() = None;
+            }
+        }
+    }
+    map
 }
 
 /// Whether the entry `path` names is in its folder under exactly that name, not only reached
@@ -1279,6 +1317,11 @@ fn real_path(path: &Path) -> PathBuf {
 /// may be one name to a file system that ignores case or Unicode form. Some different names
 /// fold alike too, which only leaves them alone.
 fn fold(name: &str) -> String {
+    // ASCII has no accents and its case fold is the lowercase byte. A folder plan folds every
+    // name, and almost all of them are ASCII.
+    if name.is_ascii() {
+        return name.to_ascii_lowercase();
+    }
     name.to_lowercase()
         .chars()
         .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
@@ -1369,7 +1412,7 @@ fn prefetch_meta(
     roots: &[PathBuf],
     source: usize,
     dest: usize,
-) -> HashMap<PathBuf, Precondition> {
+) -> (HashMap<PathBuf, Precondition>, Names) {
     let paths: Vec<PathBuf> = items
         .iter()
         .flat_map(|it| {
@@ -1377,8 +1420,113 @@ fn prefetch_meta(
             [under(&roots[source], &rel), under(&roots[dest], &rel)]
         })
         .collect();
+    // On macOS a stat per file dominates a plan of many small files. One bulk listing of each
+    // directory carries the size, time, device and names the plan would otherwise ask for one
+    // by one, and again while it checks how each name is spelled.
+    #[cfg(target_os = "macos")]
+    if let Some((found, names)) = meta_from_listings(&paths) {
+        return (paths.into_iter().zip(found).collect(), names);
+    }
     let found = par_map(&paths, &|path| Precondition::read(path, false));
-    paths.into_iter().zip(found).collect()
+    (paths.into_iter().zip(found).collect(), Names::default())
+}
+
+/// One directory as a plan needs it: metadata by name, and the spellings of those names.
+#[cfg(target_os = "macos")]
+struct ListedDir {
+    by_name: HashMap<String, super::folder::PlanEntry>,
+    names: HashSet<OsString>,
+    folded: HashMap<String, Option<String>>,
+}
+
+/// `None` when bulk listing is unavailable, so the caller stats each path.
+#[cfg(target_os = "macos")]
+fn meta_from_listings(paths: &[PathBuf]) -> Option<(Vec<Precondition>, Names)> {
+    let mut parents: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|p| p.parent().map(|d| d.to_path_buf()))
+        .collect();
+    parents.sort();
+    parents.dedup();
+    let listed = par_map(&parents, &|dir| {
+        let list = super::folder::list_for_plan(dir).ok()?;
+        let mut names = HashSet::with_capacity(list.len());
+        let mut by_name = HashMap::with_capacity(list.len());
+        let mut folded = HashMap::with_capacity(list.len());
+        for e in list {
+            names.insert(OsString::from(e.name.as_str()));
+            match folded.entry(fold(&e.name)) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(Some(e.name.clone()));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    *slot.get_mut() = None;
+                }
+            }
+            by_name.insert(e.name.clone(), e);
+        }
+        Some(ListedDir {
+            by_name,
+            names,
+            folded,
+        })
+    });
+    if !parents.is_empty() && listed.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut by_dir: HashMap<PathBuf, Option<HashMap<String, super::folder::PlanEntry>>> =
+        HashMap::with_capacity(parents.len());
+    let mut name_sets = HashMap::with_capacity(parents.len());
+    let mut folded = HashMap::with_capacity(parents.len());
+    for (dir, entries) in parents.into_iter().zip(listed) {
+        match entries {
+            Some(listed) => {
+                name_sets.insert(dir.clone(), listed.names);
+                folded.insert(dir.clone(), listed.folded);
+                by_dir.insert(dir, Some(listed.by_name));
+            }
+            None => {
+                by_dir.insert(dir, None);
+            }
+        }
+    }
+    let found = paths
+        .iter()
+        .map(|path| precondition_listed(path, &by_dir))
+        .collect();
+    Some((found, Names::with_cache(name_sets, folded)))
+}
+
+#[cfg(target_os = "macos")]
+fn precondition_listed(
+    path: &Path,
+    by_dir: &HashMap<PathBuf, Option<HashMap<String, super::folder::PlanEntry>>>,
+) -> Precondition {
+    let Some((parent, name)) = path.parent().zip(path.file_name().and_then(|n| n.to_str())) else {
+        return Precondition::read(path, false);
+    };
+    let Some(listed) = by_dir.get(parent) else {
+        return Precondition::read(path, false);
+    };
+    let Some(listed) = listed else {
+        return Precondition::read(path, false);
+    };
+    match listed.get(name) {
+        // The path may spell a name the directory stores in another case or Unicode form.
+        // A stat still finds it; treating it as missing would hide that rename.
+        None => Precondition::read(path, false),
+        Some(e) if e.is_dir => Precondition::of(Kind::Dir),
+        // A link's size is the target text, and anything else is not a regular file: both are
+        // rare next to the files this listing is for, so they go through the usual stat.
+        Some(e) if e.is_file => Precondition {
+            kind: Kind::File,
+            size: Some(e.size),
+            modified: nanos(e.mtime),
+            sha256: None,
+            device: e.device,
+        },
+        Some(_) => Precondition::read(path, false),
+    }
 }
 
 /// Compare-time clocks/devices and prefetched metadata used to trust identical pairs.
@@ -1506,8 +1654,41 @@ fn on_probed_volume(now: Option<&Precondition>, root_dev: Option<u64>) -> bool {
     }
 }
 
+/// The compare's digest of this side, when the file on disk is still the regular file of that
+/// size and time. `clock` is 0 for the source and 1 for the destination in `trust`.
+fn reused_hash(
+    it: &DirItem,
+    side: usize,
+    path: &Path,
+    trust: &TrustCtx<'_>,
+    clock: usize,
+) -> Option<Precondition> {
+    let sha256 = it.byte_sha256.get(side)?.clone()?;
+    let now = trust.meta.get(path)?;
+    if now.kind != Kind::File
+        || !snapshot_holds(
+            Some(now),
+            it.size[side],
+            it.mtime[side],
+            trust.compared_at,
+            trust.side_clock[clock],
+        )
+        || !on_probed_volume(Some(now), trust.root_dev[clock])
+    {
+        return None;
+    }
+    Some(Precondition {
+        kind: Kind::File,
+        size: now.size,
+        modified: now.modified,
+        sha256: Some(sha256),
+        device: now.device,
+    })
+}
+
 /// Files the plan will fingerprint, from the compare: a copy, a delete, or a pair whose
-/// bytes may differ. The plan still hashes anything this misses when it reaches that file.
+/// bytes may differ. A digest kept from the compare is used when the file is unchanged, so
+/// those bytes are not read again. The plan still hashes anything this misses.
 fn prefetch_hashes(
     items: &[DirItem],
     roots: &[PathBuf],
@@ -1518,6 +1699,14 @@ fn prefetch_hashes(
     stop: &AtomicBool,
 ) -> HashMap<PathBuf, Precondition> {
     let mut paths = Vec::new();
+    let mut hashed = HashMap::new();
+    let mut take = |it: &DirItem, side: usize, path: PathBuf, clock: usize| {
+        if let Some(found) = reused_hash(it, side, &path, trust, clock) {
+            hashed.insert(path, found);
+        } else {
+            paths.push(path);
+        }
+    };
     for it in items {
         if it.is_dir {
             continue;
@@ -1528,17 +1717,18 @@ fn prefetch_hashes(
         let (on_s, on_d) = (it.exists[source], it.exists[dest]);
         if on_s && on_d {
             if !contents_trusted(it, source, dest, trust, &sp, &dp) {
-                paths.push(sp);
-                paths.push(dp);
+                take(it, source, sp, 0);
+                take(it, dest, dp, 1);
             }
         } else if on_s {
-            paths.push(sp);
+            take(it, source, sp, 0);
         } else if on_d && policy.mode != SyncMode::Update {
-            paths.push(dp);
+            take(it, dest, dp, 1);
         }
     }
     let found = par_map(&paths, &|path| Precondition::read_until(path, true, stop));
-    paths.into_iter().zip(found).collect()
+    hashed.extend(paths.into_iter().zip(found));
+    hashed
 }
 
 /// Plans the synchronization of the two compared folders. Reads the files the plan would
@@ -1566,7 +1756,7 @@ pub fn plan(
     if stop.load(Ordering::Relaxed) {
         return Err(tr("folder_sync.err_stopped").to_string());
     }
-    let meta = prefetch_meta(items, roots, s, d);
+    let (meta, mut names) = prefetch_meta(items, roots, s, d);
     // Clocks and devices were probed before plan(); planning must not write into the roots.
     let trust = TrustCtx {
         content_checked: scope.content_checked,
@@ -1580,13 +1770,27 @@ pub fn plan(
         return Err(tr("folder_sync.err_stopped").to_string());
     }
     // Two source names one destination may take for the same one.
-    let mut folded: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    // Source names that fold to one name. Each directory is folded once: many files share it.
+    let mut dir_id: HashMap<String, usize> = HashMap::new();
+    let mut folded_dir: HashMap<String, usize> = HashMap::new();
+    let mut groups: Vec<HashMap<String, Vec<usize>>> = Vec::new();
     for (i, it) in items.iter().enumerate().filter(|(_, it)| it.exists[s]) {
-        let key = (fold(&it.rel_dir), fold(&it.name));
-        folded.entry(key).or_default().push(i);
+        let id = if let Some(&id) = dir_id.get(&it.rel_dir) {
+            id
+        } else {
+            let key = fold(&it.rel_dir);
+            let id = *folded_dir.entry(key).or_insert_with(|| {
+                groups.push(HashMap::new());
+                groups.len() - 1
+            });
+            dir_id.insert(it.rel_dir.clone(), id);
+            id
+        };
+        groups[id].entry(fold(&it.name)).or_default().push(i);
     }
-    let clashing: HashSet<usize> = folded
-        .into_values()
+    let clashing: HashSet<usize> = groups
+        .into_iter()
+        .flat_map(|g| g.into_values())
         .filter(|v| v.len() > 1)
         .flatten()
         .collect();
@@ -1596,7 +1800,6 @@ pub fn plan(
         .map(|(i, it)| (it.rel_path(), i))
         .collect();
     order.sort();
-    let mut names = Names::default();
     let mut cut: HashSet<usize> = HashSet::new();
     let mut operations = Vec::new();
     // Renames only in case or Unicode form planned so far, by folder and folded name.
@@ -8121,5 +8324,81 @@ mod tests {
             "the long path was not deleted"
         );
         assert!(!copied.exists(), "the long path is still there");
+    }
+
+    #[test]
+    fn a_full_compare_keeps_the_sha256_of_a_small_file() {
+        let f = folders();
+        let text = b"same-bytes\n";
+        write(&f.roots[0], "a.txt", std::str::from_utf8(text).unwrap());
+        write(&f.roots[1], "a.txt", std::str::from_utf8(text).unwrap());
+        let big = vec![b'a'; 256 * 1024 + 1];
+        std::fs::write(f.roots[0].join("big.bin"), &big).unwrap();
+        std::fs::write(f.roots[1].join("big.bin"), &big).unwrap();
+        let items = scan(&f.roots);
+        use sha2::Digest;
+        let want = format!("{:x}", sha2::Sha256::digest(text));
+        let small = items.iter().find(|it| it.name == "a.txt").unwrap();
+        assert_eq!(small.byte_sha256[0].as_deref(), Some(want.as_str()));
+        assert_eq!(small.byte_sha256[0], small.byte_sha256[1]);
+        let large = items.iter().find(|it| it.name == "big.bin").unwrap();
+        assert_eq!(large.byte_sha256, [None, None, None]);
+    }
+
+    /// Mode 0 makes a fresh read fail. A settled file still plans from the compare's digest.
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_reuses_the_compare_hash_when_the_file_can_no_longer_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = folders();
+        write(&f.roots[0], "same.txt", "same\n");
+        write(&f.roots[1], "same.txt", "same\n");
+        write(&f.roots[0], "diff.txt", "left\n");
+        write(&f.roots[1], "diff.txt", "right\n");
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for root in &f.roots {
+            for name in ["same.txt", "diff.txt"] {
+                std::fs::File::options()
+                    .write(true)
+                    .open(root.join(name))
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
+        }
+        let compared_at = SystemTime::now();
+        let items = scan(&f.roots);
+        let (root_clocks, root_devs) = probe_compare_roots(&f.roots, [true, true], compared_at);
+        for root in &f.roots {
+            for name in ["same.txt", "diff.txt"] {
+                std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0))
+                    .unwrap();
+            }
+        }
+        let scope = Scope {
+            complete: true,
+            content_checked: false,
+            compared_at: Some(compared_at),
+            root_clocks,
+            root_devs,
+            ..Scope::default()
+        };
+        let plan = plan(&items, &f.roots, MIRROR, scope, &AtomicBool::new(false)).unwrap();
+        assert!(
+            plan.operations
+                .iter()
+                .all(|o| o.reason != Reason::Unreadable),
+            "the plan read the files again: {:?}",
+            ops(&plan)
+        );
+        assert_eq!(plan.estimate.replaces, 1);
+        assert_eq!(plan.estimate.copies, 0);
+        let replaced = plan
+            .operations
+            .iter()
+            .find(|o| o.action == Action::Replace)
+            .unwrap();
+        assert_eq!(replaced.path, "diff.txt");
+        assert_ne!(replaced.source.sha256, replaced.destination.sha256);
     }
 }

@@ -564,6 +564,7 @@ mod tests {
             depth: 1,
             parent: None,
             children: Vec::new(),
+            byte_sha256: [None, None, None],
         };
         let named = shown_roots(&roots, true);
         let redact = super::super::html_report::Redact::new(true, &roots, &roots);

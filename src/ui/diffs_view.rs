@@ -2953,6 +2953,7 @@ mod tests {
             depth: 0,
             parent: None,
             children: Vec::new(),
+            byte_sha256: [None, None, None],
         }
     }
 
