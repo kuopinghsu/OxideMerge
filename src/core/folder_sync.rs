@@ -1207,6 +1207,7 @@ struct Names {
 impl Names {
     /// Names and folded spellings already taken from a directory listing, so the plan does not
     /// list those folders again.
+    #[cfg(any(windows, target_os = "macos"))]
     fn with_cache(
         listed: HashMap<PathBuf, HashSet<OsString>>,
         folded: HashMap<PathBuf, HashMap<String, Option<String>>>,
