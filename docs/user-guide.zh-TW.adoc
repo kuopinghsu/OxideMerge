@@ -1,7 +1,7 @@
 ifdef::backend-pdf[= OxideMerge 使用者指南: 比較、檢查與合併檔案及資料夾]
 ifndef::backend-pdf[= OxideMerge 使用者指南]
 :description: 使用 OxideMerge 比較、檢查與合併檔案及資料夾的操作指南。
-:revnumber: 0.9.12
+:revnumber: 0.9.13
 :revdate: 2026-12-12
 :lang: zh-TW
 :scripts: cjk
@@ -3141,7 +3141,7 @@ XML 報告是提供給其他程式讀取的，例如指令碼、審閱工具，�
 
 [source,xml]
 ----
-<comparison format="1" tool="OxideMerge" version="0.9.12" type="text" created="…">
+<comparison format="1" tool="OxideMerge" version="0.9.13" type="text" created="…">
   <side index="0" role="left" name="a.txt"/>
   <side index="1" role="right" name="b.txt"/>
   <statistics differences="1" ignored="0" identical-lines="1" changed-lines="1" added-lines="0" removed-lines="0"/>

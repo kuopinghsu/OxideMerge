@@ -471,7 +471,7 @@ Release tags and manual runs with `packages` build and check these packages:
   mark by hand, with the repository and the highest stable tag:
 
   ```sh
-  repo=kuopinghsu/OxideMerge tag=v0.9.12
+  repo=kuopinghsu/OxideMerge tag=v0.9.13
   id=$(gh api "repos/$repo/releases/tags/$tag" --jq .id)
   gh api -X PATCH "repos/$repo/releases/$id" -f make_latest=true
   ```
@@ -587,7 +587,7 @@ If glutin fixes the problem itself, remove the patch, the script and the step th
 
 ### Release rules
 
-- Pushing a tag such as `v0.9.12` publishes the packages on GitHub Releases.
+- Pushing a tag such as `v0.9.13` publishes the packages on GitHub Releases.
 - The tag must match the version in `Cargo.toml`, and be `v` with dotted numbers, such as
   `v1.2.3`, with an optional prerelease part such as `-rc1`. The first CI job checks this, so
   a tag such as `v1.2.3+build1` fails before any package is built.
@@ -599,21 +599,21 @@ workflow reads the changelog but does not change it.
 
 Before publishing, the workflow checks that the release does not exist yet. It also checks that all
 expected packages exist, and no other files. Each release names the source commit that it was built
-from, and GitHub lists the SHA-256 checksum of every file. For version 0.9.12, a release has exactly
+from, and GitHub lists the SHA-256 checksum of every file. For version 0.9.13, a release has exactly
 these files, with `SHA256SUMS` listing the digests of the others:
 
 ```text
-oxidemerge-0.9.12-aarch64.AppImage
-oxidemerge-0.9.12-aarch64.AppImage.zsync
-oxidemerge-0.9.12-linux-arm64.tar.gz
-oxidemerge-0.9.12-linux-x64.tar.gz
-oxidemerge-0.9.12-macos-universal.dmg
-oxidemerge-0.9.12-user-guide.pdf
-oxidemerge-0.9.12-user-guide.zh-TW.pdf
-oxidemerge-0.9.12-windows-arm64.zip
-oxidemerge-0.9.12-windows-x64.zip
-oxidemerge-0.9.12-x86_64.AppImage
-oxidemerge-0.9.12-x86_64.AppImage.zsync
+oxidemerge-0.9.13-aarch64.AppImage
+oxidemerge-0.9.13-aarch64.AppImage.zsync
+oxidemerge-0.9.13-linux-arm64.tar.gz
+oxidemerge-0.9.13-linux-x64.tar.gz
+oxidemerge-0.9.13-macos-universal.dmg
+oxidemerge-0.9.13-user-guide.pdf
+oxidemerge-0.9.13-user-guide.zh-TW.pdf
+oxidemerge-0.9.13-windows-arm64.zip
+oxidemerge-0.9.13-windows-x64.zip
+oxidemerge-0.9.13-x86_64.AppImage
+oxidemerge-0.9.13-x86_64.AppImage.zsync
 SHA256SUMS
 ```
 
@@ -622,13 +622,13 @@ always for Linux; the `.tar.gz` keeps `linux-x64` and `linux-arm64`.
 
 ### Publish a release
 
-These steps use version `0.9.12` as an example. Use the version that you want to release.
+These steps use version `0.9.13` as an example. Use the version that you want to release.
 
 1. Change `version` in `Cargo.toml`. Run `cargo build` to update `Cargo.lock`.
-2. Check the `0.9.12` section in `CHANGELOG.md`. In its heading, replace `Unreleased` with the
+2. Check the `0.9.13` section in `CHANGELOG.md`. In its heading, replace `Unreleased` with the
    release date in the form `YYYY-MM-DD`. Set `:revnumber:` and `:revdate:` at the top of both user
    guides to the version and that date, as GitHub shows them there.
-3. Run `make fmt-check ci`. Check the release notes with `scripts/release-notes.sh 0.9.12`. Run
+3. Run `make fmt-check ci`. Check the release notes with `scripts/release-notes.sh 0.9.13`. Run
    `make user-guide-pdf`, so that the guides in `docs/dist/` show the new version.
 4. Commit, and push to `main`. Start a manual run of the CI workflow on `main`, which checks all
    platforms and packages, and wait until it passes:
@@ -641,9 +641,9 @@ These steps use version `0.9.12` as an example. Use the version that you want to
    is the commit that passed the checks.
 
    ```sh
-   git tag -a v0.9.12 -m "OxideMerge 0.9.12"
+   git tag -a v0.9.13 -m "OxideMerge 0.9.13"
    make release-check
-   git push origin v0.9.12
+   git push origin v0.9.13
    ```
 
    `make release-check` runs the check that CI runs before it packages a tag: the tag names the
@@ -658,12 +658,12 @@ These steps use version `0.9.12` as an example. Use the version that you want to
 
 The workflow publishes a release only after all build and test jobs pass. So if one of these jobs
 fails for a release tag, nothing is published, and you can publish the same version again from a
-fixed commit. These steps use `v0.9.12` as an example. Use the version whose build failed.
+fixed commit. These steps use `v0.9.13` as an example. Use the version whose build failed.
 
-1. Make sure that GitHub has no `v0.9.12` release:
+1. Make sure that GitHub has no `v0.9.13` release:
 
    ```sh
-   gh release view v0.9.12
+   gh release view v0.9.13
    ```
 
    This command needs the GitHub CLI, signed in. It must answer `release not found`. You can also
@@ -671,9 +671,9 @@ fixed commit. These steps use `v0.9.12` as an example. Use the version whose bui
    If the release exists, even with only some files, do not move the tag. See
    [Fix a published release](#fix-a-published-release) instead.
 
-2. Fix the problem on `main`. Keep the version `0.9.12` in `Cargo.toml` and in the changelog. If the
+2. Fix the problem on `main`. Keep the version `0.9.13` in `Cargo.toml` and in the changelog. If the
    release date changes, update it in the changelog heading. Run `make fmt-check ci`, and check the
-   release notes with `scripts/release-notes.sh 0.9.12`. Commit, and push to `main`. Start a
+   release notes with `scripts/release-notes.sh 0.9.13`. Commit, and push to `main`. Start a
    manual run of the CI workflow on `main` (`gh workflow run ci.yml --ref main`), and wait until it
    passes.
 
@@ -683,8 +683,8 @@ fixed commit. These steps use `v0.9.12` as an example. Use the version whose bui
    git switch main
    git pull --ff-only origin main
    git log -1 --oneline
-   git tag -a -f v0.9.12 -m "OxideMerge 0.9.12"
-   git push --force origin v0.9.12
+   git tag -a -f v0.9.13 -m "OxideMerge 0.9.13"
+   git push --force origin v0.9.13
    ```
 
    `git log` must show the commit that passed the checks. The tag push starts a new workflow run for
@@ -707,6 +707,6 @@ Instead, publish a new patch version:
 
 1. Fix the problem on `main`.
 2. Follow the steps in [Publish a release](#publish-a-release) with the next patch version, for
-   example `0.9.12` after `0.9.12`. Describe the fix in the changelog section of the new version.
+   example `0.9.13` after `0.9.12`. Describe the fix in the changelog section of the new version.
 
 Keep the old tag and the files of the old release.
