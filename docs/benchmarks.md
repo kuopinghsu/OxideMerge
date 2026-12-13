@@ -13,14 +13,14 @@ the profile the packages use. These files record times only.
 
 | | Windows | Linux | macOS |
 | --- | --- | --- | --- |
-| Machine | 12th Gen Intel Core i9-12900KF, 24 threads, 32 GB | Ubuntu 26.04 aarch64 in QEMU on this Apple M5 Max, 12 threads, 11 GB | Apple M5 Max, 18 threads, 64 GB |
-| When | 2026-12-11 | 2026-12-12 | 2026-12-12 |
-| Build | OxideMerge 0.9.12 at `366dac5`, dirty tree; rustc 1.100.1 | OxideMerge 0.9.12 at `678b648`, dirty tree; rustc 1.100.1 | OxideMerge 0.9.12 at `1bde91a`, dirty tree; rustc 1.100.1 |
+| Machine | 12th Gen Intel Core i9-12900KF, 24 threads, 32 GB | aarch64, CPU model unrecorded, 12 threads, 11 GB | Apple M5 Max, 18 threads, 64 GB |
+| When | 2026-12-13 | 2026-12-13 | 2026-12-13 |
+| Build | OxideMerge 0.9.13 at `7b12d7d`; rustc 1.100.1 | OxideMerge 0.9.13 at `7b12d7d`; rustc 1.100.1 | OxideMerge 0.9.13 at `033779b`, dirty tree; rustc 1.100.1 |
 
-Linux and macOS are this Apple M5 Max. Linux is Ubuntu 26.04 in a QEMU virtual machine on it,
-given 12 threads and 11 GB. Windows is a separate PC. The commits differ, and each tree had
-uncommitted changes. Compare a later run with the file from the same machine. The chart and
-table below put the three saved runs next to each other.
+Windows is a 12th Gen Intel Core i9-12900KF. The Linux file records an unknown CPU, aarch64,
+12 threads and 11 GB. macOS is an Apple M5 Max. Windows and Linux are commit `7b12d7d`. macOS
+is `033779b`, and that tree had uncommitted changes. Compare a later run with the file from
+the same machine. The chart and table below put the three saved runs next to each other.
 
 ## Comparison
 
@@ -32,47 +32,50 @@ in the three files, in file order. *Slowest / fastest* divides the slower median
 one. The time gate below ignores a workload that was under 50 ms in the baseline, so a large
 ratio on a few-millisecond row is outside that check.
 
-On the text, merge, table, XML, binary, and image workloads, the M5 Max run is fastest or tied
-for fastest, and the i9-12900KF run is the slowest. Among workloads of 0.1 s or more, the widest
-of those gaps are table-100k (0.1094 s on macOS, 0.2794 s on Windows) and table-cancel-1m
-(0.3707 s and 0.9296 s).
+On binary and image workloads, the M5 Max run is fastest, tied with Linux on
+binary-moved-firmware, and the i9-12900KF run is the slowest. On the text, table, XML, and
+merge workloads Linux is fastest, except text-repeated, text-view-10mb, and table-10k-position,
+where macOS is fastest. Windows is the slowest on every one of those workloads. Among workloads of 0.1 s or more, the
+widest gaps are folder-small-files (0.1363 s on Linux, 0.3768 s on macOS) and sync-preview-20k
+(0.2318 s and 0.6286 s).
 
-sync-preview-20k, folder-small-files, folder-navigation-20k, and folder-mixed are fastest on
-Linux. sync-preview-20k is 0.6292 s there, 1.2781 s on macOS, and 1.5539 s on Windows.
-folder-small-files and folder-navigation-20k are slowest on macOS (0.3921 s and 0.4357 s).
-folder-large-files, twenty 8 MB files, is fastest on macOS (0.0080 s).
+sync-preview-20k, folder-small-files, and folder-navigation-20k are fastest on Linux.
+sync-preview-20k is 0.2318 s there, 0.5248 s on macOS, and 0.6286 s on Windows.
+folder-small-files and folder-navigation-20k are slowest on macOS (0.3768 s and 0.4114 s).
+folder-large-files, twenty 8 MB files, is fastest on macOS (0.0077 s). folder-mixed is fastest
+on Windows (0.0441 s).
 
 text-view-10mb sleeps 250 ms after the frames to sample idle CPU, on every machine. That sleep
 is part of the median.
 
 | Workload | Windows (s) | Linux (s) | macOS (s) | Fastest | Slowest / fastest |
 | --- | ---: | ---: | ---: | --- | ---: |
-| text-10mb | 0.0922 | 0.0636 | 0.0469 | macOS | 1.97 |
-| text-repeated | 0.0411 | 0.0327 | 0.0162 | macOS | 2.54 |
-| text-view-10mb | 0.7120 | 0.5978 | 0.4763 | macOS | 1.49 |
-| table-10k | 0.0195 | 0.0127 | 0.0075 | macOS | 2.60 |
-| table-10k-position | 0.0246 | 0.0159 | 0.0110 | macOS | 2.24 |
-| table-100k | 0.2794 | 0.1859 | 0.1094 | macOS | 2.55 |
-| table-100k-position | 0.3486 | 0.2047 | 0.1534 | macOS | 2.27 |
-| table-cancel-1m | 0.9296 | 0.6329 | 0.3707 | macOS | 2.51 |
-| xml-tree-12k | 0.2331 | 0.1187 | 0.1024 | macOS | 2.28 |
-| xml-tree-12k-keyed | 0.2636 | 0.1387 | 0.1176 | macOS | 2.24 |
-| xml-tree-view-12k | 0.6300 | 0.3817 | 0.3376 | macOS | 1.87 |
-| xml-semantic-12k | 0.1611 | 0.1247 | 0.1049 | macOS | 1.54 |
-| merge3-10mb | 0.2844 | 0.1751 | 0.1445 | macOS | 1.97 |
-| binary-10mb | 0.0068 | 0.0021 | 0.0021 | Linux, macOS | 3.24 |
-| binary-moved-unrelated | 0.0485 | 0.0361 | 0.0294 | macOS | 1.65 |
-| binary-moved-swap | 0.0139 | 0.0107 | 0.0092 | macOS | 1.51 |
-| binary-moved-large | 0.1870 | 0.1331 | 0.1278 | macOS | 1.46 |
-| binary-moved-short-shift | 0.0076 | 0.0058 | 0.0043 | macOS | 1.77 |
-| binary-moved-wide-shift | 0.0025 | 0.0019 | 0.0015 | macOS | 1.67 |
-| binary-moved-firmware | 0.0012 | 0.0008 | 0.0007 | macOS | 1.71 |
-| image-4k | 0.1243 | 0.1032 | 0.0798 | macOS | 1.56 |
-| folder-small-files | 0.3064 | 0.2455 | 0.3921 | Linux | 1.60 |
-| sync-preview-20k | 1.5539 | 0.6292 | 1.2781 | Linux | 2.47 |
-| folder-navigation-20k | 0.3970 | 0.3102 | 0.4357 | Linux | 1.40 |
-| folder-large-files | 0.0318 | 0.0276 | 0.0080 | macOS | 3.98 |
-| folder-mixed | 0.0486 | 0.0275 | 0.0408 | Linux | 1.77 |
+| text-10mb | 0.0586 | 0.0414 | 0.0475 | Linux | 1.42 |
+| text-repeated | 0.0240 | 0.0167 | 0.0162 | macOS | 1.48 |
+| text-view-10mb | 0.5916 | 0.5498 | 0.4716 | macOS | 1.25 |
+| table-10k | 0.0121 | 0.0072 | 0.0075 | Linux | 1.68 |
+| table-10k-position | 0.0124 | 0.0081 | 0.0079 | macOS | 1.57 |
+| table-100k | 0.1738 | 0.0983 | 0.1079 | Linux | 1.77 |
+| table-100k-position | 0.1958 | 0.1143 | 0.1215 | Linux | 1.71 |
+| table-cancel-1m | 0.4322 | 0.2298 | 0.3327 | Linux | 1.88 |
+| xml-tree-12k | 0.1500 | 0.0885 | 0.1008 | Linux | 1.69 |
+| xml-tree-12k-keyed | 0.1702 | 0.1026 | 0.1178 | Linux | 1.66 |
+| xml-tree-view-12k | 0.4799 | 0.3229 | 0.3325 | Linux | 1.49 |
+| xml-semantic-12k | 0.1077 | 0.0902 | 0.1051 | Linux | 1.19 |
+| merge3-10mb | 0.1726 | 0.1286 | 0.1467 | Linux | 1.34 |
+| binary-10mb | 0.0061 | 0.0026 | 0.0021 | macOS | 2.90 |
+| binary-moved-unrelated | 0.0421 | 0.0336 | 0.0289 | macOS | 1.46 |
+| binary-moved-swap | 0.0129 | 0.0102 | 0.0085 | macOS | 1.52 |
+| binary-moved-large | 0.1804 | 0.1369 | 0.1256 | macOS | 1.44 |
+| binary-moved-short-shift | 0.0071 | 0.0055 | 0.0047 | macOS | 1.51 |
+| binary-moved-wide-shift | 0.0024 | 0.0017 | 0.0016 | macOS | 1.50 |
+| binary-moved-firmware | 0.0011 | 0.0008 | 0.0008 | Linux, macOS | 1.38 |
+| image-4k | 0.1149 | 0.0825 | 0.0787 | macOS | 1.46 |
+| folder-small-files | 0.2999 | 0.1363 | 0.3768 | Linux | 2.76 |
+| sync-preview-20k | 0.6286 | 0.2318 | 0.5248 | Linux | 2.71 |
+| folder-navigation-20k | 0.3329 | 0.1840 | 0.4114 | Linux | 2.24 |
+| folder-large-files | 0.0241 | 0.0095 | 0.0077 | macOS | 3.13 |
+| folder-mixed | 0.0441 | 0.0594 | 0.0683 | Windows | 1.55 |
 
 ## Time gate
 
