@@ -8382,7 +8382,7 @@ mod tests {
         let (root_clocks, root_devs) = probe_compare_roots(&f.roots, [true, true], compared_at);
         for root in &f.roots {
             for name in ["same.txt", "diff.txt"] {
-                std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0))
+                std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o000))
                     .unwrap();
             }
         }
