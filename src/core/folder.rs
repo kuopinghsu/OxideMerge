@@ -3034,9 +3034,8 @@ mod tests {
             .unwrap();
         let mut bulk = super::list_dir_macos(root, true, true).unwrap();
         let mut portable = super::list_dir_portable(root, true, true).unwrap();
-        let key = |e: &super::Entry| e.name.clone();
-        bulk.sort_by(|a, b| key(a).cmp(&key(b)));
-        portable.sort_by(|a, b| key(a).cmp(&key(b)));
+        bulk.sort_by_key(|e| e.name.clone());
+        portable.sort_by_key(|e| e.name.clone());
         let show = |e: &super::Entry| {
             format!(
                 "{} dir={} special={} size={} mtime={:?} dev={:?}",
