@@ -265,8 +265,8 @@ struct Entry {
     size: u64,
     mtime: Option<SystemTime>,
     /// Volume of this entry, from the same listing that found it. An ordinary file or folder
-    /// matches `stat`. The tests compare the two listings on this.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// matches `stat`. Only the macOS listing test reads it.
+    #[cfg_attr(not(all(test, target_os = "macos")), allow(dead_code))]
     device: Option<u64>,
 }
 
@@ -525,11 +525,13 @@ struct BulkParsed {
 }
 
 /// One directory entry as a sync plan needs it: the link itself, not the file it points at.
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) struct PlanEntry {
     pub name: String,
     pub is_dir: bool,
     pub is_file: bool,
+    /// Tests check that a link stayed a link. A plan stats every non-file the same way.
+    #[cfg_attr(not(test), expect(dead_code))]
     pub is_link: bool,
     pub size: u64,
     pub mtime: Option<SystemTime>,
@@ -665,76 +667,59 @@ fn parse_bulk_entry(
     ))
 }
 
-/// Directory listing from `FindFirstFileEx`. The enumeration already carries the size, the
-/// write time and the attributes, so an ordinary file or folder costs no further call.
-/// A reparse point (a link or a junction) still goes through `metadata`, which is what
-/// decides whether it is compared as the file it points at.
+/// Name-surrogate reparse tag, the bit Rust uses to treat a directory entry as a link.
 #[cfg(windows)]
-fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Entry>> {
-    use std::time::{Duration, SystemTime};
-    use windows_sys::Win32::Foundation::{
-        GetLastError, ERROR_NO_MORE_FILES, FILETIME, INVALID_HANDLE_VALUE,
-    };
+const NAME_SURROGATE: u32 = 0x2000_0000;
+
+#[cfg(windows)]
+fn filetime_to_system(ft: windows_sys::Win32::Foundation::FILETIME) -> Option<SystemTime> {
+    use std::time::Duration;
+    let ticks = ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
+    if ticks == 0 {
+        return None;
+    }
+    const TICKS_PER_SEC: u64 = 10_000_000;
+    // Seconds from 1601-01-01 to 1970-01-01.
+    const UNIX_EPOCH_SECS: u64 = 11_644_473_600;
+    let secs = ticks / TICKS_PER_SEC;
+    let nanos = ((ticks % TICKS_PER_SEC) * 100) as u32;
+    secs.checked_sub(UNIX_EPOCH_SECS)
+        .map(|secs| SystemTime::UNIX_EPOCH + Duration::new(secs, nanos))
+}
+
+#[cfg(windows)]
+fn decode_name(buf: &[u16]) -> std::io::Result<Option<String>> {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let raw = &buf[..end];
+    if raw.is_empty() || raw == [u16::from(b'.')] || raw == [u16::from(b'.'), u16::from(b'.')] {
+        return Ok(None);
+    }
+    String::from_utf16(raw).map(Some).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("cannot represent filename as Unicode: {raw:?}"),
+        )
+    })
+}
+
+/// One name from `FindFirstFileEx`, before hidden files and links are sorted out.
+#[cfg(windows)]
+struct Found {
+    name: String,
+    attrs: u32,
+    tag: u32,
+    size: u64,
+    mtime: Option<SystemTime>,
+}
+
+/// Every entry of `dir` except `.` and `..`. Size and write time come from the enumeration.
+#[cfg(windows)]
+fn find_entries(dir: &Path) -> std::io::Result<Vec<Found>> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
-        FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
-        FILE_ATTRIBUTE_REPARSE_POINT, FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
+        FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
     };
-
-    /// Name-surrogate reparse tag, the bit Rust uses to treat a directory entry as a link.
-    const NAME_SURROGATE: u32 = 0x2000_0000;
-
-    fn filetime_to_system(ft: FILETIME) -> Option<SystemTime> {
-        let ticks = ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
-        if ticks == 0 {
-            return None;
-        }
-        const TICKS_PER_SEC: u64 = 10_000_000;
-        // Seconds from 1601-01-01 to 1970-01-01.
-        const UNIX_EPOCH_SECS: u64 = 11_644_473_600;
-        let secs = ticks / TICKS_PER_SEC;
-        let nanos = ((ticks % TICKS_PER_SEC) * 100) as u32;
-        secs.checked_sub(UNIX_EPOCH_SECS)
-            .map(|secs| SystemTime::UNIX_EPOCH + Duration::new(secs, nanos))
-    }
-
-    fn decode_name(buf: &[u16]) -> std::io::Result<Option<String>> {
-        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        let raw = &buf[..end];
-        if raw.is_empty() || raw == [u16::from(b'.')] || raw == [u16::from(b'.'), u16::from(b'.')] {
-            return Ok(None);
-        }
-        String::from_utf16(raw).map(Some).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("cannot represent filename as Unicode: {raw:?}"),
-            )
-        })
-    }
-
-    fn from_reparse(dir: &Path, name: String) -> std::io::Result<Entry> {
-        let path = dir.join(&name);
-        let md = std::fs::symlink_metadata(&path)?;
-        if md.file_type().is_symlink() {
-            let target = std::fs::metadata(&path).ok().filter(|t| t.is_file());
-            return Ok(Entry {
-                name,
-                is_dir: false,
-                special: target.is_none(),
-                size: target.as_ref().map_or(0, |t| t.len()),
-                mtime: target.and_then(|t| t.modified().ok()),
-                device: None,
-            });
-        }
-        Ok(Entry {
-            name,
-            is_dir: md.is_dir(),
-            special: !md.is_dir() && !md.is_file(),
-            size: if md.is_dir() { 0 } else { md.len() },
-            mtime: md.modified().ok(),
-            device: None,
-        })
-    }
 
     struct Find(windows_sys::Win32::Foundation::HANDLE);
     impl Drop for Find {
@@ -768,29 +753,15 @@ fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result
     let find = Find(handle);
     let mut v = Vec::new();
     loop {
-        let attrs = data.dwFileAttributes;
-        let tag = data.dwReserved0;
         if let Some(name) = decode_name(&data.cFileName)? {
-            let reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-            let is_dir =
-                attrs & FILE_ATTRIBUTE_DIRECTORY != 0 && !(reparse && tag & NAME_SURROGATE != 0);
-            let hidden = name.starts_with('.') || attrs & FILE_ATTRIBUTE_HIDDEN != 0;
-            let undo = top && name.starts_with(UNDO_PREFIX) && is_dir;
-            if (skip_hidden && hidden) || undo {
-                // Skipped before any further call.
-            } else if reparse {
-                v.push(from_reparse(dir, name)?);
-            } else {
-                let size = ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64;
-                v.push(Entry {
-                    name,
-                    is_dir,
-                    special: !is_dir && attrs & FILE_ATTRIBUTE_DEVICE != 0,
-                    size: if is_dir { 0 } else { size },
-                    mtime: filetime_to_system(data.ftLastWriteTime),
-                    device: None,
-                });
-            }
+            let size = ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64;
+            v.push(Found {
+                name,
+                attrs: data.dwFileAttributes,
+                tag: data.dwReserved0,
+                size,
+                mtime: filetime_to_system(data.ftLastWriteTime),
+            });
         }
         // SAFETY: `find.0` is an open search and `data` is the record it writes.
         if unsafe { FindNextFileW(find.0, &mut data) } == 0 {
@@ -801,6 +772,125 @@ fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result
             }
             return Err(std::io::Error::from_raw_os_error(err as i32));
         }
+    }
+    Ok(v)
+}
+
+/// Volume serial of the directory `dir`: the number a file in that directory reports. The
+/// directory is opened once and followed when it is a mount point, so the serial is the volume
+/// the files are on. `None` when the volume does not say.
+#[cfg(windows)]
+pub(super) fn volume_serial(dir: &Path) -> Option<u64> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, FILE_FLAG_BACKUP_SEMANTICS,
+    };
+    // Backup semantics opens a directory. Leaving the reparse point closed follows a mount,
+    // which is the volume of the files inside it.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(0x7)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+        .ok()?;
+    let mut info = std::mem::MaybeUninit::uninit();
+    // SAFETY: `file` is open and the system fills the output on success.
+    let info = unsafe {
+        if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
+            return None;
+        }
+        info.assume_init()
+    };
+    Some(u64::from(info.dwVolumeSerialNumber))
+}
+
+/// Directory listing from `FindFirstFileEx`. The enumeration already carries the size, the
+/// write time and the attributes, so an ordinary file or folder costs no further call.
+/// A reparse point (a link or a junction) still goes through `metadata`, which is what
+/// decides whether it is compared as the file it points at.
+#[cfg(windows)]
+fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Entry>> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+        FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+
+    fn from_reparse(dir: &Path, name: String) -> std::io::Result<Entry> {
+        let path = dir.join(&name);
+        let md = std::fs::symlink_metadata(&path)?;
+        if md.file_type().is_symlink() {
+            let target = std::fs::metadata(&path).ok().filter(|t| t.is_file());
+            return Ok(Entry {
+                name,
+                is_dir: false,
+                special: target.is_none(),
+                size: target.as_ref().map_or(0, |t| t.len()),
+                mtime: target.and_then(|t| t.modified().ok()),
+                device: None,
+            });
+        }
+        Ok(Entry {
+            name,
+            is_dir: md.is_dir(),
+            special: !md.is_dir() && !md.is_file(),
+            size: if md.is_dir() { 0 } else { md.len() },
+            mtime: md.modified().ok(),
+            device: None,
+        })
+    }
+
+    let mut v = Vec::new();
+    for e in find_entries(dir)? {
+        let reparse = e.attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        let is_dir =
+            e.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 && !(reparse && e.tag & NAME_SURROGATE != 0);
+        let hidden = e.name.starts_with('.') || e.attrs & FILE_ATTRIBUTE_HIDDEN != 0;
+        let undo = top && e.name.starts_with(UNDO_PREFIX) && is_dir;
+        if (skip_hidden && hidden) || undo {
+            continue;
+        }
+        if reparse {
+            v.push(from_reparse(dir, e.name)?);
+        } else {
+            v.push(Entry {
+                name: e.name,
+                is_dir,
+                special: !is_dir && e.attrs & FILE_ATTRIBUTE_DEVICE != 0,
+                size: if is_dir { 0 } else { e.size },
+                mtime: e.mtime,
+                device: None,
+            });
+        }
+    }
+    Ok(v)
+}
+
+/// Lists `dir` for a sync plan. A symbolic link or junction stays a link. Every file in the
+/// directory shares one volume serial, so a plan of many small files does not open each one.
+#[cfg(windows)]
+pub(super) fn list_for_plan(dir: &Path) -> std::io::Result<Vec<PlanEntry>> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    let device = volume_serial(dir);
+    let mut v = Vec::new();
+    for e in find_entries(dir)? {
+        let reparse = e.attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        let surrogate = reparse && e.tag & NAME_SURROGATE != 0;
+        let is_dir = e.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 && !surrogate;
+        let is_link = surrogate;
+        let is_file = !is_dir && !is_link && e.attrs & FILE_ATTRIBUTE_DEVICE == 0;
+        v.push(PlanEntry {
+            name: e.name,
+            is_dir,
+            is_file,
+            is_link,
+            size: if is_dir { 0 } else { e.size },
+            mtime: e.mtime,
+            // A link is read on its own. Its serial is not this directory's.
+            device: if is_file { device } else { None },
+        });
     }
     Ok(v)
 }
@@ -1580,13 +1670,17 @@ fn pairwise(
     Ok(three_way_status(3, e01, e12, e02, binary))
 }
 
+/// Status, the side that differs in a 3-way compare, whether the file is binary, and a digest
+/// of each side when its bytes were held.
+type FileCompare = Result<(CmpStatus, Option<usize>, bool, [Option<String>; 3])>;
+
 fn full_contents(
     paths: &[PathBuf],
     item: &DirItem,
     norm: &Normalizer,
     (dopts, structured): (&DiffOptions, bool),
     load_limit: u64,
-) -> Result<(CmpStatus, Option<usize>, bool, [Option<String>; 3])> {
+) -> FileCompare {
     let equal = |a: &Loaded, b: &Loaded, path: &Path| {
         text_equal(a, b, norm, dopts, path) || structured && same_structure(a, b, path)
     };
@@ -1635,23 +1729,8 @@ fn full_contents(
 }
 
 /// A comparison that did not read the raw bytes, so it has no digest to hand to a sync plan.
-fn without_hash(
-    compared: Result<(CmpStatus, Option<usize>, bool)>,
-) -> Result<(CmpStatus, Option<usize>, bool, [Option<String>; 3])> {
+fn without_hash(compared: Result<(CmpStatus, Option<usize>, bool)>) -> FileCompare {
     compared.map(|(status, diff_side, binary)| (status, diff_side, binary, [None, None, None]))
-}
-
-/// Returns (status, differing side for 3-way, is binary). `norm` must be built from `dopts`.
-pub fn compare_files(
-    paths: &[PathBuf],
-    item: &DirItem,
-    fopts: &FolderOptions,
-    dopts: &DiffOptions,
-    norm: &Normalizer,
-) -> Result<(CmpStatus, Option<usize>, bool)> {
-    let (status, diff_side, binary, _) =
-        compare_files_with_cancel(paths, item, fopts, dopts, norm, None)?;
-    Ok((status, diff_side, binary))
 }
 
 pub(super) fn compare_files_with_cancel(
@@ -1661,7 +1740,7 @@ pub(super) fn compare_files_with_cancel(
     dopts: &DiffOptions,
     norm: &Normalizer,
     cancel: Option<&AtomicBool>,
-) -> Result<(CmpStatus, Option<usize>, bool, [Option<String>; 3])> {
+) -> FileCompare {
     let mut perf = crate::perf_monitor::op("folder.compare.file").total();
     if perf.active() {
         let rel = item.rel_path();
@@ -2178,7 +2257,9 @@ mod tests {
             for (side, path) in paths.iter().enumerate() {
                 item.size[side] = Some(std::fs::metadata(path).unwrap().len());
             }
-            compare_files(&paths, &item, fopts, &dopts, &norm).unwrap()
+            let (status, diff_side, binary, _) =
+                compare_files_with_cancel(&paths, &item, fopts, &dopts, &norm, None).unwrap();
+            (status, diff_side, binary)
         };
         let mut fopts = FolderOptions::default();
         for (name, _, _) in files {
@@ -2277,11 +2358,12 @@ mod tests {
         };
         let fopts = FolderOptions::default();
         assert_eq!(fopts.method, CompareMethod::FullContents);
-        let status = compare_files(&paths, &item, &fopts, &dopts, &Normalizer::new(&dopts));
+        let norm = Normalizer::new(&dopts);
+        let status = compare_files_with_cancel(&paths, &item, &fopts, &dopts, &norm, None);
         assert_eq!(status.unwrap().0, CmpStatus::Different);
         std::fs::copy(&paths[0], &paths[1]).unwrap();
         item.status = CmpStatus::Pending;
-        let status = compare_files(&paths, &item, &fopts, &dopts, &Normalizer::new(&dopts));
+        let status = compare_files_with_cancel(&paths, &item, &fopts, &dopts, &norm, None);
         assert_eq!(status.unwrap().0, CmpStatus::Identical);
     }
 
@@ -2977,5 +3059,53 @@ mod tests {
         assert!(plain.is_file && !plain.is_link);
         let link = plan.iter().find(|e| e.name == "link.txt").unwrap();
         assert!(link.is_link && !link.is_file);
+    }
+
+    /// The plan listing has to agree with `stat` on size and time, and with the file's volume
+    /// serial, so a sync can trust a pair without opening every file.
+    #[cfg(windows)]
+    #[test]
+    fn windows_plan_listing_matches_stat() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("plain.txt"), b"hello").unwrap();
+        std::fs::write(root.join("café.txt"), "é".as_bytes()).unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join("nested.txt"), b"nest").unwrap();
+        std::fs::write(root.join(".hidden"), b"h").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("plain.txt"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let plan = super::list_for_plan(root).unwrap();
+        let check = |name: &str, path: &std::path::Path| {
+            let e = plan.iter().find(|e| e.name == name).unwrap();
+            let md = std::fs::symlink_metadata(path).unwrap();
+            assert!(e.is_file && !e.is_link && !e.is_dir, "{name}");
+            assert_eq!(e.size, md.len(), "{name}");
+            assert_eq!(e.mtime, md.modified().ok(), "{name}");
+            let serial = super::super::folder_sync::volume_of_path(path);
+            assert_eq!(e.device, serial, "{name}");
+            assert_eq!(e.device, super::volume_serial(root), "{name}");
+        };
+        check("plain.txt", &root.join("plain.txt"));
+        check("café.txt", &root.join("café.txt"));
+        check(".hidden", &root.join(".hidden"));
+        let sub = super::list_for_plan(&root.join("sub")).unwrap();
+        let nested = sub.iter().find(|e| e.name == "nested.txt").unwrap();
+        let nested_path = root.join("sub").join("nested.txt");
+        let md = std::fs::symlink_metadata(&nested_path).unwrap();
+        assert_eq!(nested.size, md.len());
+        assert_eq!(nested.mtime, md.modified().ok());
+        assert_eq!(
+            nested.device,
+            super::super::folder_sync::volume_of_path(&nested_path)
+        );
+        assert!(plan
+            .iter()
+            .any(|e| e.name == "sub" && e.is_dir && !e.is_file));
     }
 }

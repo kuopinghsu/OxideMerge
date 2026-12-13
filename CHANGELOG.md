@@ -5,6 +5,18 @@ release on GitHub uses its section of this file as the release notes.
 
 ## [0.9.13] - Unreleased
 
+### Changed
+
+- A folder sync plan no longer opens every file to learn its size, time and volume. macOS reads
+  the directory in one bulk listing. Windows reads the directory listing and takes the volume
+  from one open of that directory. A symbolic link is still read on its own, and on Windows a
+  junction is too. On the Intel Core i9-12900KF, the packaged build previews a sync of two
+  trees of 20,000 files in 0.65 s instead of 1.55 s.
+- A table row's key is written directly, rather than by turning the row into JSON, and an
+  unquoted CSV field is copied in one piece. On that machine, 100,000 rows compared by position
+  take 0.27 s instead of 0.35 s, and stopping a comparison of about two million records takes
+  0.85 s instead of 0.93 s.
+
 ## [0.9.12] - 2026-12-12
 
 ### Added

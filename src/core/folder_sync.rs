@@ -1420,10 +1420,10 @@ fn prefetch_meta(
             [under(&roots[source], &rel), under(&roots[dest], &rel)]
         })
         .collect();
-    // On macOS a stat per file dominates a plan of many small files. One bulk listing of each
-    // directory carries the size, time, device and names the plan would otherwise ask for one
-    // by one, and again while it checks how each name is spelled.
-    #[cfg(target_os = "macos")]
+    // A stat per file, and on Windows an open per file to read its volume, dominates a plan of
+    // many small files. One listing of each directory carries the size, time, device and names
+    // the plan would otherwise ask for one by one, and again while it checks spellings.
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some((found, names)) = meta_from_listings(&paths) {
         return (paths.into_iter().zip(found).collect(), names);
     }
@@ -1432,7 +1432,7 @@ fn prefetch_meta(
 }
 
 /// One directory as a plan needs it: metadata by name, and the spellings of those names.
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 struct ListedDir {
     by_name: HashMap<String, super::folder::PlanEntry>,
     names: HashSet<OsString>,
@@ -1440,7 +1440,7 @@ struct ListedDir {
 }
 
 /// `None` when bulk listing is unavailable, so the caller stats each path.
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 fn meta_from_listings(paths: &[PathBuf]) -> Option<(Vec<Precondition>, Names)> {
     let mut parents: Vec<PathBuf> = paths
         .iter()
@@ -1497,7 +1497,7 @@ fn meta_from_listings(paths: &[PathBuf]) -> Option<(Vec<Precondition>, Names)> {
     Some((found, Names::with_cache(name_sets, folded)))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 fn precondition_listed(
     path: &Path,
     by_dir: &HashMap<PathBuf, Option<HashMap<String, super::folder::PlanEntry>>>,
@@ -1631,6 +1631,12 @@ fn volume_id(path: &Path) -> Option<u64> {
     ObjectId::at(&path).ok().map(|id| id.device)
 }
 
+/// The volume serial `ObjectId` reports for `path`, for the listing test.
+#[cfg(all(test, windows))]
+pub(super) fn volume_of_path(path: &Path) -> Option<u64> {
+    ObjectId::at(path).ok().map(|id| id.device)
+}
+
 fn volume_of(md: &std::fs::Metadata, path: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
@@ -1641,7 +1647,11 @@ fn volume_of(md: &std::fs::Metadata, path: &Path) -> Option<u64> {
     #[cfg(windows)]
     {
         let _ = md;
-        ObjectId::at(path).ok().map(|id| id.device)
+        // The serial belongs to the directory. Opening the file to read it is most of the
+        // cost of planning a tree of small files, and a file is on its directory's volume.
+        path.parent()
+            .and_then(super::folder::volume_serial)
+            .or_else(|| ObjectId::at(path).ok().map(|id| id.device))
     }
 }
 

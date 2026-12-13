@@ -174,7 +174,8 @@ pub struct Table {
 
 /// Reconstructs the actual terminators, even when ordinary text editing normalizes EOLs.
 pub fn source(doc: &super::text::TextDoc) -> String {
-    let mut source = String::new();
+    let bytes = doc.lines.iter().map(String::len).sum::<usize>() + doc.lines.len() * 2;
+    let mut source = String::with_capacity(bytes);
     for (i, line) in doc.lines.iter().enumerate() {
         source.push_str(line);
         if let Some(eol) = doc.line_eol(i) {
@@ -190,7 +191,9 @@ impl Table {
             return Err("Unsupported delimiter".into());
         }
         let bytes = source.as_bytes();
-        let mut records = Vec::new();
+        // One record per line for an ordinary file, so the vector is not copied as it grows.
+        let mut records =
+            Vec::with_capacity(memchr::memchr_iter(b'\n', bytes).count().saturating_add(1));
         let (mut i, mut line, mut start_line) = (0, 0, 0);
         let (mut fields, mut cells) = (Vec::new(), Vec::new());
         let mut stray_quote = false;
@@ -260,12 +263,14 @@ impl Table {
             } else {
                 // A quote inside a field that does not start with one is part of its value, as
                 // a spreadsheet reads `55" screen` or `a, "b"` (a space before the quote).
-                while i < bytes.len() && ![delim as u8, b'\r', b'\n'].contains(&bytes[i]) {
-                    let ch = source[i..].chars().next().unwrap();
-                    stray_quote |= ch == '"';
-                    value.push(ch);
-                    i += ch.len_utf8();
-                }
+                // Delimiters are ASCII, so the field is one slice of `source` and one copy of
+                // its exact size, rather than a character at a time.
+                let rel = memchr::memchr3(delim as u8, b'\r', b'\n', &bytes[i..])
+                    .unwrap_or(bytes.len() - i);
+                let slice = &source[i..i + rel];
+                stray_quote |= memchr::memchr(b'"', slice.as_bytes()).is_some();
+                value = slice.to_owned();
+                i += rel;
             }
             fields.push(start..i);
             cells.push(value);
@@ -568,21 +573,61 @@ impl Table {
                     // A virtual worksheet row compares like a written blank record.
                     return r#"[""]"#.into();
                 }
-                let cells: Vec<String> = r
-                    .cells
-                    .iter()
-                    .map(|c| {
-                        if ignore_eol {
-                            c.replace("\r\n", "\n").replace('\r', "\n")
-                        } else {
-                            c.clone()
-                        }
-                    })
-                    .collect();
-                serde_json::to_string(&cells).unwrap()
+                // No carriage return means the line-ending fold would copy every cell unchanged.
+                if !ignore_eol || r.cells.iter().all(|c| !c.contains('\r')) {
+                    json_cells(&r.cells)
+                } else {
+                    let cells: Vec<String> = r
+                        .cells
+                        .iter()
+                        .map(|c| c.replace("\r\n", "\n").replace('\r', "\n"))
+                        .collect();
+                    json_cells(&cells)
+                }
             })
             .collect()
     }
+}
+
+/// One JSON string, as `serde_json` writes it: quotes, backslashes and controls escaped, and
+/// every other character left as itself.
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    if s.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\') {
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\u{0008}' => out.push_str("\\b"),
+                '\u{000c}' => out.push_str("\\f"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => {
+                    out.push_str(&format!("\\u{:04x}", c as u32));
+                }
+                c => out.push(c),
+            }
+        }
+    } else {
+        out.push_str(s);
+    }
+    out.push('"');
+}
+
+/// A JSON array of strings, the row key a position compare diffs.
+fn json_cells(cells: &[impl AsRef<str>]) -> String {
+    let bytes = cells.iter().map(|c| c.as_ref().len() + 3).sum::<usize>() + 1;
+    let mut out = String::with_capacity(bytes);
+    out.push('[');
+    for (i, cell) in cells.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(&mut out, cell.as_ref());
+    }
+    out.push(']');
+    out
 }
 
 #[cfg(test)]
@@ -599,6 +644,43 @@ mod record_tests {
         let a = Table::parse("a\n".into(), ',').unwrap();
         let b = Table::parse("a\nb\n".into(), ',').unwrap();
         assert_eq!(b.copy_lines(1..2, &a, 1..1, "\n"), "a\n");
+    }
+
+    #[test]
+    fn a_row_key_is_the_json_array_of_its_cells() {
+        let cells = [
+            "plain",
+            "say \"hi\"",
+            "a\\b",
+            "line\n",
+            "tab\t",
+            "cr\r",
+            "bell\u{0007}",
+            "back\u{0008}",
+            "form\u{000c}",
+            "café",
+            "",
+        ];
+        let owned: Vec<String> = cells.iter().map(|s| (*s).to_string()).collect();
+        assert_eq!(
+            super::json_cells(&owned),
+            serde_json::to_string(&owned).unwrap()
+        );
+        let table = Table::parse("a,b\n1,2\n".into(), ',').unwrap();
+        assert_eq!(table.keys(true), table.keys(false));
+        let folded = Table::parse("a\n\"x\r\ny\"\n\"x\ry\"\n".into(), ',').unwrap();
+        assert_eq!(
+            folded.keys(true)[1],
+            serde_json::to_string(&vec!["x\ny"]).unwrap()
+        );
+        assert_eq!(
+            folded.keys(true)[2],
+            serde_json::to_string(&vec!["x\ny"]).unwrap()
+        );
+        assert_eq!(
+            folded.keys(false)[1],
+            serde_json::to_string(&vec!["x\r\ny"]).unwrap()
+        );
     }
 
     #[test]
