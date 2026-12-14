@@ -12540,6 +12540,62 @@ fn escape_closes_only_the_active_compare_and_leaves_the_start_page_open() {
 }
 
 #[test]
+fn start_page_stays_in_front_of_open_tabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::create_dir_all(d.join("keep-left")).unwrap();
+    std::fs::create_dir_all(d.join("keep-right")).unwrap();
+    write(&d.join("keep-left"), &[("a.txt", "a\n")]);
+    write(&d.join("keep-right"), &[("a.txt", "b\n")]);
+    let mut gui = Gui::start(
+        "start_page_keeps_tabs",
+        compare(&[d.join("keep-left"), d.join("keep-right")]),
+    );
+    assert_eq!(gui.app.tabs.len(), 1);
+    assert!(!gui.shows(tr("start.task_sample")));
+    gui.key(CMD, Key::N);
+    assert_eq!(gui.app.tabs.len(), 2);
+    gui.click(tr("tab.start"));
+    assert_eq!(gui.app.tabs.len(), 2, "open tabs stay");
+    assert!(
+        gui.shows(tr("start.task_sample")),
+        "the start page is in front"
+    );
+    gui.key(Modifiers::NONE, Key::Escape);
+    assert_eq!(
+        gui.app.tabs.len(),
+        2,
+        "Escape on the start page does not close a tab"
+    );
+    gui.key(CMD, Key::W);
+    assert_eq!(
+        gui.app.tabs.len(),
+        2,
+        "Close tab shortcut does not close a tab behind the start page"
+    );
+    let tab = gui
+        .widgets
+        .iter()
+        .find(|w| {
+            w.role == accesskit::Role::Button
+                && w.rect.top() < 100.0
+                && w.label.contains("keep-left")
+        })
+        .unwrap_or_else(|| panic!("no folder tab\n{}", gui.describe()))
+        .rect;
+    gui.click_at(tab.center());
+    assert_eq!(gui.app.tabs.len(), 2);
+    assert!(
+        !gui.shows(tr("start.task_sample")),
+        "choosing a tab comes back to it"
+    );
+    gui.click(tr("tab.layout_vertical"));
+    gui.click(tr("tab.start"));
+    assert_eq!(gui.app.tabs.len(), 2);
+    assert!(gui.shows(tr("start.task_sample")));
+}
+
+#[test]
 fn escape_search_and_unsaved_confirmation_take_priority_over_closing() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();

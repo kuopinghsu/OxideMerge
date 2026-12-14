@@ -3889,6 +3889,8 @@ pub struct OxideMergeApp {
     cli_options: Option<(Config, Config)>,
     tabs: Vec<Tab>,
     active: usize,
+    /// The start page is in front. Open tabs stay where they are; choosing one comes back to it.
+    showing_start: bool,
     open_dlg: Option<OpenDialog>,
     /// The paths typed on the start page, and whether it asks for a base (3-way).
     start_paths: [String; 3],
@@ -4562,6 +4564,8 @@ struct Menus {
     /// Whether the tab has a side fetched from a server, and nothing is being sent to or
     /// fetched from one, for [`Cmd::ReloadRemote`].
     can_reload: bool,
+    /// The start page is in front of open tabs: Close does not apply to the hidden active tab.
+    showing_start: bool,
 }
 
 impl Menus {
@@ -4587,7 +4591,8 @@ impl Menus {
             (FocusDiff, Text | Binary | Image | Folder | Diffs) => true,
             // Already in focus mode: allow leaving it from a view that cannot enter it.
             (FocusDiff, _) => self.focus_diff,
-            (CloseTab | SaveAll, _) => self.tabs > 0,
+            (CloseTab, _) => self.tabs > 0 && !self.showing_start,
+            (SaveAll, _) => self.tabs > 0,
             // Close all leaves the pinned tabs open.
             (CloseAllTabs, _) => self.unpinned_tabs > 0,
             (CompareAs(_), Text | Binary | Image | Web) => self.has_source,
@@ -6506,6 +6511,7 @@ impl OxideMergeApp {
             cfg,
             tabs: Vec::new(),
             active: 0,
+            showing_start: false,
             open_dlg: None,
             start_paths: Default::default(),
             start_fetched: Default::default(),
@@ -7126,6 +7132,7 @@ impl OxideMergeApp {
         }
         if let Some(a) = first.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
             self.active = a;
+            self.showing_start = false;
         }
         let mut msg = trf(
             "recovery.restored",
@@ -7459,6 +7466,7 @@ impl OxideMergeApp {
         let (active, failed) = self.open_saved_tabs(&tabs, usize::MAX);
         if let Some(a) = active {
             self.active = a;
+            self.showing_start = false;
         }
         if failed > 0 {
             self.error(trf(
@@ -10403,6 +10411,9 @@ impl OxideMergeApp {
         if self.active >= self.tabs.len() {
             self.active = self.tabs.len().saturating_sub(1);
         }
+        if self.tabs.is_empty() {
+            self.showing_start = false;
+        }
         // Focus mode hides the tab bar. With no tabs left, leave it so the next compare
         // does not open with the bar still hidden.
         if self.tabs.is_empty() && self.focus_diff {
@@ -10531,6 +10542,7 @@ impl OxideMergeApp {
         while !self.close_queue.is_empty() {
             let id = self.close_queue.remove(0);
             if let Some(i) = self.tabs.iter().position(|t| t.id == id && t.is_modified()) {
+                self.showing_start = false;
                 self.active = i;
                 self.prompt = Some(Prompt::CloseTab(id));
                 return;
@@ -11114,20 +11126,41 @@ impl OxideMergeApp {
     }
 
     /// Long folder compares that finish while the window is in the background or their tab
-    /// is hidden ask for attention and leave a toast.
+    /// is hidden ask for attention and leave a toast. Also keeps All differences and remote
+    /// folder tabs loading while another tab or the start page is in front.
     fn announce_finished(&mut self, ctx: &egui::Context) {
         let focused = ctx.input(|i| i.focused);
+        let showing_start = self.showing_start;
+        let active = self.active;
         let mut running = false;
         let mut done = Vec::new();
+        let mut remote_opens = Vec::new();
         for (i, t) in self.tabs.iter_mut().enumerate() {
-            let Content::Folder(v) = &mut t.content else {
-                continue;
-            };
-            v.poll_background();
-            running |= v.is_running();
-            let unattended = !focused || i != self.active;
-            if v.take_finished().is_some_and(|d| d >= LONG_COMPARE) && unattended {
-                done.push((t.id, v.title()));
+            match &mut t.content {
+                Content::Folder(v) => {
+                    v.poll_background();
+                    running |= v.is_running();
+                    let unattended = !focused || i != active || showing_start;
+                    if v.take_finished().is_some_and(|d| d >= LONG_COMPARE) && unattended {
+                        done.push((t.id, v.title()));
+                    }
+                }
+                Content::Diffs(v) => {
+                    // Painted tabs already poll in ui(); this covers hidden ones.
+                    if showing_start || i != active {
+                        v.poll_background(ctx);
+                    }
+                    running |= matches!(v.outcome(), Outcome::Busy);
+                }
+                Content::RemoteFolder(v) => {
+                    if showing_start || i != active {
+                        if let Some(files) = v.poll_background() {
+                            remote_opens.push(files);
+                        }
+                    }
+                    running |= v.job_running();
+                }
+                _ => {}
             }
         }
         if running {
@@ -11148,6 +11181,9 @@ impl OxideMergeApp {
                     label: tr("msg.compare_done_go").to_string(),
                 }),
             );
+        }
+        for files in remote_opens {
+            self.open_live_remote_files(files);
         }
     }
 
@@ -11261,7 +11297,12 @@ impl OxideMergeApp {
                 }
             }
             Cmd::FocusDiff => self.toggle_focus_diff(),
-            Cmd::CloseTab => self.close_tab(self.active, false),
+            Cmd::CloseTab => {
+                // The start page is in front: close only from a tab's own control (CloseTabAt).
+                if !self.showing_start {
+                    self.close_tab(self.active, false);
+                }
+            }
             Cmd::CloseTabAt(i) => self.close_tab(i, false),
             // Pinned tabs stay open, closed only one at a time.
             Cmd::CloseOtherTabs(keep) => self.close_unpinned(|i| i != keep),
@@ -13867,6 +13908,7 @@ impl OxideMergeApp {
         let reserved: Vec<bool> = BINDINGS.iter().map(caret_takes).collect();
         let menus = self.menus();
         let focus_diff = self.focus_diff;
+        let showing_start = self.showing_start;
         let mut exit_focus = false;
         let mut cmds = std::mem::take(&mut self.tab_keys);
         ctx.input_mut(|i| {
@@ -13886,13 +13928,15 @@ impl OxideMergeApp {
                 // A key whose command does nothing here is still taken: left in, Ctrl+Shift+Z of a
                 // disabled Redo would go on to match Ctrl+Z (Undo), which ignores Shift.
                 if active && commands::consume(i, b) && menus.enabled(b.cmd) {
-                    // Esc leaves focus mode. Ctrl+W and Ctrl+F4 still close the tab.
+                    // Esc leaves focus mode. Ctrl+W and Ctrl+F4 still close the tab unless
+                    // the start page is in front — then no CloseTab key closes the tab behind it.
+                    let keep_start = showing_start && matches!(b.cmd, Cmd::CloseTab);
                     if focus_diff
                         && matches!(b.cmd, Cmd::CloseTab)
                         && b.key.logical_key == Key::Escape
                     {
                         exit_focus = true;
-                    } else {
+                    } else if !keep_start {
                         cmds.push(b.cmd);
                     }
                 }
@@ -13954,6 +13998,7 @@ impl OxideMergeApp {
             recent: None,
             clear_recent: false,
             has_workspaces: !self.cfg.workspaces.is_empty(),
+            showing_start: self.showing_start,
             can_reload: tab.is_some_and(|t| !reload_sides(t).is_empty())
                 && self.upload.is_none()
                 && self.reload.is_none(),
@@ -14577,6 +14622,7 @@ impl OxideMergeApp {
         if index >= self.tabs.len() {
             return;
         }
+        self.showing_start = false;
         if self.active != index {
             if let Some(prev) = self.tabs.get_mut(self.active) {
                 prev.content.release_recomputable_caches();
@@ -14778,11 +14824,13 @@ impl OxideMergeApp {
         Option<FolderAction>,
         Option<crate::ui::remote_folder::OpenFiles>,
     ) {
+        if self.tabs.is_empty() || self.showing_start {
+            self.start_page(ui);
+            return (None, None);
+        }
         let cfg = self.content_config();
         let named = self.named_filters.clone();
-        if !self.tabs.is_empty() {
-            ui.spacing_mut().item_spacing.y = 0.0;
-        }
+        ui.spacing_mut().item_spacing.y = 0.0;
         let mut folder_action = None;
         let mut remote_files = None;
         match self.tabs.get_mut(self.active).map(|t| &mut t.content) {
@@ -15356,6 +15404,15 @@ impl OxideMergeApp {
         }
     }
 
+    /// House control: show the start page and leave every open tab where it is.
+    fn start_page_button(&mut self, ui: &mut egui::Ui) {
+        if widgets::icon_button_toggle(ui, self.showing_start, Icon::Home, tr("tab.start"))
+            .clicked()
+        {
+            self.showing_start = true;
+        }
+    }
+
     fn vertical_tabs(&mut self, ui: &mut egui::Ui, rail: bool, can_expand: bool) -> TabOutcome {
         self.finish_tab_drag_reveal(ui);
         let mut outcome = TabOutcome::default();
@@ -15406,20 +15463,23 @@ impl OxideMergeApp {
                 {
                     self.open_switch_tabs(ui.ctx());
                 }
-                if let Some(tab) = self.tabs.get(self.active) {
-                    let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-                    ui.painter()
-                        .rect_filled(rect, theme::radius::MD, p.item_selected);
-                    crate::ui::icons::paint(
-                        ui.painter(),
-                        egui::Rect::from_center_size(
-                            rect.center(),
-                            egui::Vec2::splat(theme::icon_px(15.0)),
-                        ),
-                        tab.icon(),
-                        p.accent,
-                    );
+                if !self.showing_start {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                        ui.painter()
+                            .rect_filled(rect, theme::radius::MD, p.item_selected);
+                        crate::ui::icons::paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(
+                                rect.center(),
+                                egui::Vec2::splat(theme::icon_px(15.0)),
+                            ),
+                            tab.icon(),
+                            p.accent,
+                        );
+                    }
                 }
+                self.start_page_button(ui);
                 if widgets::icon_button(ui, Icon::Plus, &widgets::with_key(open, Cmd::Open.key()))
                     .clicked()
                 {
@@ -15474,6 +15534,7 @@ impl OxideMergeApp {
         {
             outcome.new_tab = true;
         }
+        self.start_page_button(&mut buttons);
         let title = egui::Rect::from_min_max(
             header.min,
             egui::pos2(
@@ -15613,6 +15674,7 @@ impl OxideMergeApp {
         }
         let recovery_on = self.cfg.recovery;
         let active = self.active;
+        let showing_start = self.showing_start;
         let search_focused = search.has_focus();
         let no_recovery: Vec<bool> = self.tabs.iter().map(|tab| tab.no_recovery).collect();
         let mut revealed = false;
@@ -15655,7 +15717,7 @@ impl OxideMergeApp {
                         Sense::click()
                     },
                 );
-                let is_active = face.index == active;
+                let is_active = !showing_start && face.index == active;
                 // Visible label is the filename; a11y keeps path / pin / unsaved / status.
                 resp.widget_info(|| {
                     egui::WidgetInfo::selected(
@@ -16021,7 +16083,7 @@ impl OxideMergeApp {
                 let mut preferred = Vec::with_capacity(n_tabs);
                 let mut mins = Vec::with_capacity(n_tabs);
                 for (i, face) in faces.iter().enumerate() {
-                    let font = if i == self.active {
+                    let font = if i == self.active && !self.showing_start {
                         &active_font
                     } else {
                         &measure_font
@@ -16047,11 +16109,12 @@ impl OxideMergeApp {
                 } else {
                     0.0
                 };
-                // Room kept for *Open tabs*, +, and vertical layout on the right.
+                // Room kept for the start page, Open, and vertical layout on the right,
+                // plus Open tabs when more than one comparison is open.
                 let trail = if n_tabs > 1 {
-                    switcher_w + 2.0 * icon_btn + 3.0 * spacing_x
+                    switcher_w + 3.0 * icon_btn + 4.0 * spacing_x
                 } else {
-                    2.0 * icon_btn + 2.0 * spacing_x
+                    3.0 * icon_btn + 3.0 * spacing_x
                 };
                 // Debounce the row's outer width, not strip avail: Open-tabs
                 // collapsing must not re-reveal and yank the strip.
@@ -16302,7 +16365,7 @@ impl OxideMergeApp {
                                 let mut rects = Vec::with_capacity(n_tabs);
                                 let mut dragging: Option<usize> = None;
                                 for (i, face) in faces.iter().enumerate() {
-                                    let active = i == self.active;
+                                    let active = i == self.active && !self.showing_start;
                                     let t = &self.tabs[i];
                                     let font = if active {
                                         theme::semibold(theme::size::dense())
@@ -16667,7 +16730,8 @@ impl OxideMergeApp {
                                             (rect.right().min(slot.right()) - slot.left()).max(0.0);
                                         if visible > stub_left {
                                             stub_left = visible;
-                                            stub_jump_left = i == self.active;
+                                            stub_jump_left =
+                                                i == self.active && !self.showing_start;
                                         }
                                     }
                                     if overlaps && rect.right() > slot.right() + 0.5 {
@@ -16675,13 +16739,20 @@ impl OxideMergeApp {
                                             (slot.right() - rect.left().max(slot.left())).max(0.0);
                                         if visible > stub_right {
                                             stub_right = visible;
-                                            stub_jump_right = i == self.active;
+                                            stub_jump_right =
+                                                i == self.active && !self.showing_start;
                                         }
                                     }
-                                    if rect.right() <= slot.left() + 0.5 && i == self.active {
+                                    if rect.right() <= slot.left() + 0.5
+                                        && i == self.active
+                                        && !self.showing_start
+                                    {
                                         active_fully_left = true;
                                     }
-                                    if rect.left() >= slot.right() - 0.5 && i == self.active {
+                                    if rect.left() >= slot.right() - 0.5
+                                        && i == self.active
+                                        && !self.showing_start
+                                    {
                                         active_fully_right = true;
                                     }
                                 }
@@ -16851,6 +16922,7 @@ impl OxideMergeApp {
                     switch_rect = rect;
                     switch_resp = Some(resp);
                 }
+                self.start_page_button(ui);
                 if widgets::icon_button(ui, Icon::Plus, &widgets::with_key(open, Cmd::Open.key()))
                     .clicked()
                 {
@@ -16938,15 +17010,23 @@ impl OxideMergeApp {
         let mut open_switch = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let s = self
-                .tabs
-                .get(self.active)
-                .map(|t| match self.file_nav_label(t) {
-                    Some(nav) => format!("{nav}  |  {}", t.content.status_bar_line()),
-                    None => t.content.status_bar_line(),
-                })
-                .unwrap_or_else(|| tr("app.ready").to_string());
-            let outcome = self.tabs.get(self.active).and_then(|t| t.content.outcome());
+            let on_start = self.tabs.is_empty() || self.showing_start;
+            let s = if on_start {
+                tr("app.ready").to_string()
+            } else {
+                self.tabs
+                    .get(self.active)
+                    .map(|t| match self.file_nav_label(t) {
+                        Some(nav) => format!("{nav}  |  {}", t.content.status_bar_line()),
+                        None => t.content.status_bar_line(),
+                    })
+                    .unwrap_or_else(|| tr("app.ready").to_string())
+            };
+            let outcome = if on_start {
+                None
+            } else {
+                self.tabs.get(self.active).and_then(|t| t.content.outcome())
+            };
             let color = outcome.map_or(p.border_strong, |o| o.color(&p));
             let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 3.5, color);
@@ -20128,7 +20208,7 @@ impl eframe::App for OxideMergeApp {
         let colors = theme::colors(self.cfg.dark_mode);
         let mut folder_action: Option<FolderAction> = None;
         let mut remote_files = None;
-        let content_fill = if self.tabs.is_empty() {
+        let content_fill = if self.tabs.is_empty() || self.showing_start {
             p.bar_background
         } else {
             p.background

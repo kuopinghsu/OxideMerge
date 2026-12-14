@@ -228,6 +228,22 @@ impl RemoteFolder {
         self.job = Some(Job::start(work));
     }
 
+    /// Whether a list, verify, or open is still running on another thread.
+    pub(crate) fn job_running(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// Continues a list or verify while this tab is not painted (another tab or the start
+    /// page is in front). Returns files to open when a fetch for that finished.
+    pub(crate) fn poll_background(&mut self) -> Option<OpenFiles> {
+        self.poll().map(|files| OpenFiles {
+            files,
+            path: self.opening_path.take().expect("path of opened file pair"),
+            read_only: self.read_only.clone(),
+            rules: self.rules.clone(),
+        })
+    }
+
     fn poll(&mut self) -> Option<Vec<Opened>> {
         let job = self.job.as_ref()?;
         loop {
@@ -426,12 +442,7 @@ impl RemoteFolder {
         named: &[FltFilter],
     ) -> Option<OpenFiles> {
         self.invalidate_old_verification(cfg);
-        let opened = self.poll().map(|files| OpenFiles {
-            files,
-            path: self.opening_path.take().expect("path of opened file pair"),
-            read_only: self.read_only.clone(),
-            rules: self.rules.clone(),
-        });
+        let opened = self.poll_background();
         let mut open = false;
         let mut verify_selected = false;
         let mut verify_all = false;

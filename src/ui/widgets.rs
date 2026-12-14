@@ -422,6 +422,21 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
     icon_button_enabled(ui, true, icon, tip)
 }
 
+/// [`icon_button`] that stays raised while `on`, such as the start page shown over open tabs.
+pub fn icon_button_toggle(ui: &mut Ui, on: bool, icon: Icon, tip: &str) -> Response {
+    paint_button(
+        ui,
+        Some(icon),
+        "",
+        tip,
+        FontId::proportional(theme::size::control()),
+        icon_button_size(ui),
+        Look::Toggle(on),
+        true,
+    )
+    .on_hover_text(tip)
+}
+
 /// Smallest width of an [`icon_button`] at the classic interface size.
 const ICON_BUTTON_MIN_WIDTH: f32 = 30.0;
 

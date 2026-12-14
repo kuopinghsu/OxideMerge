@@ -88,11 +88,13 @@ pub enum Icon {
     Restore,
     /// A box with an arrow out of its corner: open in a tab of its own.
     OpenTab,
+    /// A house: the start page, in front of whatever tabs are open.
+    Home,
 }
 
 #[cfg(test)]
 impl Icon {
-    pub const ALL: [Icon; 67] = [
+    pub const ALL: [Icon; 68] = [
         Icon::First,
         Icon::Prev,
         Icon::Next,
@@ -160,6 +162,7 @@ impl Icon {
         Icon::Maximize,
         Icon::Restore,
         Icon::OpenTab,
+        Icon::Home,
     ];
 }
 
@@ -452,6 +455,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ]);
             g.line(&[(15.0, 4.0), (20.0, 4.0), (20.0, 9.0)]);
             g.line(&[(20.0, 4.0), (11.0, 13.0)]);
+        }
+        Icon::Home => {
+            g.line(&[(4.0, 11.0), (12.0, 4.0), (20.0, 11.0)]);
+            g.line(&[(6.5, 10.0), (6.5, 20.0), (17.5, 20.0), (17.5, 10.0)]);
         }
         Icon::Plus => {
             g.line(&[(12.0, 4.0), (12.0, 20.0)]);

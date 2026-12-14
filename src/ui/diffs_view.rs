@@ -9,7 +9,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    pos2, vec2, Align, Align2, Color32, FontId, Key, Layout, Rect, Sense, Stroke, Ui, UiBuilder,
+    pos2, vec2, Align, Align2, Color32, FontId, Key, Layout, Margin, Rect, Sense, Stroke, Ui,
+    UiBuilder,
 };
 
 use crate::config::Config;
@@ -52,7 +53,8 @@ fn hunk_h() -> f32 {
 fn note_h() -> f32 {
     30.0 + crate::ui::theme::grow()
 }
-const GAP_H: f32 = 14.0;
+/// Space after each card: a rounded bottom cap when the card is open, then air before the next.
+const GAP_H: f32 = 20.0;
 fn list_row_h() -> f32 {
     26.0 + crate::ui::theme::grow()
 }
@@ -591,6 +593,14 @@ impl DiffsView {
         self.loading = Some(rx);
         self.refills.clear();
         self.stale = true;
+    }
+
+    /// Continues loading while this tab is not painted (another tab or the start page is in front).
+    pub fn poll_background(&mut self, ctx: &egui::Context) {
+        self.poll();
+        if self.loading.is_some() || !self.refills.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(60));
+        }
     }
 
     fn poll(&mut self) {
@@ -2198,43 +2208,47 @@ impl DiffsView {
         self.rebuild(row_h);
         let n = self.n();
 
-        // Names of the sides above the columns.
-        // A side chip and the root, as the folder compare heads its sides.
-        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-        let painter = ui.painter_at(head);
-        painter.rect_filled(head, 0.0, p.frame_background);
-        painter.hline(
-            head.x_range(),
-            head.bottom() - 0.5,
+        // Side names and roots above the cards, with padding so the first card is not flush.
+        let head = egui::Frame::new()
+            .fill(p.frame_background)
+            .inner_margin(Margin::symmetric(theme::space::LG, theme::space::SM))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.columns(n, |cols| {
+                    for (s, col) in cols.iter_mut().enumerate() {
+                        let color = widgets::side_color(col, s, n);
+                        let root = self.display_roots.get(s).cloned().unwrap_or_default();
+                        col.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            // A short accent mark, not a pill: the side color next to its name.
+                            let (mark, _) = ui.allocate_exact_size(vec2(3.0, 14.0), Sense::hover());
+                            ui.painter().rect_filled(mark, theme::radius::XS, color);
+                            ui.label(
+                                egui::RichText::new(side_name(s, n))
+                                    .size(theme::size::small())
+                                    .color(color)
+                                    .strong(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&root)
+                                        .size(theme::size::dense())
+                                        .color(p.text_dim),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&root);
+                        });
+                    }
+                });
+            });
+        let head_rect = head.response.rect;
+        ui.painter().hline(
+            head_rect.x_range(),
+            head_rect.bottom() - 0.5,
             Stroke::new(1.0_f32, p.border),
         );
-        let inner = head.shrink2(vec2(12.0, 0.0));
-        let col_w = inner.width() / n as f32;
-        for s in 0..n {
-            let col = Rect::from_min_size(
-                pos2(inner.left() + s as f32 * col_w, head.top()),
-                vec2(col_w, head.height()),
-            );
-            let color = widgets::side_color(ui, s, n);
-            let chip_g = widgets::chip_galley(ui, side_name(s, n), color);
-            let size = widgets::chip_size(&chip_g);
-            let chip = Rect::from_min_size(pos2(col.left(), col.center().y - size.y / 2.0), size);
-            widgets::paint_chip(&painter, chip, chip_g, color, widgets::tint(ui, color));
-            let root = self.display_roots.get(s).cloned().unwrap_or_default();
-            let mut job = LayoutJob::default();
-            job.append(
-                &root,
-                0.0,
-                TextFormat::simple(FontId::proportional(theme::size::small()), p.text_dim),
-            );
-            job.wrap = one_line(col.width() - size.x - 16.0);
-            let g = ui.fonts_mut(|f| f.layout_job(job));
-            painter.galley(
-                pos2(chip.right() + 8.0, col.center().y - g.size().y / 2.0),
-                g,
-                p.text,
-            );
-        }
+        ui.add_space(theme::space::MD as f32);
 
         let mut area = egui::ScrollArea::vertical()
             .id_salt(self.id.with("cards"))
@@ -2295,11 +2309,15 @@ impl DiffsView {
                         None
                     }
                     Line::Gap => {
-                        ui.painter().hline(
-                            rect.x_range(),
-                            rect.top() + 0.5,
-                            Stroke::new(1.0_f32, p.border),
-                        );
+                        // Close an open card that ended on a row or hunk with the same
+                        // rounded bottom a note uses. A collapsed file or a note already
+                        // has its own bottom edge.
+                        if matches!(
+                            i.checked_sub(1).map(|j| self.lines[j]),
+                            Some(Line::Row(..) | Line::Hunk(..))
+                        ) {
+                            paint_card_bottom_cap(ui, rect, &p);
+                        }
                         None
                     }
                 };
@@ -2336,13 +2354,14 @@ impl DiffsView {
         } else {
             p.frame_background
         };
+        let r = theme::radius::MD;
         painter.rect(
             rect,
             egui::CornerRadius {
-                nw: 8,
-                ne: 8,
-                sw: if card.open { 0 } else { 8 },
-                se: if card.open { 0 } else { 8 },
+                nw: r,
+                ne: r,
+                sw: if card.open { 0 } else { r },
+                se: if card.open { 0 } else { r },
             },
             fill,
             Stroke::new(1.0_f32, p.border),
@@ -2688,8 +2707,8 @@ impl DiffsView {
             egui::CornerRadius {
                 nw: 0,
                 ne: 0,
-                sw: 8,
-                se: 8,
+                sw: theme::radius::MD,
+                se: theme::radius::MD,
             },
             p.frame_background,
             Stroke::new(1.0_f32, p.border),
@@ -2703,6 +2722,37 @@ impl DiffsView {
             p.text_dim,
         );
     }
+}
+
+/// Rounded bottom of an open difference card: a short pad under the last line so top and
+/// bottom corners match, instead of a flat edge flush with the text.
+fn paint_card_bottom_cap(ui: &Ui, gap: Rect, p: &theme::Palette) {
+    let r = theme::radius::MD;
+    // Keep room under the cap for air between cards; never taller than the gap.
+    let foot_h = (r as f32 + 4.0).min((gap.height() - 4.0).max(0.0));
+    if foot_h < r as f32 {
+        return;
+    }
+    let foot = Rect::from_min_size(gap.min, vec2(gap.width(), foot_h));
+    let painter = ui.painter();
+    painter.rect(
+        foot,
+        egui::CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: r,
+            se: r,
+        },
+        p.frame_background,
+        Stroke::new(1.0_f32, p.border),
+        egui::StrokeKind::Inside,
+    );
+    // Drop the top stroke so the pad joins the last line without a seam.
+    painter.hline(
+        (foot.left() + 1.0)..=(foot.right() - 1.0),
+        foot.top() + 0.5,
+        Stroke::new(2.0_f32, p.frame_background),
+    );
 }
 
 /// What was clicked in the list of cards.

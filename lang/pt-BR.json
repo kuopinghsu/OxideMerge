@@ -1177,6 +1177,7 @@
   "tab.unpin": "Desafixar aba",
   "tab.pinned": "Fixada",
   "tab.pinned_tip": "Fixada: Fechar as outras e Fechar todas a mantêm aberta. Desafixe-a pelo menu dela.",
+  "tab.start": "Página inicial",
   "table.ambiguous_copy": "A chave desta linha é ambígua, então ela não é copiada. Torne a chave única ou edite as células manualmente.",
   "table.choose_keys": "Chaves",
   "text.change_counts": "{add} linhas adicionadas, {del} linhas removidas",

@@ -1177,6 +1177,7 @@
   "tab.unpin": "Sblocca scheda",
   "tab.pinned": "Fissata",
   "tab.pinned_tip": "Fissata: Chiudi le altre e Chiudi tutte la lasciano aperta. Sbloccala dal suo menu.",
+  "tab.start": "Pagina iniziale",
   "table.ambiguous_copy": "La chiave di questa riga è ambigua, quindi non viene copiata. Rendere univoca la chiave o modificare le celle a mano.",
   "table.choose_keys": "Chiavi",
   "text.change_counts": "{add} righe aggiunte, {del} righe rimosse",

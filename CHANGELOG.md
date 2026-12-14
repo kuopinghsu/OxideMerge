@@ -5,6 +5,13 @@ release on GitHub uses its section of this file as the release notes.
 
 ## [0.9.13] - Unreleased
 
+### Added
+
+- A house control on the tab strip (and on the vertical tab sidebar) opens the start page while
+  every open comparison stays in place. Choosing a tab comes back to it. Escape and Close tab
+  shortcuts do not close the comparison behind the start page; close still works from a tab's
+  own control.
+
 ### Changed
 
 - On Linux and Windows the program allocates with mimalloc. A compare builds many small
@@ -21,6 +28,17 @@ release on GitHub uses its section of this file as the release notes.
   unquoted CSV field is copied in one piece. On that machine, 100,000 rows compared by position
   take 0.27 s instead of 0.35 s, and stopping a comparison of about two million records takes
   0.85 s instead of 0.93 s.
+- *All differences* names each side with a short color mark and the side label instead of a
+  pill, leaves space under the folder bar before the first card, and rounds the bottom of an
+  open card so it matches the top. Collapse all no longer draws a second line under a closed
+  card.
+
+### Fixed
+
+- A folder sync plan that reused a compare's content hash no longer trusts size and modification
+  time alone on Unix: a same-size rewrite that puts the modification time back is caught by the
+  file's change time, so the file is read again and planned as a replace. Windows still has no
+  change time from its directory listing and keeps the size and modification-time check.
 
 ## [0.9.12] - 2026-12-12
 

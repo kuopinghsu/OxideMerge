@@ -1177,6 +1177,7 @@
   "tab.unpin": "Unpin tab",
   "tab.pinned": "Pinned",
   "tab.pinned_tip": "Pinned: Close others and Close all leave it open. Unpin it from its menu.",
+  "tab.start": "Start page",
   "table.ambiguous_copy": "This row's key is ambiguous, so it is not copied. Make the key unique or edit the cells by hand.",
   "table.choose_keys": "Keys",
   "text.change_counts": "{add} lines added, {del} lines removed",

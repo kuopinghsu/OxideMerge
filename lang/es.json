@@ -1177,6 +1177,7 @@
   "tab.unpin": "Desfijar pestaña",
   "tab.pinned": "Fijada",
   "tab.pinned_tip": "Fijada: Cerrar las demás y Cerrar todas la dejan abierta. Desfíjela desde su menú.",
+  "tab.start": "Página de inicio",
   "table.ambiguous_copy": "La clave de esta fila es ambigua, así que no se copia. Haga única la clave o edite las celdas a mano.",
   "table.choose_keys": "Claves",
   "text.change_counts": "{add} líneas añadidas, {del} líneas eliminadas",
