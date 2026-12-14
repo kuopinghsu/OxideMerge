@@ -243,6 +243,10 @@ pub struct Precondition {
     /// Volume of the path when read (planning only; not stored in plans).
     #[serde(skip)]
     device: Option<u64>,
+    /// Change time, nanoseconds since 1970. Planning only. A rewrite that puts the
+    /// modification time back still moves this on Unix. Absent where the listing has none.
+    #[serde(skip)]
+    changed: Option<u64>,
 }
 
 impl PartialEq for Precondition {
@@ -264,6 +268,7 @@ impl Precondition {
             modified: None,
             sha256: None,
             device: None,
+            changed: None,
         }
     }
 
@@ -309,6 +314,7 @@ impl Precondition {
                 modified: None,
                 sha256,
                 device: None,
+                changed: None,
             };
         }
         if kind != Kind::File {
@@ -320,6 +326,7 @@ impl Precondition {
             modified: nanos(md.modified().ok()),
             sha256: None,
             device: volume_of(&md, path),
+            changed: nanos(super::folder::change_time(&md)),
         };
         if hash {
             match hash_file(path, &md, stop) {
@@ -1525,6 +1532,7 @@ fn precondition_listed(
             modified: nanos(e.mtime),
             sha256: None,
             device: e.device,
+            changed: nanos(e.ctime),
         },
         Some(_) => Precondition::read(path, false),
     }
@@ -1540,7 +1548,8 @@ struct TrustCtx<'a> {
 }
 
 /// Whether the compare already proved matching bytes for this pair and both files are still
-/// the size and time it saw. An edit after the compare that changes the size or time is hashed.
+/// the size and time it saw. An edit after the compare that changes the size, the modification
+/// time, or the change time is hashed.
 fn contents_trusted(
     it: &DirItem,
     source: usize,
@@ -1571,6 +1580,19 @@ fn contents_trusted(
         trust.side_clock[1],
     ) && on_probed_volume(trust.meta.get(source_path), trust.root_dev[0])
         && on_probed_volume(trust.meta.get(dest_path), trust.root_dev[1])
+        && change_still_matches(it, source, trust.meta.get(source_path))
+        && change_still_matches(it, dest, trust.meta.get(dest_path))
+}
+
+/// Whether the compare's change time is still the one on `now`. No recorded change time means
+/// the listing cannot see one (Windows find data), so size and modification time stand.
+fn change_still_matches(it: &DirItem, side: usize, now: Option<&Precondition>) -> bool {
+    let then = it.ctime.get(side).copied().flatten();
+    match (then, now.and_then(|p| p.changed)) {
+        (Some(then), Some(now_ns)) => nanos(Some(then)) == Some(now_ns),
+        (None, _) => true,
+        (Some(_), None) => false,
+    }
 }
 
 /// Whether `now` is still the file the compare recorded: a regular file of that size and time,
@@ -1666,8 +1688,10 @@ fn on_probed_volume(now: Option<&Precondition>, root_dev: Option<u64>) -> bool {
 }
 
 /// The compare's digest of this side, when the file on disk is still the regular file of that
-/// size and time. `clock` is 0 for the source and 1 for the destination in `trust`.
-fn reused_hash(
+/// size and modification time. The change time is checked by the caller: a rewrite that puts
+/// the modification time back still has to be read. `clock` is 0 for the source and 1 for the
+/// destination in `trust`.
+fn held_hash(
     it: &DirItem,
     side: usize,
     path: &Path,
@@ -1694,12 +1718,15 @@ fn reused_hash(
         modified: now.modified,
         sha256: Some(sha256),
         device: now.device,
+        changed: now.changed,
     })
 }
 
 /// Files the plan will fingerprint, from the compare: a copy, a delete, or a pair whose
 /// bytes may differ. A digest kept from the compare is used when the file is unchanged, so
-/// those bytes are not read again. The plan still hashes anything this misses.
+/// those bytes are not read again. A change time that moved is read again; if that read
+/// cannot open the file, the compare digest is kept while the size and modification time
+/// still match. The plan still hashes anything this misses.
 fn prefetch_hashes(
     items: &[DirItem],
     roots: &[PathBuf],
@@ -1711,10 +1738,18 @@ fn prefetch_hashes(
 ) -> HashMap<PathBuf, Precondition> {
     let mut paths = Vec::new();
     let mut hashed = HashMap::new();
+    // Compare digest for a file that can no longer be opened, but whose size and modification
+    // time still match. A permission change moves the change time without changing the bytes.
+    let mut unread = HashMap::new();
     let mut take = |it: &DirItem, side: usize, path: PathBuf, clock: usize| {
-        if let Some(found) = reused_hash(it, side, &path, trust, clock) {
-            hashed.insert(path, found);
+        let Some(saved) = held_hash(it, side, &path, trust, clock) else {
+            paths.push(path);
+            return;
+        };
+        if change_still_matches(it, side, Some(&saved)) {
+            hashed.insert(path, saved);
         } else {
+            unread.insert(path.clone(), saved);
             paths.push(path);
         }
     };
@@ -1738,8 +1773,31 @@ fn prefetch_hashes(
         }
     }
     let found = par_map(&paths, &|path| Precondition::read_until(path, true, stop));
-    hashed.extend(paths.into_iter().zip(found));
+    for (path, pre) in paths.into_iter().zip(found) {
+        // A hash rejected because the file changed during the read stays unreadable.
+        // Only a file that still cannot be opened keeps the compare digest.
+        if pre.kind == Kind::Unreadable {
+            if let Some(saved) = unread.remove(&path) {
+                if unread_is_the_compared_file(&path, &saved) {
+                    hashed.insert(path, saved);
+                    continue;
+                }
+            }
+        }
+        hashed.insert(path, pre);
+    }
     hashed
+}
+
+/// The unreadable `path` is still the file `saved` describes, and it cannot be opened.
+fn unread_is_the_compared_file(path: &Path, saved: &Precondition) -> bool {
+    let Ok(md) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    md.is_file()
+        && Some(md.len()) == saved.size
+        && nanos(md.modified().ok()) == saved.modified
+        && open_nofollow(path).is_err()
 }
 
 /// Plans the synchronization of the two compared folders. Reads the files the plan would
@@ -8410,6 +8468,53 @@ mod tests {
             .find(|o| o.action == Action::Replace)
             .unwrap();
         assert_eq!(replaced.path, "diff.txt");
+        assert_ne!(replaced.source.sha256, replaced.destination.sha256);
+    }
+
+    /// Putting the modification time back after a same-size rewrite must not reuse the compare
+    /// digest. The change time moved, so the plan reads the new bytes.
+    #[cfg(unix)]
+    #[test]
+    fn a_same_size_edit_that_puts_the_time_back_is_read_again() {
+        let f = folders();
+        write(&f.roots[0], "same.txt", "same\n");
+        write(&f.roots[1], "same.txt", "same\n");
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for root in &f.roots {
+            std::fs::File::options()
+                .write(true)
+                .open(root.join("same.txt"))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let compared_at = SystemTime::now();
+        let items = scan(&f.roots);
+        let (root_clocks, root_devs) = probe_compare_roots(&f.roots, [true, true], compared_at);
+        let dest = f.roots[1].join("same.txt");
+        std::fs::write(&dest, "SAME\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&dest)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let scope = Scope {
+            complete: true,
+            content_checked: false,
+            compared_at: Some(compared_at),
+            root_clocks,
+            root_devs,
+            ..Scope::default()
+        };
+        let plan = plan(&items, &f.roots, MIRROR, scope, &AtomicBool::new(false)).unwrap();
+        assert_eq!(plan.estimate.replaces, 1, "{:?}", ops(&plan));
+        let replaced = plan
+            .operations
+            .iter()
+            .find(|o| o.action == Action::Replace)
+            .unwrap();
+        assert_eq!(replaced.path, "same.txt");
         assert_ne!(replaced.source.sha256, replaced.destination.sha256);
     }
 }

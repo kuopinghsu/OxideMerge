@@ -7033,6 +7033,7 @@ mod tests {
             exists,
             size: [None; 3],
             mtime: [None; 3],
+            ctime: [None; 3],
             status,
             diff_side: None,
             binary: false,

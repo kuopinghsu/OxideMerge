@@ -109,6 +109,10 @@ pub struct DirItem {
     pub exists: [bool; 3],
     pub size: [Option<u64>; 3],
     pub mtime: [Option<SystemTime>; 3],
+    /// Change time from the listing. A sync plan re-reads a file when this moved, so a
+    /// same-size rewrite that puts the modification time back is not reused. `None` where
+    /// the listing has no change time.
+    pub ctime: [Option<SystemTime>; 3],
     pub status: CmpStatus,
     /// Three-way: index of the pane that differs from the other two.
     pub diff_side: Option<usize>,
@@ -118,8 +122,9 @@ pub struct DirItem {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
     /// SHA-256 of the raw bytes read on this side during a full compare, for a file small
-    /// enough to hash then. A sync plan reuses it while the size and time still match, instead
-    /// of reading the file again. Empty when this side was not read in full.
+    /// enough to hash then. A sync plan reuses it while the size, modification time, and
+    /// change time still match, instead of reading the file again. Empty when this side was
+    /// not read in full.
     pub byte_sha256: [Option<String>; 3],
 }
 
@@ -264,6 +269,8 @@ struct Entry {
     special: bool,
     size: u64,
     mtime: Option<SystemTime>,
+    /// Change time. `None` on Windows, whose directory enumeration does not report one.
+    ctime: Option<SystemTime>,
     /// Volume of this entry, from the same listing that found it. An ordinary file or folder
     /// matches `stat`. Only the macOS listing test reads it.
     #[cfg_attr(not(all(test, target_os = "macos")), allow(dead_code))]
@@ -377,6 +384,7 @@ fn list_dir_portable(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Resul
             special: !md.is_dir() && !md.is_file(),
             size: if md.is_dir() { 0 } else { md.len() },
             mtime: md.modified().ok(),
+            ctime: change_time(&md),
             device: Some(std::os::unix::fs::MetadataExt::dev(&md)),
         });
     }
@@ -395,7 +403,8 @@ fn link_entry(dir: &Path, name: String) -> Entry {
         is_dir: false,
         special: target.is_none(),
         size: target.as_ref().map_or(0, |t| t.len()),
-        mtime: target.and_then(|t| t.modified().ok()),
+        mtime: target.as_ref().and_then(|t| t.modified().ok()),
+        ctime: target.as_ref().and_then(change_time),
         device: None,
     }
 }
@@ -410,9 +419,9 @@ fn bulk_list_unsupported(err: &std::io::Error) -> bool {
     )
 }
 
-/// Directory listing from `getattrlistbulk`. One call returns the name, type, size and time of
-/// many entries. A symbolic link is still resolved on its own: the compare uses the target's
-/// size and time, and the bulk call describes the link itself.
+/// Directory listing from `getattrlistbulk`. One call returns the name, type, size, modification
+/// time and change time of many entries. A symbolic link is still resolved on its own: the
+/// compare uses the target's size and time, and the bulk call describes the link itself.
 #[cfg(target_os = "macos")]
 fn list_dir_macos(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<Vec<Entry>> {
     let mut v = Vec::new();
@@ -431,6 +440,7 @@ fn list_dir_macos(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result<V
                 special: entry.special,
                 size: entry.size,
                 mtime: entry.mtime,
+                ctime: entry.ctime,
                 device: entry.device,
             });
         }
@@ -457,7 +467,8 @@ fn bulk_entries(dir: &Path) -> std::io::Result<Vec<BulkParsed>> {
             | libc::ATTR_CMN_NAME
             | libc::ATTR_CMN_DEVID
             | libc::ATTR_CMN_OBJTYPE
-            | libc::ATTR_CMN_MODTIME,
+            | libc::ATTR_CMN_MODTIME
+            | libc::ATTR_CMN_CHGTIME,
         volattr: 0,
         dirattr: 0,
         fileattr: libc::ATTR_FILE_DATALENGTH,
@@ -521,6 +532,7 @@ struct BulkParsed {
     special: bool,
     size: u64,
     mtime: Option<SystemTime>,
+    ctime: Option<SystemTime>,
     device: Option<u64>,
 }
 
@@ -535,6 +547,8 @@ pub(super) struct PlanEntry {
     pub is_link: bool,
     pub size: u64,
     pub mtime: Option<SystemTime>,
+    /// Change time from the listing. `None` when the enumeration does not report one.
+    pub ctime: Option<SystemTime>,
     pub device: Option<u64>,
 }
 
@@ -552,6 +566,7 @@ pub(super) fn list_for_plan(dir: &Path) -> std::io::Result<Vec<PlanEntry>> {
             is_link: e.symlink,
             size: e.size,
             mtime: e.mtime,
+            ctime: e.ctime,
             device: e.device,
         })
         .collect())
@@ -646,6 +661,15 @@ fn parse_bulk_entry(
     } else {
         None
     };
+    // Bit order places the change time immediately after the modification time.
+    let ctime = if common & libc::ATTR_CMN_CHGTIME != 0 {
+        let sec = read_i64(&mut i)?;
+        let nsec = read_i64(&mut i)?;
+        (sec >= 0 && (0..1_000_000_000).contains(&nsec))
+            .then(|| SystemTime::UNIX_EPOCH + std::time::Duration::new(sec as u64, nsec as u32))
+    } else {
+        None
+    };
     let size = if fileattr & libc::ATTR_FILE_DATALENGTH != 0 {
         read_i64(&mut i)?.max(0) as u64
     } else {
@@ -662,6 +686,7 @@ fn parse_bulk_entry(
             special: !is_dir && obj != vreg && !symlink,
             size: if is_dir { 0 } else { size },
             mtime,
+            ctime,
             device,
         }),
     ))
@@ -827,6 +852,7 @@ fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result
                 special: target.is_none(),
                 size: target.as_ref().map_or(0, |t| t.len()),
                 mtime: target.and_then(|t| t.modified().ok()),
+                ctime: None,
                 device: None,
             });
         }
@@ -836,6 +862,7 @@ fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result
             special: !md.is_dir() && !md.is_file(),
             size: if md.is_dir() { 0 } else { md.len() },
             mtime: md.modified().ok(),
+            ctime: None,
             device: None,
         })
     }
@@ -859,6 +886,7 @@ fn list_dir_windows(dir: &Path, skip_hidden: bool, top: bool) -> std::io::Result
                 special: !is_dir && e.attrs & FILE_ATTRIBUTE_DEVICE != 0,
                 size: if is_dir { 0 } else { e.size },
                 mtime: e.mtime,
+                ctime: None,
                 device: None,
             });
         }
@@ -888,6 +916,7 @@ pub(super) fn list_for_plan(dir: &Path) -> std::io::Result<Vec<PlanEntry>> {
             is_link,
             size: if is_dir { 0 } else { e.size },
             mtime: e.mtime,
+            ctime: None,
             // A link is read on its own. Its serial is not this directory's.
             device: if is_file { device } else { None },
         });
@@ -897,6 +926,25 @@ pub(super) fn list_for_plan(dir: &Path) -> std::io::Result<Vec<PlanEntry>> {
 
 /// Whether file systems here usually ignore case, so that `A.txt` and `a.txt` are one file.
 pub(crate) const FOLDS_CASE: bool = cfg!(windows) || cfg!(target_os = "macos");
+
+/// Change time of `md`, when the platform reports one. Windows metadata in stable Rust does not.
+pub(super) fn change_time(md: &std::fs::Metadata) -> Option<SystemTime> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let sec = md.ctime();
+        let nsec = md.ctime_nsec();
+        if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
+            return None;
+        }
+        Some(SystemTime::UNIX_EPOCH + std::time::Duration::new(sec as u64, nsec as u32))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = md;
+        None
+    }
+}
 
 /// How names are matched across sides: ignoring case, and ignoring the Unicode form they are
 /// written in (`é` as one character or as `e` and an accent), each where the file systems of
@@ -1235,6 +1283,7 @@ impl<'a> Scanner<'a> {
                             exists: present,
                             size: [None; 3],
                             mtime: [None; 3],
+                            ctime: [None; 3],
                             status: CmpStatus::Error,
                             diff_side: None,
                             binary: false,
@@ -1291,6 +1340,7 @@ impl<'a> Scanner<'a> {
                     exists: [false; 3],
                     size: [None; 3],
                     mtime: [None; 3],
+                    ctime: [None; 3],
                     status: CmpStatus::Unique,
                     diff_side: None,
                     binary: false,
@@ -1305,6 +1355,7 @@ impl<'a> Scanner<'a> {
                     item.size[side] = Some(e.size);
                 }
                 item.mtime[side] = e.mtime;
+                item.ctime[side] = e.ctime;
                 if e.special {
                     item.status = CmpStatus::Error;
                     item.error = Some(format!("{}: not a regular file", item.rel_path()));
@@ -1850,11 +1901,13 @@ pub fn refresh_file_item(
                     it.exists[side] = true;
                     it.size[side] = if md.is_dir() { None } else { Some(md.len()) };
                     it.mtime[side] = md.modified().ok();
+                    it.ctime[side] = change_time(&md);
                 }
                 Err(_) => {
                     it.exists[side] = false;
                     it.size[side] = None;
                     it.mtime[side] = None;
+                    it.ctime[side] = None;
                 }
             }
         }
@@ -2245,6 +2298,7 @@ mod tests {
                 exists: [true; 3],
                 size: [None; 3],
                 mtime: [None; 3],
+                ctime: [None; 3],
                 status: CmpStatus::Pending,
                 diff_side: None,
                 binary: false,
@@ -2297,6 +2351,7 @@ mod tests {
             exists: [true, true, false],
             size: [Some(1), Some(1), None],
             mtime: [None; 3],
+            ctime: [None; 3],
             status: CmpStatus::Error,
             diff_side: None,
             binary: true,
@@ -2347,6 +2402,7 @@ mod tests {
             exists: [true, true, false],
             size: [Some(72), Some(72), None],
             mtime: [None; 3],
+            ctime: [None; 3],
             status: CmpStatus::Pending,
             diff_side: None,
             binary: false,
@@ -2965,6 +3021,7 @@ mod tests {
                 exists: [true, true, false],
                 size: [Some(a.len() as u64), Some(b.len() as u64), None],
                 mtime: [None; 3],
+                ctime: [None; 3],
                 status: CmpStatus::Pending,
                 diff_side: None,
                 binary: false,
@@ -2999,6 +3056,7 @@ mod tests {
             exists: [true, true, false],
             size: [None; 3],
             mtime: [None; 3],
+            ctime: [None; 3],
             status: CmpStatus::Pending,
             diff_side: None,
             binary: false,
@@ -3038,8 +3096,8 @@ mod tests {
         portable.sort_by_key(|e| e.name.clone());
         let show = |e: &super::Entry| {
             format!(
-                "{} dir={} special={} size={} mtime={:?} dev={:?}",
-                e.name, e.is_dir, e.special, e.size, e.mtime, e.device
+                "{} dir={} special={} size={} mtime={:?} ctime={:?} dev={:?}",
+                e.name, e.is_dir, e.special, e.size, e.mtime, e.ctime, e.device
             )
         };
         let bulk: Vec<_> = bulk.iter().map(show).collect();
@@ -3055,6 +3113,9 @@ mod tests {
             .unwrap()
             .dev();
         assert_eq!(plain.device, Some(dev));
+        let plain_md = std::fs::symlink_metadata(root.join("plain.txt")).unwrap();
+        assert_eq!(plain.ctime, super::change_time(&plain_md));
+        assert!(plain.ctime.is_some());
         assert!(plain.is_file && !plain.is_link);
         let link = plan.iter().find(|e| e.name == "link.txt").unwrap();
         assert!(link.is_link && !link.is_file);

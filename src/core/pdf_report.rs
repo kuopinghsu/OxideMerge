@@ -3564,6 +3564,7 @@ mod tests {
                 exists: [true, true, false],
                 size: [Some(1), Some(2), None],
                 mtime: [None; 3],
+                ctime: [None; 3],
                 status: CmpStatus::Different,
                 diff_side: None,
                 binary: false,

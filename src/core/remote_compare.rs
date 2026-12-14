@@ -822,6 +822,7 @@ fn verify_file(
             exists: std::array::from_fn(|side| side < paths.len()),
             size,
             mtime: std::array::from_fn(|side| before.get(side).and_then(|m| m.modified)),
+            ctime: [None; 3],
             status: CmpStatus::Pending,
             diff_side: None,
             binary: false,
