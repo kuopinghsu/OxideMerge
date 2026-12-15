@@ -699,7 +699,7 @@ impl ImageView {
                     widgets::chip_open(ui, &r, shown.is_some());
                 });
                 if self.mode == ImgMode::Overlay {
-                    ui.add_space(6.0);
+                    ui.add_space(f32::from(crate::ui::theme::space::SM));
                     ui.label(egui::RichText::new(tr("img.alpha")).color(pal.text_dim));
                     ui.add(egui::Slider::new(&mut self.overlay_alpha, 0.0..=1.0).show_value(false));
                 }
@@ -1316,9 +1316,9 @@ impl ImageView {
                             ui.end_row();
                         });
                 });
-            ui.add_space(4.0);
+            ui.add_space(f32::from(crate::ui::theme::space::XS));
             ui.horizontal(|ui| {
-                ui.add_space(10.0);
+                ui.add_space(f32::from(crate::ui::theme::space::CONTROL));
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(tr("img.native_note"))
@@ -1328,7 +1328,7 @@ impl ImageView {
                     .wrap(),
                 );
             });
-            ui.add_space(4.0);
+            ui.add_space(f32::from(crate::ui::theme::space::XS));
             widgets::pick_sep(ui);
             widgets::pick_caption(ui, tr("menu.view"));
             if widgets::pick_switch(ui, self.prefs.link_panes, None, tr("img.link_views")).clicked()
@@ -1442,8 +1442,16 @@ impl ImageView {
                     Rect::from_min_size(pos2(x0, y0 + (row_h - swatch) / 2.0), Vec2::splat(swatch));
                 match pixel.flatten() {
                     Some([r_, g, b, a]) => {
-                        painter.rect_filled(r, 2.0, pal.transparency_checker[1]);
-                        painter.rect_filled(r, 2.0, Color32::from_rgba_unmultiplied(r_, g, b, a));
+                        painter.rect_filled(
+                            r,
+                            crate::ui::theme::radius::XS,
+                            pal.transparency_checker[1],
+                        );
+                        painter.rect_filled(
+                            r,
+                            crate::ui::theme::radius::XS,
+                            Color32::from_rgba_unmultiplied(r_, g, b, a),
+                        );
                     }
                     None => {
                         painter.line_segment(
@@ -1452,7 +1460,12 @@ impl ImageView {
                         );
                     }
                 }
-                painter.rect_stroke(r, 2.0, Stroke::new(1.5_f32, side), StrokeKind::Outside);
+                painter.rect_stroke(
+                    r,
+                    crate::ui::theme::radius::XS,
+                    Stroke::new(1.5_f32, side),
+                    StrokeKind::Outside,
+                );
             }
             x0 += swatch + 8.0;
             let gy = y0 + (row_h - galley.size().y) / 2.0;
@@ -1488,8 +1501,8 @@ impl ImageView {
                     ui.label(egui::RichText::new(changed).color(pal.text_dim));
                 });
             });
-            ui.add_space(4.0);
-            let card_w = if thumbs { 220.0 } else { 180.0 };
+            ui.add_space(f32::from(crate::ui::theme::space::XS));
+            let card_w = if thumbs { 220.0 } else { 180.0 } * card_scale();
             let card_h = region_card_height(thumbs);
             let step = card_w + 8.0;
             let count = self.diff.regions.len();
@@ -1551,7 +1564,7 @@ impl ImageView {
                             pal.text,
                         );
                         painter.with_clip_rect(text).text(
-                            text.left_top() + vec2(0.0, 22.0),
+                            text.left_top() + vec2(0.0, 22.0 * card_scale()),
                             egui::Align2::LEFT_TOP,
                             &detail,
                             FontId::proportional(crate::ui::theme::size::small()),
@@ -1608,7 +1621,7 @@ impl ImageView {
                 vec2(half, area.height()),
             );
             let painter = ui.painter_at(slot);
-            painter.rect_filled(slot, 4.0, pal.control_group);
+            painter.rect_filled(slot, crate::ui::theme::radius::SM, pal.control_group);
             let Some(tex) = tex else { continue };
             let size = tex.size_vec2();
             let scale = (slot.width() / size.x).min(slot.height() / size.y);
@@ -1623,7 +1636,12 @@ impl ImageView {
                 Color32::WHITE,
             );
             let side = widgets::side_color(ui, if k == 0 { 0 } else { n - 1 }, n);
-            painter.rect_stroke(slot, 4.0, Stroke::new(1.0_f32, side), StrokeKind::Inside);
+            painter.rect_stroke(
+                slot,
+                crate::ui::theme::radius::SM,
+                Stroke::new(1.0_f32, side),
+                StrokeKind::Inside,
+            );
         }
     }
 
@@ -1651,16 +1669,23 @@ fn fit_zoom(view: Vec2, img: Vec2) -> f32 {
 }
 
 fn region_card_height(thumbnails: bool) -> f32 {
+    let text = 52.0 * card_scale();
     if thumbnails {
-        52.0 + THUMB_H + 6.0
+        text + THUMB_H + 6.0
     } else {
-        52.0
+        text
     }
+}
+
+/// How much bigger the text of a region card, and the card around it, is than at the size
+/// the cards were drawn for; never smaller, as the thumbnails keep their size.
+fn card_scale() -> f32 {
+    crate::ui::theme::ui_scale().max(1.0)
 }
 
 /// The height of the list of regions below the images: its caption and a row of cards.
 fn region_list_height(thumbnails: bool) -> f32 {
-    12.0 + 24.0 + 4.0 + region_card_height(thumbnails) + 6.0
+    12.0 + 24.0 * card_scale() + 4.0 + region_card_height(thumbnails) + 6.0
 }
 
 /// The least height kept for the images under their pane headers when the list of regions

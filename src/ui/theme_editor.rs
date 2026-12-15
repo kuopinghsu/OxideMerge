@@ -337,6 +337,9 @@ impl ThemeEditor {
     /// Puts the theme picker and file actions above the scrolling color list.
     fn theme_actions(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
         ui.horizontal_wrapped(|ui| {
+            // As tall as the buttons that follow, so the list is centred on their line rather
+            // than set at its top.
+            ui.set_row_height(widgets::icon_button_size(ui).y);
             // The ready-made themes, then the theme files of the themes folder.
             let mut chosen = None;
             let mark = self.mark(cfg);

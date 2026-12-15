@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 /// Width of the Save job dialog's fields, at most.
-const FIELD_WIDTH: f32 = 340.0;
+const FIELD_WIDTH: f32 = f32::INFINITY;
 
 /// What the job saved from a folder comparison does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,11 +160,14 @@ impl SaveJob {
                 Some(rev) => format!("{} @ {rev}", side(&self.template.right)),
                 None => side(&self.template.left),
             };
-            ui.label(RichText::new(left).monospace());
+            let right = side(&self.template.right);
+            let mut paths = vec![(0, left.as_str())];
             if let Some(b) = &self.template.base {
-                ui.label(RichText::new(b).monospace());
+                paths.push((1, b.as_str()));
             }
-            ui.label(RichText::new(side(&self.template.right)).monospace());
+            paths.push((paths.len(), right.as_str()));
+            let panes = paths.len();
+            widgets::side_paths(ui, "save_job", panes, &paths);
             ui.add_space(widgets::SECTION_GAP);
             let mut name_r = None;
             egui::Grid::new("save_job_grid")
@@ -179,7 +182,7 @@ impl SaveJob {
                         ),
                     );
                     ui.end_row();
-                    ui.label(tr("job.kind"));
+                    widgets::form_label_top(ui, tr("job.kind"));
                     ui.vertical(|ui| {
                         let before = self.kind;
                         widgets::radio_value(
@@ -208,11 +211,14 @@ impl SaveJob {
                     });
                     ui.end_row();
                     if self.kind != SaveKind::Sync {
-                        ui.label(if self.kind == SaveKind::Compare {
-                            tr("job.report")
-                        } else {
-                            tr("job.plan")
-                        });
+                        widgets::form_label_top(
+                            ui,
+                            if self.kind == SaveKind::Compare {
+                                tr("job.report")
+                            } else {
+                                tr("job.plan")
+                            },
+                        );
                         ui.vertical(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.output)
@@ -224,7 +230,7 @@ impl SaveJob {
                                 } else {
                                     tr("job.plan_hint")
                                 })
-                                .small()
+                                .size(crate::ui::theme::size::small())
                                 .color(pal.text_dim),
                             );
                         });
@@ -484,7 +490,11 @@ impl RunJob {
             if widgets::dialog_title(ui, &tr("dlg.run_job").replace("...", "")) && !running {
                 step = Some(RunStep::Close);
             }
-            ui.label(RichText::new(self.path.display().to_string()).monospace());
+            ui.label(
+                RichText::new(self.path.display().to_string())
+                    .monospace()
+                    .size(crate::ui::theme::size::small()),
+            );
             ui.add_space(widgets::SECTION_GAP);
             match &self.state {
                 RunState::Confirm => {
@@ -512,7 +522,8 @@ impl RunJob {
                         ui.label(format!("• {}", j.label(i)));
                         ui.label(
                             RichText::new(format!("   {mode}\n   {} → {}", at(0), at(1)))
-                                .monospace(),
+                                .monospace()
+                                .size(crate::ui::theme::size::small()),
                         );
                         if j.allow_large_deletion {
                             ui.label(
@@ -529,7 +540,11 @@ impl RunJob {
                                 .strong(),
                         );
                         for p in &self.outside {
-                            ui.label(RichText::new(format!("• {}", p.display())).monospace());
+                            ui.label(
+                                RichText::new(format!("• {}", p.display()))
+                                    .monospace()
+                                    .size(crate::ui::theme::size::small()),
+                            );
                         }
                     }
                     // Sync jobs can delete or overwrite; treat the confirm as destructive.

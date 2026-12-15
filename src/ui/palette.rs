@@ -113,17 +113,17 @@ impl Palette {
                 if field.changed() {
                     self.selected = 0;
                 }
-                ui.add_space(6.0);
+                ui.add_space(f32::from(crate::ui::theme::space::SM));
                 if matches.is_empty() {
-                    ui.add_space(8.0);
+                    ui.add_space(f32::from(crate::ui::theme::space::MD));
                     ui.vertical_centered(|ui| {
                         ui.label(egui::RichText::new(tr("palette.no_results")).color(p.text_dim));
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(f32::from(crate::ui::theme::space::MD));
                     return;
                 }
                 egui::ScrollArea::vertical()
-                    .max_height(380.0)
+                    .max_height(widgets::list_height(ui.ctx(), 380.0))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;

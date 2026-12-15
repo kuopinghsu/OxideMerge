@@ -4,11 +4,17 @@ use crate::core::folder_sync::{self, Unfinished};
 use crate::core::operation_history::{self, OpKind, OpState, OperationSummary};
 use crate::core::recovery;
 use crate::i18n::{tr, trf};
-use crate::ui::widgets;
+use crate::ui::icons::Icon;
+use crate::ui::{theme, widgets};
 use egui::Ui;
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+/// Height of the list of operations before it scrolls.
+const LIST_HEIGHT: f32 = 280.0;
+/// Height of the selected operation's preview before it scrolls.
+const PREVIEW_HEIGHT: f32 = 120.0;
 
 /// Filter chips in the dialog.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -126,46 +132,68 @@ impl OperationHistoryDialog {
         let mut close = false;
         let modal = widgets::modal(ctx, egui::Id::unique("operation_history")).show(ctx, |ui| {
             widgets::fixed_dialog(ui, widgets::dialog_size::WIDE);
-            widgets::dialog_heading(ui, tr("op_history.title"));
-            ui.weak(tr("op_history.help"));
-            ui.add_space(6.0);
+            if widgets::dialog_title_info(ui, tr("op_history.title")) && !self.busy() {
+                close = true;
+            }
+            widgets::dialog_hint(ui, tr("op_history.help"));
+            ui.add_space(widgets::SECTION_GAP);
 
+            let failed_n = self
+                .rows
+                .iter()
+                .filter(|r| r.state == OpState::Failed)
+                .count();
+            let recoverable_n = self
+                .rows
+                .iter()
+                .filter(|r| r.state == OpState::Recoverable && r.recoverable)
+                .count();
             ui.horizontal(|ui| {
-                for (f, key) in [
-                    (HistoryFilter::All, "op_history.filter_all"),
-                    (HistoryFilter::Recoverable, "op_history.filter_recoverable"),
-                    (HistoryFilter::Failed, "op_history.filter_failed"),
+                // As tall as the buttons at its end, so the chips are centred on their line.
+                ui.set_min_height(widgets::icon_button_size(ui).y);
+                ui.spacing_mut().item_spacing.x = theme::space::SM as f32;
+                for (f, key, n) in [
+                    (HistoryFilter::All, "op_history.filter_all", self.rows.len()),
+                    (
+                        HistoryFilter::Recoverable,
+                        "op_history.filter_recoverable",
+                        recoverable_n,
+                    ),
+                    (HistoryFilter::Failed, "op_history.filter_failed", failed_n),
                 ] {
-                    if ui.selectable_label(self.filter == f, tr(key)).clicked() {
+                    if widgets::filter_chip(ui, self.filter == f, tr(key), Some(n), None).clicked()
+                    {
                         self.filter = f;
                         self.selected = None;
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let failed_n = self
-                        .rows
-                        .iter()
-                        .filter(|r| r.state == OpState::Failed)
-                        .count();
-                    if failed_n > 0
-                        && ui
-                            .add_enabled(
-                                !self.busy(),
-                                egui::Button::new(tr("op_history.clear_failed")),
-                            )
-                            .on_hover_text(tr("op_history.clear_failed_tip"))
-                            .clicked()
+                    ui.spacing_mut().item_spacing.x = theme::space::MD as f32;
+                    if widgets::bar_secondary_button_enabled(
+                        ui,
+                        !self.busy(),
+                        tr("op_history.refresh"),
+                    )
+                    .clicked()
                     {
-                        self.clear_failed();
-                    }
-                    if ui.button(tr("op_history.refresh")).clicked() && !self.busy() {
                         self.refresh();
                         self.result = None;
+                    }
+                    if failed_n > 0
+                        && widgets::bar_secondary_button_enabled(
+                            ui,
+                            !self.busy(),
+                            tr("op_history.clear_failed"),
+                        )
+                        .on_hover_text(tr("op_history.clear_failed_tip"))
+                        .clicked()
+                    {
+                        self.clear_failed();
                     }
                 });
             });
 
-            ui.add_space(4.0);
+            ui.add_space(widgets::SECTION_GAP);
             let visible: Vec<(usize, String)> = self
                 .visible()
                 .into_iter()
@@ -181,20 +209,24 @@ impl OperationHistoryDialog {
                     (i, format!("{kind}  {state}\n{}\n{}", row.title, row.detail))
                 })
                 .collect();
-            if visible.is_empty() {
-                ui.label(tr("op_history.empty"));
-            } else {
-                egui::ScrollArea::vertical()
-                    .max_height(280.0)
-                    .show(ui, |ui| {
-                        for (i, label) in &visible {
-                            let selected = self.selected == Some(*i);
-                            if ui.selectable_label(selected, label).clicked() {
-                                self.selected = Some(*i);
+            widgets::dialog_list(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if visible.is_empty() {
+                    widgets::dialog_empty(ui, tr("op_history.empty"));
+                } else {
+                    egui::ScrollArea::vertical()
+                        .max_height(widgets::list_height(ui.ctx(), LIST_HEIGHT))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = theme::space::XS as f32;
+                            for (i, label) in &visible {
+                                let selected = self.selected == Some(*i);
+                                if ui.selectable_label(selected, label).clicked() {
+                                    self.selected = Some(*i);
+                                }
                             }
-                        }
-                    });
-            }
+                        });
+                }
+            });
 
             let selected_meta = self.selected.and_then(|i| {
                 self.rows.get(i).map(|row| {
@@ -206,13 +238,16 @@ impl OperationHistoryDialog {
                 })
             });
             if let Some((loc, recoverable, _)) = &selected_meta {
-                ui.separator();
-                ui.weak(trf("op_history.location", &[("path", loc.clone())]));
-                if *recoverable {
-                    ui.weak(tr("op_history.recovery_available"));
-                } else {
-                    ui.weak(tr("op_history.recovery_unavailable"));
-                }
+                ui.add_space(widgets::SECTION_GAP);
+                widgets::dialog_hint(ui, &trf("op_history.location", &[("path", loc.clone())]));
+                widgets::dialog_hint(
+                    ui,
+                    if *recoverable {
+                        tr("op_history.recovery_available")
+                    } else {
+                        tr("op_history.recovery_unavailable")
+                    },
+                );
             }
             if let Some(i) = self.selected {
                 if let Some(row) = self.rows.get(i) {
@@ -229,26 +264,39 @@ impl OperationHistoryDialog {
                             .unwrap_or_default(),
                     };
                     if !preview.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(tr("op_history.preview"));
-                        egui::ScrollArea::vertical()
-                            .max_height(120.0)
-                            .show(ui, |ui| {
-                                for line in &preview {
-                                    ui.weak(line);
-                                }
-                            });
+                        ui.add_space(widgets::SECTION_GAP);
+                        widgets::dialog_subheading(ui, tr("op_history.preview"));
+                        widgets::dialog_list(ui).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::ScrollArea::vertical()
+                                .max_height(widgets::list_height(ui.ctx(), PREVIEW_HEIGHT))
+                                .show(ui, |ui| {
+                                    let dim = widgets::pal(ui).text_dim;
+                                    for line in &preview {
+                                        ui.label(
+                                            egui::RichText::new(line)
+                                                .monospace()
+                                                .size(theme::size::small())
+                                                .color(dim),
+                                        );
+                                    }
+                                });
+                        });
                     }
                 }
             }
 
             if let Some((msg, err)) = &self.result {
-                ui.add_space(4.0);
-                if *err {
-                    ui.colored_label(ui.visuals().error_fg_color, msg);
+                ui.add_space(widgets::SECTION_GAP);
+                let p = widgets::pal(ui);
+                let (icon, color) = if *err {
+                    (Icon::Warning, p.danger)
                 } else {
-                    ui.label(msg);
-                }
+                    (Icon::Check, p.success)
+                };
+                widgets::dialog_note_row(ui, icon, color, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(msg).color(p.text)).wrap());
+                });
             }
 
             if let Some(confirm) = self.confirm.clone() {
@@ -293,16 +341,19 @@ impl OperationHistoryDialog {
     }
 
     fn confirm_ui(&mut self, ui: &mut Ui, confirm: Confirm) {
-        ui.separator();
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            match &confirm {
-                Confirm::DiscardSync(_) => tr("op_history.discard_sync_warn"),
-                Confirm::DiscardSession(_) => tr("op_history.discard_session_warn"),
-                Confirm::RecoverSync(_) => tr("op_history.recover_sync_warn"),
-            },
-        );
+        ui.add_space(widgets::SECTION_GAP);
+        let p = widgets::pal(ui);
+        let warn = match &confirm {
+            Confirm::DiscardSync(_) => tr("op_history.discard_sync_warn"),
+            Confirm::DiscardSession(_) => tr("op_history.discard_session_warn"),
+            Confirm::RecoverSync(_) => tr("op_history.recover_sync_warn"),
+        };
+        widgets::dialog_note_row(ui, Icon::Warning, p.warning, |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(warn).color(p.text)).wrap());
+        });
+        ui.add_space(theme::space::SM as f32);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::space::MD as f32;
             let confirm_label = match &confirm {
                 Confirm::RecoverSync(_) => tr("op_history.recover_confirm"),
                 _ => tr("op_history.discard_confirm"),

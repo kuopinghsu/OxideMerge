@@ -551,7 +551,7 @@ impl BaselinePanel {
                             });
                             if let Some(old) = &change.old_path {
                                 ui.horizontal(|ui| {
-                                    ui.add_space(12.0);
+                                    ui.add_space(f32::from(theme::space::LG));
                                     match change.similarity {
                                         Some(n) => {
                                             ui.small(trf(

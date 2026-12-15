@@ -173,6 +173,8 @@ const MOUSE: &[Section] = &[
 const KEYS: f32 = 196.0;
 const ACTION: f32 = 196.0;
 const GAP: f32 = theme::space::LG as f32;
+/// Room kept between the dialog and the top and bottom of the window.
+const SCREEN_MARGIN: f32 = 24.0;
 /// Same padding as [`widgets::dialog_card`], so the panel width matches the card it is drawn in.
 const PANEL_MARGIN: i8 = theme::space::LG;
 /// Outer width of one panel, including its margin and outline.
@@ -326,7 +328,16 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocu
     let preview_mouse = visible(MOUSE, true, preview_scope, &state.search);
     let paired = side_by_side && !preview_keyboard.is_empty() && !preview_mouse.is_empty();
     let content = if paired { 2.0 * PANEL + GAP } else { PANEL };
-    let max_height = (screen.height() - 160.0).max(200.0);
+    // The list gets the height the window has left once the rest of the dialog (its title,
+    // search row, settings line, buttons and margins) and a margin above and below are taken
+    // off. The rest is measured as it was last frame, as it grows with the interface font: a
+    // fixed allowance left the title and the Close button off the window.
+    let chrome_id = state_id.with("chrome");
+    let chrome = ctx
+        .data(|d| d.get_temp::<f32>(chrome_id))
+        .unwrap_or(260.0 * theme::ui_scale());
+    let max_height = (screen.height() - 2.0 * SCREEN_MARGIN - chrome).max(160.0);
+    let mut list_height = max_height;
     let response = widgets::modal(ctx, egui::Id::unique("help_dialog")).show(ctx, |ui| {
         // The scroll bar takes room of its own beside the panels; the title bar, laid out
         // first, is only as wide as this, so the panels must not be any wider.
@@ -367,7 +378,7 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocu
         egui::Frame::new().show(ui, |ui| {
             // A modal is laid out in the size it had the frame before, so without a
             // minimum it would grow a little each frame instead of opening at full size.
-            egui::ScrollArea::vertical()
+            list_height = egui::ScrollArea::vertical()
                 .max_height(max_height)
                 .min_scrolled_height(max_height)
                 .show(ui, |ui| {
@@ -399,7 +410,9 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocu
                             });
                         }
                     });
-                });
+                })
+                .inner_rect
+                .height();
             if let Some(path) = settings {
                 ui.add_space(widgets::SECTION_GAP);
                 ui.label(
@@ -421,6 +434,11 @@ pub fn show(ctx: &egui::Context, settings: Option<&Path>, focus: Option<HelpFocu
         });
     });
     let close = close || response.should_close();
+    let measured = response.response.rect.height() - list_height;
+    if (measured - chrome).abs() > 0.5 {
+        ctx.data_mut(|d| d.insert_temp(chrome_id, measured));
+        ctx.request_repaint();
+    }
     ctx.data_mut(|d| {
         if close {
             d.remove::<HelpState>(state_id);

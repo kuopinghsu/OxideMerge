@@ -20,7 +20,7 @@ const ROW_GAP: f32 = 4.0;
 /// Room around a block, inside its highlight, across and down.
 const PAD: [f32; 2] = [12.0, 7.0];
 /// Rounding of a block's highlight.
-const RADIUS: f32 = 6.0;
+const RADIUS: f32 = crate::ui::theme::radius::SM as f32;
 /// Width of the stripe down the edge of a block that differs, which says so without color.
 const STRIPE: f32 = 3.0;
 /// Room left and right of the pages.
@@ -46,7 +46,7 @@ const SLIDE_GAP: f32 = 18.0;
 /// Room inside a slide's page, around its blocks, across and down.
 const SLIDE_PAD: [f32; 2] = [14.0, 10.0];
 /// Rounding of a slide's page.
-const SLIDE_RADIUS: f32 = 8.0;
+const SLIDE_RADIUS: f32 = crate::ui::theme::radius::LG as f32;
 
 /// A scroll under way to a row, eased rather than jumped so the eye can follow it.
 #[derive(Clone, Copy)]
@@ -1431,7 +1431,7 @@ fn show_pictures(ui: &mut Ui, uris: &[String]) {
         return;
     }
     let width = ui.available_width();
-    ui.add_space(4.0);
+    ui.add_space(f32::from(crate::ui::theme::space::XS));
     ui.horizontal_wrapped(|ui| {
         for u in uris.iter().filter(shown) {
             let response = ui.add(
@@ -1971,7 +1971,12 @@ fn table(
             }
         }
     }
-    painter.rect_stroke(outer, 4.0, stroke, StrokeKind::Inside);
+    painter.rect_stroke(
+        outer,
+        crate::ui::theme::radius::SM,
+        stroke,
+        StrokeKind::Inside,
+    );
     ui.advance_cursor_after_rect(outer);
     (relaid, grew)
 }

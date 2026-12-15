@@ -488,6 +488,32 @@ pub fn icon_button_enabled_tips(
     .on_disabled_hover_text(disabled_tip)
 }
 
+/// Height of an item on the title bar: a menu title as egui sizes it in this `ui`, so the bar's
+/// other controls can share its line.
+pub fn bar_item_height(ui: &Ui) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text_h = ui.fonts_mut(|f| f.row_height(&font));
+    let s = ui.spacing();
+    s.interact_size.y.max(text_h + 2.0 * s.button_padding.y)
+}
+
+/// [`icon_button`] as tall as the title bar's menu titles ([`bar_item_height`]), so the icons
+/// at the end of the bar sit on the same line as the menus.
+pub fn bar_icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
+    let size = Vec2::new(icon_button_size(ui).x, bar_item_height(ui));
+    paint_button(
+        ui,
+        Some(icon),
+        "",
+        tip,
+        FontId::proportional(theme::size::control()),
+        size,
+        Look::Ghost,
+        true,
+    )
+    .on_hover_text(tip)
+}
+
 /// [`icon_button`] whose tooltip adds `hint`, dimmed, below `tip`; it is named by `tip` alone.
 pub fn icon_button_hint(ui: &mut Ui, icon: Icon, tip: &str, hint: &str) -> Response {
     paint_button(
@@ -753,9 +779,36 @@ pub fn toggle_button_named(
     r
 }
 
+/// Most height of a scrolled list in a dialog drawn `classic` points tall for the size the type
+/// scale was made for: taller with bigger text, so it shows as many rows, but never more than
+/// half the window, nor less than `classic`.
+pub fn list_height(ctx: &egui::Context, classic: f32) -> f32 {
+    let grown = classic * theme::ui_scale().max(1.0);
+    grown.min(classic.max(ctx.content_rect().height() * 0.5))
+}
+
+/// Width of a combo box that shows the widest of `texts` without clipping, and never narrower
+/// than egui's default: for combo boxes stacked in a column, which then share one width.
+pub fn combo_width_for(ui: &Ui, texts: &[&str]) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let widest = texts
+        .iter()
+        .map(|t| {
+            ui.fonts_mut(|f| {
+                f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x
+            })
+        })
+        .fold(0.0, f32::max);
+    let s = ui.spacing();
+    s.combo_width
+        .max(widest + s.icon_width + s.icon_spacing + 2.0 * s.button_padding.x)
+}
+
 /// The height of a [`segmented`] control, which fields beside one take too so their edges line up.
 pub fn segmented_height() -> f32 {
-    28.0 + crate::ui::theme::grow()
+    crate::ui::theme::density::segmented()
 }
 
 /// Pill-shaped group of mutually exclusive options.
@@ -832,6 +885,63 @@ pub fn segmented_tips<T: PartialEq + Copy>(
     changed
 }
 
+/// Width of a find bar's fields.
+pub const FIND_FIELD_WIDTH: f32 = 280.0;
+
+/// A one-line field in a bar of buttons, such as the find bar's: as tall as the
+/// [`bar_secondary_button`]s and toggles beside it, its text centered in that height.
+pub fn bar_field<'t>(text: &'t mut String, hint: &str) -> egui::TextEdit<'t> {
+    egui::TextEdit::singleline(text)
+        .hint_text(hint)
+        .margin(Vec2::new(
+            f32::from(theme::space::MD),
+            f32::from(theme::space::XS),
+        ))
+        .min_size(Vec2::new(0.0, theme::density::toolbar_button()))
+        .align(Align2::LEFT_CENTER)
+        .desired_width(FIND_FIELD_WIDTH)
+}
+
+/// The room the search icon of a find bar takes with the gaps around it, for the row under it
+/// (the replace field) to start where the find field does.
+pub fn find_icon_room(ui: &Ui) -> f32 {
+    2.0 * f32::from(theme::space::XS) + icon_size() + ui.spacing().item_spacing.x
+}
+
+/// One choice of a strip that [`segmented`] cannot draw, such as one whose choices can be
+/// disabled one by one or that wraps: the same segment as [`segmented`]'s, for a track of
+/// `control_group` with [`theme::space::XXS`] padding and radius MD around it. At least
+/// `min_width` wide, for strips laid out in even columns.
+pub fn segment_button(
+    ui: &mut Ui,
+    enabled: bool,
+    selected: bool,
+    label: &str,
+    min_width: f32,
+) -> Response {
+    let height = segmented_height() - 2.0 * f32::from(theme::space::XXS);
+    paint_button(
+        ui,
+        None,
+        label,
+        label,
+        FontId::proportional(theme::size::dense()),
+        Vec2::new(min_width, height),
+        Look::Segment(selected),
+        enabled,
+    )
+}
+
+/// How wide [`segment_button`] draws `label`.
+pub fn segment_button_width(ui: &Ui, label: &str) -> f32 {
+    let font = FontId::proportional(theme::size::dense());
+    ui.fonts_mut(|f| {
+        f.layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER)
+            .size()
+            .x
+    }) + 20.0
+}
+
 /// The Compact rows / Aligned rows choice of the comparison toolbars, as icons named in their
 /// tooltips; true when it changed.
 pub fn layout_choice(ui: &mut Ui, layout: &mut crate::config::TextLayout) -> bool {
@@ -893,12 +1003,17 @@ pub fn layout_choice(ui: &mut Ui, layout: &mut crate::config::TextLayout) -> boo
     changed
 }
 
-/// A button drawn like a search field, for opening a search such as the command palette:
-/// an icon, `hint`, and the shortcut `keys` at the right end. Named `label` for accessibility.
+/// Width of the magnifier in search fields, and in buttons drawn like one.
+const SEARCH_ICON: f32 = 14.0;
+
+/// A button drawn like a search field, for opening a search such as the command palette from the
+/// title bar: an icon, `hint`, and the shortcut `keys` at the right end. Named `label` for
+/// accessibility.
 pub fn search_button(ui: &mut Ui, width: f32, hint: &str, keys: &str, label: &str) -> Response {
     let p = pal(ui);
+    // On the title bar, as tall as the menu titles beside it.
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(width, 26.0 + theme::grow()), Sense::click());
+        ui.allocate_exact_size(Vec2::new(width, bar_item_height(ui)), Sense::click());
     let hovered = resp.hovered();
     let painter = ui.painter();
     painter.rect(
@@ -908,16 +1023,15 @@ pub fn search_button(ui: &mut Ui, width: f32, hint: &str, keys: &str, label: &st
         Stroke::new(1.0_f32, if hovered { p.accent } else { p.border }),
         egui::StrokeKind::Inside,
     );
+    // The icon and hint sit where a [`search_edit`]'s do, at the same size.
+    let icon_w = theme::icon_px(SEARCH_ICON);
     let icon = Rect::from_center_size(
-        egui::pos2(
-            rect.left() + 9.5 + theme::icon_px(13.0) / 2.0,
-            rect.center().y,
-        ),
-        Vec2::splat(theme::icon_px(13.0)),
+        egui::pos2(rect.left() + 8.0 + icon_w / 2.0, rect.center().y),
+        Vec2::splat(icon_w),
     );
     icons::paint(painter, icon, Icon::Search, p.text_dim);
     painter.text(
-        egui::pos2(rect.left() + 17.0 + theme::icon_px(13.0), rect.center().y),
+        egui::pos2(rect.left() + 14.0 + icon_w, rect.center().y),
         egui::Align2::LEFT_CENTER,
         hint,
         FontId::proportional(theme::size::small()),
@@ -2253,20 +2367,26 @@ pub fn search_edit_at(
     height: Option<f32>,
 ) -> Response {
     let p = pal(ui);
-    let icon_w = theme::icon_px(14.0);
+    let icon_w = theme::icon_px(SEARCH_ICON);
     let clear_w = theme::icon_px(18.0);
+    // The height of the density's other fields, from the same vertical padding; taller only
+    // when asked, as beside a segmented control or in a toolbar.
+    let pad_y = ui.spacing().button_padding.y.round() as i8;
     let margin = Margin {
         left: (14.0 + icon_w) as i8,
         right: (8.0 + clear_w) as i8,
-        top: 5,
-        bottom: 5,
+        top: pad_y,
+        bottom: pad_y,
     };
     let mut resp = ui.add(
         egui::TextEdit::singleline(text)
             .hint_text(hint)
             .desired_width(width)
             .margin(margin)
-            .min_size(Vec2::new(0.0, height.unwrap_or(0.0)))
+            .min_size(Vec2::new(
+                0.0,
+                height.unwrap_or(0.0).max(ui.spacing().interact_size.y),
+            ))
             .align(egui::Align2::LEFT_CENTER),
     );
     // The response covers the whole field, margin included: the icon goes in the left margin and
@@ -2346,10 +2466,10 @@ pub fn empty_state(
                 icons::paint(ui.painter(), rect.shrink(10.0), icon, p.text_dim);
             }
             StateMark::Spinner => {
-                ui.add(egui::Spinner::new().size(24.0));
+                ui.add(egui::Spinner::new().size(theme::icon_px(24.0)));
             }
         }
-        ui.add_space(10.0);
+        ui.add_space(f32::from(theme::space::CONTROL));
         ui.add(
             egui::Label::new(
                 egui::RichText::new(title)
@@ -2359,10 +2479,10 @@ pub fn empty_state(
             .wrap(),
         );
         if let Some(detail) = detail.filter(|d| !d.is_empty()) {
-            ui.add_space(2.0);
+            ui.add_space(f32::from(theme::space::XXS));
             ui.add(egui::Label::new(egui::RichText::new(detail).color(p.text_dim)).wrap());
         }
-        ui.add_space(12.0);
+        ui.add_space(f32::from(theme::space::LG));
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             actions(ui);
@@ -2596,6 +2716,49 @@ pub fn side_chip_named(ui: &mut Ui, side: usize, panes: usize, label: &str) -> R
     chip(ui, label, c, tint(ui, c))
 }
 
+/// The compared paths in a dialog, each after the chip of its side, in a [`dialog_list`]: the
+/// chips in one column so the paths start at one edge however wide each side's name is.
+/// `paths` are (side, path) of a comparison of `panes` sides.
+pub fn side_paths(ui: &mut Ui, id: &str, panes: usize, paths: &[(usize, &str)]) {
+    let dim = pal(ui).text_dim;
+    dialog_list(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::Grid::new((id, "side_paths"))
+            .num_columns(2)
+            .spacing([f32::from(theme::space::MD), f32::from(theme::space::XS)])
+            .show(ui, |ui| {
+                for &(side, path) in paths {
+                    side_chip(ui, side, panes);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(path)
+                                .monospace()
+                                .size(theme::size::small())
+                                .color(dim),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(path);
+                    ui.end_row();
+                }
+            });
+    });
+}
+
+/// The label of a form row whose control is taller than one line (a column of choices, a field
+/// with a hint under it): at the top of the row, level with the first line of the control,
+/// rather than centered beside the whole of it.
+pub fn form_label_top(ui: &mut Ui, text: &str) -> Response {
+    let line = ui.fonts_mut(|f| f.row_height(&FontId::proportional(theme::size::body())));
+    let offset = ((ui.spacing().interact_size.y - line) / 2.0).max(0.0);
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.add_space(offset);
+        // On one line, as the labels of the other rows: a top-down cell would wrap it.
+        ui.add(egui::Label::new(text).extend())
+    })
+    .inner
+}
+
 /// Rounded, bordered container for grouped content.
 pub fn card(ui: &Ui) -> egui::Frame {
     let p = pal(ui);
@@ -2678,7 +2841,7 @@ fn drawer_body<T: PartialEq + Copy>(
             segmented(ui, tab, tabs);
         }
     }
-    ui.add_space(6.0);
+    ui.add_space(f32::from(theme::space::SM));
     egui::ScrollArea::vertical()
         .id_salt(id.with("scroll"))
         .auto_shrink([false, false])
@@ -3301,6 +3464,17 @@ pub fn dialog_title_info(ui: &mut Ui, title: &str) -> bool {
     dialog_title_close_tip(ui, title, &with_key(crate::i18n::tr("btn.close"), "Esc")).clicked()
 }
 
+/// What a dialog's list says when it has nothing in it: dim and centered, with room above and
+/// below, in the space the list would take.
+pub fn dialog_empty(ui: &mut Ui, text: &str) {
+    let dim = pal(ui).text_dim;
+    ui.vertical_centered(|ui| {
+        ui.add_space(theme::space::XL as f32);
+        ui.add(egui::Label::new(egui::RichText::new(text).color(dim)).wrap());
+        ui.add_space(theme::space::XL as f32);
+    });
+}
+
 /// Commit button that turns danger-colored when the action deletes or overwrites.
 pub fn commit_button(ui: &mut Ui, label: &str, destructive: bool) -> Response {
     if destructive {
@@ -3866,7 +4040,14 @@ pub fn pick_switch(ui: &mut Ui, on: bool, icon: Option<Icon>, label: &str) -> Re
             egui::pos2(rect.right() - 22.0, rect.center().y),
             Vec2::new(26.0, 14.0),
         );
-        let fill = if on { p.accent } else { p.border_strong };
+        // Off, the track is a checkbox's outline color, which stands out from the list as a
+        // control's boundary must, and the knob is the list's own color: a dark knob on a
+        // dark track was hard to make out in dark mode.
+        let (fill, knob) = if on {
+            (p.accent, p.accent_text)
+        } else {
+            (mark_outline(&p), p.menu_background)
+        };
         ui.painter().rect_filled(track, 7, fill);
         let x = if on {
             track.right() - 7.0
@@ -3874,7 +4055,7 @@ pub fn pick_switch(ui: &mut Ui, on: bool, icon: Option<Icon>, label: &str) -> Re
             track.left() + 7.0
         };
         ui.painter()
-            .circle_filled(egui::pos2(x, track.center().y), 5.0, p.accent_text);
+            .circle_filled(egui::pos2(x, track.center().y), 5.0, knob);
     }
     resp
 }

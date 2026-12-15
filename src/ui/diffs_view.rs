@@ -1233,7 +1233,8 @@ impl DiffsView {
             let covered = egui::Popup::is_any_open(ui.ctx());
             let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
             let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
-            widgets::dialog_heading(ui, tr("dlg.goto_location"));
+            let close = widgets::dialog_title_close(ui, tr("dlg.goto_location"));
+            keep &= !close.clicked();
             widgets::dialog_hint(ui, tr("hint.goto_location"));
             let r = ui.add(
                 egui::TextEdit::singleline(&mut text)
@@ -1251,7 +1252,7 @@ impl DiffsView {
                     keep = false;
                 }
                 if let Some(keys) = keys {
-                    keys.end(ui.ctx(), &[&r, &ok, &cancel]);
+                    keys.end(ui.ctx(), &[&r, &ok, &cancel, &close]);
                 }
             });
         });
@@ -2019,14 +2020,14 @@ impl DiffsView {
             ui.label(egui::RichText::new(count).color(p.text_dim));
         });
         if self.stopped {
-            ui.add_space(4.0);
+            ui.add_space(f32::from(theme::space::XS));
             ui.label(
                 egui::RichText::new(tr("diffs.stopped"))
                     .size(theme::size::small())
                     .color(p.warning),
             );
         }
-        ui.add_space(6.0);
+        ui.add_space(f32::from(theme::space::SM));
         let hint = widgets::with_key(tr("report.search"), Cmd::Find.key());
         let search = widgets::search_edit(ui, &mut self.search, &hint, ui.available_width() - 56.0);
         if std::mem::take(&mut self.focus_search) {
@@ -2037,7 +2038,7 @@ impl DiffsView {
             self.stale = true;
             self.listed_selection = None;
         }
-        ui.add_space(4.0);
+        ui.add_space(f32::from(theme::space::XS));
         ui.horizontal_wrapped(|ui| {
             let chip = |ui: &mut Ui, label: &str, active: bool| {
                 let p = pal(ui);
@@ -2084,7 +2085,7 @@ impl DiffsView {
                 }
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(f32::from(theme::space::SM));
         let listed: Vec<usize> = (0..self.cards.len()).filter(|&f| self.shown(f)).collect();
         let current_file = self
             .current

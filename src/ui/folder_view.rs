@@ -1479,21 +1479,16 @@ impl FolderView {
         let mut open = !ui.input(|i| i.key_pressed(Key::Escape));
         let mut done = false;
         let mut cancel = false;
-        widgets::fixed_dialog_window(
-            ui.ctx(),
-            tr("dlg.bookmark_comment"),
-            widgets::dialog_size::COMPACT,
-        )
-        .id(self.id.with("folder_note"))
-        .show(ui.ctx(), |ui| {
+        widgets::modal(ui.ctx(), self.id.with("folder_note")).show(ui.ctx(), |ui| {
+            widgets::fixed_dialog(ui, widgets::dialog_size::COMPACT);
             if widgets::dialog_title(ui, tr("dlg.bookmark_comment")) {
                 open = false;
             }
-            ui.label(&path);
+            widgets::dialog_hint(ui, &path);
             ui.add(
                 egui::TextEdit::multiline(&mut note)
                     .desired_rows(4)
-                    .desired_width(widgets::dialog_size::COMPACT),
+                    .desired_width(f32::INFINITY),
             );
             widgets::dialog_footer(ui, |ui| {
                 done = widgets::primary_button(ui, tr("btn.ok")).clicked();
@@ -3768,7 +3763,8 @@ impl FolderView {
             let covered = egui::Popup::is_any_open(ui.ctx());
             let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
             let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
-            widgets::dialog_heading(ui, tr("cmd.select_pattern"));
+            let close = widgets::dialog_title_close(ui, tr("cmd.select_pattern"));
+            keep &= !close.clicked();
             widgets::dialog_hint(ui, tr("hint.select_pattern"));
             let r = ui.add(
                 egui::TextEdit::singleline(&mut text)
@@ -3787,7 +3783,7 @@ impl FolderView {
                     keep = false;
                 }
                 if let Some(keys) = keys {
-                    keys.end(ui.ctx(), &[&r, &ok, &cancel]);
+                    keys.end(ui.ctx(), &[&r, &ok, &cancel, &close]);
                 }
             });
         });
@@ -3808,7 +3804,8 @@ impl FolderView {
             let covered = egui::Popup::is_any_open(ui.ctx());
             let keys = (!covered).then(|| widgets::DialogKeys::begin(ui));
             let moved = keys.as_ref().is_some_and(widgets::DialogKeys::moved);
-            widgets::dialog_heading(ui, tr("dlg.goto_location"));
+            let close = widgets::dialog_title_close(ui, tr("dlg.goto_location"));
+            keep &= !close.clicked();
             widgets::dialog_hint(ui, tr("hint.goto_location"));
             let r = ui.add(
                 egui::TextEdit::singleline(&mut text)
@@ -3826,7 +3823,7 @@ impl FolderView {
                     keep = false;
                 }
                 if let Some(keys) = keys {
-                    keys.end(ui.ctx(), &[&r, &ok, &cancel]);
+                    keys.end(ui.ctx(), &[&r, &ok, &cancel, &close]);
                 }
             });
         });
@@ -5041,7 +5038,7 @@ impl FolderView {
                         if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             new_filter = Some(edit.clone());
                         }
-                        ui.add_space(4.0);
+                        ui.add_space(f32::from(theme::space::XS));
                         if !cfg.recent_filters.is_empty() {
                             widgets::pick_caption(ui, tr("label.recent"));
                         }
@@ -6398,7 +6395,7 @@ impl FolderView {
                                                 toggle = Some(idx);
                                             }
                                         } else {
-                                            ui.add_space(16.0);
+                                            ui.add_space(f32::from(theme::space::XL));
                                         }
                                     }
                                     let (icon, icon_color) = if it.is_dir {

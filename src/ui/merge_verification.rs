@@ -160,7 +160,7 @@ impl FolderVerification {
                     ValidationStatus::Failed => "analysis.failed",
                 }));
                 egui::ScrollArea::vertical()
-                    .max_height(140.0)
+                    .max_height(widgets::list_height(ui.ctx(), 140.0))
                     .show(ui, |ui| {
                         for action in &plan.actions {
                             if ui

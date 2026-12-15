@@ -181,6 +181,11 @@ pub mod density {
     pub fn status_bar() -> f32 {
         pick(22.0, 28.0)
     }
+    /// A segmented control outside a toolbar, and the fields beside one: a step taller than a
+    /// form field (`interact_size`), as fields and buttons are.
+    pub fn segmented() -> f32 {
+        pick(24.0, 28.0)
+    }
 }
 
 /// Corner radii, for `CornerRadius::same` and the painter.
@@ -471,7 +476,8 @@ fn base_palette(dark: bool) -> Palette {
             control_group_pressed: tint(0xE4E6EA, 51),
             item_hover: tint(0xE4E6EA, 28),
             item_pressed: tint(0xE4E6EA, 41),
-            item_selected: rgb(0x2C3558),
+            // Dark enough for dim and accent text on a selected row to keep 4.5:1.
+            item_selected: rgb(0x232E5A),
             text: rgb(0xE4E6EA),
             text_dim: rgb(0x949AA4),
             text_disabled: rgb(0x5C616B),
@@ -510,10 +516,11 @@ fn base_palette(dark: bool) -> Palette {
             item_pressed: tint(0x1D2128, 41),
             item_selected: rgb(0xE5E9FD),
             text: rgb(0x1D2128),
-            text_dim: rgb(0x687080),
+            // Both dark enough to keep 4.5:1 on a selected row as well as on the page.
+            text_dim: rgb(0x616978),
             text_disabled: rgb(0xAEB3BC),
             text_selected: rgb(0x1D2128),
-            accent: rgb(0x4E62E0),
+            accent: rgb(0x455ADE),
             focus: rgb(0x4E62E0),
             accent_hover: rgb(0x3F52CC),
             accent_pressed: rgb(0x3343AE),
@@ -1697,8 +1704,28 @@ mod tests {
     }
 
     #[test]
+    fn dim_and_accent_text_stay_readable_on_a_selected_row() {
+        // Selected rows show their secondary lines and links in these colors.
+        for dark in [false, true] {
+            let p = base_palette(dark);
+            for (name, fg) in [("text_dim", p.text_dim), ("accent", p.accent)] {
+                let ratio = contrast_ratio(fg, p.item_selected);
+                assert!(
+                    ratio >= 4.5,
+                    "dark={dark} {name} on item_selected: {ratio:.2}"
+                );
+            }
+            // Still apart from the window, so a selection shows.
+            assert!(
+                contrast_ratio(p.item_selected, p.background) >= 1.2,
+                "dark={dark}"
+            );
+        }
+    }
+
+    #[test]
     fn a_theme_can_set_the_selection_color_of_the_compare_views() {
-        for (dark, built_in, fields) in [(false, 0xA99BF2, 0xE5E9FD), (true, 0x5A48B0, 0x2C3558)] {
+        for (dark, built_in, fields) in [(false, 0xA99BF2, 0xE5E9FD), (true, 0x5A48B0, 0x232E5A)] {
             let plain = custom_colors(dark, &CustomTheme::default());
             assert_eq!(plain.text_selection, rgb(built_in));
             // The fields of the application take the selected item color.

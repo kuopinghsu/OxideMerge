@@ -963,7 +963,7 @@ impl XmlTreeView {
                 escape: false,
             };
             ui.memory_mut(|m| m.set_focus_lock_filter(id, keys));
-            widgets::focus_ring(ui, &response, rect.shrink(1.0), theme::radius::SM);
+            widgets::focus_ring(ui, &response, rect.shrink(1.0), theme::radius::XS);
         }
     }
 
@@ -1018,7 +1018,7 @@ impl XmlTreeView {
         );
         let selected = self.selected == Some(r);
         if selected {
-            painter.rect_filled(rect, 2.0, widgets::pal(ui).item_selected);
+            painter.rect_filled(rect, theme::radius::XS, widgets::pal(ui).item_selected);
         }
         let text_color = ui.visuals().text_color();
         let dim = widgets::pal(ui).text_dim;
@@ -1035,7 +1035,7 @@ impl XmlTreeView {
                 _ => None,
             };
             if let Some(fill) = fill {
-                painter.rect_filled(area.shrink2(egui::vec2(0.0, 1.0)), 2.0, fill);
+                painter.rect_filled(area.shrink2(egui::vec2(0.0, 1.0)), theme::radius::XS, fill);
             }
             if row.sides[s].is_none() {
                 // a placeholder: no text, so it does not look like data
@@ -1117,7 +1117,7 @@ impl XmlTreeView {
         if selected {
             painter.rect_stroke(
                 rect.shrink(0.5),
-                2.0,
+                theme::radius::XS,
                 egui::Stroke::new(1.5, widgets::pal(ui).accent),
                 egui::StrokeKind::Inside,
             );

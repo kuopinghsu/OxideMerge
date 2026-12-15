@@ -71,7 +71,7 @@ fn body(ui: &mut egui::Ui) {
             .size(theme::size::caption())
             .color(p.text_dim),
     );
-    ui.add_space(2.0);
+    ui.add_space(f32::from(theme::space::XXS));
     ui.add(
         egui::Label::new(
             RichText::new(tr("about.slogan"))
@@ -83,7 +83,7 @@ fn body(ui: &mut egui::Ui) {
 
     heading(ui, tr("about.features"));
     for feature in FEATURES {
-        text(ui, &format!("-  {}", tr(feature)));
+        text(ui, &format!("•  {}", tr(feature)));
     }
 
     heading(ui, tr("about.license"));
@@ -105,9 +105,10 @@ fn body(ui: &mut egui::Ui) {
 fn heading(ui: &mut egui::Ui, title: &str) {
     let color = widgets::pal(ui).text;
     ui.add_space(theme::space::LG as f32);
+    // A section under the dialog's title: one step smaller than it.
     ui.label(
         RichText::new(title)
-            .font(theme::semibold(theme::size::title()))
+            .font(theme::semibold(theme::size::subtitle()))
             .color(color),
     );
 }

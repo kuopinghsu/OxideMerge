@@ -173,9 +173,17 @@ fn baseline_offset_factor(primary: VMetrics, fallback: VMetrics) -> f32 {
 
 fn postscript_name(face: &ttf_parser::Face<'_>) -> Option<String> {
     face.names().into_iter().find_map(|n| {
-        (n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
-            .then(|| n.to_string())
-            .flatten()
+        if n.name_id != ttf_parser::name_id::POST_SCRIPT_NAME {
+            return None;
+        }
+        // Some fonts (Apple SD Gothic Neo) keep their names only in Macintosh records, which
+        // `to_string` does not decode. PostScript names are printable ASCII, the same in Mac
+        // Roman.
+        n.to_string().or_else(|| {
+            (n.platform_id == ttf_parser::PlatformId::Macintosh
+                && n.name.iter().all(|b| b.is_ascii_graphic()))
+            .then(|| n.name.iter().map(|&b| char::from(b)).collect())
+        })
     })
 }
 
@@ -494,6 +502,27 @@ fn load_family(
     ))
 }
 
+/// The weight of the title font.
+const SEMIBOLD_WEIGHT: f32 = 600.0;
+
+/// The installed font `name` at `weight` on its `wght` axis, installed under a name of its own,
+/// when it is a variable font whose weight axis reaches that far; `None` for a static font.
+fn variable_instance(fonts: &mut FontDefinitions, name: &str, weight: f32) -> Option<String> {
+    let data = fonts.font_data.get(name)?;
+    let axis = data
+        .variation_axes()
+        .into_iter()
+        .find(|axis| axis.tag.to_be_bytes() == *b"wght")?;
+    if !axis.range.contains(weight) || axis.default >= weight {
+        return None;
+    }
+    let mut data = (**data).clone();
+    data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight)]);
+    let instance = format!("{name}@wght{weight}");
+    fonts.font_data.insert(instance.clone(), Arc::new(data));
+    Some(instance)
+}
+
 /// [`setup_with`] the built-in path lists alone, as tests use them.
 #[cfg(test)]
 pub fn setup(ctx: &egui::Context, lang: &str) {
@@ -550,7 +579,13 @@ fn definitions(lang: &str, families: &Families) -> FontDefinitions {
     } else {
         load_first(&mut fonts, UI_SEMIBOLD_FONTS)
     }
-    .map(|(name, _)| name);
+    .map(|(name, _)| name)
+    // A variable UI font with no static semibold face (San Francisco on macOS is one file,
+    // SFNS.ttf): its own semibold instance, so titles keep their weight.
+    .or_else(|| {
+        let (name, _) = proportional.as_ref()?;
+        variable_instance(&mut fonts, name, SEMIBOLD_WEIGHT)
+    });
     // San Francisco and SF Mono share vertical metrics, so one shift fits both families.
     // Windows and Linux UI fonts already share a baseline with their CJK fallbacks.
     let primary_metrics = if cfg!(target_os = "macos") {
@@ -830,6 +865,20 @@ mod tests {
             }
         }
         panic!("no OS/2 table");
+    }
+
+    /// Apple SD Gothic Neo names its faces only in Macintosh records: they are still found by
+    /// name, so Korean headings get its semibold face.
+    #[test]
+    fn faces_named_only_in_macintosh_records_are_found_by_name() {
+        let Ok(bytes) = std::fs::read("/System/Library/Fonts/AppleSDGothicNeo.ttc") else {
+            return; // Not macOS.
+        };
+        let index = face_index(&bytes, &["AppleSDGothicNeo-SemiBold"]);
+        assert_ne!(index, 0);
+        let face = ttf_parser::Face::parse(&bytes, index).unwrap();
+        assert_eq!(face.weight().to_number(), 600);
+        assert_eq!(bold_fallbacks("ko").len(), 1);
     }
 
     /// A font for Hebrew or Arabic that is also the UI font (Segoe UI on Windows) is still a

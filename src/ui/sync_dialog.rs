@@ -581,24 +581,13 @@ impl SyncDialog {
 
     /// The two folders, each after the chip of its side.
     fn roots_line(&self, ui: &mut Ui) {
-        let pal = widgets::pal(ui);
-        widgets::dialog_list(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (s, name) in self.names.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    widgets::side_chip(ui, s, 2);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(name)
-                                .monospace()
-                                .size(theme::size::small())
-                                .color(pal.text_dim),
-                        )
-                        .truncate(),
-                    );
-                });
-            }
-        });
+        let paths: Vec<(usize, &str)> = self
+            .names
+            .iter()
+            .enumerate()
+            .map(|(s, name)| (s, name.as_str()))
+            .collect();
+        widgets::side_paths(ui, "sync_roots", 2, &paths);
     }
 
     /// The direction and kind of synchronization, as a strip of choices, and the note that
@@ -612,30 +601,62 @@ impl SyncDialog {
                 .corner_radius(theme::radius::MD)
                 .inner_margin(Margin::same(theme::space::XXS))
                 .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                        for p in SyncPolicy::ALL {
-                            let allowed = self.writable[p.destination()];
-                            // A side that may not be changed cannot be the destination.
-                            let choice = pill(ui, allowed, self.policy == p, tr(p.key()), 28.0);
-                            if choice.clicked() && self.policy != p {
-                                self.policy = p;
-                                *action = Some(Step::Replan);
-                            }
-                        }
-                        if self.allow_two_way
-                            && pill(
-                                ui,
-                                true,
-                                self.policy == SyncPolicy::TWO_WAY,
-                                tr("folder_sync.two_way"),
-                                28.0,
+                    // (label, allowed, selected, two-way) for each choice.
+                    let mut choices: Vec<(&str, bool, bool, Option<SyncPolicy>)> = SyncPolicy::ALL
+                        .into_iter()
+                        // A side that may not be changed cannot be the destination.
+                        .map(|p| {
+                            (
+                                tr(p.key()),
+                                self.writable[p.destination()],
+                                self.policy == p,
+                                Some(p),
                             )
-                            .clicked()
-                        {
-                            *action = Some(Step::ChooseBaseline);
-                        }
-                    });
+                        })
+                        .collect();
+                    if self.allow_two_way {
+                        choices.push((
+                            tr("folder_sync.two_way"),
+                            true,
+                            self.policy == SyncPolicy::TWO_WAY,
+                            None,
+                        ));
+                    }
+                    let gap = 2.0;
+                    let widths: Vec<f32> = choices
+                        .iter()
+                        .map(|c| widgets::segment_button_width(ui, c.0))
+                        .collect();
+                    let room = ui.available_width();
+                    let one_row = widths.iter().sum::<f32>() + gap * (widths.len() - 1) as f32;
+                    // On one row when they fit; else in even columns, so long labels (German)
+                    // still make a tidy block rather than a ragged last row.
+                    let (columns, cell) = if one_row <= room {
+                        (choices.len(), 0.0)
+                    } else {
+                        let widest = widths.iter().copied().fold(0.0, f32::max);
+                        let n = (((room + gap) / (widest + gap)).floor() as usize)
+                            .clamp(1, choices.len());
+                        (n, (room - gap * (n - 1) as f32) / n as f32)
+                    };
+                    ui.spacing_mut().item_spacing = vec2(gap, gap);
+                    for row in choices.chunks(columns) {
+                        ui.horizontal(|ui| {
+                            for &(label, allowed, selected, policy) in row {
+                                let clicked =
+                                    widgets::segment_button(ui, allowed, selected, label, cell)
+                                        .clicked();
+                                match policy {
+                                    Some(p) if clicked && self.policy != p => {
+                                        self.policy = p;
+                                        *action = Some(Step::Replan);
+                                    }
+                                    None if clicked => *action = Some(Step::ChooseBaseline),
+                                    _ => {}
+                                }
+                            }
+                        });
+                    }
                 });
             if self.policy == SyncPolicy::TWO_WAY {
                 if let Some(path) = &self.baseline {
@@ -771,7 +792,7 @@ impl SyncDialog {
             let row_height =
                 row_height().max(ui.text_style_height(&egui::TextStyle::Monospace) + 8.0);
             egui::ScrollArea::vertical()
-                .max_height(280.0)
+                .max_height(widgets::list_height(ui.ctx(), 280.0))
                 .auto_shrink([false, true])
                 .show_rows(ui, row_height, listed.len(), |ui, range| {
                     for &i in &listed[range] {
@@ -861,7 +882,7 @@ impl SyncDialog {
             pal.text_dim,
         );
         let path_left = size_right + theme::space::LG as f32;
-        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let font = egui::FontId::monospace(theme::size::dense());
         let galley = egui::WidgetText::from(path.as_str()).into_galley(
             ui,
             cut,
@@ -885,7 +906,12 @@ impl SyncDialog {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&o.path).monospace().strong());
+                    ui.label(
+                        RichText::new(&o.path)
+                            .monospace()
+                            .size(theme::size::dense())
+                            .strong(),
+                    );
                     let risk = if o.action.destructive() {
                         (tr("folder_sync.risk_destructive"), pal.danger)
                     } else if o.action.changes() {
@@ -941,18 +967,6 @@ const SIZE_WIDTH: f32 = 68.0;
 /// The dialog's name, where its title has no close button (busy / recovery).
 fn title(ui: &mut Ui) {
     widgets::dialog_heading(ui, tr("folder_sync.title"));
-}
-
-/// One of a strip of choices, rounded, `height` tall; dimmed and out of reach when it is
-/// not `enabled`.
-fn pill(ui: &mut Ui, enabled: bool, selected: bool, label: &str, height: f32) -> egui::Response {
-    let text = RichText::new(label).size(theme::size::dense());
-    ui.add_enabled(
-        enabled,
-        egui::Button::selectable(selected, text)
-            .corner_radius(theme::radius::MD)
-            .min_size(vec2(0.0, height)),
-    )
 }
 
 /// Diameter of the color dot that keys a filter to its part of [`share_bar`].
@@ -1175,11 +1189,16 @@ fn outcome_ui(ui: &mut Ui, outcome: &SyncOutcome) {
 fn list<'a>(ui: &mut Ui, lines: impl Iterator<Item = &'a str>) {
     let pal = widgets::pal(ui);
     egui::ScrollArea::vertical()
-        .max_height(160.0)
+        .max_height(widgets::list_height(ui.ctx(), 160.0))
         .auto_shrink([false, true])
         .show(ui, |ui| {
             for l in lines.take(200) {
-                ui.label(RichText::new(l).monospace().color(pal.text_dim));
+                ui.label(
+                    RichText::new(l)
+                        .monospace()
+                        .size(theme::size::small())
+                        .color(pal.text_dim),
+                );
             }
         });
 }

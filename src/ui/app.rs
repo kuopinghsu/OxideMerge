@@ -667,9 +667,10 @@ const FONT_PREVIEW: &str = "The quick brown fox  0O 1lI {}[] =>";
 /// How wide OK and Cancel are, with the gap `dialog_footer` puts between them. The font scale
 /// sits in a column that ends on the dialog's right edge, the same edge those buttons are set
 /// against, so on a short page the slider has to stop short of them.
-/// Width of the fields of the remote connect and sign-in dialogs: a field with a button after
-/// it, and the host with its port, are as wide as this together, so their right edges line up.
-const REMOTE_FIELD: f32 = 300.0;
+/// Width of the fields of the remote connect and sign-in dialogs: as wide as the dialog lets
+/// them be ([`widgets::field_width`] stops them at its right edge). A field with a button after
+/// it, and the host with its port, take that width together, so their right edges line up.
+const REMOTE_FIELD: f32 = f32::INFINITY;
 
 /// Height of the Options dialog's title row and footer at the classic interface size, besides
 /// the dialog's margins: what is left of the window is the most its pages may take.
@@ -3390,7 +3391,7 @@ fn remote_chooser_list(ui: &mut egui::Ui, b: &mut RemoteBrowse, ask: &mut Browse
         if let Some(e) = &b.error {
             let asked = b.asked.clone();
             remote_notice(ui, Some(Icon::Warning), e, p.danger, |ui| {
-                ui.add_space(10.0);
+                ui.add_space(f32::from(theme::space::CONTROL));
                 if widgets::secondary_button(ui, tr("btn.retry")).clicked() {
                     ask.go = Some(asked);
                 }
@@ -3398,7 +3399,7 @@ fn remote_chooser_list(ui: &mut egui::Ui, b: &mut RemoteBrowse, ask: &mut Browse
         } else if b.loading {
             let (stage, detail) = remote_browse_progress(b);
             remote_notice(ui, None, &stage, p.text_dim, |ui| {
-                ui.add_space(4.0);
+                ui.add_space(f32::from(theme::space::XS));
                 ui.weak(detail);
             });
         }
@@ -3472,7 +3473,7 @@ fn remote_chooser_list(ui: &mut egui::Ui, b: &mut RemoteBrowse, ask: &mut Browse
                         |ui| {
                             ui.add_space(row.depth as f32 * REMOTE_INDENT + REMOTE_TICK + 24.0);
                             if matches!(note, RemoteRowKind::Loading) {
-                                ui.add(egui::Spinner::new().size(12.0));
+                                ui.add(egui::Spinner::new().size(theme::icon_px(12.0)));
                             }
                             ui.add(
                                 egui::Label::new(egui::RichText::new(words).color(color))
@@ -5362,14 +5363,17 @@ fn recent_card(
 
 /// Marks a path field with what the typed path points to, and outlines it when nothing is there.
 /// Margin of a path field that keeps a status mark inside its right end. The left and
-/// vertical padding match every other single-line field (the control padding), so a path
-/// field is the same height as the combo box or segmented control beside it.
-const PATH_FIELD_MARGIN: Margin = Margin {
-    left: theme::space::CONTROL,
-    right: 28,
-    top: theme::space::XS,
-    bottom: theme::space::XS,
-};
+/// vertical padding are the control padding of the density in use, as every other single-line
+/// field's, so a path field is the same height as the combo box beside it.
+fn path_field_margin(ui: &egui::Ui) -> Margin {
+    let pad = ui.spacing().button_padding;
+    Margin {
+        left: pad.x.round() as i8,
+        right: 28,
+        top: pad.y.round() as i8,
+        bottom: pad.y.round() as i8,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum PathKind {
@@ -5459,7 +5463,7 @@ fn path_status(ui: &egui::Ui, field: &egui::Response, text: &str) {
 }
 
 /// Where the mark of [`path_status`] is in a path field at `field`: at its right end, inside
-/// it, in the room [`PATH_FIELD_MARGIN`] keeps clear of the text.
+/// it, in the room [`path_field_margin`] keeps clear of the text.
 fn path_status_rect(field: egui::Rect) -> egui::Rect {
     egui::Rect::from_center_size(
         egui::pos2(field.right() - 15.0, field.center().y),
@@ -5483,7 +5487,7 @@ fn comparison_path_field(
     let field = ui.add(
         egui::TextEdit::singleline(edit)
             .hint_text(egui::RichText::new(tr("dlg.path_hint")).color(pal(ui).text_dim))
-            .margin(PATH_FIELD_MARGIN)
+            .margin(path_field_margin(ui))
             .desired_width(width),
     );
     if let (true, Some(shown)) = (field.changed(), shown) {
@@ -5553,7 +5557,8 @@ fn drop_overlay(ctx: &egui::Context, filling_dialog: bool) {
     ));
     painter.rect_filled(screen, 0.0, p.background.gamma_multiply(0.82));
     let frame = screen.shrink(14.0);
-    painter.rect_filled(frame, 16.0, p.accent.gamma_multiply(0.06));
+    // Square like the dashed outline drawn over it.
+    painter.rect_filled(frame, 0.0, p.accent.gamma_multiply(0.06));
     painter.extend(egui::Shape::dashed_line(
         &[
             frame.left_top(),
@@ -5568,7 +5573,7 @@ fn drop_overlay(ctx: &egui::Context, filling_dialog: bool) {
     ));
     let c = frame.center();
     let tile = egui::Rect::from_center_size(c - vec2(0.0, 40.0), vec2(64.0, 64.0));
-    painter.rect_filled(tile, 18.0, p.item_selected);
+    painter.rect_filled(tile, theme::radius::XL, p.item_selected);
     crate::ui::icons::paint(&painter, tile.shrink(16.0), Icon::Drop, p.accent);
     let title = if filling_dialog {
         tr("app.drop_fill")
@@ -7266,7 +7271,7 @@ impl OxideMergeApp {
             }
             ui.weak(tr("recovery.never_saved"));
             egui::ScrollArea::vertical()
-                .max_height(280.0)
+                .max_height(widgets::list_height(ui.ctx(), 280.0))
                 .show(ui, |ui| {
                     for (fi, f) in offer.found.iter().enumerate() {
                         if offer.inspect {
@@ -7300,7 +7305,7 @@ impl OxideMergeApp {
                                         if let Some(sel) =
                                             offer.selected.get_mut(fi).and_then(|s| s.get_mut(ti))
                                         {
-                                            ui.checkbox(sel, "");
+                                            widgets::checkbox(ui, sel, "");
                                         }
                                         ui.vertical(|ui| {
                                             ui.label(&title);
@@ -8485,7 +8490,7 @@ impl OxideMergeApp {
                                     .password(!sftp || !d.show_password)
                                     .desired_width(widgets::field_width(ui, REMOTE_FIELD, 0.0));
                                 if sftp {
-                                    edit = edit.margin(PATH_FIELD_MARGIN);
+                                    edit = edit.margin(path_field_margin(ui));
                                 }
                                 let field = ui.add(edit);
                                 if focus == Some(1) {
@@ -9651,7 +9656,9 @@ impl OxideMergeApp {
                 widgets::fixed_dialog(ui, widgets::dialog_size::SMALL);
                 let keys = widgets::DialogKeys::begin(ui);
                 let moved = keys.moved();
-                widgets::dialog_heading(ui, &plain(tr("menu.save_workspace")));
+                if widgets::dialog_title(ui, &plain(tr("menu.save_workspace"))) {
+                    cancel = true;
+                }
                 let field = ui.add(
                     egui::TextEdit::singleline(name)
                         .char_limit(MAX_WORKSPACE_NAME)
@@ -9735,129 +9742,132 @@ impl OxideMergeApp {
                 widgets::dialog_hint(ui, tr("workspaces.hint"));
                 ui.add_space(widgets::SECTION_GAP);
                 let p = pal(ui);
-                egui::ScrollArea::vertical()
-                    .max_height(LIST_HEIGHT)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_min_height(LIST_HEIGHT);
-                        ui.set_width(ui.available_width());
-                        if self.cfg.workspaces.is_empty() {
-                            ui.allocate_ui_with_layout(
-                                vec2(ui.available_width(), LIST_HEIGHT),
-                                Layout::top_down(Align::Center),
-                                |ui| {
-                                    ui.add_space(theme::space::XXL as f32);
-                                    ui.label(
-                                        egui::RichText::new(tr("workspaces.none"))
-                                            .color(p.text_dim),
-                                    );
-                                },
-                            );
-                            return;
-                        }
-                        // Same row gap as the Settings navigation and search results.
-                        ui.spacing_mut().item_spacing.y = f32::from(theme::space::XXS);
-                        let list_w = ui.available_width();
-                        let pad_x = f32::from(theme::space::CONTROL);
-                        for (i, w) in self.cfg.workspaces.iter().enumerate() {
-                            let tabs = w.tabs.len();
-                            let hovered_id = ui.scope_id().with(("workspace_hover", i));
-                            let hovered = ui
-                                .ctx()
-                                .data(|d| d.get_temp::<bool>(hovered_id))
-                                .unwrap_or(false);
-                            let mut row_open = false;
-                            let mut row_delete = false;
-                            let mut trash_rect = egui::Rect::NOTHING;
-                            // Flat row, the same face as a Settings result: control-size name,
-                            // small detail, hover fill, no card border.
-                            let row = egui::Frame::new()
-                                .fill(if hovered {
-                                    p.item_hover
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .corner_radius(theme::radius::MD)
-                                .inner_margin(Margin::symmetric(
-                                    theme::space::CONTROL,
-                                    theme::space::XS,
-                                ))
-                                .show(ui, |ui| {
-                                    ui.set_min_width((list_w - 2.0 * pad_x).max(1.0));
-                                    widgets::button_row(ui, |ui| {
-                                        widgets::inline_icon(ui, Icon::TabsHorizontal, p.text_dim);
-                                        let trash_slot = theme::icon_px(30.0);
-                                        let text_w = (ui.available_width() - trash_slot).max(80.0);
-                                        ui.vertical(|ui| {
-                                            ui.set_width(text_w);
-                                            ui.spacing_mut().item_spacing.y =
-                                                f32::from(theme::space::XXS);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(&w.name).font(
-                                                        FontId::proportional(
-                                                            theme::size::control(),
-                                                        ),
-                                                    ),
-                                                )
-                                                .truncate(),
+                if self.cfg.workspaces.is_empty() {
+                    // Nothing to list: the note alone, not a tall empty list under it.
+                    widgets::dialog_empty(ui, tr("workspaces.none"));
+                } else {
+                    let list_h = widgets::list_height(ui.ctx(), LIST_HEIGHT);
+                    egui::ScrollArea::vertical()
+                        .max_height(list_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_min_height(list_h);
+                            ui.set_width(ui.available_width());
+                            // Same row gap as the Settings navigation and search results.
+                            ui.spacing_mut().item_spacing.y = f32::from(theme::space::XXS);
+                            let list_w = ui.available_width();
+                            let pad_x = f32::from(theme::space::CONTROL);
+                            for (i, w) in self.cfg.workspaces.iter().enumerate() {
+                                let tabs = w.tabs.len();
+                                let hovered_id = ui.scope_id().with(("workspace_hover", i));
+                                let hovered = ui
+                                    .ctx()
+                                    .data(|d| d.get_temp::<bool>(hovered_id))
+                                    .unwrap_or(false);
+                                let mut row_open = false;
+                                let mut row_delete = false;
+                                let mut trash_rect = egui::Rect::NOTHING;
+                                // Flat row, the same face as a Settings result: control-size name,
+                                // small detail, hover fill, no card border.
+                                let row = egui::Frame::new()
+                                    .fill(if hovered {
+                                        p.item_hover
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    })
+                                    .corner_radius(theme::radius::MD)
+                                    .inner_margin(Margin::symmetric(
+                                        theme::space::CONTROL,
+                                        theme::space::XS,
+                                    ))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width((list_w - 2.0 * pad_x).max(1.0));
+                                        widgets::button_row(ui, |ui| {
+                                            widgets::inline_icon(
+                                                ui,
+                                                Icon::TabsHorizontal,
+                                                p.text_dim,
                                             );
-                                            ui.label(
-                                                egui::RichText::new(trf(
-                                                    "workspaces.tabs",
-                                                    &[("n", tabs.to_string())],
-                                                ))
-                                                .size(theme::size::small())
-                                                .color(p.text_dim),
+                                            let trash_slot = theme::icon_px(30.0);
+                                            let text_w =
+                                                (ui.available_width() - trash_slot).max(80.0);
+                                            ui.vertical(|ui| {
+                                                ui.set_width(text_w);
+                                                ui.spacing_mut().item_spacing.y =
+                                                    f32::from(theme::space::XXS);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(&w.name).font(
+                                                            FontId::proportional(
+                                                                theme::size::control(),
+                                                            ),
+                                                        ),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(trf(
+                                                        "workspaces.tabs",
+                                                        &[("n", tabs.to_string())],
+                                                    ))
+                                                    .size(theme::size::small())
+                                                    .color(p.text_dim),
+                                                );
+                                            });
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    let trash = widgets::icon_button(
+                                                        ui,
+                                                        Icon::Trash,
+                                                        tr(Cmd::DeleteWorkspace(i).label()),
+                                                    );
+                                                    trash_rect = trash.rect;
+                                                    if trash.clicked() {
+                                                        row_delete = true;
+                                                    }
+                                                },
                                             );
                                         });
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                let trash = widgets::icon_button(
-                                                    ui,
-                                                    Icon::Trash,
-                                                    tr(Cmd::DeleteWorkspace(i).label()),
-                                                );
-                                                trash_rect = trash.rect;
-                                                if trash.clicked() {
-                                                    row_delete = true;
-                                                }
-                                            },
-                                        );
                                     });
-                                });
-                            // Open hit target stops before Trash so the later interact cannot
-                            // steal the delete click (egui gives input to the topmost widget).
-                            let mut open_rect = row.response.rect;
-                            if trash_rect.is_positive() {
-                                open_rect.max.x = trash_rect.min.x - f32::from(theme::space::XS);
+                                // Open hit target stops before Trash so the later interact cannot
+                                // steal the delete click (egui gives input to the topmost widget).
+                                let mut open_rect = row.response.rect;
+                                if trash_rect.is_positive() {
+                                    open_rect.max.x =
+                                        trash_rect.min.x - f32::from(theme::space::XS);
+                                }
+                                let hit = ui.interact(
+                                    open_rect,
+                                    ui.scope_id().with(("workspace_open", i)),
+                                    Sense::click(),
+                                );
+                                if hit.has_focus() {
+                                    widgets::focus_ring(
+                                        ui,
+                                        &hit,
+                                        row.response.rect,
+                                        theme::radius::MD,
+                                    );
+                                }
+                                if hit.clicked() {
+                                    row_open = true;
+                                }
+                                if hit.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                hit.on_hover_text(tr("workspaces.open"));
+                                if row_open {
+                                    open = Some(i);
+                                }
+                                if row_delete {
+                                    delete = Some(i);
+                                }
+                                let over = ui.rect_contains_pointer(row.response.rect);
+                                ui.ctx().data_mut(|d| d.insert_temp(hovered_id, over));
                             }
-                            let hit = ui.interact(
-                                open_rect,
-                                ui.scope_id().with(("workspace_open", i)),
-                                Sense::click(),
-                            );
-                            if hit.has_focus() {
-                                widgets::focus_ring(ui, &hit, row.response.rect, theme::radius::MD);
-                            }
-                            if hit.clicked() {
-                                row_open = true;
-                            }
-                            if hit.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            hit.on_hover_text(tr("workspaces.open"));
-                            if row_open {
-                                open = Some(i);
-                            }
-                            if row_delete {
-                                delete = Some(i);
-                            }
-                            let over = ui.rect_contains_pointer(row.response.rect);
-                            ui.ctx().data_mut(|d| d.insert_temp(hovered_id, over));
-                        }
-                    });
+                        });
+                }
                 widgets::dialog_footer(ui, |ui| {
                     if widgets::secondary_button(ui, tr("btn.close")).clicked()
                         || ui.input(|i| i.key_pressed(Key::Escape))
@@ -13224,14 +13234,17 @@ impl OxideMergeApp {
         };
         let mut keep = true;
         let modal = widgets::modal(ctx, egui::Id::unique("diagnostics_dialog")).show(ctx, |ui| {
-            fn cell(ui: &mut egui::Ui, width: f32, text: egui::RichText) {
+            // A value wraps rather than hiding its end: the note is a sentence.
+            fn cell(ui: &mut egui::Ui, width: f32, text: egui::RichText, wrap: bool) {
                 let height = ui.spacing().interact_size.y.max(22.0);
                 ui.allocate_ui_with_layout(
                     vec2(width, height),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.set_min_width(width);
-                        ui.add(egui::Label::new(text).truncate());
+                        ui.set_max_width(width);
+                        let label = egui::Label::new(text);
+                        ui.add(if wrap { label.wrap() } else { label.truncate() });
                     },
                 );
             }
@@ -13246,8 +13259,8 @@ impl OxideMergeApp {
             let label_w = (avail * 0.38).max(140.0);
             let val_w = (avail - label_w - 16.0).max(120.0);
             egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .auto_shrink([false, false])
+                .max_height(widgets::list_height(ui.ctx(), 320.0))
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.set_width(avail);
                     egui::Grid::new("diagnostics_grid")
@@ -13263,12 +13276,12 @@ impl OxideMergeApp {
                                 } else {
                                     egui::RichText::new(label)
                                 };
-                                cell(ui, label_w, name);
+                                cell(ui, label_w, name, false);
                                 let mut num = egui::RichText::new(value);
                                 if highlight {
                                     num = num.color(p.accent).strong();
                                 }
-                                cell(ui, val_w, num);
+                                cell(ui, val_w, num, true);
                                 ui.end_row();
                             }
                         });
@@ -13436,8 +13449,8 @@ impl OxideMergeApp {
             let diff_label = tr("stats.differences");
             let different_label = tr("stats.different");
             egui::ScrollArea::vertical()
-                .max_height(280.0)
-                .auto_shrink([false, false])
+                .max_height(widgets::list_height(ui.ctx(), 280.0))
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.set_width(avail);
                     egui::Grid::new("stats_grid")
@@ -13603,14 +13616,16 @@ impl OxideMergeApp {
                 .num_columns(2)
                 .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
+                    // The buttons after each field are as wide as a control is tall, so the
+                    // fields stop at one edge and the buttons line up in columns.
+                    let button_w = widgets::icon_button_size(ui).x + ui.spacing().item_spacing.x;
                     ui.label(tr("label.path"));
                     widgets::button_row(ui, |ui| {
-                        path_r = Some(
-                            ui.add(
-                                egui::TextEdit::singleline(&mut d.path)
-                                    .desired_width(ui.available_width() - 72.0),
+                        path_r = Some(ui.add(
+                            egui::TextEdit::singleline(&mut d.path).desired_width(
+                                widgets::field_width(ui, f32::INFINITY, 2.0 * button_w),
                             ),
-                        );
+                        ));
                         if widgets::icon_button(ui, Icon::File, tr("btn.browse_file")).clicked() {
                             if let Some(p) = rfd::FileDialog::new().ask_file() {
                                 d.path = p.display().to_string();
@@ -13629,12 +13644,13 @@ impl OxideMergeApp {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut d.rev)
                                 .hint_text(d.rev_hint)
-                                .desired_width(ui.available_width() - 36.0),
+                                .desired_width(widgets::field_width(ui, f32::INFINITY, button_w)),
                         );
                         if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             go = true;
                         }
                         rev_r = Some(r);
+                        // In the column of the folder button above.
                         let commits = widgets::icon_button_enabled(
                             ui,
                             !d.commits.is_empty(),
@@ -14091,7 +14107,7 @@ impl OxideMergeApp {
             if about.clicked() {
                 self.about = true;
             }
-            ui.add_space(12.0);
+            ui.add_space(f32::from(theme::space::LG));
             let bar_bottom = ui.max_rect().bottom();
             for (i, key) in MENUS.into_iter().enumerate() {
                 // egui draws a menu bar button as idle once the pointer moves into its menu,
@@ -14114,7 +14130,8 @@ impl OxideMergeApp {
                 // The buttons grow with the font. Keep their full width clear of the last menu.
                 let icon_slot = widgets::icon_button_size(ui).x + ui.spacing().item_spacing.x;
                 let fits = |ui: &egui::Ui| ui.available_width() >= icon_slot;
-                if fits(ui) && widgets::icon_button(ui, Icon::Help, &Cmd::Help.tip()).clicked() {
+                if fits(ui) && widgets::bar_icon_button(ui, Icon::Help, &Cmd::Help.tip()).clicked()
+                {
                     m.picked = Some(Cmd::Help);
                 }
                 let palette = Cmd::Palette.tip();
@@ -14123,12 +14140,14 @@ impl OxideMergeApp {
                 let wide =
                     ui.available_width() > 420.0_f32.max(3.0 * icon_slot + SEARCH_WIDTH + 8.0);
                 // Icons that no longer fit are left out; the menus offer the same commands.
-                if !wide && fits(ui) && widgets::icon_button(ui, Icon::Palette, &palette).clicked()
+                if !wide
+                    && fits(ui)
+                    && widgets::bar_icon_button(ui, Icon::Palette, &palette).clicked()
                 {
                     m.picked = Some(Cmd::Palette);
                 }
                 let options = tr("menu.options").trim_end_matches(['.', '…']);
-                if fits(ui) && widgets::icon_button(ui, Icon::Settings, options).clicked() {
+                if fits(ui) && widgets::bar_icon_button(ui, Icon::Settings, options).clicked() {
                     m.picked = Some(Cmd::Options);
                 }
                 let theme_icon = if self.cfg.dark_mode {
@@ -14136,7 +14155,8 @@ impl OxideMergeApp {
                 } else {
                     Icon::Moon
                 };
-                if fits(ui) && widgets::icon_button(ui, theme_icon, tr("view.dark_mode")).clicked()
+                if fits(ui)
+                    && widgets::bar_icon_button(ui, theme_icon, tr("view.dark_mode")).clicked()
                 {
                     self.cfg.theme = if self.cfg.dark_mode {
                         ThemeMode::Light
@@ -14146,7 +14166,7 @@ impl OxideMergeApp {
                 }
                 let open = tr("menu.open").trim_end_matches(['.', '…']);
                 if fits(ui)
-                    && widgets::icon_button(
+                    && widgets::bar_icon_button(
                         ui,
                         Icon::Folder,
                         &widgets::with_key(open, Cmd::Open.key()),
@@ -14156,7 +14176,7 @@ impl OxideMergeApp {
                     m.picked = Some(Cmd::Open);
                 }
                 if wide {
-                    ui.add_space(8.0);
+                    ui.add_space(f32::from(theme::space::MD));
                     let hint = tr("palette.search");
                     if widgets::search_button(ui, SEARCH_WIDTH, hint, Cmd::Palette.key(), &palette)
                         .clicked()
@@ -15491,7 +15511,7 @@ impl OxideMergeApp {
 
         // Keep the title, search field and list clear of the sidebar edges.
         let side_pad = theme::space::MD as f32;
-        ui.add_space(4.0);
+        ui.add_space(f32::from(theme::space::XS));
         // Buttons are placed in a fixed-height row first, so a long title
         // truncates in the space that is left instead of covering them.
         let header_h = 28.0_f32.max(
@@ -15555,7 +15575,7 @@ impl OxideMergeApp {
             )
             .truncate(),
         );
-        ui.add_space(4.0);
+        ui.add_space(f32::from(theme::space::XS));
         let query_id = egui::Id::unique("vertical_tab_query");
         let cursor_id = egui::Id::unique("vertical_tab_cursor");
         let mut query: String = ui.data(|d| d.get_temp(query_id)).unwrap_or_default();
@@ -15617,7 +15637,7 @@ impl OxideMergeApp {
             }
         }
         if matched.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(f32::from(theme::space::MD));
             ui.horizontal(|ui| {
                 ui.add_space(side_pad);
                 ui.set_max_width((ui.available_width() - side_pad).max(1.0));
@@ -15632,7 +15652,7 @@ impl OxideMergeApp {
         let row_pad = if compact { 4.0 } else { 6.0 };
         let min_row = if compact { 26.0 } else { 32.0 };
         let row_h = (min_row + theme::grow()).max(row_pad + title_row + row_pad);
-        ui.add_space(4.0);
+        ui.add_space(f32::from(theme::space::XS));
         ui.spacing_mut().item_spacing.y = if compact { 2.0 } else { 3.0 };
         let spacing = ui.spacing().item_spacing.y;
         let list_h = ui.available_height();
@@ -17117,7 +17137,7 @@ impl OxideMergeApp {
                         ui.add_space(28.0);
                         ui.horizontal(|ui| {
                             widgets::logo(ui, 48.0);
-                            ui.add_space(8.0);
+                            ui.add_space(f32::from(theme::space::MD));
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.label(
@@ -17131,7 +17151,7 @@ impl OxideMergeApp {
                                 );
                             });
                         });
-                        ui.add_space(12.0);
+                        ui.add_space(f32::from(theme::space::LG));
 
                         // Form first; secondary actions next so a long Recent list cannot bury them.
                         let (launch, more) = self.start_launcher(ui, w);
@@ -17142,7 +17162,7 @@ impl OxideMergeApp {
                             open = Some(None);
                         }
 
-                        ui.add_space(10.0);
+                        ui.add_space(f32::from(theme::space::CONTROL));
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                             // Everyday local shortcuts first, then remote, sample, release tools.
@@ -17192,7 +17212,7 @@ impl OxideMergeApp {
                         });
                         let mut captured = None;
                         if self.baseline_start.open {
-                            ui.add_space(6.0);
+                            ui.add_space(f32::from(theme::space::SM));
                             widgets::card(ui)
                                 .inner_margin(Margin::symmetric(
                                     theme::space::CONTROL,
@@ -17226,7 +17246,7 @@ impl OxideMergeApp {
                         }
 
                         if !self.cfg.recent_compares.is_empty() {
-                            ui.add_space(16.0);
+                            ui.add_space(f32::from(theme::space::XL));
                             let unpinned = self
                                 .cfg
                                 .recent_compares
@@ -17585,7 +17605,7 @@ impl OxideMergeApp {
                         if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             go = true;
                         }
-                        ui.add_space(4.0);
+                        ui.add_space(f32::from(theme::space::XS));
                         if widgets::icon_button(ui, Icon::File, tr("btn.browse_file")).clicked() {
                             if let Some(f) = rfd::FileDialog::new().ask_file() {
                                 self.start_paths[s] = f.display().to_string();
@@ -17906,10 +17926,9 @@ impl OxideMergeApp {
                                 // The list button is square, as tall as a control.
                                 let list_w = widgets::icon_button_size(ui).y;
                                 let trailing = list_w + ui.spacing().item_spacing.x;
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut d.filter)
-                                        .desired_width(widgets::field_width(ui, 300.0, trailing)),
-                                );
+                                ui.add(egui::TextEdit::singleline(&mut d.filter).desired_width(
+                                    widgets::field_width(ui, f32::INFINITY, trailing),
+                                ));
                                 egui::ComboBox::from_id_salt("open_filters")
                                     .icon(widgets::combo_chevron)
                                     .selected_text("")
@@ -18319,17 +18338,22 @@ impl OxideMergeApp {
                                         .default_open(true)
                                         .icon(widgets::collapse_chevron)
                                         .show(ui, |ui| {
+                                            let language = i18n::languages()
+                                                .iter()
+                                                .find(|l| l.code == c.language)
+                                                .map(|l| l.name.clone())
+                                                .unwrap_or_else(|| tr("lang.system").into());
+                                            // The two lists are stacked with their names at
+                                            // their right: one width, so the names line up
+                                            // when a language's name is long.
+                                            let combo_w = widgets::combo_width_for(
+                                                ui,
+                                                &[&language, tr(c.theme.key())],
+                                            );
                                             egui::ComboBox::from_label(tr("menu.language"))
                                                 .icon(widgets::combo_chevron)
-                                                .selected_text(
-                                                    i18n::languages()
-                                                        .iter()
-                                                        .find(|l| l.code == c.language)
-                                                        .map(|l| l.name.clone())
-                                                        .unwrap_or_else(|| {
-                                                            tr("lang.system").into()
-                                                        }),
-                                                )
+                                                .width(combo_w)
+                                                .selected_text(language)
                                                 .show_ui(ui, |ui| {
                                                     widgets::combo_value(
                                                         ui,
@@ -18367,6 +18391,7 @@ impl OxideMergeApp {
                                                 ui.set_row_height(row);
                                                 egui::ComboBox::from_label(tr("view.theme"))
                                                     .icon(widgets::combo_chevron)
+                                                    .width(combo_w)
                                                     .selected_text(tr(c.theme.key()))
                                                     .show_ui(ui, |ui| {
                                                         for m in ThemeMode::ALL {
@@ -19037,34 +19062,93 @@ impl OxideMergeApp {
                     });
                 });
                 ui.add_space(widgets::SECTION_GAP);
+                // Columns sized to what they hold, the description taking the rest, so the
+                // striped rows run the width of the dialog.
+                let gap = f32::from(theme::space::LG);
+                let width_of = |ui: &egui::Ui, text: &str, font: egui::FontId| {
+                    ui.fonts_mut(|f| {
+                        f.layout_no_wrap(text.to_string(), font, egui::Color32::WHITE)
+                            .size()
+                            .x
+                    })
+                };
+                let body = egui::FontId::proportional(theme::size::body());
+                let sources: Vec<String> = self
+                    .named_filters
+                    .iter()
+                    .map(|f| {
+                        f.source
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| tr("filters.builtin").into())
+                    })
+                    .collect();
+                let avail = ui.available_width();
+                let name_w = self
+                    .named_filters
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .chain([tr("col.name")])
+                    .map(|t| width_of(ui, t, body.clone()))
+                    .fold(0.0, f32::max)
+                    .min(avail * 0.3);
+                let source_w = sources
+                    .iter()
+                    .map(String::as_str)
+                    .chain([tr("filters.source")])
+                    .map(|t| width_of(ui, t, body.clone()))
+                    .fold(0.0, f32::max)
+                    .min(avail * 0.25);
+                let use_w = width_of(
+                    ui,
+                    tr("filters.use"),
+                    egui::FontId::proportional(theme::size::small()),
+                ) + 2.0 * f32::from(theme::space::CONTROL);
+                let desc_w = (avail - name_w - source_w - use_w - 3.0 * gap).max(80.0);
+                let cell = |ui: &mut egui::Ui, width: f32, text: egui::RichText| {
+                    ui.allocate_ui_with_layout(
+                        vec2(width, ui.spacing().interact_size.y),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_width(width);
+                            ui.set_max_width(width);
+                            ui.add(egui::Label::new(text).truncate());
+                        },
+                    );
+                };
                 egui::Grid::new("filters_grid")
                     .num_columns(4)
                     .striped(true)
+                    .spacing([gap, f32::from(theme::space::SM)])
                     .show(ui, |ui| {
-                        ui.strong(tr("col.name"));
-                        ui.strong(tr("filters.desc"));
-                        ui.strong(tr("filters.source"));
-                        ui.label("");
+                        let head = |t: &str| {
+                            egui::RichText::new(t).font(theme::semibold(theme::size::body()))
+                        };
+                        cell(ui, name_w, head(tr("col.name")));
+                        cell(ui, desc_w, head(tr("filters.desc")));
+                        cell(ui, source_w, head(tr("filters.source")));
+                        cell(ui, use_w, egui::RichText::new(""));
                         ui.end_row();
-                        for f in &self.named_filters {
-                            ui.label(&f.name);
-                            ui.label(&f.desc);
-                            ui.label(
-                                f.source
-                                    .as_ref()
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_else(|| tr("filters.builtin").into()),
+                        for (f, source) in self.named_filters.iter().zip(&sources) {
+                            cell(ui, name_w, egui::RichText::new(&f.name));
+                            cell(ui, desc_w, egui::RichText::new(&f.desc));
+                            cell(ui, source_w, egui::RichText::new(source));
+                            ui.allocate_ui_with_layout(
+                                vec2(use_w, ui.spacing().interact_size.y),
+                                Layout::right_to_left(Align::Center),
+                                |ui| {
+                                    if widgets::compact_button(ui, tr("filters.use")).clicked() {
+                                        apply = Some(format!("{FLT_PREFIX}{}", f.name));
+                                    }
+                                },
                             );
-                            if widgets::compact_button(ui, tr("filters.use")).clicked() {
-                                apply = Some(format!("{FLT_PREFIX}{}", f.name));
-                            }
                             ui.end_row();
                         }
                     });
                 ui.add_space(widgets::SECTION_GAP);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::space::SM as f32;
-                    if widgets::ghost_button(ui, tr("filters.new")).clicked() {
+                    ui.spacing_mut().item_spacing.x = theme::space::MD as f32;
+                    if widgets::bar_secondary_button(ui, tr("filters.new")).clicked() {
                         if let Some(dir) = crate::config::config_dir().map(|d| d.join("Filters")) {
                             let mut k = 1;
                             let mut path = dir.join("MyFilter.flt");
@@ -19087,12 +19171,12 @@ impl OxideMergeApp {
                             }
                         }
                     }
-                    if widgets::ghost_button(ui, tr("filters.open_folder")).clicked() {
+                    if widgets::bar_secondary_button(ui, tr("filters.open_folder")).clicked() {
                         if let Some(dir) = crate::config::config_dir().map(|d| d.join("Filters")) {
                             failed = open_folder(&dir).err();
                         }
                     }
-                    if widgets::ghost_button(ui, tr("filters.reload")).clicked() {
+                    if widgets::bar_secondary_button(ui, tr("filters.reload")).clicked() {
                         reload = true;
                     }
                 });

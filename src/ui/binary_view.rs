@@ -4,7 +4,7 @@ use crate::config::{Config, TextLayout};
 use crate::core::binary;
 use crate::i18n::{tr, trf};
 use crate::ui::commands::Cmd;
-use crate::ui::theme::Colors;
+use crate::ui::theme::{self, Colors};
 use crate::ui::widgets::{self, Icon, Mark, Outcome};
 use egui::text::LayoutJob;
 use egui::{
@@ -1480,7 +1480,7 @@ impl BinaryView {
                     ui.ctx().request_repaint();
                 }
                 if self.detect_moved {
-                    ui.add_space(6.0);
+                    ui.add_space(f32::from(theme::space::SM));
                     let pal = widgets::pal(ui);
                     widgets::chip(ui, &self.moved.len().to_string(), pal.text, pal.control)
                         .on_hover_text(trf(
@@ -1794,7 +1794,7 @@ impl BinaryView {
                     );
                     painter.rect_stroke(
                         r.expand(1.0),
-                        2.0,
+                        theme::radius::XS,
                         Stroke::new(1.5_f32, c.ui.accent),
                         StrokeKind::Inside,
                     );
@@ -1976,15 +1976,13 @@ impl BinaryView {
     fn find_bar(&mut self, ui: &mut Ui) {
         widgets::toolbar(ui, |ui| {
             let dim = widgets::pal(ui).text_dim;
-            ui.add_space(4.0);
+            ui.add_space(f32::from(theme::space::XS));
             widgets::inline_icon(ui, Icon::Search, dim);
-            ui.add_space(4.0);
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.find.query)
-                    .hint_text(tr("label.find_bytes"))
-                    .margin(vec2(8.0, 4.0))
-                    .desired_width(280.0),
-            );
+            ui.add_space(f32::from(theme::space::XS));
+            let r = ui.add(widgets::bar_field(
+                &mut self.find.query,
+                tr("label.find_bytes"),
+            ));
             if self.find.focus {
                 r.request_focus();
                 widgets::select_all(ui.ctx(), r.id, &self.find.query);
@@ -2024,6 +2022,7 @@ impl BinaryView {
         };
         let mut open = !ui.input(|i| i.key_pressed(Key::Escape));
         let mut go = false;
+        // Floating, not modal, as the text view's Go to line: the bytes behind stay in reach.
         widgets::fixed_dialog_window(
             ui.ctx(),
             tr("cmd.goto_offset"),

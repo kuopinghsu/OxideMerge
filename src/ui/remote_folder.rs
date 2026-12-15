@@ -482,7 +482,7 @@ impl RemoteFolder {
                         .clicked();
                 widgets::toolbar_sep(ui);
                 ui.label(tr("label.filter"));
-                ui.add_space(4.0);
+                ui.add_space(f32::from(theme::space::XS));
                 let filter = ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .hint_text("*.*")
@@ -490,11 +490,11 @@ impl RemoteFolder {
                 );
                 refresh |=
                     filter.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                ui.add_space(6.0);
+                ui.add_space(f32::from(theme::space::SM));
                 refresh |=
                     widgets::checkbox(ui, &mut self.options.recursive, tr("label.recursive"))
                         .changed();
-                ui.add_space(6.0);
+                ui.add_space(f32::from(theme::space::SM));
                 // A chip, as the folder toolbar's compare method is.
                 const METHODS: [CompareMethod; 2] =
                     [CompareMethod::FullContents, CompareMethod::BinaryContents];
@@ -531,7 +531,7 @@ impl RemoteFolder {
                     true,
                 )
                 .clicked();
-                ui.add_space(4.0);
+                ui.add_space(f32::from(theme::space::XS));
                 verify_selected = widgets::bar_button(
                     ui,
                     has_selected,
@@ -607,7 +607,7 @@ impl RemoteFolder {
                             ));
                         }
                         ui.weak(seconds);
-                        ui.add_space(8.0);
+                        ui.add_space(f32::from(theme::space::MD));
                         if widgets::bar_button(ui, true, Some(Icon::Stop), tr("btn.stop"), false)
                             .clicked()
                         {
@@ -1035,7 +1035,8 @@ fn remote_compare_row(
             20.0,
         ),
     );
-    ui.painter().rect_filled(pill, 10.0, bg);
+    // Fully round ends: half the pill's height.
+    ui.painter().rect_filled(pill, pill.height() / 2.0, bg);
     let mark_rect = Rect::from_center_size(pos2(pill.left() + 15.0, mid), egui::Vec2::splat(11.0));
     if waiting {
         egui::Spinner::new().color(fg).paint_at(ui, mark_rect);

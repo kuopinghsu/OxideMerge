@@ -2212,7 +2212,7 @@ fn key_picker_ui(
             }
             let mut index = 0;
             for (title, columns) in &sections {
-                ui.add_space(4.0);
+                ui.add_space(f32::from(theme::space::XS));
                 ui.label(RichText::new(tr(title)).small().weak());
                 for &column in columns {
                     let on_cursor = index == picker.cursor;
@@ -8737,9 +8737,9 @@ impl TextView {
                     tr("merge.no_conflicts").to_string(),
                 )
             };
-            ui.add_space(4.0);
+            ui.add_space(f32::from(theme::space::XS));
             widgets::inline_icon(ui, icon, color);
-            ui.add_space(4.0);
+            ui.add_space(f32::from(theme::space::XS));
             let said = ui.label(
                 RichText::new(text)
                     .font(FontId::proportional(theme::size::dense()))
@@ -8977,7 +8977,7 @@ impl TextView {
         widgets::toolbar(ui, |ui| {
             let pal = widgets::pal(ui);
             widgets::inline_icon(ui, Icon::Lock, pal.text_dim);
-            ui.add_space(4.0);
+            ui.add_space(f32::from(theme::space::XS));
             ui.label(egui::RichText::new(tr("msg.inline_read_only")).color(pal.text_dim));
             if ui
                 .button(tr("cmd.edit_side_by_side"))
@@ -9182,7 +9182,7 @@ impl TextView {
                     if cursor_at == Some(i) {
                         painter.rect_stroke(
                             rect.with_min_x(gutter.right()).shrink(0.5),
-                            3.0,
+                            theme::radius::XS,
                             Stroke::new(1.5_f32, c.current_line),
                             StrokeKind::Inside,
                         );
@@ -9318,7 +9318,7 @@ impl TextView {
                 reload = widgets::ghost_button(ui, tr("btn.reload")).clicked();
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     widgets::inline_icon(ui, Icon::Warning, pal.warning);
-                    ui.add_space(4.0);
+                    ui.add_space(f32::from(theme::space::XS));
                     let message = trf("msg.changed_on_disk", &[("file", names.join(", "))]);
                     let message = egui::RichText::new(message).color(pal.warning);
                     ui.add(egui::Label::new(message).wrap());
@@ -9336,15 +9336,10 @@ impl TextView {
         widgets::toolbar(ui, |ui| {
             let hint = tr("label.find").trim_end_matches([':', '：']);
             let dim = widgets::pal(ui).text_dim;
-            ui.add_space(4.0);
+            ui.add_space(f32::from(theme::space::XS));
             widgets::inline_icon(ui, Icon::Search, dim);
-            ui.add_space(4.0);
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.find.query)
-                    .hint_text(hint)
-                    .margin(vec2(8.0, 4.0))
-                    .desired_width(280.0),
-            );
+            ui.add_space(f32::from(theme::space::XS));
+            let r = ui.add(widgets::bar_field(&mut self.find.query, hint));
             if self.find.focus {
                 r.request_focus();
                 widgets::select_all(ui.ctx(), r.id, &self.find.query);
@@ -9369,14 +9364,14 @@ impl TextView {
             if let Some(Err(e)) = self.matcher() {
                 let danger = widgets::pal(ui).danger;
                 ui.painter().rect_stroke(
-                    r.rect.expand2(vec2(8.0, 4.0)),
-                    4.0,
+                    r.rect,
+                    theme::radius::MD,
                     Stroke::new(1.5_f32, danger),
-                    egui::StrokeKind::Outside,
+                    egui::StrokeKind::Inside,
                 );
                 r.on_hover_text(e);
             }
-            ui.add_space(4.0);
+            ui.add_space(f32::from(theme::space::XS));
             let case =
                 widgets::toggle_button(ui, &mut self.find.match_case, "Aa", tr("label.match_case"));
             let word =
@@ -9420,18 +9415,17 @@ impl TextView {
         }
         widgets::toolbar(ui, |ui| {
             // Under the find field: the room the search icon and the spaces around it take.
-            ui.add_space(4.0 + 16.0 + 4.0 + ui.spacing().item_spacing.x);
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.find.replace)
-                    .hint_text(tr("label.replace_with"))
-                    .margin(vec2(8.0, 4.0))
-                    .desired_width(280.0),
-            );
+            ui.add_space(widgets::find_icon_room(ui));
+            let r = ui.add(widgets::bar_field(
+                &mut self.find.replace,
+                tr("label.replace_with"),
+            ));
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 self.replace_next();
                 r.request_focus();
             }
-            ui.add_space(4.0);
+            ui.add_space(f32::from(theme::space::XS));
+            ui.spacing_mut().item_spacing.x = f32::from(theme::space::MD);
             let one = widgets::bar_secondary_button(ui, tr("cmd.replace"));
             if one.clicked() {
                 self.replace_next();
@@ -10113,20 +10107,19 @@ impl TextView {
         let mut open = !ui.input(|i| i.key_pressed(Key::Escape));
         let mut done = false;
         let mut cancel = false;
-        widgets::fixed_dialog_window(
-            ui.ctx(),
-            tr("dlg.bookmark_comment"),
-            widgets::dialog_size::COMPACT,
-        )
-        .show(ui.ctx(), |ui| {
+        widgets::modal(ui.ctx(), self.id.with("bookmark_comment")).show(ui.ctx(), |ui| {
+            widgets::fixed_dialog(ui, widgets::dialog_size::COMPACT);
             if widgets::dialog_title(ui, tr("dlg.bookmark_comment")) {
                 open = false;
             }
-            ui.label(format!("{} {} {}", self.side(p), tr("label.line"), l + 1));
+            widgets::dialog_hint(
+                ui,
+                &format!("{} {} {}", self.side(p), tr("label.line"), l + 1),
+            );
             let r = ui.add(
                 egui::TextEdit::multiline(&mut text)
                     .desired_rows(4)
-                    .desired_width(widgets::dialog_size::COMPACT),
+                    .desired_width(f32::INFINITY),
             );
             if focus {
                 r.request_focus();
@@ -11175,6 +11168,8 @@ impl TextView {
         let keys_id = self.id.with("match_keys_popup");
         let options_id = self.id.with("match_options_popup");
         let chip = ui.push_id(self.id.with("match_menu"), |ui| {
+            // Its own scope is laid out apart from the row: as tall, so the chip stays centred.
+            ui.set_row_height(widgets::icon_button_size(ui).y);
             widgets::chip_button(ui, Icon::Table, tr("table.match_by"), &value, true)
         });
         if !egui::Popup::is_id_open(ui.ctx(), keys_id) {
@@ -11919,6 +11914,8 @@ impl TextView {
         let (filter_before, changed_before, hidden_before) =
             (self.table.filter, self.table.changed_only, hidden);
         ui.horizontal_wrapped(|ui| {
+            // As tall as the toggles at its end, so the chips are centred on their line.
+            ui.set_row_height(widgets::icon_button_size(ui).y);
             if self.n() == 2 && !self.several_sheets() {
                 self.table_match_menu(ui);
                 ui.add_space(theme::space::SM as f32);
@@ -12168,7 +12165,7 @@ impl TextView {
                         ui.label(trf("table.difference", &[("value", change)]));
                     }
                 });
-                ui.add_space(4.0);
+                ui.add_space(f32::from(theme::space::XS));
                 egui::ScrollArea::vertical()
                     .id_salt(self.id.with("cell_details_scroll"))
                     .auto_shrink([false, true])
@@ -12381,11 +12378,11 @@ impl TextView {
         .selectable(false);
         if number {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.0);
+                ui.add_space(f32::from(theme::space::SM));
                 ui.add(label);
             });
         } else {
-            ui.add_space(6.0);
+            ui.add_space(f32::from(theme::space::SM));
             ui.add(label);
         }
         response.on_hover_text(text)
@@ -12488,7 +12485,7 @@ impl TextView {
             following_columns[i] = next_column[pane].replace(column);
         }
         if visible.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(f32::from(theme::space::MD));
             ui.weak(tr("table.no_rows"));
             self.cell_window(ui);
             return;
@@ -12733,7 +12730,7 @@ impl TextView {
                             heads.push(ui.max_rect());
                             fill_cell(ui, c.gutter_background);
                             grid_cell(ui, c);
-                            ui.add_space(8.0);
+                            ui.add_space(f32::from(theme::space::MD));
                             ui.label(
                                 RichText::new(tr("table.record"))
                                     .small()
@@ -12795,7 +12792,7 @@ impl TextView {
                                 });
                                 // The group's name is drawn over the band above, across its
                                 // columns, once they are all laid out.
-                                ui.add_space(6.0);
+                                ui.add_space(f32::from(theme::space::SM));
                                 ui.vertical(|ui| {
                                     ui.add_space(group_h);
                                     ui.add(
@@ -12839,7 +12836,7 @@ impl TextView {
                                     rect.set_width(4.0);
                                     ui.painter().rect_filled(rect, 0.0, edge);
                                 }
-                                ui.add_space(8.0);
+                                ui.add_space(f32::from(theme::space::MD));
                                 let text = RichText::new(format!("{} {mark}", number(index)))
                                     .color(c.gutter_text);
                                 let label = ui.label(if on { text.strong() } else { text });
@@ -12894,7 +12891,7 @@ impl TextView {
                                             grid_edges(ui, c, bottom, right);
                                             outline(ui);
                                             if first {
-                                                ui.add_space(6.0);
+                                                ui.add_space(f32::from(theme::space::SM));
                                                 ui.weak("←");
                                             }
                                             cell.on_hover_text(tip).context_menu(|ui| {
@@ -12933,7 +12930,7 @@ impl TextView {
                                     grid_edges(ui, c, bottom, right);
                                     outline(ui);
                                     if merge_tip.is_some() {
-                                        ui.add_space(6.0);
+                                        ui.add_space(f32::from(theme::space::SM));
                                         ui.weak("▣");
                                     }
                                     let number = text.is_some_and(is_number);
@@ -12948,12 +12945,12 @@ impl TextView {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                ui.add_space(6.0);
+                                                ui.add_space(f32::from(theme::space::SM));
                                                 ui.add(label);
                                             },
                                         );
                                     } else {
-                                        ui.add_space(6.0);
+                                        ui.add_space(f32::from(theme::space::SM));
                                         ui.add(label);
                                     }
                                     let cell = match (value, merge_tip) {
@@ -13309,6 +13306,8 @@ impl TextView {
             let mut open = !ui.input(|i| i.key_pressed(Key::Escape));
             let mut go = false;
             let max = self.panes[self.active_pane].doc.lines.len().max(1);
+            // Floating, not modal: the text behind stays in reach (scrolled, selected in, its
+            // view changed) while the dialog is open.
             widgets::fixed_dialog_window(ui.ctx(), tr("dlg.goto"), widgets::dialog_size::COMPACT)
                 .show(ui.ctx(), |ui| {
                     // A menu or a dialog over this one has the keys while it is open.
@@ -15773,7 +15772,7 @@ impl TextView {
                 if let Some(rect) = current_match {
                     tp.rect_stroke(
                         rect,
-                        2.0,
+                        theme::radius::XS,
                         Stroke::new(1.0_f32, c.text),
                         egui::StrokeKind::Inside,
                     );

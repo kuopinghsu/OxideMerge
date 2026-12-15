@@ -369,7 +369,7 @@ impl WebView {
         widgets::toolbar(ui, |ui| {
             let pal = widgets::pal(ui);
             widgets::inline_icon(ui, Icon::Globe, pal.text_dim);
-            ui.add_space(4.0);
+            ui.add_space(f32::from(crate::ui::theme::space::XS));
             let options: Vec<(WebMode, &str)> =
                 WebMode::ALL.iter().map(|&m| (m, tr(m.key()))).collect();
             widgets::segmented(ui, &mut mode, &options);

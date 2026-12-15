@@ -32,8 +32,51 @@ release on GitHub uses its section of this file as the release notes.
   pill, leaves space under the folder bar before the first card, and rounds the bottom of an
   open card so it matches the top. Collapse all no longer draws a second line under a closed
   card.
+- The dark theme's selected-row color is darker (`#232E5A`), and the light theme's dim text
+  (`#616978`) and accent (`#455ADE`) are a little darker, so secondary lines and links on a
+  selected row keep a 4.5:1 contrast in both themes. A test checks it.
+- Corner radii and gaps that were written as numbers in each view now come from the theme's
+  tokens: row bands, selection and cursor outlines and focus rings in the text, binary
+  and XML views, thumbnails and swatches in the image view, and the Markdown view's blocks.
+- Lists in dialogs (diagnostics, statistics, command palette, operation history, session
+  recovery, workspaces, folder sync and merge verification) grow with the interface font, up
+  to half the window, so they show as many rows before scrolling at a larger size.
 
 ### Fixed
+
+- Titles and headings in Korean are semibold on macOS: Apple SD Gothic Neo names its faces
+  only in Macintosh name records, which were not read. Titles in San Francisco, a variable font
+  with no separate semibold file, keep their weight too.
+- Help & Shortcuts no longer runs off the window: its list allowed a fixed 160 points for the
+  rest of the dialog, which left the title and the Close button off the top and bottom edges at
+  every interface font size. It now measures that room and keeps a margin above and below.
+- The image view's difference-region cards grow with the interface font, so their size and
+  position line is no longer cut off at 1.1× and larger.
+- The title bar's search button and the icons at its right end share the menus' line, instead
+  of sitting 3 points lower, and the command search icon is the same 14 points as in other
+  search fields.
+- Rows that mix controls of different heights are centered on one line: the theme editor's
+  header (the theme list beside Import, Export and Reset all), the operation history filters
+  beside Refresh, and the table filters beside their toggles.
+- Fields follow compact density. Path fields, search fields, and the search fields beside a
+  segmented control (Help, theme editor) are as tall as the other fields and lists of the
+  density instead of keeping their comfortable height.
+- *Language* and *Theme* in Options share one width, so their labels line up when a language's
+  name is long, as *Português (Brasil)*.
+- An off switch in a drop-down list (such as the image view's options) is drawn with the
+  outline color of an unchecked checkbox and a knob in the list's color; the dark knob on a
+  dark track was hard to see in the dark theme. The session recovery dialog's checkboxes have
+  the outline the other checkboxes have.
+- Dialog spacing, field widths and labels are more even: the remote connect and sign-in fields
+  end at one edge with their buttons in a column, a form label beside a multi-line control sits
+  level with its first line, the compared paths in the save-job and sync dialogs start at one
+  edge, the folder sync choices wrap into even columns in long languages, and empty lists show
+  a centered note instead of a tall empty box.
+- *Go to location* and *Select by name* have a close button in their title, as the other
+  dialogs do, and the folder compare's note dialog is a modal dialog like the text view's.
+- The find bar's fields in the text and binary views are as tall as the buttons beside them.
+- The About dialog lists its features with bullets, and its section headings are one step
+  smaller than its title.
 
 - A folder sync plan that reused a compare's content hash no longer trusts size and modification
   time alone on Unix: a same-size rewrite that puts the modification time back is caught by the

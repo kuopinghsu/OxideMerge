@@ -81,7 +81,16 @@ fn pairs() -> Vec<(Slot, Vec<(Slot, f32)>)> {
         ),
         (
             (Ui, "text_dim"),
-            ui(&["background", "frame_background", "view_background"], TEXT),
+            // Selected rows keep their secondary lines in this color.
+            ui(
+                &[
+                    "background",
+                    "frame_background",
+                    "view_background",
+                    "item_selected",
+                ],
+                TEXT,
+            ),
         ),
         ((Ui, "tooltip_text"), ui(&["tooltip_background"], TEXT)),
         ((Ui, "text_selected"), ui(&["item_selected"], TEXT)),

@@ -8702,7 +8702,11 @@ fn shift_tab_just_after_select_by_name_opens_goes_to_its_last_button() {
     gui.frame();
     queue_presses(&mut gui, &[(Modifiers::SHIFT, Key::Tab)]);
     gui.frame();
-    assert_eq!(keyboard_on(&gui), tr("btn.cancel"));
+    // Its last button is the close button of its title row.
+    assert_eq!(
+        keyboard_on(&gui),
+        widgets::with_key(tr("btn.cancel"), "Esc")
+    );
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
 }
 
@@ -8752,13 +8756,15 @@ fn tab_goes_round_the_select_by_name_dialog() {
     );
     let mut gui = Gui::start("pattern_tab", compare(&[d.join("left"), d.join("right")]));
     let (ok, cancel) = (tr("btn.ok"), tr("btn.cancel"));
+    // The close button of the title row, last, as in the Go to dialogs.
+    let close = widgets::with_key(cancel, "Esc");
     let selected = format!("2 {}", tr("label.selected"));
     // Cancel, with the pattern typed, selects nothing.
     gui.click(tr("cmd.select_pattern"));
     assert_eq!(keyboard_on(&gui), "field");
     gui.type_text("*.txt");
-    tab_through(&mut gui, false, &[ok, cancel, "field", ok]);
-    tab_through(&mut gui, true, &["field", cancel]);
+    tab_through(&mut gui, false, &[ok, cancel, &close, "field", ok]);
+    tab_through(&mut gui, true, &["field", &close, cancel]);
     space_bar(&mut gui);
     assert!(!gui.shows(tr("hint.select_pattern")));
     assert!(!gui.shows_text(&selected));
