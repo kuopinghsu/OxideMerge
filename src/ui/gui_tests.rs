@@ -1800,7 +1800,7 @@ fn turning_recovery_off_deletes_the_snapshot_at_once() {
 }
 
 /// A configuration in `lang` with the fonts at the largest size any desktop gives by default,
-/// GNOME's 11 pt (Windows' is 10.5 pt): text 11 pt at 96 dpi, a little bigger than the size
+/// GNOME's 11 pt (Windows' is 9.75 pt): text 11 pt at 96 dpi, a little bigger than the size
 /// the type scale was made for, so the layouts that fit are checked at the size most people
 /// see, whatever desktop runs the tests.
 fn largest_default_config(lang: &str) -> Config {

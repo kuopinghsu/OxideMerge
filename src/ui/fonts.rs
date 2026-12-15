@@ -161,6 +161,122 @@ fn vertical_metrics(bytes: &[u8], index: u32) -> Option<VMetrics> {
     })
 }
 
+/// How much larger Windows draws Consolas, its code font where Cascadia Mono is missing, than
+/// the size asked for.
+/// Consolas's letters are smaller than macOS's SF Mono at the same size, so at 13/12 of it a
+/// 12-point Consolas looks as large as 12-point SF Mono. Its rows keep the height of the size
+/// asked for, so code lines are as far apart as on macOS. This holds wherever code text is
+/// drawn, at the code size in the editors and at the interface's sizes in dialogs and lists.
+const CONSOLAS_SCALE: f32 = 13.0 / 12.0;
+
+/// `bytes` with face `index` drawn `scale` times larger at every size while its rows keep
+/// their height: its em square is made `scale` times smaller, and the line metrics egui reads
+/// a row's height from shrink with it (the ascender, descender and line gap of `hhea`, and the
+/// typographic and Windows ones of `OS/2`). The line gap is moved above the text: egui puts it
+/// all below, which draws a face with a gap high in its row, Consolas's letters a sixth of an
+/// em above the middle where SF Mono's are at it. The glyphs keep their outlines and advances
+/// in font units. Done in the file rather than with `FontTweak::scale`, which egui's
+/// `glyph_width` leaves out: every measure of the face then agrees. `None` when the file has
+/// no face `index`, or no `head` or `hhea` table.
+fn enlarge_face(bytes: &[u8], index: u32, scale: f32) -> Option<Vec<u8>> {
+    let be16 = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
+    let be32 = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    let dir = if bytes.get(..4)? == b"ttcf" {
+        be32(12 + 4 * index as usize)? as usize
+    } else if index == 0 {
+        0
+    } else {
+        return None;
+    };
+    let tables: Vec<([u8; 4], usize)> = (0..usize::from(be16(dir + 4)?))
+        .map(|table| {
+            let record = dir + 12 + 16 * table;
+            Some((
+                bytes.get(record..record + 4)?.try_into().ok()?,
+                be32(record + 8)? as usize,
+            ))
+        })
+        .collect::<Option<_>>()?;
+    let start = |tag: &[u8; 4]| tables.iter().find(|(t, _)| t == tag).map(|(_, s)| *s);
+    let head = start(b"head")?;
+    let hhea = start(b"hhea")?;
+    let upem = be16(head + 18)?;
+    let smaller = (f32::from(upem) / scale).round().clamp(16.0, 16384.0) as u16;
+    let factor = f32::from(smaller) / f32::from(upem);
+    let mut out = bytes.to_vec();
+    out[head + 18..head + 20].copy_from_slice(&smaller.to_be_bytes());
+    // Offsets in each table, and whether the value is signed.
+    let mut fields: Vec<(usize, bool)> = [4, 6, 8].iter().map(|o| (hhea + o, true)).collect();
+    if let Some(os2) = start(b"OS/2") {
+        fields.extend(
+            [(68, true), (70, true), (72, true), (74, false), (76, false)]
+                .map(|(o, s)| (os2 + o, s)),
+        );
+    }
+    for (at, signed) in fields {
+        let raw = be16(at)?;
+        let value = if signed {
+            f32::from(raw as i16)
+        } else {
+            f32::from(raw)
+        };
+        let scaled = (value * factor).round();
+        let raw = if signed {
+            scaled as i16 as u16
+        } else {
+            scaled as u16
+        };
+        out[at..at + 2].copy_from_slice(&raw.to_be_bytes());
+    }
+    // The gap goes on top of the ascender: rows as tall, the text in their middle.
+    let mut gap_on_top = |ascender: usize, gap: usize| -> Option<()> {
+        let read = |at: usize| Some(i16::from_be_bytes(out.get(at..at + 2)?.try_into().ok()?));
+        let (asc, line_gap) = (read(ascender)?, read(gap)?.max(0));
+        out[ascender..ascender + 2].copy_from_slice(&asc.saturating_add(line_gap).to_be_bytes());
+        out[gap..gap + 2].copy_from_slice(&0i16.to_be_bytes());
+        Some(())
+    };
+    gap_on_top(hhea + 4, hhea + 8)?;
+    if let Some(os2) = start(b"OS/2") {
+        gap_on_top(os2 + 68, os2 + 72)?;
+    }
+    Some(out)
+}
+
+/// The weight Windows draws Cascadia Mono at, its code font by default: lighter than regular
+/// (400), as SF Mono's default instance on macOS is (about 295). At 300 code text draws within
+/// a twentieth of the ink SF Mono does; at 400 it drew two thirds more.
+const CASCADIA_WEIGHT: f32 = 300.0;
+
+/// On Windows, makes the desktop's code font `name`, not one chosen in Options, look as macOS's
+/// SF Mono does: Cascadia Mono at [`CASCADIA_WEIGHT`], or Consolas [`CONSOLAS_SCALE`] larger
+/// with the rows of its size.
+fn fit_desktop_code_font(fonts: &mut FontDefinitions, name: &str, families: &Families) {
+    if !cfg!(windows) || !families.code_from_desktop() {
+        return;
+    }
+    let Some(data) = fonts.font_data.get(name) else {
+        return;
+    };
+    let bytes: &[u8] = (*data.font).as_ref();
+    let ps = ttf_parser::Face::parse(bytes, data.index)
+        .ok()
+        .and_then(|face| postscript_name(&face))
+        .unwrap_or_default();
+    if ps.starts_with("CascadiaMono") {
+        let mut lighter = (**data).clone();
+        lighter.tweak.coords =
+            egui::epaint::text::VariationCoords::new([(b"wght", CASCADIA_WEIGHT)]);
+        fonts.font_data.insert(name.to_owned(), Arc::new(lighter));
+    } else if ps == "Consolas" {
+        if let Some(enlarged) = enlarge_face(bytes, data.index, CONSOLAS_SCALE) {
+            let mut larger = FontData::from_owned(enlarged).tweak(data.tweak.clone());
+            larger.index = data.index;
+            fonts.font_data.insert(name.to_owned(), Arc::new(larger));
+        }
+    }
+}
+
 /// `FontTweak::y_offset_factor` that puts `fallback` on `primary`'s baseline.
 ///
 /// egui centers a fallback font's em box on the primary font
@@ -467,6 +583,15 @@ fn semibold_family(
 pub struct Families {
     pub ui: String,
     pub code: String,
+    /// `code` is the desktop's code font, not one chosen in Options.
+    pub code_is_desktops: bool,
+}
+
+impl Families {
+    /// Whether the code font is the desktop's: named so, or left to the built-in path lists.
+    fn code_from_desktop(&self) -> bool {
+        self.code_is_desktops || self.code.is_empty()
+    }
 }
 
 /// Light hinting, like the "slight" hinting desktops use by default: stems snap to the pixel
@@ -567,6 +692,7 @@ fn definitions(lang: &str, families: &Families) -> FontDefinitions {
             }
             None => name,
         };
+        fit_desktop_code_font(&mut fonts, &name, families);
         fonts
             .families
             .entry(FontFamily::Monospace)
@@ -716,6 +842,7 @@ fn document_families() -> Families {
         }
     };
     Families {
+        code_is_desktops: chosen.code.is_empty(),
         ui: or(chosen.ui, crate::ui::system_fonts::ui()),
         code: or(chosen.code, crate::ui::system_fonts::code()),
     }
@@ -955,6 +1082,7 @@ mod tests {
         let families = Families {
             ui: family.name.clone(),
             code: family.name.clone(),
+            code_is_desktops: false,
         };
         let defs = definitions("en", &families);
         for fam in [FontFamily::Proportional, FontFamily::Monospace] {
@@ -981,6 +1109,7 @@ mod tests {
         let none = Families {
             ui: "No Such Family Anywhere".into(),
             code: "No Such Family Anywhere".into(),
+            code_is_desktops: false,
         };
         assert_eq!(
             definitions("en", &none).families[&FontFamily::Proportional],
@@ -1094,6 +1223,58 @@ mod tests {
             s(&["ui", "cjk", "han"])
         );
         assert_eq!(semibold_family(None, s(&["cjk"]), Vec::new()), s(&["cjk"]));
+    }
+
+    #[test]
+    fn only_the_desktops_code_font_counts_as_the_desktops() {
+        assert!(Families::default().code_from_desktop());
+        let desktop = Families {
+            code: "Consolas".into(),
+            code_is_desktops: true,
+            ..Families::default()
+        };
+        assert!(desktop.code_from_desktop());
+        let chosen = Families {
+            code: "Consolas".into(),
+            ..Families::default()
+        };
+        assert!(!chosen.code_from_desktop());
+    }
+
+    #[test]
+    fn an_enlarged_face_draws_larger_and_keeps_its_rows() {
+        let defaults = FontDefinitions::default();
+        let data = defaults
+            .font_data
+            .values()
+            .next()
+            .expect("egui has built-in fonts");
+        let bytes: &[u8] = (*data.font).as_ref();
+        let enlarged = enlarge_face(bytes, 0, CONSOLAS_SCALE).expect("a font file");
+        let (old, new) = (
+            ttf_parser::Face::parse(bytes, 0).unwrap(),
+            ttf_parser::Face::parse(&enlarged, 0).unwrap(),
+        );
+        // A smaller em square: every glyph is drawn larger at the same size.
+        let ratio = f32::from(old.units_per_em()) / f32::from(new.units_per_em());
+        assert!((ratio - CONSOLAS_SCALE).abs() < 0.002, "{ratio}");
+        // The glyphs are the same in font units, so their advances grow with them.
+        let glyph = old.glyph_index('M').unwrap();
+        assert_eq!(old.glyph_bounding_box(glyph), new.glyph_bounding_box(glyph));
+        assert_eq!(old.glyph_hor_advance(glyph), new.glyph_hor_advance(glyph));
+        // A row is as tall as before at the same size: its height per em stays, the line gap
+        // moved above the text.
+        let before = vertical_metrics(bytes, 0).unwrap();
+        let after = vertical_metrics(&enlarged, 0).unwrap();
+        assert!((after.row - before.row).abs() < 0.003);
+        let gap = f32::from(old.line_gap()) / f32::from(old.units_per_em());
+        assert!((after.asc - (before.asc + gap)).abs() < 0.003);
+        assert_eq!(new.line_gap(), 0);
+        // Only the em square and the 8 line metrics change.
+        let changed = bytes.iter().zip(&enlarged).filter(|(a, b)| a != b).count();
+        assert!(changed <= 18, "{changed} bytes changed");
+        // A face a single font file does not have is refused.
+        assert!(enlarge_face(bytes, 1, CONSOLAS_SCALE).is_none());
     }
 
     #[test]

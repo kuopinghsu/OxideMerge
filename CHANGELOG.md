@@ -21,6 +21,20 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- On Windows the interface and code text look the size and weight they do on macOS. The
+  interface is Segoe UI at 9.75 pt (13 points, as San Francisco on macOS; was 10.5 pt). Code is
+  Cascadia Mono at 9 pt (12 points, as SF Mono on macOS; was 11 pt), drawn at weight 300 rather
+  than regular, as SF Mono is: regular Cascadia Mono drew two thirds more ink than SF Mono, and
+  at 300 it draws within a twentieth of it. Where Cascadia Mono is missing, Consolas takes its
+  place, drawn a twelfth larger, as its letters are smaller, with its lines kept 16 points apart
+  and its line gap above the letters so that they sit in the middle of their rows and
+  highlights. The changes reach code text in dialogs and lists too (the theme editor's preview,
+  shortcuts in Help, file names in Synchronize folders, numbers in tables). A code font chosen
+  in Options is drawn as it is. The larger text cut off the hex view's character column at 1280
+  points wide, shortened folder results and tab titles further, and moved every layout down. A
+  larger Windows message font still grows the interface in proportion, now by quarter points.
+  Fonts chosen in Options keep their size. Options shows and takes quarter-point sizes as typed
+  (9.75, not 9.8).
 - On Linux and Windows the program allocates with mimalloc. A compare builds many small
   strings (lines, table cells, keys), and the system allocator is slow at that. In a 12-thread
   aarch64 container, a release build compares 300,000 repeated lines in 0.015 s instead of

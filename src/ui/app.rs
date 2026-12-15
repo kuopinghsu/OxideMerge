@@ -929,10 +929,14 @@ fn font_family_pick(
     });
 }
 
-/// A size in points, without decimals when whole.
+/// A size in points, without decimals when whole, and with two on a quarter point, such as
+/// Windows' 9.75-point interface font, which one decimal would show as 9.8.
 fn points(n: f64) -> String {
+    let quarters = n * 4.0;
     if n.fract().abs() < 0.05 {
         format!("{n:.0}")
+    } else if (quarters - quarters.round()).abs() < 1e-3 && quarters.round() % 2.0 != 0.0 {
+        format!("{n:.2}")
     } else {
         format!("{n:.1}")
     }
@@ -20996,6 +21000,16 @@ mod gui_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_show_whole_tenth_and_quarter_points() {
+        assert_eq!(points(13.0), "13");
+        assert_eq!(points(12.5), "12.5");
+        assert_eq!(points(9.75), "9.75");
+        assert_eq!(points(9.25), "9.25");
+        assert_eq!(points(10.7), "10.7");
+        assert_eq!(points(f64::from(9.75f32 * 1.1)), "10.7");
+    }
 
     #[test]
     fn tab_overview_status_joins_available_bits() {

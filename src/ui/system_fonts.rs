@@ -316,20 +316,23 @@ fn detect() -> (SystemFont, SystemFont) {
 #[cfg(any(test, windows))]
 const WINDOWS_MESSAGE_PT: f32 = 9.0;
 
-/// The interface size on Windows by default, in points: Fluent's 14px body text, which
-/// modern Windows apps use, rather than the 9pt of classic dialogs.
+/// The interface size on Windows by default, in points: 13 egui points at 96 dpi, the size
+/// macOS gives the interface, so that the layouts look the same on both.
 #[cfg(any(test, windows))]
-pub(crate) const WINDOWS_UI_PT: f32 = 10.5;
+pub(crate) const WINDOWS_UI_PT: f32 = 9.75;
 
-/// The code size on Windows, in points, as Notepad's Consolas.
+/// The code size on Windows, in points: 12 egui points at 96 dpi, the size macOS gives SF
+/// Mono. Cascadia Mono is as large at that size; Consolas, smaller, is drawn larger to match
+/// (see `fonts::CONSOLAS_SCALE`).
 #[cfg(all(not(test), windows))]
-const WINDOWS_CODE_PT: f32 = 11.0;
+const WINDOWS_CODE_PT: f32 = 9.0;
 
 /// The interface size for a Windows message font of `message_pt`: [`WINDOWS_UI_PT`] at the
-/// default, and larger or smaller in proportion when the message font was changed.
+/// default, and larger or smaller in proportion when the message font was changed. Quarter
+/// points keep the default whole in egui points.
 #[cfg(any(test, windows))]
 fn windows_ui_size(message_pt: f32) -> f32 {
-    (message_pt * WINDOWS_UI_PT / WINDOWS_MESSAGE_PT * 2.0).round() / 2.0
+    (message_pt * WINDOWS_UI_PT / WINDOWS_MESSAGE_PT * 4.0).round() / 4.0
 }
 
 #[cfg(all(not(test), windows))]
@@ -337,6 +340,8 @@ fn detect() -> (SystemFont, SystemFont) {
     let ui = windows_message_font()
         .map(|f| SystemFont::named(&f.family, windows_ui_size(f.size)))
         .unwrap_or_else(|| SystemFont::named("Segoe UI", WINDOWS_UI_PT));
+    // Cascadia Mono first, drawn light (see `fonts::CASCADIA_WEIGHT`); Consolas where it is
+    // missing.
     let code = ["Cascadia Mono", "Consolas"]
         .into_iter()
         .find(|f| has_family(f))
@@ -683,12 +688,14 @@ mod tests {
     }
 
     #[test]
-    fn windows_interface_text_follows_fluent_body_size() {
-        // The default 9pt message font gives the default interface size.
+    fn windows_interface_text_matches_macos_size() {
+        // The default 9pt message font gives the default interface size, 13 egui points as
+        // on macOS.
         assert_eq!(windows_ui_size(WINDOWS_MESSAGE_PT), WINDOWS_UI_PT);
-        // A larger message font grows the interface in proportion, by half points.
-        assert_eq!(windows_ui_size(12.0), 14.0);
-        assert_eq!(windows_ui_size(18.0), 21.0);
+        assert_eq!(WINDOWS_UI_PT * 96.0 / 72.0, 13.0);
+        // A larger message font grows the interface in proportion, by quarter points.
+        assert_eq!(windows_ui_size(12.0), 13.0);
+        assert_eq!(windows_ui_size(18.0), 19.5);
     }
 
     #[test]

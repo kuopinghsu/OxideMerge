@@ -373,12 +373,19 @@ impl FontChoice {
         };
     }
 
-    /// Reads a size typed in points ("13", "12.5" or "12,5"): to a tenth of a point within
+    /// Reads a size typed in points ("13", "12.5" or "12,5"): to a tenth of a point, or a
+    /// quarter typed as one ("9.75", the size Windows shows its interface font at), within
     /// `range`, or `None` when it is no number.
     pub fn typed_size(text: &str, range: &std::ops::RangeInclusive<f32>) -> Option<f32> {
         let text = text.trim().trim_end_matches("pt").trim().replace(',', ".");
         let size: f32 = text.parse().ok().filter(|s: &f32| s.is_finite())?;
-        Some(((size * 10.0).round() / 10.0).clamp(*range.start(), *range.end()))
+        let quarter = (size * 4.0).round() / 4.0;
+        let size = if (size - quarter).abs() < 1e-3 {
+            quarter
+        } else {
+            (size * 10.0).round() / 10.0
+        };
+        Some(size.clamp(*range.start(), *range.end()))
     }
 
     /// [`Self::size_or`] within `range`: the size used.
@@ -1041,6 +1048,7 @@ impl Config {
         crate::ui::fonts::Families {
             ui: self.ui_font.family.clone(),
             code: self.code_font.family.clone(),
+            code_is_desktops: self.code_font.family.is_empty(),
         }
     }
 
@@ -1050,6 +1058,7 @@ impl Config {
         crate::ui::fonts::Families {
             ui: self.ui_font.family_or(sys::ui()).to_string(),
             code: self.code_font.family_or(sys::code()).to_string(),
+            code_is_desktops: self.code_font.family.is_empty(),
         }
     }
 
@@ -1818,6 +1827,8 @@ mod tests {
         assert_eq!(FontChoice::typed_size("12,5", &range), Some(12.5));
         assert_eq!(FontChoice::typed_size("14pt", &range), Some(14.0));
         assert_eq!(FontChoice::typed_size("13.26", &range), Some(13.3));
+        assert_eq!(FontChoice::typed_size("9.75", &range), Some(9.75));
+        assert_eq!(FontChoice::typed_size("9,25 pt", &range), Some(9.25));
         assert_eq!(FontChoice::typed_size("99", &range), Some(40.0));
         assert_eq!(FontChoice::typed_size("2", &range), Some(6.0));
         assert_eq!(FontChoice::typed_size("big", &range), None);
