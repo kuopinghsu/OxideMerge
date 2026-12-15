@@ -3,7 +3,7 @@
   "opt.settings_history": "包含最近的比較、伺服器及工作區",
   "opt.settings_export": "匯出設定…",
   "opt.settings_import": "匯入設定…",
-  "opt.settings_imported": "已匯入設定。請重新啟動 OxideMerge 以載入匯入的語言套件。",
+  "opt.settings_imported": "已匯入設定。備份位於 {backup}。請重新啟動 OxideMerge 以載入匯入的語言套件。",
   "opt.settings_confirm": "要匯入 {file} 嗎？這會取代偏好設定，並可能覆寫 {count} 個同名的自訂檔案。若包含歷程和工作區，也會取代目前的資料。系統會保留備份，捨棄尚未套用的選項變更，並停用匯入的解包命令。",
   "_name": "繁體中文",
   "menu.open_remote": "透過 SFTP/FTP 比較...",

@@ -3,7 +3,7 @@
   "opt.settings_history": "Letzte Vergleiche, Server und Arbeitsbereiche einbeziehen",
   "opt.settings_export": "Einstellungen exportieren…",
   "opt.settings_import": "Einstellungen importieren…",
-  "opt.settings_imported": "Einstellungen importiert. Starten Sie OxideMerge neu, um importierte Sprachpakete zu laden.",
+  "opt.settings_imported": "Einstellungen importiert. Eine Sicherung liegt unter {backup}. Starten Sie OxideMerge neu, um importierte Sprachpakete zu laden.",
   "opt.settings_confirm": "{file} importieren? Einstellungen werden ersetzt. Bis zu {count} gleichnamige Dateien können überschrieben werden. Enthaltene Verlaufsdaten und Arbeitsbereiche ersetzen die vorhandenen. Eine Sicherung wird erstellt. Ungespeicherte Optionsänderungen werden verworfen. Importierte Entpackbefehle sind deaktiviert.",
   "_name": "Deutsch",
   "menu.open_remote": "Über SFTP/FTP vergleichen...",

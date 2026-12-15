@@ -1,8 +1,9 @@
 use crate::config::{self, Config};
 use crate::core::fsutil::write_atomic_with;
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashSet;
+use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,10 @@ impl Folder {
 struct Asset {
     folder: Folder,
     name: String,
+    #[serde(
+        serialize_with = "serialize_bytes",
+        deserialize_with = "deserialize_bytes"
+    )]
     bytes: Vec<u8>,
 }
 
@@ -54,44 +59,51 @@ pub(crate) struct Bundle {
     files: Vec<Asset>,
 }
 
+fn reserved_device_name(name: &str) -> bool {
+    // Windows device names use the segment before the first dot (`CON.old.json` → `CON`).
+    // Trailing spaces before the dot also count (`CON .json`).
+    let Some(base) = name.split('.').next() else {
+        return false;
+    };
+    matches!(
+        base.trim_end().to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn valid_name(folder: Folder, name: &str) -> bool {
-    !name.starts_with('.')
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.ends_with(['.', ' '])
+        && !name.contains("..")
         && !name
             .chars()
             .any(|c| c.is_control() || "/\\:<>|\"?*".contains(c))
         && Path::new(name)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case(folder.extension()))
-        && !matches!(
-            name.split('.')
-                .next()
-                .unwrap_or_default()
-                .trim_end()
-                .to_ascii_uppercase()
-                .as_str(),
-            "CON"
-                | "PRN"
-                | "AUX"
-                | "NUL"
-                | "COM1"
-                | "COM2"
-                | "COM3"
-                | "COM4"
-                | "COM5"
-                | "COM6"
-                | "COM7"
-                | "COM8"
-                | "COM9"
-                | "LPT1"
-                | "LPT2"
-                | "LPT3"
-                | "LPT4"
-                | "LPT5"
-                | "LPT6"
-                | "LPT7"
-                | "LPT8"
-                | "LPT9"
-        )
+        && !reserved_device_name(name)
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {
@@ -113,6 +125,80 @@ fn clear_history(cfg: &mut Config) {
     cfg.session.clear();
     cfg.session_active = 0;
     cfg.workspaces.clear();
+}
+
+/// Standard base64, as HTML reports use it.
+fn encode_base64(data: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for &c in text.as_bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            c if c.is_ascii_whitespace() => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    // A leftover sextet means the input was truncated.
+    (bits < 6).then_some(out)
+}
+
+fn serialize_bytes<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&encode_base64(bytes))
+}
+
+/// Base64 strings from current builds, or a JSON byte array from an early draft.
+fn deserialize_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    struct BytesVisitor;
+    impl<'de> serde::de::Visitor<'de> for BytesVisitor {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a base64 string or a byte array")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Vec<u8>, E> {
+            decode_base64(v).ok_or_else(|| E::custom("invalid base64"))
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
+            let mut out = Vec::new();
+            while let Some(b) = seq.next_element::<u8>()? {
+                out.push(b);
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_any(BytesVisitor)
 }
 
 pub(crate) fn export(path: &Path, mut cfg: Config, history: bool) -> Result<()> {
@@ -147,7 +233,8 @@ pub(crate) fn export(path: &Path, mut cfg: Config, history: bool) -> Result<()> 
             };
             if entry.file_type()?.is_file() && valid_name(folder, &name) {
                 let bytes = read(&entry.path())?;
-                size += bytes.len() as u64;
+                // Base64 expands ~4/3; reject early before serializing the whole bundle.
+                size += (bytes.len() as u64).div_ceil(3) * 4;
                 ensure!(size <= LIMIT, "Settings bundle exceeds 32 MiB");
                 bundle.files.push(Asset {
                     folder,
@@ -178,6 +265,11 @@ impl Bundle {
                 file.name
             );
             ensure!(
+                file.bytes.len() as u64 <= LIMIT,
+                "Settings file exceeds 32 MiB: {}",
+                file.name
+            );
+            ensure!(
                 seen.insert((file.folder, file.name.to_lowercase())),
                 "Duplicate settings filename: {}",
                 file.name
@@ -197,7 +289,7 @@ impl Bundle {
         self.files.len()
     }
 
-    pub(crate) fn install(self, current: &Config) -> Result<Config> {
+    pub(crate) fn install(self, current: &Config) -> Result<Installed> {
         let mut cfg = Config::parse(&self.settings.to_string()).context("Invalid settings")?;
         // Keep destination history when the bundle excludes it.
         if !self.history {
@@ -257,21 +349,80 @@ impl Bundle {
             cfg.save()
         })();
         if let Err(err) = result {
+            // Restore every file that was written; stop only after trying all of them.
+            let mut rollback = Vec::new();
             for (path, _, previous) in writes[..written].iter().rev() {
                 let restored = match previous {
                     Some(bytes) => write_atomic_with(path, bytes, false),
                     None => fs::remove_file(path).map_err(Into::into),
                 };
-                if let Err(rollback) = restored {
-                    return Err(err.context(format!(
-                        "Rollback failed: {rollback}. Backup: {}",
-                        backup.display()
-                    )));
+                if let Err(e) = restored {
+                    rollback.push(format!("{}: {e}", path.display()));
                 }
             }
-            return Err(err);
+            return Err(if rollback.is_empty() {
+                // Disk matches the previous settings again; the backup is not needed.
+                let _ = fs::remove_dir_all(&backup);
+                err
+            } else {
+                // Keep under a different prefix so a later successful import does not prune it.
+                let retained = retain_failed_backup(&backup);
+                err.context(format!(
+                    "Rollback failed: {}. Backup: {}",
+                    rollback.join("; "),
+                    retained.display()
+                ))
+            });
         }
-        Ok(cfg)
+        prune_old_backups(root, &backup);
+        Ok(Installed { cfg, backup })
+    }
+}
+
+/// Preferences after a successful import, and the backup of what they replaced.
+pub(crate) struct Installed {
+    pub cfg: Config,
+    pub backup: PathBuf,
+}
+
+const BACKUP_PREFIX: &str = "settings-backup-";
+const FAILED_BACKUP_PREFIX: &str = "settings-restore-";
+
+/// Renames an incomplete-rollback backup so successful imports will not delete it.
+fn retain_failed_backup(backup: &Path) -> PathBuf {
+    let Some(name) = backup.file_name().and_then(|n| n.to_str()) else {
+        return backup.to_path_buf();
+    };
+    if !name.starts_with(BACKUP_PREFIX) {
+        return backup.to_path_buf();
+    }
+    let renamed = backup.with_file_name(format!(
+        "{FAILED_BACKUP_PREFIX}{}",
+        &name[BACKUP_PREFIX.len()..]
+    ));
+    if fs::rename(backup, &renamed).is_ok() {
+        renamed
+    } else {
+        backup.to_path_buf()
+    }
+}
+
+/// Removes earlier successful-import backups in `root`, keeping `keep`.
+/// Incomplete rollbacks use [`FAILED_BACKUP_PREFIX`] and are left alone.
+fn prune_old_backups(root: &Path, keep: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(BACKUP_PREFIX) && path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        }
     }
 }
 
@@ -300,12 +451,26 @@ mod tests {
             bytes: vec![],
         });
         assert!(bundle.validate().is_err());
+        bundle.files.truncate(1);
+        bundle.files[0].name = "theme.json.".into();
+        assert!(bundle.validate().is_err());
+        bundle.files[0].name = "CON.json".into();
+        assert!(bundle.validate().is_err());
+        bundle.files[0].name = "CON.old.json".into();
+        assert!(bundle.validate().is_err());
+        bundle.files[0].name = "CON .json".into();
+        assert!(bundle.validate().is_err());
+        bundle.files[0].name = "NUL.backup.flt".into();
+        bundle.files[0].folder = Folder::Filters;
+        assert!(bundle.validate().is_err());
     }
 
     #[test]
     fn portable_preferences_round_trip_without_history() {
-        let mut cfg = Config::default();
-        cfg.word_wrap = true;
+        let mut cfg = Config {
+            word_wrap: true,
+            ..Config::default()
+        };
         cfg.recent_paths.push("/old/machine/file.txt".into());
         clear_history(&mut cfg);
         let dir = tempfile::tempdir().unwrap();
@@ -322,5 +487,63 @@ mod tests {
         assert!(prefs.word_wrap);
         assert!(prefs.recent_paths.is_empty());
         assert!(!loaded.history);
+    }
+
+    #[test]
+    fn asset_bytes_round_trip_as_base64_and_accept_legacy_arrays() {
+        let asset = Asset {
+            folder: Folder::Filters,
+            name: "Mine.flt".into(),
+            bytes: b"name: Mine\n".to_vec(),
+        };
+        let json = serde_json::to_value(&asset).unwrap();
+        assert_eq!(
+            json["bytes"],
+            serde_json::Value::String(encode_base64(b"name: Mine\n"))
+        );
+        let back: Asset = serde_json::from_value(json).unwrap();
+        assert_eq!(back.bytes, b"name: Mine\n");
+
+        let legacy = serde_json::json!({
+            "folder": "Filters",
+            "name": "Mine.flt",
+            "bytes": [110, 97, 109, 101, 58, 32, 77, 105, 110, 101, 10],
+        });
+        let old: Asset = serde_json::from_value(legacy).unwrap();
+        assert_eq!(old.bytes, b"name: Mine\n");
+    }
+
+    #[test]
+    fn older_import_backups_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let keep = root.join("settings-backup-keep");
+        let old = root.join("settings-backup-old");
+        let failed = root.join("settings-restore-failed");
+        fs::create_dir_all(&keep).unwrap();
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&failed).unwrap();
+        fs::write(old.join("config.json"), b"{}").unwrap();
+        fs::write(failed.join("config.json"), b"{}").unwrap();
+        prune_old_backups(root, &keep);
+        assert!(keep.is_dir());
+        assert!(!old.exists());
+        assert!(failed.is_dir());
+    }
+
+    #[test]
+    fn failed_rollback_backup_is_renamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("settings-backup-abc");
+        fs::create_dir_all(&backup).unwrap();
+        let retained = retain_failed_backup(&backup);
+        assert!(retained
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with(FAILED_BACKUP_PREFIX));
+        assert!(retained.is_dir());
+        assert!(!backup.exists());
     }
 }

@@ -3,7 +3,7 @@
   "opt.settings_history": "Incluir comparações recentes, servidores e espaços de trabalho",
   "opt.settings_export": "Exportar configurações…",
   "opt.settings_import": "Importar configurações…",
-  "opt.settings_imported": "Configurações importadas. Reinicie o OxideMerge para carregar os pacotes de idioma importados.",
+  "opt.settings_imported": "Configurações importadas. Há uma cópia de segurança em {backup}. Reinicie o OxideMerge para carregar os pacotes de idioma importados.",
   "opt.settings_confirm": "Importar {file}? As configurações serão substituídas e até {count} arquivos com o mesmo nome poderão ser sobrescritos. O histórico e os espaços de trabalho incluídos substituirão os atuais. Uma cópia de segurança será criada. Alterações pendentes serão descartadas e os comandos de extração importados serão desativados.",
   "_name": "Português (Brasil)",
   "menu.open_remote": "Comparar via SFTP/FTP...",

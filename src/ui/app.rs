@@ -10569,6 +10569,11 @@ impl OxideMergeApp {
             // The live appearance may differ from the saved System fallback, even on exit.
             c.dark_mode = d.original_dark_mode;
         }
+        self.without_cli_overrides(c)
+    }
+
+    /// Drops command-line overrides so a settings file or export keeps what was loaded.
+    fn without_cli_overrides(&self, mut c: Config) -> Config {
         if let Some((cli, loaded)) = &self.cli_options {
             if c.language == cli.language {
                 c.language = loaded.language.clone();
@@ -18211,7 +18216,7 @@ impl OxideMergeApp {
         self.open_with_recent(req, recent);
     }
 
-    fn import_settings(&self) -> anyhow::Result<Option<Config>> {
+    fn import_settings(&self) -> anyhow::Result<Option<crate::settings_transfer::Installed>> {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("OxideMerge", &["oxsettings"])
             .pick_file()
@@ -18663,6 +18668,7 @@ impl OxideMergeApp {
                                             }
                                         });
                                     egui::CollapsingHeader::new(tr("opt.settings_transfer"))
+                                        .default_open(true)
                                         .icon(widgets::collapse_chevron)
                                         .show(ui, |ui| {
                                             widgets::checkbox(
@@ -19038,7 +19044,11 @@ impl OxideMergeApp {
                 if path.extension().is_none() {
                     path.set_extension("oxsettings");
                 }
-                match crate::settings_transfer::export(&path, self.stored_cfg(), d.export_history) {
+                // The Options draft, not only what was last applied.
+                let mut cfg = d.cfg.clone();
+                cfg.dark_mode = d.original_dark_mode;
+                let cfg = self.without_cli_overrides(cfg);
+                match crate::settings_transfer::export(&path, cfg, d.export_history) {
                     Ok(()) => {
                         self.notify(trf("msg.saved", &[("file", path.display().to_string())]))
                     }
@@ -19048,15 +19058,19 @@ impl OxideMergeApp {
         }
         if import_settings {
             match self.import_settings() {
-                Ok(Some(cfg)) => {
-                    d.cfg = cfg;
+                Ok(Some(installed)) => {
+                    d.cfg = installed.cfg;
                     d.rule_edit = None;
+                    d.rules_renamed.clear();
                     d.rules_touched = true;
                     self.named_filters = filter::load_all_filters();
                     self.cli_options = None;
                     keep = false;
                     apply = true;
-                    self.notify(tr("opt.settings_imported"));
+                    self.notify(trf(
+                        "opt.settings_imported",
+                        &[("backup", installed.backup.display().to_string())],
+                    ));
                 }
                 Ok(None) => {}
                 Err(err) => self.error(format!("{err:#}")),
