@@ -271,10 +271,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn analysis_strings_have_translations_or_intentional_english_fallback() {
+    fn analysis_strings_are_translated() {
+        // Syntax examples that stay as written in every language.
+        const CODE: &[&str] = &["analysis.tree_keys_hint", "analysis.tree_keys_hint_values"];
+        // Words the language itself uses unchanged.
+        const LOANWORDS: &[(&str, &str)] = &[
+            ("de", "analysis.sev_info"),
+            ("de", "analysis.tree_details"),
+            ("de", "analysis.tree_status"),
+            ("de", "baseline.snapshot"),
+            ("es", "analysis.sev_info"),
+            ("es", "analysis.sev_error"),
+            ("fr", "analysis.sev_info"),
+            ("fr", "analysis.page"),
+            ("it", "analysis.sev_info"),
+            ("it", "baseline.snapshot"),
+            ("pt-BR", "analysis.sev_info"),
+            ("pt-BR", "analysis.tree_status"),
+        ];
         let en = english();
+        let mut untranslated = Vec::new();
         for (code, text) in EMBEDDED {
-            if *code == "en" || *code == "zh-TW" {
+            if *code == "en" {
                 continue;
             }
             let table = parse(text);
@@ -283,24 +301,17 @@ mod tests {
                     .iter()
                     .any(|p| k.starts_with(p))
             }) {
-                if matches!(
-                    key.as_str(),
-                    "analysis.worker_failed" | "analysis.cancelled"
-                ) {
-                    let localized = table.get(key).expect("missing analysis message");
-                    assert!(
-                        !localized.trim().is_empty() && localized != value,
-                        "Expected a translation for {code}: {key}"
-                    );
-                } else {
-                    assert_eq!(
-                        table.get(key),
-                        Some(value),
-                        "Intentional English fallback for {code}: {key}"
-                    );
+                let localized = table.get(key).expect("missing analysis message");
+                assert!(!localized.trim().is_empty(), "Empty {code}: {key}");
+                if localized == value
+                    && !CODE.contains(&key.as_str())
+                    && !LOANWORDS.contains(&(*code, key.as_str()))
+                {
+                    untranslated.push(format!("{code}: {key}"));
                 }
             }
         }
+        assert!(untranslated.is_empty(), "Untranslated: {untranslated:#?}");
     }
 
     #[test]
