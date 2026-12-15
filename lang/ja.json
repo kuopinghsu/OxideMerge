@@ -1,4 +1,10 @@
 {
+  "opt.settings_transfer": "設定の移行",
+  "opt.settings_history": "最近の比較、サーバー、ワークスペースを含める",
+  "opt.settings_export": "設定をエクスポート…",
+  "opt.settings_import": "設定をインポート…",
+  "opt.settings_imported": "設定をインポートしました。言語パックを読み込むには OxideMerge を再起動してください。",
+  "opt.settings_confirm": "{file} をインポートしますか？設定が置き換わり、最大 {count} 個の同名ファイルが上書きされます。履歴とワークスペースが含まれている場合は現在の内容が置き換わります。バックアップを保存します。未適用の変更は破棄され、インポートした展開コマンドは無効になります。",
   "_name": "日本語",
   "menu.open_remote": "SFTP/FTP経由で比較...",
   "label.remote_host": "ホスト",

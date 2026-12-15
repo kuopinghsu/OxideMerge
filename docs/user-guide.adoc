@@ -5775,6 +5775,19 @@ JSON, that has no `appearance`, that has a key it does not know (for example a m
 name, or a color in the wrong group), or a color that is not `#RRGGBB` or `#RRGGBBAA`. The message
 names the key and the value at fault, and the colors in use stay as they were.
 
+=== Moving settings to another machine
+
+In *Options → General → Settings transfer*, choose *Export Settings…* to save a versioned
+`.oxsettings` file. The file includes saved preferences and custom rules, filters, themes, and
+language packs from their settings folders. Select *Include recent comparisons, servers, and
+workspaces* to transfer that history as well. Review saved paths after moving to another machine.
+
+On the destination, choose *Import Settings…*, select the file, and review the confirmation.
+The import replaces preferences, updates custom files with matching names, and keeps a
+`settings-backup-*` folder next to the active settings file. Import enables the new preferences
+immediately. Restart OxideMerge to load imported language packs. Open tabs stay open.
+Enable imported unpacker commands in Options after reviewing them.
+
 [[configuration]]
 === Configuration files
 

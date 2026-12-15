@@ -1,4 +1,10 @@
 {
+  "opt.settings_transfer": "迁移设置",
+  "opt.settings_history": "包含最近的比较、服务器和工作区",
+  "opt.settings_export": "导出设置…",
+  "opt.settings_import": "导入设置…",
+  "opt.settings_imported": "设置已导入。请重新启动 OxideMerge 以加载导入的语言包。",
+  "opt.settings_confirm": "要导入 {file} 吗？这将替换当前设置，并可能覆盖最多 {count} 个同名的自定义文件。如果文件包含历史记录和工作区，它们也将替换当前内容。系统会保留备份，丢弃尚未应用的选项更改，并禁用导入的解包命令。",
   "_name": "简体中文",
   "menu.open_remote": "通过 SFTP/FTP 比较...",
   "label.remote_host": "主机",

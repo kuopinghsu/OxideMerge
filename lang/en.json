@@ -1,4 +1,10 @@
 {
+  "opt.settings_transfer": "Settings transfer",
+  "opt.settings_history": "Include recent comparisons, servers, and workspaces",
+  "opt.settings_export": "Export Settings…",
+  "opt.settings_import": "Import Settings…",
+  "opt.settings_imported": "Settings imported. Restart OxideMerge to load imported language packs.",
+  "opt.settings_confirm": "Import {file}? This replaces preferences and can overwrite {count} custom files with matching names. If included, history and workspaces replace yours. A backup will be kept. Pending Options edits will be discarded. Imported unpacker commands start disabled.",
   "_name": "English",
   "menu.open_remote": "Compare over SFTP/FTP...",
   "label.remote_host": "Host",

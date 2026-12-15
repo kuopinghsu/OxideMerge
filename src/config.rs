@@ -1097,7 +1097,7 @@ impl Config {
         (Config::default(), Some(unreadable))
     }
 
-    fn parse(s: &str) -> Option<Config> {
+    pub(crate) fn parse(s: &str) -> Option<Config> {
         let mut value: serde_json::Value = serde_json::from_str(s).ok()?;
         // Settings from when web pages could be compared as screenshots: those modes are gone,
         // so open the pages formatted instead of dropping all the settings as unreadable.

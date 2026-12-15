@@ -6,6 +6,7 @@ mod core;
 mod i18n;
 mod perf_monitor;
 mod prompt;
+mod settings_transfer;
 mod shell;
 mod ui;
 mod ui_test;

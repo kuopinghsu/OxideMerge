@@ -1,4 +1,10 @@
 {
+  "opt.settings_transfer": "Transfert des paramètres",
+  "opt.settings_history": "Inclure les comparaisons récentes, les serveurs et les espaces de travail",
+  "opt.settings_export": "Exporter les paramètres…",
+  "opt.settings_import": "Importer les paramètres…",
+  "opt.settings_imported": "Paramètres importés. Redémarrez OxideMerge pour charger les modules linguistiques importés.",
+  "opt.settings_confirm": "Importer {file} ? Les paramètres seront remplacés et jusqu’à {count} fichiers de même nom pourront être écrasés. Si le fichier contient l’historique et les espaces de travail, ils remplaceront les vôtres. Une sauvegarde sera créée. Les modifications en attente seront perdues et les commandes de décompression importées seront désactivées.",
   "_name": "Français",
   "menu.open_remote": "Comparer par SFTP/FTP...",
   "label.remote_host": "Hôte",

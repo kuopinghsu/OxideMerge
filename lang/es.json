@@ -1,4 +1,10 @@
 {
+  "opt.settings_transfer": "Transferir ajustes",
+  "opt.settings_history": "Incluir comparaciones recientes, servidores y espacios de trabajo",
+  "opt.settings_export": "Exportar ajustes…",
+  "opt.settings_import": "Importar ajustes…",
+  "opt.settings_imported": "Ajustes importados. Reinicie OxideMerge para cargar los paquetes de idioma importados.",
+  "opt.settings_confirm": "¿Importar {file}? Se reemplazarán los ajustes y se podrán sobrescribir hasta {count} archivos con el mismo nombre. El historial y los espacios de trabajo incluidos reemplazarán los actuales. Se guardará una copia de seguridad. Se descartarán los cambios pendientes y se desactivarán los comandos de desempaquetado importados.",
   "_name": "Español",
   "menu.open_remote": "Comparar por SFTP/FTP...",
   "label.remote_host": "Host",

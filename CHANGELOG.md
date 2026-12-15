@@ -7,6 +7,12 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Added
 
+- **Export Settings…** and **Import Settings…** under **Options → General → Settings transfer**
+  move saved preferences, custom comparison rules, filters, themes, and language packs between
+  machines in one `.oxsettings` file. Recent comparisons, server entries, and workspaces are
+  optional. Import backs up the destination settings before applying the bundle and keeps open
+  tabs in place. Imported unpacker commands start disabled, and imported language packs load
+  after a restart.
 - A house control on the tab strip (and on the vertical tab sidebar) opens the start page while
   every open comparison stays in place. Choosing a tab comes back to it. Escape and Close tab
   shortcuts do not close the comparison behind the start page; close still works from a tab's

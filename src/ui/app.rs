@@ -1728,6 +1728,7 @@ fn search_options(query: &str) -> Vec<(OptTab, String)> {
 }
 
 struct OptionsDialog {
+    export_history: bool,
     /// The saved appearance before Options started previewing changes.
     original_dark_mode: bool,
     cfg: Config,
@@ -10662,6 +10663,7 @@ impl OxideMergeApp {
 
     fn open_options(&mut self, tab: OptTab) {
         self.options_dlg = Some(OptionsDialog {
+            export_history: false,
             original_dark_mode: self.cfg.dark_mode,
             cfg: self.cfg.clone(),
             tab,
@@ -18209,6 +18211,32 @@ impl OxideMergeApp {
         self.open_with_recent(req, recent);
     }
 
+    fn import_settings(&self) -> anyhow::Result<Option<Config>> {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("OxideMerge", &["oxsettings"])
+            .pick_file()
+        else {
+            return Ok(None);
+        };
+        let bundle = crate::settings_transfer::Bundle::open(&path)?;
+        let description = trf(
+            "opt.settings_confirm",
+            &[
+                ("file", path.display().to_string()),
+                ("count", bundle.file_count().to_string()),
+            ],
+        );
+        let answer = rfd::MessageDialog::new()
+            .set_title(tr("opt.settings_import"))
+            .set_description(description)
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show();
+        if answer != rfd::MessageDialogResult::Ok {
+            return Ok(None);
+        }
+        bundle.install(&self.stored_cfg()).map(Some)
+    }
+
     fn options_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.options_dlg.take() else {
             return;
@@ -18217,6 +18245,8 @@ impl OxideMergeApp {
         let mut apply = false;
         let mut leave = false;
         let mut edit_theme = false;
+        let mut export_settings = false;
+        let mut import_settings = false;
         let results = search_options(&d.search);
         let editing_theme = d.tab == OptTab::Theme;
         let id = if editing_theme {
@@ -18632,6 +18662,27 @@ impl OxideMergeApp {
                                                 .on_hover_text(tr("opt.recovery_keep_tip"));
                                             }
                                         });
+                                    egui::CollapsingHeader::new(tr("opt.settings_transfer"))
+                                        .icon(widgets::collapse_chevron)
+                                        .show(ui, |ui| {
+                                            widgets::checkbox(
+                                                ui,
+                                                &mut d.export_history,
+                                                tr("opt.settings_history"),
+                                            );
+                                            ui.horizontal_wrapped(|ui| {
+                                                export_settings = widgets::secondary_button(
+                                                    ui,
+                                                    tr("opt.settings_export"),
+                                                )
+                                                .clicked();
+                                                import_settings = widgets::secondary_button(
+                                                    ui,
+                                                    tr("opt.settings_import"),
+                                                )
+                                                .clicked();
+                                            });
+                                        });
                                 }
                                 OptTab::Compare => {
                                     let o = &mut d.cfg.diff;
@@ -18978,6 +19029,39 @@ impl OxideMergeApp {
             d.theme_return = Some((d.tab, d.cfg.clone()));
             d.tab = OptTab::Theme;
         }
+        if export_settings {
+            if let Some(mut path) = rfd::FileDialog::new()
+                .add_filter("OxideMerge", &["oxsettings"])
+                .set_file_name("OxideMerge.oxsettings")
+                .save_file()
+            {
+                if path.extension().is_none() {
+                    path.set_extension("oxsettings");
+                }
+                match crate::settings_transfer::export(&path, self.stored_cfg(), d.export_history) {
+                    Ok(()) => {
+                        self.notify(trf("msg.saved", &[("file", path.display().to_string())]))
+                    }
+                    Err(err) => self.error(format!("{err:#}")),
+                }
+            }
+        }
+        if import_settings {
+            match self.import_settings() {
+                Ok(Some(cfg)) => {
+                    d.cfg = cfg;
+                    d.rule_edit = None;
+                    d.rules_touched = true;
+                    self.named_filters = filter::load_all_filters();
+                    self.cli_options = None;
+                    keep = false;
+                    apply = true;
+                    self.notify(tr("opt.settings_imported"));
+                }
+                Ok(None) => {}
+                Err(err) => self.error(format!("{err:#}")),
+            }
+        }
         if apply && d.rule_edit.as_ref().is_some_and(RuleEdit::changed) && !save_rule_edit(&mut d) {
             apply = false;
             keep = true;
@@ -18988,15 +19072,19 @@ impl OxideMergeApp {
                 self.rules_renamed(&old, &new);
             }
         }
-        if d.rules_touched && (apply || !keep) {
+        if !apply && d.rules_touched && !keep {
             self.rules_changed();
         }
         if apply {
             rules::apply_selected(&mut d.cfg);
-            let folder_changed = d.cfg.folder != self.cfg.folder
+            let folder_changed = d.rules_touched
+                || d.cfg.folder != self.cfg.folder
                 || d.cfg.diff != self.cfg.diff
                 || d.cfg.unpackers != self.cfg.unpackers;
             self.cfg = d.cfg;
+            if d.rules_touched {
+                self.rules_changed();
+            }
             if folder_changed {
                 let named = self.named_filters.clone();
                 for t in &mut self.tabs {
