@@ -182,24 +182,37 @@ fn enlarge_face(bytes: &[u8], index: u32, scale: f32) -> Option<Vec<u8>> {
     let be16 = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
     let be32 = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
     let dir = if bytes.get(..4)? == b"ttcf" {
+        if index >= be32(8)? {
+            return None;
+        }
         be32(12 + 4 * index as usize)? as usize
     } else if index == 0 {
         0
     } else {
         return None;
     };
-    let tables: Vec<([u8; 4], usize)> = (0..usize::from(be16(dir + 4)?))
+    // Each table's tag, start and length.
+    let tables: Vec<([u8; 4], usize, usize)> = (0..usize::from(be16(dir + 4)?))
         .map(|table| {
             let record = dir + 12 + 16 * table;
             Some((
                 bytes.get(record..record + 4)?.try_into().ok()?,
                 be32(record + 8)? as usize,
+                be32(record + 12)? as usize,
             ))
         })
         .collect::<Option<_>>()?;
-    let start = |tag: &[u8; 4]| tables.iter().find(|(t, _)| t == tag).map(|(_, s)| *s);
-    let head = start(b"head")?;
-    let hhea = start(b"hhea")?;
+    // A table's start, when it is at least `len` bytes long, as the fields read here need.
+    let start = |tag: &[u8; 4], len: usize| {
+        tables
+            .iter()
+            .find(|(t, _, l)| t == tag && *l >= len)
+            .map(|(_, s, _)| *s)
+    };
+    let head = start(b"head", 20)?;
+    let hhea = start(b"hhea", 10)?;
+    // The typographic and Windows metrics end at byte 78, past a short version 0 table.
+    let os2 = start(b"OS/2", 78);
     let upem = be16(head + 18)?;
     let smaller = (f32::from(upem) / scale).round().clamp(16.0, 16384.0) as u16;
     let factor = f32::from(smaller) / f32::from(upem);
@@ -207,7 +220,7 @@ fn enlarge_face(bytes: &[u8], index: u32, scale: f32) -> Option<Vec<u8>> {
     out[head + 18..head + 20].copy_from_slice(&smaller.to_be_bytes());
     // Offsets in each table, and whether the value is signed.
     let mut fields: Vec<(usize, bool)> = [4, 6, 8].iter().map(|o| (hhea + o, true)).collect();
-    if let Some(os2) = start(b"OS/2") {
+    if let Some(os2) = os2 {
         fields.extend(
             [(68, true), (70, true), (72, true), (74, false), (76, false)]
                 .map(|(o, s)| (os2 + o, s)),
@@ -237,7 +250,7 @@ fn enlarge_face(bytes: &[u8], index: u32, scale: f32) -> Option<Vec<u8>> {
         Some(())
     };
     gap_on_top(hhea + 4, hhea + 8)?;
-    if let Some(os2) = start(b"OS/2") {
+    if let Some(os2) = os2 {
         gap_on_top(os2 + 68, os2 + 72)?;
     }
     Some(out)
@@ -248,32 +261,48 @@ fn enlarge_face(bytes: &[u8], index: u32, scale: f32) -> Option<Vec<u8>> {
 /// a twentieth of the ink SF Mono does; at 400 it drew two thirds more.
 const CASCADIA_WEIGHT: f32 = 300.0;
 
-/// On Windows, makes the desktop's code font `name`, not one chosen in Options, look as macOS's
-/// SF Mono does: Cascadia Mono at [`CASCADIA_WEIGHT`], or Consolas [`CONSOLAS_SCALE`] larger
-/// with the rows of its size.
-fn fit_desktop_code_font(fonts: &mut FontDefinitions, name: &str, families: &Families) {
-    if !cfg!(windows) || !families.code_from_desktop() {
+/// On Windows, makes the desktop's code font `name` look as macOS's SF Mono does (see
+/// [`fit_code_face`]). `desktop` says the font is the desktop's: one chosen in Options is drawn
+/// as it is, unless it is missing and the built-in list stood in for it.
+fn fit_desktop_code_font(fonts: &mut FontDefinitions, name: &str, desktop: bool) {
+    if !cfg!(windows) || !desktop {
         return;
     }
-    let Some(data) = fonts.font_data.get(name) else {
-        return;
-    };
+    if let Some(fitted) = fonts
+        .font_data
+        .get(name)
+        .and_then(|data| fit_code_face(data))
+    {
+        fonts.font_data.insert(name.to_owned(), Arc::new(fitted));
+    }
+}
+
+/// `data` drawn as SF Mono is on macOS, when it is Windows' code font: Cascadia Mono at
+/// [`CASCADIA_WEIGHT`] (within its weight axis; a static face is left as it is), or Consolas
+/// [`CONSOLAS_SCALE`] larger with the rows of its size. `None` for any other face.
+fn fit_code_face(data: &FontData) -> Option<FontData> {
     let bytes: &[u8] = (*data.font).as_ref();
     let ps = ttf_parser::Face::parse(bytes, data.index)
         .ok()
-        .and_then(|face| postscript_name(&face))
-        .unwrap_or_default();
+        .and_then(|face| postscript_name(&face))?;
     if ps.starts_with("CascadiaMono") {
-        let mut lighter = (**data).clone();
-        lighter.tweak.coords =
-            egui::epaint::text::VariationCoords::new([(b"wght", CASCADIA_WEIGHT)]);
-        fonts.font_data.insert(name.to_owned(), Arc::new(lighter));
+        let axis = data
+            .variation_axes()
+            .into_iter()
+            .find(|axis| axis.tag.to_be_bytes() == *b"wght")?;
+        let mut lighter = data.clone();
+        lighter.tweak.coords = egui::epaint::text::VariationCoords::new([(
+            b"wght",
+            axis.range.clamp(CASCADIA_WEIGHT),
+        )]);
+        Some(lighter)
     } else if ps == "Consolas" {
-        if let Some(enlarged) = enlarge_face(bytes, data.index, CONSOLAS_SCALE) {
-            let mut larger = FontData::from_owned(enlarged).tweak(data.tweak.clone());
-            larger.index = data.index;
-            fonts.font_data.insert(name.to_owned(), Arc::new(larger));
-        }
+        let enlarged = enlarge_face(bytes, data.index, CONSOLAS_SCALE)?;
+        let mut larger = FontData::from_owned(enlarged).tweak(data.tweak.clone());
+        larger.index = data.index;
+        Some(larger)
+    } else {
+        None
     }
 }
 
@@ -675,8 +704,10 @@ fn definitions(lang: &str, families: &Families) -> FontDefinitions {
             .or_default()
             .insert(0, name.clone());
     }
-    let mono =
-        load_family(&mut fonts, &families.code, 400).or_else(|| load_first(&mut fonts, MONO_FONTS));
+    let chosen_code = load_family(&mut fonts, &families.code, 400);
+    // The built-in list stands in for a code font that is not installed: the desktop's then.
+    let desktop_code = families.code_from_desktop() || chosen_code.is_none();
+    let mono = chosen_code.or_else(|| load_first(&mut fonts, MONO_FONTS));
     if let Some((name, _)) = mono {
         // The code font has an entry of its own when the interface uses the same face, so
         // that it can be tweaked apart from it (see `code_only_fonts`).
@@ -692,7 +723,7 @@ fn definitions(lang: &str, families: &Families) -> FontDefinitions {
             }
             None => name,
         };
-        fit_desktop_code_font(&mut fonts, &name, families);
+        fit_desktop_code_font(&mut fonts, &name, desktop_code);
         fonts
             .families
             .entry(FontFamily::Monospace)
@@ -1275,6 +1306,81 @@ mod tests {
         assert!(changed <= 18, "{changed} bytes changed");
         // A face a single font file does not have is refused.
         assert!(enlarge_face(bytes, 1, CONSOLAS_SCALE).is_none());
+        // In a collection of one face, that face is enlarged and one past the end refused.
+        let mut ttc = b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10".to_vec();
+        ttc.extend_from_slice(bytes);
+        let tables = usize::from(u16::from_be_bytes([ttc[20], ttc[21]]));
+        for record in (28..28 + 16 * tables).step_by(16) {
+            let at = u32::from_be_bytes(ttc[record + 8..record + 12].try_into().unwrap());
+            ttc[record + 8..record + 12].copy_from_slice(&(at + 16).to_be_bytes());
+        }
+        let in_ttc = enlarge_face(&ttc, 0, CONSOLAS_SCALE).expect("a collection");
+        let face = ttf_parser::Face::parse(&in_ttc, 0).unwrap();
+        assert_eq!(face.units_per_em(), new.units_per_em());
+        assert_eq!(face.line_gap(), 0);
+        assert!(enlarge_face(&ttc, 1, CONSOLAS_SCALE).is_none());
+        // An OS/2 table too short for its metrics is left alone, and the tables after it.
+        let mut short = bytes.to_vec();
+        let tables = usize::from(u16::from_be_bytes([short[4], short[5]]));
+        let mut os2 = false;
+        for record in (12..12 + 16 * tables).step_by(16) {
+            if &short[record..record + 4] == b"OS/2" {
+                short[record + 12..record + 16].copy_from_slice(&68u32.to_be_bytes());
+                os2 = true;
+            }
+        }
+        if os2 {
+            let enlarged = enlarge_face(&short, 0, CONSOLAS_SCALE).expect("a font file");
+            let changed = short.iter().zip(&enlarged).filter(|(a, b)| a != b).count();
+            assert!(changed <= 8, "{changed} bytes changed");
+        }
+    }
+
+    #[test]
+    fn only_windows_code_faces_are_fitted() {
+        // egui's own fonts are neither Cascadia Mono nor Consolas: left as they are.
+        for data in FontDefinitions::default().font_data.values() {
+            assert!(fit_code_face(data).is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cascadia_mono_is_drawn_light_unless_chosen() {
+        let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\CascadiaMono.ttf") else {
+            return;
+        };
+        let fitted = |desktop: bool| {
+            let mut fonts = FontDefinitions::default();
+            fonts
+                .font_data
+                .insert("code".into(), Arc::new(FontData::from_owned(bytes.clone())));
+            fit_desktop_code_font(&mut fonts, "code", desktop);
+            fonts.font_data["code"].tweak.coords.clone()
+        };
+        assert_eq!(
+            fitted(true),
+            egui::epaint::text::VariationCoords::new([(b"wght", CASCADIA_WEIGHT)])
+        );
+        assert_eq!(fitted(false), Default::default());
+        // A chosen code font that is not installed gives way to the desktop's, drawn as such.
+        let missing = Families {
+            code: "No Such Family Anywhere".into(),
+            ..Families::default()
+        };
+        let fonts = definitions("en", &missing);
+        let code = &fonts.families[&FontFamily::Monospace][0];
+        let face = &fonts.font_data[code];
+        if ttf_parser::Face::parse((*face.font).as_ref(), face.index)
+            .ok()
+            .and_then(|f| postscript_name(&f))
+            .is_some_and(|ps| ps.starts_with("CascadiaMono"))
+        {
+            assert_eq!(
+                face.tweak.coords,
+                egui::epaint::text::VariationCoords::new([(b"wght", CASCADIA_WEIGHT)])
+            );
+        }
     }
 
     #[test]
