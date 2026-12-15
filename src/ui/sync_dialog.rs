@@ -267,7 +267,8 @@ impl SyncDialog {
         let mut action: Option<Step> = None;
         // No way out while files are being changed: only stopping, in the footer.
         let busy = self.busy();
-        widgets::modal(ui.ctx(), self.id.with("sync")).show(ui.ctx(), |ui| {
+        let dialog_id = self.id.with("sync");
+        let shown = widgets::modal(ui.ctx(), dialog_id).show(ui.ctx(), |ui| {
             widgets::fixed_dialog(ui, widgets::dialog_size::WIDE);
             let pal = widgets::pal(ui);
             let dismissed = if busy {
@@ -549,6 +550,7 @@ impl SyncDialog {
                 }
             }
         });
+        widgets::fit_dialog(ui.ctx(), dialog_id, shown.response.rect.height());
         match action {
             Some(Step::Replan) => self.replan(),
             Some(Step::ChooseBaseline) => {
@@ -791,8 +793,9 @@ impl SyncDialog {
             // As tall as the paths, which follow the size of the text style they are in.
             let row_height =
                 row_height().max(ui.text_style_height(&egui::TextStyle::Monospace) + 8.0);
-            egui::ScrollArea::vertical()
-                .max_height(widgets::list_height(ui.ctx(), 280.0))
+            let dialog_id = self.id.with("sync");
+            let list = egui::ScrollArea::vertical()
+                .max_height(widgets::fitted_list_height(ui.ctx(), dialog_id, 280.0))
                 .auto_shrink([false, true])
                 .show_rows(ui, row_height, listed.len(), |ui, range| {
                     for &i in &listed[range] {
@@ -802,6 +805,7 @@ impl SyncDialog {
                         }
                     }
                 });
+            widgets::list_shown(ui.ctx(), dialog_id, list.inner_rect.height());
         });
         if let Some(o) = self.picked.and_then(|i| plan.operations.get(i)) {
             self.detail(ui, plan, o);

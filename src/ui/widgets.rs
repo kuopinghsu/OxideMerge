@@ -787,6 +787,40 @@ pub fn list_height(ctx: &egui::Context, classic: f32) -> f32 {
     grown.min(classic.max(ctx.content_rect().height() * 0.5))
 }
 
+/// Room kept between a dialog and the top and bottom of the window.
+pub const DIALOG_SCREEN_MARGIN: f32 = 24.0;
+
+/// [`list_height`] for the scrolled list of `dialog`, also kept short enough that the whole
+/// dialog fits the window: the rest of the dialog (its title, controls, footer) is measured as
+/// it was last frame by [`fit_dialog`], as it grows with the interface font. Call
+/// [`list_shown`] with the height the list took.
+pub fn fitted_list_height(ctx: &egui::Context, dialog: egui::Id, classic: f32) -> f32 {
+    let rest = ctx
+        .data(|d| d.get_temp::<f32>(dialog.with("fit_rest")))
+        .unwrap_or(0.0);
+    let room = ctx.content_rect().height() - 2.0 * DIALOG_SCREEN_MARGIN - rest;
+    list_height(ctx, classic).min(room).max(classic.min(80.0))
+}
+
+/// The list [`fitted_list_height`] sized was `height` tall this frame.
+pub fn list_shown(ctx: &egui::Context, dialog: egui::Id, height: f32) {
+    ctx.data_mut(|d| d.insert_temp(dialog.with("fit_list"), height));
+}
+
+/// After `dialog` is laid out `height` tall: what it has besides its list, for
+/// [`fitted_list_height`] next frame. Does nothing on a frame it showed no such list.
+pub fn fit_dialog(ctx: &egui::Context, dialog: egui::Id, height: f32) {
+    let Some(list) = ctx.data_mut(|d| d.remove_temp::<f32>(dialog.with("fit_list"))) else {
+        return;
+    };
+    let rest = height - list;
+    let before = ctx.data(|d| d.get_temp::<f32>(dialog.with("fit_rest")));
+    if before.is_none_or(|b| (b - rest).abs() > 0.5) {
+        ctx.data_mut(|d| d.insert_temp(dialog.with("fit_rest"), rest));
+        ctx.request_repaint();
+    }
+}
+
 /// Width of a combo box that shows the widest of `texts` without clipping, and never narrower
 /// than egui's default: for combo boxes stacked in a column, which then share one width.
 pub fn combo_width_for(ui: &Ui, texts: &[&str]) -> f32 {
@@ -1030,23 +1064,26 @@ pub fn search_button(ui: &mut Ui, width: f32, hint: &str, keys: &str, label: &st
         Vec2::splat(icon_w),
     );
     icons::paint(painter, icon, Icon::Search, p.text_dim);
-    painter.text(
-        egui::pos2(rect.left() + 14.0 + icon_w, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        hint,
-        FontId::proportional(theme::size::small()),
-        p.text_dim,
-    );
+    // The shortcut first, at the right end, in a box as tall as its text; the hint gets the
+    // room left before it, cut short with an ellipsis where the font is large or the
+    // shortcut long (Ctrl+K takes more than ⌘K).
+    let hint_left = rect.left() + 14.0 + icon_w;
+    let mut hint_right = rect.right() - 8.0;
     if !keys.is_empty() {
         let galley = painter.layout_no_wrap(
             key_text(keys),
             FontId::proportional(theme::size::caption()),
             p.text_dim,
         );
+        let key_h = (galley.size().y + 4.0).max(18.0).min(rect.height() - 4.0);
         let key = Rect::from_min_size(
-            egui::pos2(rect.right() - galley.size().x - 16.0, rect.center().y - 9.0),
-            Vec2::new(galley.size().x + 10.0, 18.0),
+            egui::pos2(
+                rect.right() - galley.size().x - 16.0,
+                rect.center().y - key_h / 2.0,
+            ),
+            Vec2::new(galley.size().x + 10.0, key_h),
         );
+        hint_right = key.left() - 6.0;
         painter.rect_stroke(
             key,
             theme::radius::XS,
@@ -1059,6 +1096,18 @@ pub fn search_button(ui: &mut Ui, width: f32, hint: &str, keys: &str, label: &st
             p.text_dim,
         );
     }
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        hint.to_owned(),
+        FontId::proportional(theme::size::small()),
+        p.text_dim,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((hint_right - hint_left).max(0.0));
+    let galley = painter.layout_job(job);
+    painter.galley(
+        egui::pos2(hint_left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        p.text_dim,
+    );
     focus_ring(ui, &resp, rect, theme::radius::MD);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

@@ -57,6 +57,13 @@ release on GitHub uses its section of this file as the release notes.
 - Help & Shortcuts no longer runs off the window: its list allowed a fixed 160 points for the
   rest of the dialog, which left the title and the Close button off the top and bottom edges at
   every interface font size. It now measures that room and keeps a margin above and below.
+- *Synchronize folders* no longer runs off the window at a large interface font: its list of
+  planned operations is kept short enough for the title and the Apply and Close buttons to stay
+  on screen, with a margin above and below. Seen on Linux, where a point is 4/3 of a pixel and
+  the same font size draws larger.
+- The title bar's search button no longer draws its hint over the shortcut at a large interface
+  font or with a long shortcut (*Ctrl+K* on Linux and Windows): the hint is cut short with an
+  ellipsis, and the shortcut's box grows with its text.
 - The image view's difference-region cards grow with the interface font, so their size and
   position line is no longer cut off at 1.1× and larger.
 - The title bar's search button and the icons at its right end share the menus' line, instead
