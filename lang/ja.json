@@ -2040,7 +2040,7 @@
   "compare.menu_ignore_codepage": "コードページを無視",
   "compare.profile_algorithm": "アルゴリズム: {name}",
   "compare.menu_reset": "デフォルトに戻す",
-  "compare.menu_reset_tip": "このメニューのオプションを、この比較と保存された Options に戻します。行フィルターなど他の設定はそのままです。",
+  "compare.menu_reset_tip": "このメニューのオプションを、この比較と保存されたオプションに戻します。行フィルターなど他の設定はそのままです。",
   "compare.menu_presets": "プリセット",
   "compare.preset_source_code": "ソースコード",
   "compare.preset_source_code_tip": "ソースやマークアップ向けの既定の比較設定。",

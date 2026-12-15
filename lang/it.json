@@ -2040,7 +2040,7 @@
   "compare.menu_ignore_codepage": "Ignora pagine di codice",
   "compare.profile_algorithm": "Algoritmo: {name}",
   "compare.menu_reset": "Ripristina predefinite",
-  "compare.menu_reset_tip": "Ripristina le opzioni di questo menu per questo confronto e le Options salvate. Filtri riga e altre impostazioni restano invariati.",
+  "compare.menu_reset_tip": "Ripristina le opzioni di questo menu per questo confronto e le Opzioni salvate. Filtri riga e altre impostazioni restano invariati.",
   "compare.menu_presets": "Preimpostazioni",
   "compare.preset_source_code": "Codice sorgente",
   "compare.preset_source_code_tip": "Impostazioni predefinite di confronto per codice e markup.",

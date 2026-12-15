@@ -2040,7 +2040,7 @@
   "compare.menu_ignore_codepage": "Игнор. кодовые страницы",
   "compare.profile_algorithm": "Алгоритм: {name}",
   "compare.menu_reset": "Сбросить",
-  "compare.menu_reset_tip": "Сбрасывает параметры этого меню для этого сравнения и сохранённых Options. Фильтры строк и прочие настройки не меняются.",
+  "compare.menu_reset_tip": "Сбрасывает параметры этого меню для этого сравнения и сохранённых параметров. Фильтры строк и прочие настройки не меняются.",
   "compare.menu_presets": "Профили",
   "compare.preset_source_code": "Исходный код",
   "compare.preset_source_code_tip": "Заводские настройки сравнения для кода и разметки.",

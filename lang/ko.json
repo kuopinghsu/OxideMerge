@@ -2040,7 +2040,7 @@
   "compare.menu_ignore_codepage": "코드 페이지 무시",
   "compare.profile_algorithm": "알고리즘: {name}",
   "compare.menu_reset": "기본값으로 재설정",
-  "compare.menu_reset_tip": "이 메뉴의 옵션을 이 비교와 저장된 Options로 되돌립니다. 줄 필터 등 다른 설정은 유지됩니다.",
+  "compare.menu_reset_tip": "이 메뉴의 옵션을 이 비교와 저장된 옵션으로 되돌립니다. 줄 필터 등 다른 설정은 유지됩니다.",
   "compare.menu_presets": "프리셋",
   "compare.preset_source_code": "소스 코드",
   "compare.preset_source_code_tip": "소스 및 마크업용 기본 비교 설정.",
