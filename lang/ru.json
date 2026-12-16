@@ -1451,6 +1451,8 @@
   "view.dark_mode": "Тёмная тема",
   "view.different": "Различающиеся",
   "view.edit_markers": "Метки правок",
+  "view.change_signs": "Знаки изменений",
+  "view.change_signs_contrast": "В режиме высокой контрастности знаки изменений показываются всегда.",
   "view.folder_file_pane": "Сравнение файла под списком папок",
   "view.columns": "Столбцы",
   "view.col_side_modified": "Изменено на каждой стороне",

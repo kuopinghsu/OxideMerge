@@ -3351,10 +3351,23 @@ pub fn dialog_title_close(ui: &mut Ui, title: &str) -> Response {
 /// Title row like [`dialog_title`], with a custom tip on the close button (About / Help use
 /// *Close* rather than *Cancel*).
 pub fn dialog_title_close_tip(ui: &mut Ui, title: &str, tip: &str) -> Response {
+    dialog_title_row(ui, title, tip, |_| ())
+}
+
+/// [`dialog_title`] with more controls, which `add` lays out right to left before the close
+/// button.
+pub fn dialog_title_with(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) -> bool {
+    let tip = with_key(crate::i18n::tr("btn.cancel"), "Esc");
+    dialog_title_row(ui, title, &tip, add).clicked()
+}
+
+fn dialog_title_row(ui: &mut Ui, title: &str, tip: &str, add: impl FnOnce(&mut Ui)) -> Response {
     let row = ui.horizontal(|ui| {
         ui.label(dialog_title_text(title));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            icon_button(ui, Icon::Close, tip)
+            let close = icon_button(ui, Icon::Close, tip);
+            add(ui);
+            close
         })
         .inner
     });

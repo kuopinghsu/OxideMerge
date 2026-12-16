@@ -21,7 +21,7 @@ use crate::core::text::{self, FileKind, TextDoc};
 use crate::core::unpacker::{self, Unpacker};
 use crate::core::vcs;
 use crate::core::web;
-use crate::i18n::{self, tr, trf};
+use crate::i18n::{self, tr, tr_en, trf};
 use crate::ui::binary_view::BinaryView;
 use crate::ui::commands::{self, Cmd, Scope, BINDINGS};
 use crate::ui::diffs_view::DiffsView;
@@ -1732,7 +1732,6 @@ fn search_options(query: &str) -> Vec<(OptTab, String)> {
 }
 
 struct OptionsDialog {
-    export_history: bool,
     /// The saved appearance before Options started previewing changes.
     original_dark_mode: bool,
     cfg: Config,
@@ -3889,6 +3888,12 @@ pub struct OxideMergeApp {
     sync_recovery: Option<super::sync_dialog::Recovery>,
     /// Tools → Operation History (unfinished syncs and abandoned session snapshots).
     operation_history: Option<super::operation_history::OperationHistoryDialog>,
+    /// Whether an export of the settings includes the recent comparisons, servers and
+    /// workspaces. Asked again each run, shared by the File menu and the Options dialog.
+    settings_history: bool,
+    /// The title bar's search box took typing last frame (it had the keyboard, or the pointer
+    /// with nothing else taking typing): the shortcuts that type a character leave it to it.
+    search_takes_typing: bool,
     cfg: Config,
     saved_cfg: Config,
     /// The config with the options of the command line, and as loaded without them.
@@ -4572,6 +4577,9 @@ struct Menus {
     can_reload: bool,
     /// The start page is in front of open tabs: Close does not apply to the hidden active tab.
     showing_start: bool,
+    /// What was typed into the title bar's search box while it had the keyboard: the palette
+    /// it opens starts with it.
+    palette_query: Option<String>,
 }
 
 impl Menus {
@@ -4649,7 +4657,7 @@ impl Menus {
                 | GitCompare | ApplyPatch | Options | CompareOptions | Filters | EditRules
                 | EditTheme | Help | Palette | Exit | ZoomIn | ZoomOut | ZoomReset | ToggleCollapse
                 | ToggleWrap | CloseTabAt(_) | CloseOtherTabs(_) | CloseTabsToRight(_)
-                | SaveWorkspace | OperationHistory,
+                | SaveWorkspace | OperationHistory | ExportSettings | ImportSettings,
                 _,
             ) => true,
             (ManageWorkspaces | OpenWorkspace(_), _) => self.has_workspaces,
@@ -6516,6 +6524,8 @@ impl OxideMergeApp {
             baseline_start: Default::default(),
             sync_recovery: Some(super::sync_dialog::Recovery::all()).filter(|r| !r.is_empty()),
             operation_history: None,
+            settings_history: false,
+            search_takes_typing: false,
             saved_cfg: cfg.clone(),
             cli_options: (cfg != stored).then(|| (cfg.clone(), stored)),
             cfg,
@@ -10672,7 +10682,6 @@ impl OxideMergeApp {
 
     fn open_options(&mut self, tab: OptTab) {
         self.options_dlg = Some(OptionsDialog {
-            export_history: false,
             original_dark_mode: self.cfg.dark_mode,
             cfg: self.cfg.clone(),
             tab,
@@ -10978,8 +10987,10 @@ impl OxideMergeApp {
     }
 
     fn palette_entries(&self) -> Vec<PaletteEntry<PaletteAction>> {
-        let entry = |icon, label: String, detail: String, action| PaletteEntry {
+        // The English label is searched too, unless it is the label itself.
+        let entry = |icon, label: String, alias: String, detail: String, action| PaletteEntry {
             icon,
+            alias: if alias == label { String::new() } else { alias },
             label,
             detail,
             action,
@@ -10991,37 +11002,54 @@ impl OxideMergeApp {
             .filter(|&&c| menus.enabled(c))
             .map(|&c| {
                 let label = plain(tr(c.label()));
-                entry(c.icon(), label, c.shown_key(), PaletteAction::Cmd(c))
+                let alias = plain(tr_en(c.label()));
+                entry(c.icon(), label, alias, c.shown_key(), PaletteAction::Cmd(c))
             })
             .collect();
         let compare_as = plain(tr("cmd.compare_as"));
-        for k in [
-            FileKind::Text,
-            FileKind::Binary,
-            FileKind::Image,
-            FileKind::Web,
+        let compare_as_en = plain(tr_en("cmd.compare_as"));
+        for (k, key) in [
+            (FileKind::Text, "kind.text"),
+            (FileKind::Binary, "kind.binary"),
+            (FileKind::Image, "kind.image"),
+            (FileKind::Web, "kind.web"),
         ] {
             let c = Cmd::CompareAs(k);
             if !menus.enabled(c) {
                 continue;
             }
             let label = format!("{compare_as}: {}", kind_label(Some(k)));
-            out.push(entry(c.icon(), label, String::new(), PaletteAction::Cmd(c)));
+            let alias = format!("{compare_as_en}: {}", tr_en(key));
+            out.push(entry(
+                c.icon(),
+                label,
+                alias,
+                String::new(),
+                PaletteAction::Cmd(c),
+            ));
         }
         let on = tr("palette.on").to_string();
         if let Some(Content::Text(v)) = self.tabs.get(self.active).map(|t| t.content.view()) {
             if v.n() == 2 && !v.table_mode {
                 let detail = if v.unified { on.clone() } else { String::new() };
                 let label = plain(tr("cmd.inline_view"));
-                out.push(entry(Icon::Inline, label, detail, PaletteAction::Inline));
+                let alias = plain(tr_en("cmd.inline_view"));
+                out.push(entry(
+                    Icon::Inline,
+                    label,
+                    alias,
+                    detail,
+                    PaletteAction::Inline,
+                ));
             }
         }
         let view_group = plain(tr("palette.group_view"));
-        let toggles: [(&str, ConfigFlag); 15] = [
+        let toggles: [(&str, ConfigFlag); 16] = [
             ("view.line_numbers", |c| &mut c.show_line_numbers),
             ("view.location_pane", |c| &mut c.show_location_pane),
             ("view.line_detail", |c| &mut c.show_line_detail),
             ("view.edit_markers", |c| &mut c.show_edit_markers),
+            ("view.change_signs", |c| &mut c.show_change_signs),
             ("view.folder_file_pane", |c| &mut c.folder_file_pane),
             ("view.whitespace", |c| &mut c.show_whitespace),
             ("view.syntax", |c| &mut c.syntax_highlight),
@@ -11036,6 +11064,10 @@ impl OxideMergeApp {
         ];
         let mut cfg = self.cfg.clone();
         for (key, f) in toggles {
+            // High contrast shows the signs whatever the toggle says, as the View menu tells.
+            if key == "view.change_signs" && self.cfg.high_contrast {
+                continue;
+            }
             let detail = if *f(&mut cfg) {
                 format!("{view_group} · {on}")
             } else {
@@ -11044,6 +11076,7 @@ impl OxideMergeApp {
             out.push(entry(
                 Icon::Check,
                 plain(tr(key)),
+                plain(tr_en(key)),
                 detail,
                 PaletteAction::Toggle(f),
             ));
@@ -11060,7 +11093,8 @@ impl OxideMergeApp {
                 String::new()
             };
             let label = format!("{theme}: {}", tr(m.key()));
-            out.push(entry(icon, label, detail, PaletteAction::Theme(m)));
+            let alias = format!("{}: {}", plain(tr_en("view.theme")), tr_en(m.key()));
+            out.push(entry(icon, label, alias, detail, PaletteAction::Theme(m)));
         }
         let recent = plain(tr("label.recent"));
         for paths in &self.cfg.recent_compares {
@@ -11073,6 +11107,7 @@ impl OxideMergeApp {
             out.push(entry(
                 icon,
                 label,
+                String::new(),
                 recent.clone(),
                 PaletteAction::Compare(paths.clone()),
             ));
@@ -11088,6 +11123,7 @@ impl OxideMergeApp {
             out.push(entry(
                 icon,
                 plain(tr(key)),
+                plain(tr_en(key)),
                 detail,
                 PaletteAction::Settings(tab),
             ));
@@ -11369,6 +11405,20 @@ impl OxideMergeApp {
             Cmd::Statistics => self.show_statistics(),
             Cmd::ComparisonDiagnostics => self.show_comparison_diagnostics(),
             Cmd::CopyChangeLocation => self.copy_change_location(ctx),
+            Cmd::ExportSettings => {
+                let cfg = self.stored_cfg();
+                self.export_settings(cfg);
+            }
+            Cmd::ImportSettings => match self.import_settings() {
+                Ok(Some(installed)) => {
+                    self.named_filters = filter::load_all_filters();
+                    self.cli_options = None;
+                    self.apply_options(installed.cfg, true);
+                    self.settings_imported(&installed.backup);
+                }
+                Ok(None) => {}
+                Err(err) => self.error(format!("{err:#}")),
+            },
             Cmd::OperationHistory => {
                 self.operation_history =
                     Some(super::operation_history::OperationHistoryDialog::open());
@@ -13938,11 +13988,14 @@ impl OxideMergeApp {
         let showing_start = self.showing_start;
         let mut exit_focus = false;
         let mut cmds = std::mem::take(&mut self.tab_keys);
+        // The title bar's search box turns typing into a search, after the shortcuts: keys that
+        // type a character are left to it, or `?` would open Help as well.
+        let search_typing = self.search_takes_typing;
         ctx.input_mut(|i| {
             for (b, &reserved) in BINDINGS.iter().zip(&reserved) {
                 if b.key.logical_key == Key::Escape && escape_reserved
-                    || b.key.logical_key == Key::Questionmark && text_typed
-                    || types_into_pane && commands::types_text(b)
+                    || b.key.logical_key == Key::Questionmark && (text_typed || search_typing)
+                    || (types_into_pane || search_typing) && commands::types_text(b)
                     || reserved
                 {
                     continue;
@@ -14026,14 +14079,32 @@ impl OxideMergeApp {
             clear_recent: false,
             has_workspaces: !self.cfg.workspaces.is_empty(),
             showing_start: self.showing_start,
+            palette_query: None,
             can_reload: tab.is_some_and(|t| !reload_sides(t).is_empty())
                 && self.upload.is_none()
                 && self.reload.is_none(),
         }
     }
 
+    /// Whether typed characters go nowhere else: no field or text pane has the keyboard, and
+    /// no dialog is open. Then typing with the pointer on the search box starts a search.
+    fn typing_free(&self, ctx: &egui::Context) -> bool {
+        let view_types = match self.tabs.get(self.active).map(|t| t.content.view()) {
+            Some(Content::Text(v)) => v.takes_typing(),
+            // Hex digits are typed into the chosen side as well as text into its ASCII pane.
+            Some(Content::Binary(v)) => v.pane.is_some(),
+            _ => false,
+        };
+        !view_types
+            && !widgets::typing(ctx)
+            && !widgets::modal_open(ctx)
+            && !egui::Popup::is_any_open(ctx)
+    }
+
     fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut m = self.menus();
+        let typing_free = self.typing_free(ctx);
+        let mut search_typing = false;
         if cfg!(target_os = "macos") {
             // The menu bar is the title bar: its empty parts move and zoom the window.
             // Not a stop for Tab: it is only where the window is dragged from.
@@ -14146,19 +14217,20 @@ impl OxideMergeApp {
                     m.picked = Some(Cmd::Help);
                 }
                 let palette = Cmd::Palette.tip();
-                // Narrow windows keep the icon; wide ones show a search field for commands.
+                // Wide windows show a search field for commands; narrow ones a search icon in
+                // its place, at the left end of the buttons.
                 const SEARCH_WIDTH: f32 = 230.0;
                 let wide =
                     ui.available_width() > 420.0_f32.max(3.0 * icon_slot + SEARCH_WIDTH + 8.0);
-                // Icons that no longer fit are left out; the menus offer the same commands.
-                if !wide
-                    && fits(ui)
-                    && widgets::bar_icon_button(ui, Icon::Palette, &palette).clicked()
-                {
-                    m.picked = Some(Cmd::Palette);
-                }
+                // Icons that no longer fit are left out; the menus offer the same commands. The
+                // search icon of a narrow window, drawn last, keeps its room before them.
+                let fits_before_search = |ui: &egui::Ui| {
+                    ui.available_width() >= if wide { icon_slot } else { 2.0 * icon_slot }
+                };
                 let options = tr("menu.options").trim_end_matches(['.', '…']);
-                if fits(ui) && widgets::bar_icon_button(ui, Icon::Settings, options).clicked() {
+                if fits_before_search(ui)
+                    && widgets::bar_icon_button(ui, Icon::Settings, options).clicked()
+                {
                     m.picked = Some(Cmd::Options);
                 }
                 let theme_icon = if self.cfg.dark_mode {
@@ -14166,7 +14238,7 @@ impl OxideMergeApp {
                 } else {
                     Icon::Moon
                 };
-                if fits(ui)
+                if fits_before_search(ui)
                     && widgets::bar_icon_button(ui, theme_icon, tr("view.dark_mode")).clicked()
                 {
                     self.cfg.theme = if self.cfg.dark_mode {
@@ -14176,7 +14248,7 @@ impl OxideMergeApp {
                     };
                 }
                 let open = tr("menu.open").trim_end_matches(['.', '…']);
-                if fits(ui)
+                if fits_before_search(ui)
                     && widgets::bar_icon_button(
                         ui,
                         Icon::Folder,
@@ -14186,13 +14258,48 @@ impl OxideMergeApp {
                 {
                     m.picked = Some(Cmd::Open);
                 }
-                if wide {
+                let search = if wide {
                     ui.add_space(f32::from(theme::space::MD));
                     let hint = tr("palette.search");
-                    if widgets::search_button(ui, SEARCH_WIDTH, hint, Cmd::Palette.key(), &palette)
-                        .clicked()
-                    {
+                    Some(widgets::search_button(
+                        ui,
+                        SEARCH_WIDTH,
+                        hint,
+                        Cmd::Palette.key(),
+                        &palette,
+                    ))
+                } else if fits(ui) {
+                    Some(widgets::bar_icon_button(ui, Icon::Search, &palette))
+                } else {
+                    None
+                };
+                let takes_typing = search
+                    .as_ref()
+                    .is_some_and(|r| r.has_focus() || (r.hovered() && typing_free));
+                search_typing = takes_typing;
+                if let Some(search) = search {
+                    if search.clicked() {
                         m.picked = Some(Cmd::Palette);
+                    } else if takes_typing {
+                        // It looks like a field, so typing into it opens the palette with what
+                        // was typed, and the typing goes on there: when it has the keyboard, or
+                        // the pointer is on it and nothing else takes typing. A space presses
+                        // it instead, as it does any button.
+                        let typed = ui.input_mut(|i| {
+                            let mut typed = String::new();
+                            i.events.retain(|e| match e {
+                                egui::Event::Text(t) if !t.trim().is_empty() => {
+                                    typed.push_str(t);
+                                    false
+                                }
+                                _ => true,
+                            });
+                            typed
+                        });
+                        if !typed.is_empty() {
+                            m.palette_query = Some(typed);
+                            m.picked = Some(Cmd::Palette);
+                        }
                     }
                 }
             });
@@ -14208,6 +14315,10 @@ impl OxideMergeApp {
         }
         if let Some(c) = m.picked {
             self.run(c, ctx);
+        }
+        self.search_takes_typing = search_typing;
+        if let (Some(query), Some((palette, _))) = (m.palette_query, &mut self.palette) {
+            palette.set_query(query);
         }
     }
 
@@ -14376,6 +14487,15 @@ impl OxideMergeApp {
         });
         m.item(ui, Cmd::Print);
         ui.separator();
+        let history = &mut self.settings_history;
+        // Not measured: its long check box would make every menu as wide as itself.
+        submenu_measured(ui, tr("opt.settings_transfer"), false, |ui| {
+            m.item(ui, Cmd::ImportSettings);
+            m.item(ui, Cmd::ExportSettings);
+            ui.separator();
+            check(ui, history, tr("opt.settings_history"), "");
+        });
+        ui.separator();
         m.item(ui, Cmd::CloseTab);
         m.item(ui, Cmd::CloseAllTabs);
         m.item(ui, Cmd::Exit);
@@ -14412,6 +14532,17 @@ impl OxideMergeApp {
             check(ui, &mut cfg.show_line_detail, tr("view.line_detail"), "");
             check(ui, &mut cfg.show_line_numbers, tr("view.line_numbers"), "");
             check(ui, &mut cfg.show_edit_markers, tr("view.edit_markers"), "");
+            // High contrast shows the signs whatever this says.
+            let contrast = cfg.high_contrast;
+            ui.add_enabled_ui(!contrast, |ui| {
+                let on = cfg.change_signs();
+                if widgets::menu_check(ui, on, tr("view.change_signs"), "")
+                    .on_disabled_hover_text(tr("view.change_signs_contrast"))
+                    .clicked()
+                {
+                    cfg.show_change_signs = !cfg.show_change_signs;
+                }
+            });
             ui.separator();
             check(ui, &mut cfg.show_whitespace, tr("view.whitespace"), "");
             check(ui, &mut cfg.syntax_highlight, tr("view.syntax"), "");
@@ -18220,6 +18351,53 @@ impl OxideMergeApp {
         self.open_with_recent(req, recent);
     }
 
+    /// Asks where to save, then exports `cfg` with the custom files it uses.
+    fn export_settings(&mut self, cfg: Config) {
+        let Some(mut path) = rfd::FileDialog::new()
+            .add_filter("OxideMerge", &["oxsettings"])
+            .set_file_name("OxideMerge.oxsettings")
+            .save_file()
+        else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("oxsettings");
+        }
+        match crate::settings_transfer::export(&path, cfg, self.settings_history) {
+            Ok(()) => self.notify(trf("msg.saved", &[("file", path.display().to_string())])),
+            Err(err) => self.error(format!("{err:#}")),
+        }
+    }
+
+    fn settings_imported(&mut self, backup: &Path) {
+        self.notify(trf(
+            "opt.settings_imported",
+            &[("backup", backup.display().to_string())],
+        ));
+    }
+
+    /// Makes `cfg` the settings in use, as OK in Options does: the selected compare rules and
+    /// the folder compares follow it. `rules_touched` says the rules files may have changed.
+    fn apply_options(&mut self, mut cfg: Config, rules_touched: bool) {
+        rules::apply_selected(&mut cfg);
+        let folder_changed = rules_touched
+            || cfg.folder != self.cfg.folder
+            || cfg.diff != self.cfg.diff
+            || cfg.unpackers != self.cfg.unpackers;
+        self.cfg = cfg;
+        if rules_touched {
+            self.rules_changed();
+        }
+        if folder_changed {
+            let named = self.named_filters.clone();
+            for t in &mut self.tabs {
+                if let Content::Folder(v) = &mut t.content {
+                    v.refresh(&self.cfg, &named);
+                }
+            }
+        }
+    }
+
     fn import_settings(&self) -> anyhow::Result<Option<crate::settings_transfer::Installed>> {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("OxideMerge", &["oxsettings"])
@@ -18310,7 +18488,27 @@ impl OxideMergeApp {
                 }
                 return;
             }
-            if widgets::dialog_title(ui, tr("menu.options").trim_end_matches(['.', '…'])) {
+            let title = tr("menu.options").trim_end_matches(['.', '…']);
+            let history = &mut self.settings_history;
+            if widgets::dialog_title_with(ui, title, |ui| {
+                // In the title row: the footer has no room left for it in a narrow window.
+                let transfer = widgets::icon_button(ui, Icon::Export, tr("opt.settings_transfer"));
+                egui::Popup::menu(&transfer)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        widgets::menu_setup(ui);
+                        if ui.button(tr("opt.settings_import")).clicked() {
+                            import_settings = true;
+                            ui.close();
+                        }
+                        if ui.button(tr("opt.settings_export")).clicked() {
+                            export_settings = true;
+                            ui.close();
+                        }
+                        ui.separator();
+                        check(ui, history, tr("opt.settings_history"), "");
+                    });
+            }) {
                 leave = true;
             }
             ui.horizontal_top(|ui| {
@@ -18671,28 +18869,6 @@ impl OxideMergeApp {
                                                 .on_hover_text(tr("opt.recovery_keep_tip"));
                                             }
                                         });
-                                    egui::CollapsingHeader::new(tr("opt.settings_transfer"))
-                                        .default_open(true)
-                                        .icon(widgets::collapse_chevron)
-                                        .show(ui, |ui| {
-                                            widgets::checkbox(
-                                                ui,
-                                                &mut d.export_history,
-                                                tr("opt.settings_history"),
-                                            );
-                                            ui.horizontal_wrapped(|ui| {
-                                                export_settings = widgets::secondary_button(
-                                                    ui,
-                                                    tr("opt.settings_export"),
-                                                )
-                                                .clicked();
-                                                import_settings = widgets::secondary_button(
-                                                    ui,
-                                                    tr("opt.settings_import"),
-                                                )
-                                                .clicked();
-                                            });
-                                        });
                                 }
                                 OptTab::Compare => {
                                     let o = &mut d.cfg.diff;
@@ -19040,25 +19216,11 @@ impl OxideMergeApp {
             d.tab = OptTab::Theme;
         }
         if export_settings {
-            if let Some(mut path) = rfd::FileDialog::new()
-                .add_filter("OxideMerge", &["oxsettings"])
-                .set_file_name("OxideMerge.oxsettings")
-                .save_file()
-            {
-                if path.extension().is_none() {
-                    path.set_extension("oxsettings");
-                }
-                // The Options draft, not only what was last applied.
-                let mut cfg = d.cfg.clone();
-                cfg.dark_mode = d.original_dark_mode;
-                let cfg = self.without_cli_overrides(cfg);
-                match crate::settings_transfer::export(&path, cfg, d.export_history) {
-                    Ok(()) => {
-                        self.notify(trf("msg.saved", &[("file", path.display().to_string())]))
-                    }
-                    Err(err) => self.error(format!("{err:#}")),
-                }
-            }
+            // The Options draft, not only what was last applied.
+            let mut cfg = d.cfg.clone();
+            cfg.dark_mode = d.original_dark_mode;
+            let cfg = self.without_cli_overrides(cfg);
+            self.export_settings(cfg);
         }
         if import_settings {
             match self.import_settings() {
@@ -19071,10 +19233,7 @@ impl OxideMergeApp {
                     self.cli_options = None;
                     keep = false;
                     apply = true;
-                    self.notify(trf(
-                        "opt.settings_imported",
-                        &[("backup", installed.backup.display().to_string())],
-                    ));
+                    self.settings_imported(&installed.backup);
                 }
                 Ok(None) => {}
                 Err(err) => self.error(format!("{err:#}")),
@@ -19094,23 +19253,7 @@ impl OxideMergeApp {
             self.rules_changed();
         }
         if apply {
-            rules::apply_selected(&mut d.cfg);
-            let folder_changed = d.rules_touched
-                || d.cfg.folder != self.cfg.folder
-                || d.cfg.diff != self.cfg.diff
-                || d.cfg.unpackers != self.cfg.unpackers;
-            self.cfg = d.cfg;
-            if d.rules_touched {
-                self.rules_changed();
-            }
-            if folder_changed {
-                let named = self.named_filters.clone();
-                for t in &mut self.tabs {
-                    if let Content::Folder(v) = &mut t.content {
-                        v.refresh(&self.cfg, &named);
-                    }
-                }
-            }
+            self.apply_options(d.cfg, d.rules_touched);
         } else if keep {
             self.options_dlg = Some(d);
         } else {

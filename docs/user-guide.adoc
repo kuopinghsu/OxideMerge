@@ -310,9 +310,12 @@ Menu bar:: *File*, *Edit*, *View*, *Compare*, *Merge*, *Tools* and *Help*.
 Commands that do not apply to the current tab are unavailable. A menu that is too tall for the
 window scrolls, and so does a context menu. To scroll it, rest the pointer on the arrow at its top
 or bottom, or use the mouse wheel or the arrow keys.
-Title bar:: At the right end: *Search commands*, which opens the command palette, *Open*, a
+Title bar:: At the right end: *Search commands*, which opens the command palette (with the
+keyboard or the pointer on it, start typing and the palette opens with what you type, unless a
+text pane or field has the keyboard), *Open*, a
 switch for the light and dark themes, *Options* and *Help & Shortcuts*. In a narrow window, the
-search field becomes an icon, and buttons that do not fit are hidden. The menus have the same
+search field becomes a search icon in the same place, and buttons that do not fit are hidden;
+the search icon stays. The menus have the same
 commands.
 Tabs:: Each comparison opens in its own tab.
 If both sides have the same file name, the tab shows that name once. When two open tabs would look
@@ -502,8 +505,10 @@ To keep the text and your review notes as they are now, save the comparison inst
 * *Help → Help & Shortcuts* (kbd:[F1] or kbd:[?]) — shortcuts and mouse actions by view, plus the
   settings file path.
 * *Search commands* in the title bar, or *Help → Command palette* (kbd:[Ctrl+K] or
-  kbd:[Ctrl+Shift+P]) — find commands, recent comparisons and settings. Type part of a name and
-  press kbd:[Enter]. Toggle settings show their current state.
+  kbd:[Ctrl+Shift+P]) — find commands, recent comparisons and settings. Type part of a name, or
+  the first letters of its words (`nd` for *Next Difference*), and press kbd:[Enter]. Toggle
+  settings show their current state. In another interface language, the English names match too: typing `import` finds *Import Settings…* under its translated
+  name, with the English name shown beside it.
 
 [[text-comparison]]
 == Comparing text files
@@ -552,7 +557,8 @@ Colors identify each kind of difference:
 * In a three-way comparison, unresolved conflicts are red.
 * Within a changed line, the words or characters that changed are highlighted.
 
-So that the kind of change can be told without its color, a sign beside the line number says it:
+So that the kind of change can be told without its color, turn on *View → Text compare → Change
+signs* (always on with *High contrast*), and a sign beside the line number says it:
 `~` for a changed line, `+` for a line only on the right and `−` for a line only on the left of a
 two-way comparison, `↕` for a line moved elsewhere in the file and `!` for a line in an
 unresolved conflict, moved or not. In a three-way comparison a line on one side only is a change
@@ -591,8 +597,8 @@ documents also have a location pane.
 
 * *Location pane* and *Line detail pane*. The line detail pane shows the current line of each side,
   one above the other, with word wrap. Use it to find small differences in long lines.
-* *Line numbers*, *Edit markers*, *View whitespace* and *Syntax highlighting* (see
-  <<syntax-highlighting>>).
+* *Line numbers*, *Edit markers*, *Change signs*, *View whitespace* and *Syntax highlighting* (see
+  <<syntax-highlighting>>). *Change signs* is off by default; *High contrast* always shows them.
 * *Collapse unchanged lines* (kbd:[Alt+C]) hides unchanged lines behind a bar. Three lines stay
   visible around each difference; click the bar to show the hidden lines.
 * *Word wrap* (kbd:[Alt+Z]).
@@ -2145,7 +2151,9 @@ To zoom and move:
 * Zoom with the buttons, the mouse wheel or a pinch gesture. The zoom is centered on the pointer.
 * An image comparison opens fitted to the window. *Fit* fits the images again, and *1:1* shows them at
   their actual size.
-* Drag, or scroll with two fingers, to move the images.
+* Drag, or scroll with two fingers, to move the images. They stay in the view: a zoomed-in image
+  moves until its edge meets the edge of the view, and an image smaller than the view stays
+  centered in it.
 
 The status bar shows how many pixels are different, and in how many regions.
 
@@ -5777,12 +5785,13 @@ names the key and the value at fault, and the colors in use stay as they were.
 
 === Moving settings to another machine
 
-In *Options → General → Settings transfer*, choose *Export Settings…* to save a versioned
-`.oxsettings` file. The file includes saved preferences and custom rules, filters, themes, and
-language packs from their settings folders. Select *Include recent comparisons, servers, and
-workspaces* to transfer that history as well. Review saved paths after moving to another machine.
+Choose *File → Settings transfer → Export Settings…* to save a versioned `.oxsettings` file. The
+same commands are in the command palette, and under the *Settings transfer* button next to the close button in
+the title bar of the Options dialog, which exports the options as currently edited. The file includes saved preferences and custom rules, filters, themes, and
+language packs from their settings folders. Turn on *Include recent comparisons, servers, and
+workspaces* in the same menu to transfer that history as well. Review saved paths after moving to another machine.
 
-On the destination, choose *Import Settings…*, select the file, and review the confirmation.
+On the destination, choose *File → Settings transfer → Import Settings…*, select the file, and review the confirmation.
 The import replaces preferences, updates custom files with matching names, and keeps a
 `settings-backup-*` folder next to the active settings file. Import enables the new preferences
 immediately. Restart OxideMerge to load imported language packs. Open tabs stay open.

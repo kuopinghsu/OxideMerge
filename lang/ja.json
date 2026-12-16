@@ -1451,6 +1451,8 @@
   "view.dark_mode": "ダーク モード",
   "view.different": "相違",
   "view.edit_markers": "編集マーカー",
+  "view.change_signs": "変更記号",
+  "view.change_signs_contrast": "ハイコントラストでは常に変更記号を表示します。",
   "view.folder_file_pane": "フォルダー一覧の下にファイル比較を表示",
   "view.columns": "列",
   "view.col_side_modified": "各側の更新日時",

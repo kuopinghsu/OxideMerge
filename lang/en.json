@@ -1451,6 +1451,8 @@
   "view.dark_mode": "Dark mode",
   "view.different": "Different",
   "view.edit_markers": "Edit markers",
+  "view.change_signs": "Change signs",
+  "view.change_signs_contrast": "High contrast always shows the change signs.",
   "view.folder_file_pane": "File compare below the folder list",
   "view.columns": "Columns",
   "view.col_side_modified": "Modified on each side",

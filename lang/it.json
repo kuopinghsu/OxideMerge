@@ -1451,6 +1451,8 @@
   "view.dark_mode": "Modalità scura",
   "view.different": "Diversi",
   "view.edit_markers": "Marcatori di modifica",
+  "view.change_signs": "Segni di modifica",
+  "view.change_signs_contrast": "Il contrasto elevato mostra sempre i segni di modifica.",
   "view.folder_file_pane": "Confronto file sotto l'elenco delle cartelle",
   "view.columns": "Colonne",
   "view.col_side_modified": "Modificato su ciascun lato",

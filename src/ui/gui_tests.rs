@@ -17042,3 +17042,231 @@ fn screenshot_click_still_runs_after_a_long_settle() {
     };
     assert!(v.drawer_open);
 }
+
+/// The command palette finds a translated command by its English name: "import" lists
+/// 匯入設定 first.
+#[test]
+fn palette_finds_translated_commands_by_their_english_names() {
+    let mut gui = Gui::start("palette_english_alias", None);
+    gui.app.cfg.language = "zh-TW".into();
+    crate::i18n::set_language("zh-TW");
+    let import = plain(tr(Cmd::ImportSettings.label()));
+    let entries = gui.app.palette_entries();
+    let entry = entries.iter().find(|e| e.label == import).unwrap();
+    assert_eq!(entry.alias, "Import Settings");
+    gui.app.run(Cmd::Palette, &gui.ctx);
+    gui.settle();
+    gui.type_text("import");
+    gui.settle();
+    // The palette's rows: buttons of one height, the first of them on top.
+    let first = gui
+        .widgets
+        .iter()
+        .filter(|w| w.role == accesskit::Role::Button && (w.rect.height() - 32.0).abs() < 0.5)
+        .min_by(|a, b| a.rect.top().total_cmp(&b.rect.top()))
+        .unwrap_or_else(|| panic!("no palette rows\n{}", gui.describe()));
+    assert_eq!(first.label, import, "{}", gui.describe());
+}
+
+/// The command palette does not open over Options: an import run from it would replace the
+/// settings under the Options draft, which OK would then write back over them.
+#[test]
+fn the_palette_does_not_open_over_options() {
+    let mut gui = Gui::start("palette_over_options", None);
+    gui.app.open_options(OptTab::General);
+    gui.settle();
+    gui.key(Modifiers::COMMAND, Key::K);
+    gui.settle();
+    assert!(gui.app.palette.is_none(), "{}", gui.describe());
+}
+
+/// A scroll the view's edges stop altogether leaves a fitted image fitted: it still follows
+/// the window as it changes size.
+#[test]
+fn a_scroll_that_cannot_move_a_fitted_image_keeps_it_fitted() {
+    let dir = tempfile::tempdir().unwrap();
+    // Taller than wide: fitted, it fills the height, so scrolling up and down has nowhere to go.
+    let paths: Vec<_> = (0..2u8)
+        .map(|i| {
+            let path = dir.path().join(format!("{i}.png"));
+            image::RgbaImage::from_pixel(40, 1500, image::Rgba([i * 200, 0, 0, 255]))
+                .save(&path)
+                .unwrap();
+            path
+        })
+        .collect();
+    let mut gui = Gui::start(
+        "fitted_image_scroll",
+        Some(OpenRequest {
+            paths,
+            ..Default::default()
+        }),
+    );
+    gui.settle();
+    let zoom = |gui: &Gui| {
+        let Content::Image(v) = &gui.app.tabs[0].content else {
+            panic!("image view");
+        };
+        v.status_line()
+    };
+    let before = zoom(&gui);
+    let middle = (gui.screen / 2.0).to_pos2();
+    gui.wheel(middle, -120.0);
+    gui.settle();
+    assert_eq!(zoom(&gui), before, "the scroll moved nothing");
+    gui.screen.y += 200.0;
+    gui.settle();
+    assert_ne!(zoom(&gui), before, "the image follows the taller window");
+}
+
+/// The title bar's search box looks like a field: typing into it while it has the keyboard opens
+/// the palette with what was typed, and the typing goes on there.
+#[test]
+fn typing_into_the_title_search_box_opens_the_palette_with_the_text() {
+    let mut gui = Gui::start("title_search_typing", None);
+    gui.settle();
+    let tip = Cmd::Palette.tip();
+    gui.tab_to("the search box", |w| {
+        w.role == accesskit::Role::Button && w.label == tip && w.rect.width() > 100.0
+    });
+    assert!(gui.app.palette.is_none());
+    gui.type_text("ima");
+    gui.settle();
+    let query = |gui: &Gui| {
+        gui.app
+            .palette
+            .as_ref()
+            .map(|(p, _)| p.query().to_string())
+            .unwrap_or_else(|| panic!("no palette\n{}", gui.describe()))
+    };
+    assert_eq!(query(&gui), "ima");
+    // The palette's field has the keyboard, its caret after what was typed.
+    gui.type_text("ge");
+    gui.settle();
+    assert_eq!(query(&gui), "image");
+}
+
+/// The title bar's search box as the tests find it: its button, wide or an icon.
+fn title_search(gui: &Gui) -> Widget {
+    let tip = Cmd::Palette.tip();
+    gui.widgets
+        .iter()
+        .find(|w| w.role == accesskit::Role::Button && w.label == tip)
+        .cloned()
+        .unwrap_or_else(|| panic!("no search box\n{}", gui.describe()))
+}
+
+/// With the pointer on the search box and no field or text pane taking the keyboard, typing
+/// opens the palette with what was typed.
+#[test]
+fn typing_with_the_pointer_on_the_search_box_opens_the_palette() {
+    let mut gui = Gui::start("title_search_hover", None);
+    gui.settle();
+    let search = title_search(&gui);
+    gui.events.push(Event::PointerMoved(search.rect.center()));
+    gui.frames(2);
+    gui.type_text("ima");
+    gui.settle();
+    let query = gui.app.palette.as_ref().map(|(p, _)| p.query().to_string());
+    assert_eq!(query.as_deref(), Some("ima"), "{}", gui.describe());
+}
+
+/// A text pane with a caret keeps its typing, wherever the pointer is.
+#[test]
+fn the_search_box_leaves_typing_to_a_text_pane_with_a_caret() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), &[("a.txt", "one\n"), ("b.txt", "two\n")]);
+    let mut gui = Gui::start(
+        "title_search_caret",
+        compare(&[dir.path().join("a.txt"), dir.path().join("b.txt")]),
+    );
+    gui.settle();
+    text_view_mut(&mut gui).place_caret(1, (0, 0), false);
+    gui.frames(2);
+    let search = title_search(&gui);
+    gui.events.push(Event::PointerMoved(search.rect.center()));
+    gui.frames(2);
+    gui.type_text("x");
+    gui.settle();
+    assert!(gui.app.palette.is_none(), "{}", gui.describe());
+    assert_eq!(gui.text_view().panes[1].doc.lines[0], "xtwo");
+}
+
+/// A narrow window shows a search icon where the search box was, before the other buttons,
+/// and keeps it while they are left out for want of room.
+#[test]
+fn a_narrow_window_shows_a_search_icon_in_place_of_the_box() {
+    let mut gui = Gui::start("title_search_narrow", None);
+    gui.screen = egui::vec2(760.0, 600.0);
+    gui.settle();
+    let search = title_search(&gui);
+    assert!(search.rect.width() < 60.0, "{:?}", search.rect);
+    let options = tr("menu.options").trim_end_matches(['.', '…']);
+    let options = gui
+        .widgets
+        .iter()
+        .find(|w| w.role == accesskit::Role::Button && w.label == options)
+        .unwrap_or_else(|| panic!("no Options button\n{}", gui.describe()));
+    assert!(
+        search.rect.right() <= options.rect.left(),
+        "{:?} {:?}",
+        search.rect,
+        options.rect
+    );
+}
+
+/// `?` typed into the search box searches for it: Help, which `?` opens elsewhere, stays shut.
+#[test]
+fn a_question_mark_typed_into_the_search_box_does_not_open_help() {
+    let mut gui = Gui::start("title_search_question", None);
+    gui.settle();
+    let search = title_search(&gui);
+    gui.events.push(Event::PointerMoved(search.rect.center()));
+    gui.frames(2);
+    for pressed in [true, false] {
+        gui.events.push(Event::Key {
+            key: Key::Questionmark,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        if pressed {
+            gui.events.push(Event::Text("?".into()));
+        }
+        gui.frame();
+    }
+    gui.settle();
+    assert!(!gui.app.help, "{}", gui.describe());
+    let query = gui.app.palette.as_ref().map(|(p, _)| p.query().to_string());
+    assert_eq!(query.as_deref(), Some("?"));
+}
+
+/// Hex digits typed into a binary compare's chosen side stay there, wherever the pointer is.
+#[test]
+fn the_search_box_leaves_hex_typing_to_a_binary_compare() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.bin"), dir.path().join("b.bin"));
+    std::fs::write(&a, [0u8, 1, 2, 3]).unwrap();
+    std::fs::write(&b, [0u8, 1, 9, 3]).unwrap();
+    let mut gui = Gui::start(
+        "title_search_binary",
+        Some(OpenRequest {
+            paths: vec![a, b],
+            kind: Some(FileKind::Binary),
+            ..Default::default()
+        }),
+    );
+    gui.settle();
+    let Content::Binary(v) = &mut gui.app.tabs[0].content else {
+        panic!("binary view");
+    };
+    v.pane = Some(1);
+    gui.frames(2);
+    let search = title_search(&gui);
+    gui.events.push(Event::PointerMoved(search.rect.center()));
+    gui.frames(2);
+    gui.type_text("4");
+    gui.settle();
+    assert!(gui.app.palette.is_none(), "{}", gui.describe());
+}

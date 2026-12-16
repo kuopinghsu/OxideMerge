@@ -7,8 +7,14 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Added
 
-- **Export Settings…** and **Import Settings…** under **Options → General → Settings transfer**
-  move saved preferences, custom comparison rules, filters, themes, and language packs between
+- **View → Text compare → Change signs** turns the `~`, `+`, `−`, `↕` and `!` signs beside the line
+  numbers of changed lines on or off. They are off by default, which gives the gutter its width
+  back, and always on with High contrast, where the kind of change must not rest on color alone.
+- The command palette also matches the English names of commands and settings when the
+  interface is in another language: `import` finds 匯入設定, with the English name shown dimmed
+  beside it.
+- **Export Settings…** and **Import Settings…** under **File → Settings transfer** (also in the
+  command palette, and behind the **Settings transfer** button in the Options title bar) move saved preferences, custom comparison rules, filters, themes, and language packs between
   machines in one `.oxsettings` file. Recent comparisons, server entries, and workspaces are
   optional. Import backs up the destination settings before applying the bundle, shows the backup
   path, replaces earlier successful-import backups, and keeps open tabs in place. Export includes
@@ -21,6 +27,18 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- Typing into the title bar's **Search commands** box, with the keyboard or the pointer on it,
+  opens the command palette with what you typed, and typing goes on there; before, it took a
+  click or Enter first. A text pane or field that has the keyboard keeps its typing. In a narrow
+  window the box becomes a search icon in its own place, kept while other buttons give way,
+  rather than a palette icon beside Help.
+- The command palette no longer lists names whose letters only turn up scattered inside other
+  words: after its first character, what you type matches right after the last match or at the
+  start of a word. `image` finds Compare as: Image but no longer Ignore comment changes, while
+  initials such as `nd` for Next Difference still work. Chinese and Japanese match any of their
+  characters.
+- Image comparisons keep the images in view: dragging, scrolling and zooming stop where a
+  zoomed-in image's edge meets the view's edge, and an image smaller than the view stays centered in it.
 - On Windows the interface and code text look the size and weight they do on macOS. The
   interface is Segoe UI at 9.75 pt (13 points, as San Francisco on macOS; was 10.5 pt). Code is
   Cascadia Mono at 9 pt (12 points, as SF Mono on macOS; was 11 pt), drawn at weight 300 rather

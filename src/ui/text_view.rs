@@ -5328,6 +5328,11 @@ impl TextView {
         self.caret.is_some() && !self.table_mode && !self.shows_inline()
     }
 
+    /// Whether typed characters are taken here: by the caret or by a column selection.
+    pub fn takes_typing(&self) -> bool {
+        self.takes_text() || self.col_sel.is_some()
+    }
+
     /// Whether typed characters would go into the caret's pane, which is not read-only, so
     /// shortcuts that type a character (Option+letter on macOS) must leave it alone.
     pub fn types_into_pane(&self) -> bool {
@@ -15076,9 +15081,11 @@ impl TextView {
             .len()
             .max(3);
         // The bookmark and edit marks, then a column for the sign of a changed line, so that
-        // what changed is told apart without its color, then the line number.
+        // what changed is told apart without its color, when signs are shown, then the line
+        // number.
+        let signs = cfg.change_signs();
         let gutter_w = SIGN_X
-            + char_w
+            + if signs { char_w } else { 0.0 }
             + if cfg.show_line_numbers {
                 (digits as f32 + 0.5) * char_w + 6.0
             } else {
@@ -15622,7 +15629,7 @@ impl TextView {
                         c.ui.accent,
                     );
                 }
-                if let Some(sign) = self.row_sign(r, p).filter(|_| seg == 0) {
+                if let Some(sign) = self.row_sign(r, p).filter(|_| signs && seg == 0) {
                     gp.text(
                         pos2(x0 + SIGN_X + char_w / 2.0, y + row_h / 2.0),
                         Align2::CENTER_CENTER,

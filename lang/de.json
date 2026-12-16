@@ -1451,6 +1451,8 @@
   "view.dark_mode": "Dunkler Modus",
   "view.different": "Unterschiedlich",
   "view.edit_markers": "Bearbeitungsmarkierungen",
+  "view.change_signs": "Änderungszeichen",
+  "view.change_signs_contrast": "Bei hohem Kontrast werden die Änderungszeichen immer angezeigt.",
   "view.folder_file_pane": "Dateivergleich unter der Ordnerliste",
   "view.columns": "Spalten",
   "view.col_side_modified": "Geändert auf jeder Seite",

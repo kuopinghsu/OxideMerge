@@ -92,6 +92,10 @@ pub enum Cmd {
     ComparisonDiagnostics,
     /// Tools → Operation History: unfinished syncs and abandoned session snapshots.
     OperationHistory,
+    /// File → Settings transfer → Export: saves the settings and custom files to one file.
+    ExportSettings,
+    /// File → Settings transfer → Import: replaces the settings with an exported file's.
+    ImportSettings,
     /// Indent (false) or outdent (true) the selected lines.
     Indent(bool),
     /// Put a copy of the selected lines under them.
@@ -199,6 +203,8 @@ impl Cmd {
             Statistics => "menu.statistics",
             ComparisonDiagnostics => "menu.comparison_diagnostics",
             OperationHistory => "menu.operation_history",
+            ExportSettings => "opt.settings_export",
+            ImportSettings => "opt.settings_import",
             Indent(false) => "cmd.indent",
             Indent(true) => "cmd.outdent",
             DuplicateLines => "cmd.duplicate_lines",
@@ -244,7 +250,8 @@ impl Cmd {
             ShowView(ViewMode::Formatted) => Icon::File,
             ShowView(ViewMode::Semantic) => Icon::Method,
             ShowView(ViewMode::Tree) => Icon::ExpandAll,
-            HtmlReport => Icon::Export,
+            HtmlReport | ExportSettings => Icon::Export,
+            ImportSettings => Icon::Folder,
             GitCompare | TakeBoth(_) | AllDiffs | SyncPoint => Icon::Compare,
             Statistics
             | ComparisonDiagnostics
@@ -547,6 +554,8 @@ pub const PALETTE: &[Cmd] = {
         Statistics,
         ComparisonDiagnostics,
         OperationHistory,
+        ExportSettings,
+        ImportSettings,
         Indent(false),
         Indent(true),
         DuplicateLines,

@@ -1451,6 +1451,8 @@
   "view.dark_mode": "어두운 모드",
   "view.different": "다름",
   "view.edit_markers": "편집 표시",
+  "view.change_signs": "변경 기호",
+  "view.change_signs_contrast": "고대비에서는 변경 기호가 항상 표시됩니다.",
   "view.folder_file_pane": "폴더 목록 아래에 파일 비교 표시",
   "view.columns": "열",
   "view.col_side_modified": "각 쪽의 수정 날짜",

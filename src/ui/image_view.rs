@@ -348,6 +348,24 @@ impl ImageView {
         }
     }
 
+    /// Keeps the images in the view of `view` points: an image larger than the view along an
+    /// axis covers it there, leaving no empty space beside it, and a smaller one is centered,
+    /// as fitting places it. So no drag, scroll or zoom moves an image out of the window, and
+    /// a fitted image, which cannot move, stays fitted.
+    fn clamp_offsets(&mut self, view: Vec2, img: Vec2) {
+        let shown = img * self.zoom;
+        let clamp = |o: f32, view: f32, shown: f32| {
+            if shown > view {
+                o.clamp(view - shown, 0.0)
+            } else {
+                ((view - shown) / 2.0).round()
+            }
+        };
+        for o in &mut self.offsets {
+            *o = vec2(clamp(o.x, view.x, shown.x), clamp(o.y, view.y, shown.y));
+        }
+    }
+
     /// Zooms to `zoom`, keeping the place at `local` (from a pane's top left) where it is.
     fn zoom_about(&mut self, zoom: f32, local: Vec2) {
         let new = zoom.clamp(0.02, 64.0);
@@ -829,6 +847,8 @@ impl ImageView {
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Image, true, tr("help.image_compare"))
         });
+        // A move the edges of the view stop altogether leaves fitted images fitted.
+        let before = (self.fitted, self.zoom, self.offsets.clone());
         if resp.drag_started() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 self.drag_pane = pane_at(pos.x);
@@ -869,6 +889,10 @@ impl ImageView {
             if factor != 1.0 {
                 self.zoom_about(self.zoom * factor, hover - view_of(pane).min);
             }
+        }
+        self.clamp_offsets(view_size, img_size);
+        if before.0 && self.zoom == before.1 && self.offsets == before.2 {
+            self.fitted = true;
         }
         let offset_of = |offsets: &[Vec2], pane: usize| offsets[pane.min(offsets.len() - 1)];
 
@@ -2246,6 +2270,37 @@ mod tests {
         v.set_prefs(linked);
         assert_eq!(v.offsets, [vec2(1.0, 2.0); 2]);
         assert_eq!(v.prefs, linked);
+    }
+
+    /// Dragging, scrolling and zooming never take an image out of the view: a large one keeps
+    /// covering it, a small one stays centered in it.
+    #[test]
+    fn images_stay_in_the_view_however_they_are_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..2u8)
+            .map(|i| {
+                let path = dir.path().join(format!("{i}.png"));
+                RgbaImage::from_pixel(100, 50, image::Rgba([i * 200, 0, 0, 255]))
+                    .save(&path)
+                    .unwrap();
+                path
+            })
+            .collect();
+        let mut v = ImageView::load(paths, &Config::default()).unwrap();
+        let view = vec2(200.0, 200.0);
+        let img = vec2(100.0, 50.0);
+
+        // Zoomed in to 400 x 200 on a 200 x 200 view: wider than the view, as tall as it.
+        v.zoom = 4.0;
+        v.offsets = vec![vec2(500.0, -900.0), vec2(-500.0, 900.0)];
+        v.clamp_offsets(view, img);
+        assert_eq!(v.offsets, [vec2(0.0, 0.0), vec2(-200.0, 0.0)]);
+
+        // Zoomed out to 50 x 25: centered, wherever it was moved.
+        v.zoom = 0.5;
+        v.offsets = vec![vec2(-30.0, 400.0), vec2(60.0, 70.0)];
+        v.clamp_offsets(view, img);
+        assert_eq!(v.offsets, [vec2(75.0, 88.0); 2]);
     }
 
     /// In a short view the list of regions drops its thumbnails, then itself, so the images

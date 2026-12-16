@@ -799,6 +799,9 @@ pub struct Config {
     pub show_line_detail: bool,
     /// Text compares mark lines edited or copied since the files were opened.
     pub show_edit_markers: bool,
+    /// Text compares put a sign beside the number of a changed line (`~`, `+`, `−`, `↕`, `!`),
+    /// which tells the kind of change without its color. High contrast shows them as well.
+    pub show_change_signs: bool,
     /// Folder compares show the selected file's differences below the list.
     pub folder_file_pane: bool,
     /// The columns a folder compare's list shows besides the name, and how sizes are written.
@@ -887,6 +890,7 @@ impl Default for Config {
             backup_on_save: false,
             show_line_detail: false,
             show_edit_markers: true,
+            show_change_signs: false,
             folder_file_pane: false,
             folder_columns: FolderColumns::default(),
             session: Vec::new(),
@@ -998,6 +1002,12 @@ fn sanitize_tab_layout(value: &mut serde_json::Value) {
 }
 
 impl Config {
+    /// Whether text compares show the signs of changed lines: when asked for, and always with
+    /// high contrast, where the kind of change must not rest on color alone.
+    pub fn change_signs(&self) -> bool {
+        self.show_change_signs || self.high_contrast
+    }
+
     /// Puts the text compare's sizes back inside their ranges.
     pub fn clamp_text_sizes(&mut self) {
         self.connector_width = self.connector_width.clamp(CONNECTOR_MIN, CONNECTOR_MAX);
@@ -1354,6 +1364,20 @@ pub fn unreadable_message(file: &std::path::Path, kept: Option<&std::path::Path>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn change_signs_are_off_by_default_and_on_with_high_contrast() {
+        let mut c = Config::default();
+        assert!(!c.change_signs());
+        c.high_contrast = true;
+        assert!(c.change_signs());
+        c.high_contrast = false;
+        c.show_change_signs = true;
+        assert!(c.change_signs());
+        // A settings file from before the option keeps the gutter clean.
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert!(!old.show_change_signs);
+    }
 
     #[test]
     fn pinned_recent_comparisons_outlast_newer_ones_and_clearing() {

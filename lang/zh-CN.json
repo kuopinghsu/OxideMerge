@@ -1451,6 +1451,8 @@
   "view.dark_mode": "深色模式",
   "view.different": "不同",
   "view.edit_markers": "编辑标记",
+  "view.change_signs": "变更符号",
+  "view.change_signs_contrast": "高对比度模式下始终显示变更符号。",
   "view.folder_file_pane": "文件夹列表下方显示文件比较",
   "view.columns": "列",
   "view.col_side_modified": "各侧的修改时间",
