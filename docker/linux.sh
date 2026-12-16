@@ -6,6 +6,9 @@ set -euo pipefail
 . /src/docker/servers.sh
 
 if [ "$(id -u)" = 0 ]; then
+  # The crate downloads are a volume kept between runs: whatever a run as root left in it,
+  # `tester` could not update, and copy_registry would fail on it.
+  find "$CARGO_HOME/registry" ! -user tester -exec chown -h tester:tester {} +
   start_servers
   exec runuser -u tester -- env -i PATH="$PATH" HOME=/home/tester USER=tester LOGNAME=tester \
     LANG="$LANG" LC_ALL="$LC_ALL" CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \
