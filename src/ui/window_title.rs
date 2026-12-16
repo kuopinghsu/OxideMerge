@@ -213,9 +213,13 @@ fn components(path: &str) -> Option<Vec<String>> {
     } else {
         path.split(['/', '\\']).map(str::to_string).collect()
     };
+    // A drive is left out only where it is one: first in a local path.
+    let local = !path.contains("://");
     let parts: Vec<String> = parts
         .into_iter()
-        .filter(|p| !p.is_empty() && p != "." && !is_drive(p))
+        .enumerate()
+        .filter(|(i, p)| !p.is_empty() && p != "." && !(local && *i == 0 && is_drive(p)))
+        .map(|(_, p)| p)
         .collect();
     (!parts.is_empty()).then_some(parts)
 }
@@ -240,22 +244,37 @@ fn safe_label(label: &str) -> Option<String> {
     if label.is_empty() {
         return None;
     }
-    let words: Vec<String> = label
-        .split(' ')
-        .map(|w| {
-            let looks_like_path = w.contains("://")
-                || w.starts_with('/')
-                || w.starts_with('\\')
-                || w.starts_with("~/")
-                || w.get(..2)
-                    .is_some_and(|d| is_drive(d) && w[2..].starts_with(['\\', '/']));
-            if looks_like_path {
-                safe_name(w).unwrap_or_default()
-            } else {
-                w.to_string()
-            }
-        })
-        .collect();
+    let looks_like_path = |w: &str| {
+        w.contains("://")
+            || w.starts_with('/')
+            || w.starts_with('\\')
+            || w.starts_with("~/")
+            || w.get(..2)
+                .is_some_and(|d| is_drive(d) && w[2..].starts_with(['\\', '/']))
+    };
+    let all: Vec<&str> = label.split(' ').collect();
+    let mut words: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < all.len() {
+        let w = all[i];
+        i += 1;
+        if !looks_like_path(w) {
+            words.push(w.to_string());
+            continue;
+        }
+        // A path may have spaces in it: it goes on to the last word with a folder separator
+        // before the next path (`/home/me/My Big Docs/a.c`).
+        let run = all[i..]
+            .iter()
+            .position(|n| looks_like_path(n))
+            .map_or(all.len(), |k| i + k);
+        let end = (i..run)
+            .rev()
+            .find(|&k| all[k].contains(['/', '\\']))
+            .map_or(i, |k| k + 1);
+        words.push(safe_name(&all[i - 1..end].join(" ")).unwrap_or_default());
+        i = end;
+    }
     let label = words.join(" ").trim().to_string();
     (!label.is_empty()).then_some(label)
 }
@@ -531,6 +550,40 @@ mod tests {
             workspace: None,
         };
         assert_eq!(format(&s, &en()), "merged → out.c — OxideMerge");
+    }
+
+    #[test]
+    fn paths_with_spaces_in_labels_show_only_filenames() {
+        for (label, shown) in [
+            ("merged → /home/me/My Docs/secret/out.c", "merged → out.c"),
+            (
+                "merged → /home/me/My Big Docs/out.c (HEAD)",
+                "merged → out.c (HEAD)",
+            ),
+            (
+                "C:\\Users\\me\\My Files\\a.txt vs /b/c d/e.txt",
+                "a.txt vs e.txt",
+            ),
+            ("/a/My File.txt", "My File.txt"),
+        ] {
+            assert_eq!(safe_label(label).as_deref(), Some(shown), "{label}");
+        }
+    }
+
+    #[test]
+    fn only_a_leading_drive_is_left_out() {
+        assert_eq!(
+            components("/srv/a:/x.txt"),
+            Some(vec!["srv".into(), "a:".into(), "x.txt".into()])
+        );
+        assert_eq!(
+            components("C:\\a\\f.c"),
+            Some(vec!["a".into(), "f.c".into()])
+        );
+        assert_eq!(
+            components("https://h/c:/f"),
+            Some(vec!["h".into(), "c:".into(), "f".into()])
+        );
     }
 
     #[test]

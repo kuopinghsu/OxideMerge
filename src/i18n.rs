@@ -210,6 +210,12 @@ pub fn set_language(code: &str) {
     set_current(Some((code, table)));
 }
 
+/// The built-in language files: their codes and text.
+#[cfg(test)]
+pub(crate) fn embedded_tables() -> &'static [(&'static str, &'static str)] {
+    EMBEDDED
+}
+
 pub fn current_language() -> &'static str {
     current().map(|(c, _)| c).unwrap_or("en")
 }

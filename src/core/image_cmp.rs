@@ -49,10 +49,6 @@ const FAINTEST: u8 = 96;
 pub fn compare(images: &[&RgbaImage], threshold: u8, block_size: u32) -> ImageDiff {
     let width = images.iter().map(|i| i.width()).max().unwrap_or(0);
     let height = images.iter().map(|i| i.height()).max().unwrap_or(0);
-    let bs = block_size.max(1);
-    let bx = width.div_ceil(bs).max(1);
-    let by = height.div_ceil(bs).max(1);
-    let mut blocks = vec![false; (bx * by) as usize];
     let mut mask = Vec::with_capacity(width as usize * height as usize);
     let mut diff_pixels = 0u64;
     let first = images[0];
@@ -94,11 +90,10 @@ pub fn compare(images: &[&RgbaImage], threshold: u8, block_size: u32) -> ImageDi
             mask.push(d);
             if d {
                 diff_pixels += 1;
-                blocks[((y / bs) * bx + x / bs) as usize] = true;
             }
         }
     }
-    let regions = regions(&blocks, bx, by, bs, width, height);
+    let regions = group(&mask, width, height, block_size);
     ImageDiff {
         width,
         height,
@@ -107,6 +102,227 @@ pub fn compare(images: &[&RgbaImage], threshold: u8, block_size: u32) -> ImageDi
         regions,
         diff_image,
     }
+}
+
+/// The comparison of two images whose rows were lined up first: see [`compare_aligned`].
+pub struct AlignedDiff {
+    /// As [`compare`] makes it, on the first image: its mask is that image's differing
+    /// pixels; its regions are each region's box on the first image, or on the second where
+    /// the region has no rows of the first; its difference image is of the first image and
+    /// the rows of the second lined up with them.
+    pub diff: ImageDiff,
+    /// Each image's differing pixels, where they are in it, row by row.
+    pub masks: [Vec<bool>; 2],
+    /// Each region's box on each image, round its differing pixels there; `None` where the
+    /// region has no rows of that image.
+    pub panes: Vec<[Option<[u32; 4]>; 2]>,
+    /// How many pixels of each region differ.
+    pub pixels: Vec<u64>,
+}
+
+/// The fewest rows content may move up or down, beyond the difference in height, for it to
+/// be lined up: see [`compare_aligned`]. Taller images may move a sixteenth of their height,
+/// up to [`ALIGN_MAX_SLACK`].
+const ALIGN_SLACK: usize = 64;
+
+/// The most rows content may move up or down beyond the difference in height: more would
+/// make lining up the rows of a tall image slow.
+const ALIGN_MAX_SLACK: usize = 256;
+
+/// The most columns of a row looked at to tell how alike two rows are.
+const ALIGN_SAMPLES: usize = 128;
+
+/// The most rows × moves weighed in lining up rows, each move costing up to
+/// [`ALIGN_SAMPLES`] pixels compared; past it, rows are not lined up.
+const ALIGN_MAX_CELLS: usize = 6_000_000;
+
+/// Compares two images of the same width with their rows lined up first, as a text compare
+/// lines up lines, so content that only moved up or down is not a difference. Rows need not
+/// be the same to be lined up, only alike: text drawn again, a shade off, still pairs with
+/// its row. Of the ways to pair the rows, the one taken leaves the fewest pixels differing,
+/// a row left without a partner counting as half its pixels. Paired rows are compared pixel
+/// by pixel; of a row only one image has, what stands out from its background differs, or
+/// the whole row where it is all one color.
+/// `None` for images of different widths, whose rows cannot be the same, or too tall to
+/// line up.
+pub fn compare_aligned(
+    a: &RgbaImage,
+    b: &RgbaImage,
+    threshold: u8,
+    block_size: u32,
+) -> Option<AlignedDiff> {
+    if a.width() != b.width() {
+        return None;
+    }
+    let w = a.width();
+    let pairs = line_up_rows(a, b, threshold)?;
+    // The rows side by side: a row of each image, or of one where the other has none; rows
+    // with every pixel the same need no compare.
+    let rows: Vec<(Option<u32>, Option<u32>, bool)> = pairs
+        .into_iter()
+        .map(|(ya, yb)| {
+            let same = match (ya, yb) {
+                (Some(ya), Some(yb)) => row_bytes(a, ya) == row_bytes(b, yb),
+                _ => false,
+            };
+            (ya, yb, same)
+        })
+        .collect();
+    let n = rows.len() as u32;
+    let mut aligned = vec![false; w as usize * rows.len()];
+    for (r, &(ya, yb, same)) in rows.iter().enumerate() {
+        let line = &mut aligned[r * w as usize..(r + 1) * w as usize];
+        match (ya, yb) {
+            _ if same => {}
+            (Some(ya), Some(yb)) => {
+                for (x, d) in (0..w).zip(line.iter_mut()) {
+                    *d = differs(
+                        Some(a.get_pixel(x, ya).0),
+                        Some(b.get_pixel(x, yb).0),
+                        threshold,
+                    );
+                }
+            }
+            // A row only one image has: what is on it, set off from its background, as a
+            // line only one text has. A row of one color, a gap that was added or taken out,
+            // is all of it.
+            (Some(y), None) => one_sided(a, y, threshold, line),
+            (None, Some(y)) => one_sided(b, y, threshold, line),
+            (None, None) => {}
+        }
+    }
+    let mut masks = [a, b].map(|img| vec![false; w as usize * img.height() as usize]);
+    let mut panes = Vec::new();
+    let mut pixels = Vec::new();
+    let mut boxes = Vec::new();
+    for [rx, ry, rw, rh] in group(&aligned, w, n, block_size) {
+        let mut pane: [Option<[u32; 4]>; 2] = [None, None];
+        let mut count = 0u64;
+        for r in ry..ry + rh {
+            let (ya, yb, _) = rows[r as usize];
+            for x in rx..rx + rw {
+                if !aligned[(r * w + x) as usize] {
+                    continue;
+                }
+                count += 1;
+                for (p, y) in [ya, yb].into_iter().enumerate() {
+                    let Some(y) = y else { continue };
+                    masks[p][(y * w + x) as usize] = true;
+                    pane[p] = Some(match pane[p] {
+                        None => [x, y, x, y],
+                        Some([x0, y0, x1, y1]) => [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
+                    });
+                }
+            }
+        }
+        let pane = pane.map(|b| b.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0 + 1, y1 - y0 + 1]));
+        let Some(shared) = pane[0].or(pane[1]) else {
+            continue;
+        };
+        boxes.push(shared);
+        panes.push(pane);
+        pixels.push(count);
+    }
+    // The difference image is of the first image, with the second's rows lined up with its.
+    let mut partner = vec![None; a.height() as usize];
+    for &(ya, yb, _) in &rows {
+        if let Some(ya) = ya {
+            partner[ya as usize] = yb;
+        }
+    }
+    let mut diff_image = RgbaImage::new(w.max(1), a.height().max(1));
+    for y in 0..a.height() {
+        for x in 0..w {
+            let p0 = a.get_pixel(x, y).0;
+            let out = match partner[y as usize] {
+                Some(yb) => diff_color(p0, b.get_pixel(x, yb).0, threshold),
+                None => [255, 0, 255, 255],
+            };
+            diff_image.put_pixel(x, y, image::Rgba(out));
+        }
+    }
+    let diff_pixels = aligned.iter().filter(|d| **d).count() as u64;
+    Some(AlignedDiff {
+        diff: ImageDiff {
+            width: w,
+            height: a.height(),
+            mask: masks[0].clone(),
+            diff_pixels,
+            regions: boxes,
+            diff_image,
+        },
+        masks,
+        panes,
+        pixels,
+    })
+}
+
+/// Marks in `line` the pixels of row `y` of `img`, a row the other image has not, that stand
+/// out from the row's most common color; all of them for a row of one color.
+fn one_sided(img: &RgbaImage, y: u32, threshold: u8, line: &mut [bool]) {
+    let mut counts: std::collections::HashMap<[u8; 4], u32> = std::collections::HashMap::new();
+    for x in 0..img.width() {
+        *counts.entry(img.get_pixel(x, y).0).or_default() += 1;
+    }
+    let background = counts.into_iter().max_by_key(|&(_, n)| n).map(|(p, _)| p);
+    let mut any = false;
+    for (x, d) in (0..img.width()).zip(line.iter_mut()) {
+        *d = differs(Some(img.get_pixel(x, y).0), background, threshold);
+        any |= *d;
+    }
+    if !any {
+        line.fill(true);
+    }
+}
+
+/// The color of the difference image where the first image is `a` and another is `b`.
+fn diff_color(a: [u8; 4], b: [u8; 4], threshold: u8) -> [u8; 4] {
+    if differs(Some(a), Some(b), threshold) {
+        let v = apart(Some(a), Some(b));
+        let rest = 255 - FAINTEST - (v as u32 * (255 - FAINTEST as u32) / 255) as u8;
+        [255, rest, rest, 255]
+    } else {
+        let g = ((a[0] as u32 + a[1] as u32 + a[2] as u32) / 3) as u8;
+        let g = 128 + g / 2;
+        [g, g, g, 255]
+    }
+}
+
+/// The block size that picks one for each comparison: see [`group`].
+pub const AUTO_BLOCK: u32 = 0;
+
+/// The block sizes [`AUTO_BLOCK`] tries, smallest first.
+const AUTO_BLOCKS: [u32; 4] = [4, 8, 16, 32];
+
+/// The most regions [`AUTO_BLOCK`] settles for: past it, a larger block is tried.
+const AUTO_MAX_REGIONS: usize = 150;
+
+/// The regions of the pixels set in `mask`, a `w` × `h` image's: blocks of `block_size`
+/// pixels with one set join those beside them. [`AUTO_BLOCK`] takes the smallest of
+/// [`AUTO_BLOCKS`] that makes no more than [`AUTO_MAX_REGIONS`]: small blocks keep apart
+/// changes that lie close together, as controls on a screenshot, but where changes are
+/// everywhere, as text drawn again, they make too many regions to tell apart.
+fn group(mask: &[bool], w: u32, h: u32, block_size: u32) -> Vec<[u32; 4]> {
+    let by_size = |bs: u32| {
+        let (bx, by) = (w.div_ceil(bs).max(1), h.div_ceil(bs).max(1));
+        let mut blocks = vec![false; (bx * by) as usize];
+        for (i, _) in mask.iter().enumerate().filter(|(_, d)| **d) {
+            let (x, y) = (i as u32 % w.max(1), i as u32 / w.max(1));
+            blocks[((y / bs) * bx + x / bs) as usize] = true;
+        }
+        regions(&blocks, bx, by, bs, w, h)
+    };
+    if block_size != AUTO_BLOCK {
+        return by_size(block_size);
+    }
+    let mut found = Vec::new();
+    for bs in AUTO_BLOCKS {
+        found = by_size(bs);
+        if found.len() <= AUTO_MAX_REGIONS {
+            break;
+        }
+    }
+    found
 }
 
 fn regions(blocks: &[bool], bx: u32, by: u32, bs: u32, w: u32, h: u32) -> Vec<[u32; 4]> {
@@ -148,6 +364,131 @@ fn regions(blocks: &[bool], bx: u32, by: u32, bs: u32, w: u32, h: u32) -> Vec<[u
     out
 }
 
+/// The bytes of row `y` of `img`.
+fn row_bytes(img: &RgbaImage, y: u32) -> &[u8] {
+    let row = img.width() as usize * 4;
+    &img.as_raw()[y as usize * row..(y as usize + 1) * row]
+}
+
+/// The rows of `a` and `b` paired, top to bottom: a row of each, or of one where the other
+/// has none. Weighs every way of pairing them with content moved at most [`ALIGN_SLACK`]
+/// rows (or a sixteenth of the height, up to [`ALIGN_MAX_SLACK`]) beyond the difference in
+/// height, and takes the one
+/// with the fewest sampled pixels differing, a row without a partner costing half a row.
+/// `None` when that is too much to weigh.
+fn line_up_rows(
+    a: &RgbaImage,
+    b: &RgbaImage,
+    threshold: u8,
+) -> Option<Vec<(Option<u32>, Option<u32>)>> {
+    let (na, nb) = (a.height() as usize, b.height() as usize);
+    let w = a.width() as usize;
+    let step = w.div_ceil(ALIGN_SAMPLES).max(1);
+    let columns: Vec<usize> = (0..w).step_by(step).collect();
+    let sample = |img: &RgbaImage| -> Vec<u32> {
+        (0..img.height())
+            .flat_map(|y| {
+                columns
+                    .iter()
+                    .map(move |&x| u32::from_ne_bytes(img.get_pixel(x as u32, y).0))
+            })
+            .collect()
+    };
+    let (sa, sb) = (sample(a), sample(b));
+    let k = columns.len();
+    let slack = ALIGN_SLACK.max(na.max(nb) / 16).min(ALIGN_MAX_SLACK);
+    // Moves j - i from `lo` to `hi` are weighed.
+    let lo = -(slack as isize) + (nb as isize - na as isize).min(0);
+    let hi = slack as isize + (nb as isize - na as isize).max(0);
+    let band = (hi - lo + 1) as usize;
+    if (na + 1).saturating_mul(band) > ALIGN_MAX_CELLS {
+        return None;
+    }
+    let gap = (k as u32).div_ceil(2).max(1);
+    let differ = |i: usize, j: usize| -> u32 {
+        let (ra, rb) = (&sa[i * k..(i + 1) * k], &sb[j * k..(j + 1) * k]);
+        let pairs = ra.iter().zip(rb);
+        // At no threshold a pixel differs when any byte does: one compare of the four.
+        if threshold == 0 {
+            return pairs.filter(|(p, q)| p != q).count() as u32;
+        }
+        pairs
+            .filter(|(p, q)| differs(Some(p.to_ne_bytes()), Some(q.to_ne_bytes()), threshold))
+            .count() as u32
+    };
+    // cost[i][d]: least cost of pairing the first i rows of `a` with the first i + lo + d of
+    // `b`; how[i][d] the last step: 0 paired, 1 a row of `a` alone, 2 a row of `b` alone.
+    const NONE: u32 = u32::MAX;
+    let mut cost = vec![NONE; (na + 1) * band];
+    let mut how = vec![0u8; (na + 1) * band];
+    for i in 0..=na {
+        for d in 0..band {
+            let j = i as isize + lo + d as isize;
+            if j < 0 || j > nb as isize {
+                continue;
+            }
+            let j = j as usize;
+            let at = i * band + d;
+            if i == 0 && j == 0 {
+                cost[at] = 0;
+                continue;
+            }
+            let mut best = (NONE, 0u8);
+            // Paired: from (i - 1, j - 1), the same move.
+            if i > 0 && j > 0 {
+                let c = cost[(i - 1) * band + d];
+                if c != NONE {
+                    best = (c + differ(i - 1, j - 1), 0);
+                }
+            }
+            // A row of `a` alone: from (i - 1, j), one move more.
+            if i > 0 && d + 1 < band {
+                let c = cost[(i - 1) * band + d + 1];
+                if c != NONE && c + gap < best.0 {
+                    best = (c + gap, 1);
+                }
+            }
+            // A row of `b` alone: from (i, j - 1), one move less.
+            if j > 0 && d > 0 {
+                let c = cost[at - 1];
+                if c != NONE && c + gap < best.0 {
+                    best = (c + gap, 2);
+                }
+            }
+            (cost[at], how[at]) = best;
+        }
+    }
+    let end = (nb as isize - na as isize - lo) as usize;
+    if cost[na * band + end] == NONE {
+        return None;
+    }
+    let mut pairs = Vec::with_capacity(na.max(nb));
+    let (mut i, mut d) = (na, end);
+    loop {
+        let j = (i as isize + lo + d as isize) as usize;
+        if i == 0 && j == 0 {
+            break;
+        }
+        match how[i * band + d] {
+            0 => {
+                pairs.push((Some(i as u32 - 1), Some(j as u32 - 1)));
+                i -= 1;
+            }
+            1 => {
+                pairs.push((Some(i as u32 - 1), None));
+                i -= 1;
+                d += 1;
+            }
+            _ => {
+                pairs.push((None, Some(j as u32 - 1)));
+                d -= 1;
+            }
+        }
+    }
+    pairs.reverse();
+    Some(pairs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +514,104 @@ mod tests {
         // Images that are the same have no difference at all.
         let d = compare(&[&a, &a], 0, 8);
         assert_eq!((d.diff_pixels, d.regions), (0, vec![]));
+    }
+
+    /// A striped image, each row its own shade with a white mark at its own place, so that
+    /// every row can be told apart.
+    fn stripes(w: u32, h: u32) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| {
+            if x == y % w {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([(y * 3) as u8, 0, 0, 255])
+            }
+        })
+    }
+
+    /// Rows taken out near the top move everything below them up: lined up, only those rows
+    /// and a pixel that really changed differ, each in its own place on each image.
+    #[test]
+    fn lined_up_rows_leave_out_what_only_moved() {
+        let a = stripes(32, 64);
+        // `b` is `a` without rows 2 to 7, and one pixel changed far below them.
+        let mut b = RgbaImage::new(32, 58);
+        for y in 0..58 {
+            let from = if y < 2 { y } else { y + 6 };
+            for x in 0..32 {
+                b.put_pixel(x, y, *a.get_pixel(x, from));
+            }
+        }
+        b.put_pixel(20, 40, image::Rgba([1, 2, 3, 255]));
+        // Compared where they are, nearly everything below row 2 differs.
+        assert!(compare(&[&a, &b], 0, 8).diff_pixels > 32 * 50);
+        let d = compare_aligned(&a, &b, 0, 8).unwrap();
+        // Of the rows only `a` has, their marks, not their background, differ.
+        assert_eq!(d.diff.diff_pixels, 6 + 1);
+        assert_eq!(
+            d.panes,
+            vec![
+                // The rows only `a` has: none of them are in `b`.
+                [Some([2, 2, 6, 6]), None],
+                // The changed pixel, at row 46 of `a` and row 40 of `b`.
+                [Some([20, 46, 1, 1]), Some([20, 40, 1, 1])],
+            ]
+        );
+        assert_eq!(d.pixels, vec![6, 1]);
+        assert!(d.masks[0][46 * 32 + 20] && d.masks[1][40 * 32 + 20]);
+        assert_eq!(d.masks[1].iter().filter(|m| **m).count(), 1);
+        // A row of one color taken out, a gap, differs whole.
+        let gap = RgbaImage::from_pixel(32, 10, image::Rgba([9, 9, 9, 255]));
+        let shorter = RgbaImage::from_pixel(32, 9, image::Rgba([9, 9, 9, 255]));
+        let d = compare_aligned(&gap, &shorter, 0, 8).unwrap();
+        assert_eq!((d.diff.diff_pixels, d.panes.len()), (32, 1));
+        // Images of different widths have no rows in common.
+        assert!(compare_aligned(&a, &stripes(31, 64), 0, 8).is_none());
+    }
+
+    /// Rows that moved and were drawn again a little differently, as text in a screenshot
+    /// taken again, are lined up by how alike they are, not only when they are the same.
+    #[test]
+    fn rows_alike_but_not_the_same_are_lined_up() {
+        let a = stripes(32, 64);
+        // `b`: three rows added at the top, and one pixel of every row a shade off.
+        let mut b = RgbaImage::from_pixel(32, 67, image::Rgba([0, 90, 0, 255]));
+        for y in 0..64 {
+            for x in 0..32 {
+                let mut p = *a.get_pixel(x, y);
+                if x == 31 {
+                    p.0[1] = 7;
+                }
+                b.put_pixel(x, y + 3, p);
+            }
+        }
+        let d = compare_aligned(&a, &b, 0, 8).unwrap();
+        // The added rows, and the pixel a shade off on each row: not every pixel below.
+        assert_eq!(d.diff.diff_pixels, 3 * 32 + 64);
+        assert!(compare(&[&a, &b], 0, 8).diff_pixels > 32 * 60);
+    }
+
+    /// The automatic block size keeps close changes apart where there are few, and joins
+    /// them where there are too many to tell apart.
+    #[test]
+    fn auto_block_size_takes_the_smallest_that_makes_few_regions() {
+        let bg = image::Rgba([255, 255, 255, 255]);
+        let a = RgbaImage::from_pixel(64, 64, bg);
+        // Two marks 6 pixels apart: blocks of 4 keep them apart, blocks of 8 join them.
+        let mut few = a.clone();
+        few.put_pixel(1, 1, image::Rgba([0, 0, 0, 255]));
+        few.put_pixel(9, 1, image::Rgba([0, 0, 0, 255]));
+        assert_eq!(compare(&[&a, &few], 0, AUTO_BLOCK).regions.len(), 2);
+        assert_eq!(compare(&[&a, &few], 0, 8).regions.len(), 1);
+        // A mark every 8 pixels of a wider image: too many regions apart, so larger blocks.
+        let wide = RgbaImage::from_pixel(256, 64, bg);
+        let mut many = wide.clone();
+        for y in (0..64).step_by(8) {
+            for x in (0..256).step_by(8) {
+                many.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        assert_eq!(compare(&[&wide, &many], 0, 4).regions.len(), 256);
+        assert!(compare(&[&wide, &many], 0, AUTO_BLOCK).regions.len() <= AUTO_MAX_REGIONS);
     }
 
     #[test]

@@ -361,14 +361,17 @@ To work with tabs:
 
 To change the interface language, use *Options → General*, or start OxideMerge with `--lang`.
 
-To see the version, click the app logo or the name next to it, or choose *Help → About OxideMerge*.
-The dialog also shows a build identifier:
+To see the version, choose *Help → About OxideMerge*, or on macOS click the app logo at the start of
+the menu bar. The dialog also shows a build identifier:
 
 * A development build shows a short Git hash. `-dirty` is added when tracked files or the Git index
   had uncommitted changes.
 * A clean optimized build of a release tag shows its build date (UTC).
 
 `oxidemerge --version` prints the same identifier.
+
+The window title names the active comparison, such as `old.c ↔ new.c — OxideMerge`, with a leading
+`*` while it has unsaved changes. Files with the same name add the folders that tell them apart.
 
 === Opening a comparison
 
@@ -2131,8 +2134,26 @@ view shows:
 
 * *Color distance threshold* sets how different two pixels must be to count as different.
 * *Block size* sets how close changed pixels must be to belong to the same region: changes in
-  neighboring blocks form one region. It does not change the size of the frames, which always fit
-  the changed pixels.
+  neighboring blocks form one region. *Auto*, the default, picks a size for each comparison: the
+  smallest of 4, 8, 16 and 32 pixels that makes no more than 150 regions. Small blocks keep
+  changes that lie close together, such as neighboring controls on a screenshot, apart; where
+  changes are everywhere, such as text drawn again, they would make more regions than can be told
+  apart, so larger blocks join them. It does not change the size of the frames, which always fit
+  the changed pixels. Side by side, every region is framed on both images: round what it shows on
+  each, or round the changed pixels on an image that shows only background there. A region that
+  covers a quarter of the image or more is not framed, since its frame would run along the
+  image's edges: side by side, its changed pixels are tinted instead.
+* *Line up moved rows* compares two images of the same width row by row, as text is compared line
+  by line. Rows that are alike in both are matched even where one image has rows the other has
+  not, so content that only moved up or down, such as everything below a menu bar that changed
+  height, is not marked. Rows need not be the same to be matched: text drawn again a little
+  differently still lines up with its row, and its differences are marked. Content may move up or
+  down by as much as the images differ in height, plus 64 rows or a sixteenth of the height (at
+  most 256 rows). Images too tall to line up quickly, from about 11,000 rows, are compared where
+  they are. Of a row only one image has, what stands out from the row's background is marked,
+  or the whole row where it is one color. Each region is framed where it is on each image. Off,
+  the default, pixels are compared where they are. *Options → Image / Binary* sets it, with the
+  threshold and the block size, for every image comparison, open ones included.
 * The comparison always uses each image at its own resolution, except when they share an aspect
   ratio but differ in size (for example the same window captured at another width): the smaller
   ones are scaled up first so difference markers line up with the same controls on every side.
@@ -5541,7 +5562,7 @@ differ.
 per processor thread, up to eight. Large text comparisons share their work among up to eight threads
 whatever this setting is; comparisons running at once share those threads.
 Image / Binary::
-*Color distance threshold*, *Block size* and *Bytes per line (binary)*.
+*Color distance threshold*, *Block size*, *Line up moved rows* and *Bytes per line (binary)*.
 Plugins::
 The unpacker plugins (see <<unpackers>>).
 

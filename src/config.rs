@@ -774,7 +774,13 @@ pub struct Config {
     pub patch_style: PatchStyle,
     pub patch_context: usize,
     pub image_threshold: u8,
+    /// Pixels on a side of the blocks differing pixels are grouped in to make regions; 0
+    /// ([`crate::core::image_cmp::AUTO_BLOCK`]) picks a size for each comparison.
     pub image_block: u32,
+    /// Image compares line up the rows of two images of one width before comparing their
+    /// pixels, as a text compare lines up lines: content that only moved up or down is not
+    /// a difference. Off, pixels are compared where they are.
+    pub image_align_rows: bool,
     pub image_view: ImageViewPrefs,
     pub binary_bytes_per_line: usize,
     /// Binary compares look for blocks of bytes that moved to another offset.
@@ -872,7 +878,8 @@ impl Default for Config {
             patch_style: PatchStyle::Unified,
             patch_context: 3,
             image_threshold: 0,
-            image_block: 8,
+            image_block: crate::core::image_cmp::AUTO_BLOCK,
+            image_align_rows: false,
             image_view: ImageViewPrefs::default(),
             binary_bytes_per_line: 16,
             binary_moved_blocks: true,

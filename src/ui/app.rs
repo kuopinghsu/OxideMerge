@@ -1085,6 +1085,8 @@ const OPT_INDEX: &[(OptTab, &str)] = &[
     (OptTab::Folder, "opt.threads"),
     (OptTab::Media, "img.threshold"),
     (OptTab::Media, "img.block_size"),
+    (OptTab::Media, "img.block_size_auto"),
+    (OptTab::Media, "img.align_rows"),
     (OptTab::Media, "opt.bytes_per_line"),
     (OptTab::Plugins, "opt.extract_documents"),
     (OptTab::Plugins, "opt.unpackers_hint"),
@@ -3894,6 +3896,11 @@ pub struct OxideMergeApp {
     /// The title bar's search box took typing last frame (it had the keyboard, or the pointer
     /// with nothing else taking typing): the shortcuts that type a character leave it to it.
     search_takes_typing: bool,
+    /// The title last sent to this window, so that it is sent again only once it changes.
+    window_title: super::window_title::TitleCache,
+    /// The workspace last opened or saved: the window's title while no compare is shown.
+    /// Forgotten once its tabs are all closed.
+    workspace_name: Option<String>,
     cfg: Config,
     saved_cfg: Config,
     /// The config with the options of the command line, and as loaded without them.
@@ -4682,6 +4689,16 @@ impl Menus {
 
 /// The layer [`OxideMergeApp::menu_width`] lays the menus out on.
 const MENU_MEASURE: &str = "menu_measure";
+
+/// The size of the logo at the start of the menu bar on macOS.
+const BRAND_LOGO: f32 = 22.0;
+
+/// Whether the logo at the start of the menu bar fits in `available` points beside menu titles
+/// `menus` wide and the bar's icons `icons` wide. The logo is spaced from the first menu title
+/// like the titles from each other, which `menus` counts.
+pub(crate) fn brand_fits(available: f32, menus: f32, icons: f32) -> bool {
+    available >= BRAND_LOGO + menus + icons
+}
 
 /// A submenu of a menu bar menu, opening as wide as the menus. Laid out by
 /// [`OxideMergeApp::menu_width`], it is a plain button that also takes the room of the arrow it
@@ -6526,6 +6543,8 @@ impl OxideMergeApp {
             operation_history: None,
             settings_history: false,
             search_takes_typing: false,
+            window_title: Default::default(),
+            workspace_name: None,
             saved_cfg: cfg.clone(),
             cli_options: (cfg != stored).then(|| (cfg.clone(), stored)),
             cfg,
@@ -7462,6 +7481,7 @@ impl OxideMergeApp {
             "msg.workspace_saved",
             &[("name", name.clone()), ("n", n.to_string())],
         );
+        self.workspace_name = Some(name.clone());
         match self.cfg.workspaces.iter_mut().find(|w| w.is_named(&name)) {
             Some(w) => *w = Workspace { name, tabs },
             None => self.cfg.workspaces.push(Workspace { name, tabs }),
@@ -7484,6 +7504,10 @@ impl OxideMergeApp {
             return;
         };
         let (active, failed) = self.open_saved_tabs(&tabs, usize::MAX);
+        // Named after it only once some of it opened.
+        if active.is_some() {
+            self.workspace_name = self.cfg.workspaces.get(idx).map(|w| w.name.clone());
+        }
         if let Some(a) = active {
             self.active = a;
             self.showing_start = false;
@@ -14103,6 +14127,11 @@ impl OxideMergeApp {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut m = self.menus();
+        // Windows and Linux name the app and the compare in their own title bar, next to the
+        // app's icon, so the bar repeats neither; macOS hides its title (see `show_brand`).
+        let show_brand = |available: f32, menus: f32, icons: f32| {
+            cfg!(target_os = "macos") && brand_fits(available, menus, icons)
+        };
         let typing_free = self.typing_free(ctx);
         let mut search_typing = false;
         if cfg!(target_os = "macos") {
@@ -14113,7 +14142,10 @@ impl OxideMergeApp {
                 ui.scope_id().with("title_bar"),
                 Sense::CLICK | Sense::DRAG,
             );
-            bar.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TitleBar, true, "OxideMerge"));
+            // Named as the app: the native window carries the compare's title.
+            bar.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::TitleBar, true, super::window_title::APP_NAME)
+            });
             if bar.drag_started_by(egui::PointerButton::Primary) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
@@ -14134,9 +14166,7 @@ impl OxideMergeApp {
                 // room for the window buttons
                 ui.add_space(64.0);
             }
-            let logo = widgets::logo(ui, 22.0);
-            let mut brand = logo.rect;
-            // Narrow windows give the name's room to the menus and icons.
+            // Narrow windows give the logo's room to the menus and icons.
             let menu_font = egui::TextStyle::Button.resolve(ui.style());
             let titles: f32 = MENUS
                 .iter()
@@ -14157,39 +14187,31 @@ impl OxideMergeApp {
                     + MENUS.len() as f32
                         * (2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x)
             };
+            // The buttons at the right end, all shown: search, open, theme, settings and help.
+            let icon_slot = widgets::icon_button_size(ui).x + ui.spacing().item_spacing.x;
+            let all_icons = 5.0 * icon_slot + f32::from(theme::space::MD);
+            if show_brand(ui.available_width(), spaced(ui), all_icons) {
+                // The title bar is hidden on macOS, so a compact logo names the app. It is
+                // the first thing left out: before the menus close up or icons go. Its
+                // action, About, is in the Help menu as well.
+                let logo = widgets::logo(ui, BRAND_LOGO);
+                let about = ui
+                    .interact(logo.rect, logo.id.with("about"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tr("menu.about"));
+                about.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, tr("menu.about"))
+                });
+                if about.clicked() {
+                    self.about = true;
+                }
+            }
             // Long titles in a narrow window sit closer together, so that the last one, Help
             // in most languages, stays in the window.
-            // The logo is laid out already; the 12 points are the gap after it.
-            if ui.available_width() < spaced(ui) + 12.0 {
+            if ui.available_width() < spaced(ui) + f32::from(theme::space::LG) {
                 ui.spacing_mut().button_padding.x = 4.0;
                 ui.spacing_mut().item_spacing.x = 2.0;
             }
-            let menu_width = spaced(ui);
-            let brand_width = ui.fonts_mut(|f| {
-                f.layout_no_wrap(
-                    "OxideMerge".into(),
-                    theme::semibold(theme::size::subtitle()),
-                    egui::Color32::WHITE,
-                )
-                .size()
-                .x
-            });
-            if ui.available_width() > menu_width + brand_width + 64.0 {
-                let name = egui::RichText::new("OxideMerge")
-                    .font(theme::semibold(theme::size::subtitle()));
-                brand = brand.union(ui.add(egui::Label::new(name).selectable(false)).rect);
-            }
-            let about = ui
-                .interact(brand, logo.id.with("about"), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(tr("menu.about"));
-            about.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, tr("menu.about"))
-            });
-            if about.clicked() {
-                self.about = true;
-            }
-            ui.add_space(f32::from(theme::space::LG));
             let bar_bottom = ui.max_rect().bottom();
             for (i, key) in MENUS.into_iter().enumerate() {
                 // egui draws a menu bar button as idle once the pointer moves into its menu,
@@ -14212,7 +14234,10 @@ impl OxideMergeApp {
                 // The buttons grow with the font. Keep their full width clear of the last menu.
                 let icon_slot = widgets::icon_button_size(ui).x + ui.spacing().item_spacing.x;
                 let fits = |ui: &egui::Ui| ui.available_width() >= icon_slot;
-                if fits(ui) && widgets::bar_icon_button(ui, Icon::Help, &Cmd::Help.tip()).clicked()
+                // Help, also in its menu, gives way first: the search for commands keeps room
+                // for at least its icon.
+                let help_fits = ui.available_width() >= 2.0 * icon_slot;
+                if help_fits && widgets::bar_icon_button(ui, Icon::Help, &Cmd::Help.tip()).clicked()
                 {
                     m.picked = Some(Cmd::Help);
                 }
@@ -18376,15 +18401,30 @@ impl OxideMergeApp {
         ));
     }
 
-    /// Makes `cfg` the settings in use, as OK in Options does: the selected compare rules and
-    /// the folder compares follow it. `rules_touched` says the rules files may have changed.
+    /// Makes `cfg` the settings in use, as OK in Options does: the selected compare rules, the
+    /// folder compares and the image compares follow it. `rules_touched` says the rules files
+    /// may have changed.
     fn apply_options(&mut self, mut cfg: Config, rules_touched: bool) {
         rules::apply_selected(&mut cfg);
         let folder_changed = rules_touched
             || cfg.folder != self.cfg.folder
             || cfg.diff != self.cfg.diff
             || cfg.unpackers != self.cfg.unpackers;
+        let image_changed = (cfg.image_threshold, cfg.image_block, cfg.image_align_rows)
+            != (
+                self.cfg.image_threshold,
+                self.cfg.image_block,
+                self.cfg.image_align_rows,
+            );
         self.cfg = cfg;
+        // Open image compares compare again with the image settings.
+        if image_changed {
+            for t in &mut self.tabs {
+                if let Content::Image(v) = &mut t.content {
+                    v.apply_settings(&self.cfg);
+                }
+            }
+        }
         if rules_touched {
             self.rules_changed();
         }
@@ -19046,12 +19086,32 @@ impl OxideMergeApp {
                                         0..=255,
                                         tr("img.threshold"),
                                     );
-                                    widgets::slider(
+                                    let mut auto =
+                                        c.image_block == crate::core::image_cmp::AUTO_BLOCK;
+                                    if widgets::checkbox(ui, &mut auto, tr("img.block_size_auto"))
+                                        .on_hover_text(tr("img.block_auto_hint"))
+                                        .changed()
+                                    {
+                                        c.image_block = if auto {
+                                            crate::core::image_cmp::AUTO_BLOCK
+                                        } else {
+                                            8
+                                        };
+                                    }
+                                    if !auto {
+                                        widgets::slider(
+                                            ui,
+                                            &mut c.image_block,
+                                            1..=128,
+                                            tr("img.block_size"),
+                                        );
+                                    }
+                                    widgets::checkbox(
                                         ui,
-                                        &mut c.image_block,
-                                        1..=128,
-                                        tr("img.block_size"),
-                                    );
+                                        &mut c.image_align_rows,
+                                        tr("img.align_rows"),
+                                    )
+                                    .on_hover_text(tr("img.align_rows_hint"));
                                     widgets::slider(
                                         ui,
                                         &mut c.binary_bytes_per_line,
@@ -20478,7 +20538,8 @@ impl eframe::App for OxideMergeApp {
         let chrome = egui::Frame::new().fill(p.bar_background);
         egui::Panel::top("menu")
             .frame(chrome.inner_margin(Margin {
-                left: 10,
+                // With no logo before it, File lines up with the first tab below it.
+                left: if cfg!(target_os = "macos") { 10 } else { 8 },
                 right: 8,
                 top: 5,
                 bottom: 3,
@@ -20870,6 +20931,7 @@ impl eframe::App for OxideMergeApp {
                 }
             }
         }
+        self.update_window_title(ctx);
         // Whatever has the keyboard is outlined, whatever drew it.
         widgets::paint_focus(ctx);
         if self.screenshot.is_some() || self.smoke.is_some() {
@@ -20886,6 +20948,131 @@ impl eframe::App for OxideMergeApp {
 }
 
 impl OxideMergeApp {
+    /// What the window's title is made from: the active tab, unless the start page is shown,
+    /// and the workspace last opened or saved.
+    fn title_state(&self) -> super::window_title::TitleState {
+        use super::window_title::{Comparison, Side, TitleState};
+        let comparison = self
+            .tabs
+            .get(self.active)
+            .filter(|_| !self.showing_start)
+            .map(|t| {
+                let temporary = |p: &Path| t.temps.iter().any(|d| p.starts_with(d.path()));
+                // A side fetched from a server is named by where it is there, not by its
+                // staged copy.
+                let remote = |i: usize| {
+                    t.remote.get(i).and_then(Option::as_ref).map(|r| {
+                        let sep = if r.remote_path.starts_with('/') {
+                            ""
+                        } else {
+                            "/"
+                        };
+                        format!("remote://{}{sep}{}", r.conn.host, r.remote_path)
+                    })
+                };
+                let local = |i: usize, p: Option<&PathBuf>, label: Option<String>| {
+                    let p = p.or(t.source.get(i));
+                    match remote(i) {
+                        Some(r) => Side {
+                            path: Some(r),
+                            label,
+                            temporary: false,
+                        },
+                        None => Side {
+                            path: p.map(|p| p.display().to_string()),
+                            label,
+                            temporary: p.is_some_and(|p| temporary(p)),
+                        },
+                    }
+                };
+                let label = |i: usize| t.descriptions.get(i).cloned().flatten();
+                let mut merge_output = None;
+                let sides = match t.content.view() {
+                    Content::Text(v) => {
+                        let n = v.panes.len();
+                        // The middle of three is the merge result; written somewhere other
+                        // than the base it began as, it names the merge.
+                        if n == 3 {
+                            let out = v.panes[1].doc.path.as_ref();
+                            if out.is_some() && out != t.source.get(1) {
+                                merge_output = out.map(|p| p.display().to_string());
+                            }
+                        }
+                        v.panes
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| {
+                                local(
+                                    i,
+                                    p.doc.path.as_ref(),
+                                    p.doc.description.clone().or_else(|| label(i)),
+                                )
+                            })
+                            .collect()
+                    }
+                    Content::Folder(v) => v
+                        .display_roots
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| match remote(i) {
+                            Some(r) => Side::path(r),
+                            None => Side {
+                                path: Some(r.clone()),
+                                label: label(i),
+                                temporary: false,
+                            },
+                        })
+                        .collect(),
+                    Content::Web(v) => v.urls.iter().map(|u| Side::path(u.as_str())).collect(),
+                    _ => {
+                        let paths = t.paths();
+                        if paths.is_empty() {
+                            vec![Side {
+                                label: Some(t.title()),
+                                ..Default::default()
+                            }]
+                        } else {
+                            (0..paths.len())
+                                .map(|i| local(i, paths.get(i), label(i)))
+                                .collect()
+                        }
+                    }
+                };
+                Comparison {
+                    sides,
+                    merge_output,
+                    unsaved: t.is_modified(),
+                }
+            });
+        TitleState {
+            comparison,
+            workspace: self.workspace_name.clone(),
+        }
+    }
+
+    /// Sends the window its title when the title changes: on opening, switching or closing a
+    /// tab, an edit, undo or save, a workspace, or a change of language. On macOS, where the
+    /// title bar is hidden, the title still names the window in Mission Control and the
+    /// Dock's list of windows.
+    fn update_window_title(&mut self, ctx: &egui::Context) {
+        if self.tabs.is_empty() {
+            self.workspace_name = None;
+        }
+        let title = super::window_title::format(
+            &self.title_state(),
+            &super::window_title::Strings::current(),
+        );
+        if let Some(title) = self.window_title.update(title) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+    }
+
+    /// The title last sent to the window.
+    #[cfg(test)]
+    pub fn window_title(&self) -> Option<&str> {
+        self.window_title.last()
+    }
+
     /// For automated checks of a real window: after a few frames, and once compares are done
     /// (or after about a minute), writes what the window shows and closes it.
     fn smoke_report(&mut self, ctx: &egui::Context) {
@@ -20912,6 +21099,10 @@ impl OxideMergeApp {
             Some(Content::RemoteFolder(_) | Content::Web(_) | Content::Diffs(_)) => "other",
         };
         out.push_str(&format!("view {view}\n"));
+        out.push_str(&format!(
+            "window_title {}\n",
+            self.window_title.last().unwrap_or_default()
+        ));
         for (i, t) in self.tabs.iter().enumerate() {
             let outcome = t.content.outcome();
             let mark = if i == self.active { "*" } else { "" };

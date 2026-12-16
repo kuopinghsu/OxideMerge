@@ -27,6 +27,29 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- Image compares can line up moved rows: **Line up moved rows**, in the compare options of an image
+  compare and in **Options → Image / Binary**, compares two images of the same width row by row,
+  as text is compared line by line, so content that only moved up or down, such as everything below
+  a menu bar that changed height, is not marked. Each region is framed where it is on each image,
+  and copying a region moves its pixels between those places. Off by default. OK in **Options**
+  now compares open image compares again with its image settings, this one, the threshold and the
+  block size; before, they reached only compares opened afterwards. Rows need not be the same to
+  be lined up, only alike, so a screenshot taken again, its text drawn a little differently, is
+  lined up too.
+- The block size of an image compare is **Auto** by default: each comparison takes the smallest of
+  4, 8, 16 and 32 pixels that makes no more than 150 regions, so neighboring changes on a
+  screenshot are framed apart while changes everywhere, as text drawn again, are not split into
+  more regions than can be told apart. A size set in **Options → Image / Binary** is kept.
+- The window title names the active comparison on macOS, Linux and Windows alike —
+  `old.c ↔ new.c — OxideMerge`, `main.rs — Three-Way Merge — OxideMerge` for a merge with a
+  named output, or the workspace last opened when no comparison is shown — with a leading `*`
+  while it has unsaved changes. Files with the same name add the folders that tell them apart
+  (`old/main.rs ↔ new/main.rs`). Titles never show credentials, URL queries or full paths, and
+  follow the interface language. It shows in Alt+Tab, the taskbar and window switchers, and on
+  macOS, where the title bar stays hidden, in Mission Control and the Dock's list of windows.
+- Windows and Linux no longer repeat the logo and the name OxideMerge in the menu bar beside the
+  native title: File starts the row. macOS keeps a compact logo there while every command fits,
+  and leaves it out before any menu or icon. **Help → About OxideMerge** stays in every menu bar.
 - Typing into the title bar's **Search commands** box, with the keyboard or the pointer on it,
   opens the command palette with what you typed, and typing goes on there; before, it took a
   click or Enter first. A text pane or field that has the keyboard keeps its typing. In a narrow
@@ -82,6 +105,13 @@ release on GitHub uses its section of this file as the release notes.
   to half the window, so they show as many rows before scrolling at a larger size.
 
 ### Fixed
+
+- An image compare region that covers a quarter of the image or more, as when everything below a
+  change moved with it, is no longer framed from edge to edge, which marked nothing: side by side,
+  its changed pixels are tinted, and the other regions keep their frames.
+- Side by side, an image compare frames every difference on both images. Before, an image that
+  showed only its background where the other image had something, such as a control that moved,
+  had no frame there, so a difference could be framed on one side only.
 
 - Titles and headings in Korean are semibold on macOS: Apple SD Gothic Neo names its faces
   only in Macintosh name records, which were not read. Titles in San Francisco, a variable font

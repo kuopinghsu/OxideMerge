@@ -61,6 +61,8 @@ struct Gui {
     closed: bool,
     /// Whether the window is asked to close on the next frame, as by its close button.
     close_asked: bool,
+    /// Every title sent to the window, in order.
+    titles: Vec<String>,
 }
 
 fn config() -> Config {
@@ -105,6 +107,7 @@ impl Gui {
             copied: Vec::new(),
             closed: false,
             close_asked: false,
+            titles: Vec::new(),
         };
         gui.settle();
         gui
@@ -153,6 +156,13 @@ impl Gui {
             self.widgets = widgets_of(tree);
             self.controls = controls_of(tree);
             self.focus = focused_of(tree);
+        }
+        for v in out.viewport_output.values() {
+            for c in &v.commands {
+                if let egui::ViewportCommand::Title(t) = c {
+                    self.titles.push(t.clone());
+                }
+            }
         }
         let commands = |c: &egui::ViewportCommand| {
             out.viewport_output.values().any(|v| v.commands.contains(c))
@@ -10326,6 +10336,53 @@ fn requested_locks_reach_folder_and_image_views() {
     assert_eq!(std::fs::read(&images[0]).unwrap(), before);
 }
 
+/// OK in Options gives open image compares its image settings: turning on Line up moved rows
+/// compares an open tab again, with its rows lined up.
+#[test]
+fn image_options_reach_open_image_compares() {
+    let dir = tempfile::tempdir().unwrap();
+    let images: Vec<_> = ["a.png", "b.png"]
+        .iter()
+        .map(|n| dir.path().join(n))
+        .collect();
+    // Each row its own shade; the second image lacks rows 2 to 7, so all below them moved up.
+    let row = |y: u32| image::Rgba([(y * 3) as u8, 0, 0, 255]);
+    let a = image::RgbaImage::from_fn(16, 64, |_, y| row(y));
+    let b = image::RgbaImage::from_fn(16, 58, |_, y| row(if y < 2 { y } else { y + 6 }));
+    a.save(&images[0]).unwrap();
+    b.save(&images[1]).unwrap();
+    let request = Some(OpenRequest {
+        paths: images,
+        ..Default::default()
+    });
+    let mut gui = Gui::start("image_options", request);
+    let regions = |gui: &Gui| match &gui.app.tabs[0].content {
+        Content::Image(v) => v.diff_position().1,
+        _ => panic!("image view"),
+    };
+    // Compared where they are, the rows that moved differ too: one region over them all.
+    assert_eq!(regions(&gui), 1);
+    let place = |gui: &Gui| match &gui.app.tabs[0].content {
+        Content::Image(v) => v.status_line(),
+        _ => panic!("image view"),
+    };
+    let before = place(&gui);
+    let mut cfg = gui.app.cfg.clone();
+    cfg.image_align_rows = true;
+    gui.app.apply_options(cfg, false);
+    // Lined up, only the six rows the first image alone has differ.
+    assert_ne!(
+        place(&gui),
+        before,
+        "the open compare was not compared again"
+    );
+    assert!(
+        place(&gui).starts_with(&format!("{} ", 6 * 16)),
+        "{}",
+        place(&gui)
+    );
+}
+
 /// Escape unselects the region selected in an image compare and leaves the tab open; with
 /// none selected, it closes the tab as in any view.
 #[test]
@@ -12746,23 +12803,262 @@ fn scrolling_reaches_a_row_the_list_has_not_drawn() {
     assert!(gui.widget("f119.txt").rect.bottom() < SCREEN.y);
 }
 
+/// The labels of the menu bar's row: what sits above the tabs.
+fn bar_labels(gui: &Gui) -> Vec<String> {
+    let tabs_top = gui.widget(tr("menu.file")).rect.bottom();
+    gui.widgets
+        .iter()
+        .filter(|w| w.rect.bottom() <= tabs_top + 1.0 && w.rect.width() > 0.0)
+        .map(|w| w.label.clone())
+        .collect()
+}
+
 #[test]
-fn the_logo_and_the_name_beside_it_open_the_about_dialog() {
+fn the_menu_bar_does_not_repeat_the_app_name() {
     let mut gui = Gui::start("about_logo", None);
     gui.frames(3);
-    let name = gui
+    let labels = bar_labels(&gui);
+    assert!(
+        !labels.iter().any(|l| l == "OxideMerge"),
+        "the name is the window's title, not a label in the bar: {labels:?}"
+    );
+    let about = labels.iter().any(|l| l == tr("menu.about"));
+    if cfg!(target_os = "macos") {
+        // Its title bar is hidden: a compact logo names the app and opens About.
+        assert!(about, "{labels:?}");
+        let logo = gui.widget(tr("menu.about")).rect;
+        assert!(logo.width() <= 24.0, "{logo:?}");
+        gui.click_at(logo.center());
+        assert!(gui.app.about, "the logo opens About");
+        gui.app.about = false;
+        gui.frames(2);
+    } else {
+        // The native title bar names the app, beside its icon.
+        assert!(!about, "{labels:?}");
+        // File starts the row, lined up with the first tab below it.
+        let file = gui.widget(tr("menu.file")).rect;
+        assert!(file.left() <= 9.0, "{file:?}");
+    }
+    // About stays in the Help menu everywhere.
+    gui.menu(&[tr("menu.help"), tr("menu.about")]);
+    assert!(gui.app.about);
+}
+
+#[test]
+fn the_logo_goes_before_any_command_at_the_minimum_width() {
+    use crate::ui::commands::Cmd;
+    let mut gui = Gui::start("bar_min_width", None);
+    gui.screen = crate::ui::theme::MIN_WINDOW;
+    gui.frames(4);
+    let labels = bar_labels(&gui);
+    assert!(!labels.iter().any(|l| l == tr("menu.about")), "{labels:?}");
+    // Every menu stays in the window, and the commands' search with them.
+    for key in MENUS {
+        let r = gui.widget(tr(key)).rect;
+        assert!(r.right() <= gui.screen.x, "{key} {r:?}");
+    }
+    assert!(gui
         .widgets
         .iter()
-        .find(|w| w.label == "OxideMerge" && w.rect.width() < 200.0)
-        .expect("the name shows next to the logo")
-        .rect;
-    gui.click_at(name.center());
-    assert!(gui.app.about, "the name opens About");
-    gui.app.about = false;
+        .any(|w| w.label.contains(&*Cmd::Palette.tip())));
+    // Long German menu titles leave room for one icon at most (none beside macOS's window
+    // buttons): the search for commands is the last to go.
+    i18n::set_language("de");
+    gui.frames(4);
+    let labels = bar_labels(&gui);
+    let icons = [
+        Cmd::Help.tip().to_string(),
+        tr("menu.options").trim_end_matches(['.', '…']).to_string(),
+        tr("view.dark_mode").to_string(),
+    ];
+    if labels
+        .iter()
+        .any(|l| icons.iter().any(|i| l.contains(i.as_str())))
+    {
+        let search = Cmd::Palette.tip();
+        assert!(labels.iter().any(|l| l.contains(&*search)), "{labels:?}");
+    }
+    for key in MENUS {
+        let r = gui.widget(tr(key)).rect;
+        assert!(r.right() <= gui.screen.x, "{key} {r:?}");
+    }
+    i18n::set_language("en");
+}
+
+#[test]
+fn the_menu_bar_keeps_its_height_with_or_without_the_logo() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("a.txt", "x\n"), ("b.txt", "y\n")]);
+    let mut gui = Gui::start("bar_height", compare(&[d.join("a.txt"), d.join("b.txt")]));
+    gui.frames(3);
+    let tab_top = |gui: &Gui| {
+        gui.widgets
+            .iter()
+            .find(|w| w.label.contains("a.txt ↔ b.txt"))
+            .expect("the tab")
+            .rect
+            .top()
+    };
+    let wide = tab_top(&gui);
+    // Where the logo is shown, a narrow window leaves it out; nothing below moves.
+    gui.screen = crate::ui::theme::MIN_WINDOW;
+    gui.frames(4);
+    assert_eq!(tab_top(&gui), wide);
+}
+
+#[test]
+fn the_brand_fits_only_beside_every_command() {
+    use super::brand_fits;
+    assert!(brand_fits(1000.0, 500.0, 200.0));
+    assert!(!brand_fits(700.0, 500.0, 200.0));
+    // Exactly the logo, the menus and the icons.
+    assert!(brand_fits(22.0 + 500.0 + 200.0, 500.0, 200.0));
+}
+
+#[test]
+fn the_window_title_follows_the_active_comparison() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    for side in ["old", "new"] {
+        std::fs::create_dir(d.join(side)).unwrap();
+    }
+    write(
+        d,
+        &[
+            ("old/main.rs", "one\ntwo\n"),
+            ("new/main.rs", "one\n2\n"),
+            ("a.txt", "x\n"),
+            ("b.txt", "y\n"),
+        ],
+    );
+    let mut gui = Gui::start("window_title", None);
+    assert_eq!(gui.app.window_title(), Some("OxideMerge"));
+    let same = "old/main.rs ↔ new/main.rs — OxideMerge";
+    gui.app
+        .try_open(OpenRequest {
+            paths: vec![d.join("old/main.rs"), d.join("new/main.rs")],
+            ..Default::default()
+        })
+        .unwrap();
+    gui.settle();
+    assert_eq!(gui.app.window_title(), Some(same));
+
+    // An edit marks it unsaved.
+    gui.key(ALT, Key::ArrowDown);
+    gui.key(ALT, Key::ArrowRight);
     gui.frames(2);
-    let logo = egui::pos2(name.left() - 14.0, name.center().y);
-    gui.click_at(logo);
-    assert!(gui.app.about, "the logo opens About");
+    assert_eq!(gui.app.window_title(), Some(&*format!("*{same}")));
+
+    // Another tab names its own compare, and switching back the first one again.
+    gui.app
+        .try_open(OpenRequest {
+            paths: vec![d.join("a.txt"), d.join("b.txt")],
+            ..Default::default()
+        })
+        .unwrap();
+    gui.settle();
+    assert_eq!(gui.app.window_title(), Some("a.txt ↔ b.txt — OxideMerge"));
+    gui.key(Modifiers::CTRL, Key::Tab);
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some(&*format!("*{same}")));
+    // The tab keeps its own mark for the edit.
+    assert!(gui.app.tabs[0].title().contains('*'));
+
+    // Undo cleans it; redo and save, likewise.
+    gui.key(CMD, Key::Z);
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some(same));
+    gui.key(CMD, Key::Y);
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some(&*format!("*{same}")));
+    gui.key(CMD, Key::S);
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some(same));
+
+    // A title is sent only when it changes.
+    let sent = gui.titles.len();
+    gui.frames(5);
+    assert_eq!(gui.titles.len(), sent);
+    let mut deduped = gui.titles.clone();
+    deduped.dedup();
+    assert_eq!(deduped, gui.titles, "no title sent twice in a row");
+
+    // Closing every tab leaves the app's name.
+    gui.key(CMD, Key::W);
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some("a.txt ↔ b.txt — OxideMerge"));
+    gui.key(CMD, Key::W);
+    gui.frames(2);
+    assert!(gui.app.tabs.is_empty());
+    assert_eq!(gui.app.window_title(), Some("OxideMerge"));
+    assert_eq!(gui.titles.last().map(String::as_str), Some("OxideMerge"));
+}
+
+#[test]
+fn saving_one_of_two_unsaved_panes_keeps_the_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("l.txt", "a\nb\nc\n"), ("r.txt", "a\nB\nc\n")]);
+    let mut gui = Gui::start(
+        "window_title_two_dirty",
+        compare(&[d.join("l.txt"), d.join("r.txt")]),
+    );
+    text_view_mut(&mut gui).panes[0].doc.modified = true;
+    text_view_mut(&mut gui).panes[1].doc.modified = true;
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some("*l.txt ↔ r.txt — OxideMerge"));
+    text_view_mut(&mut gui).panes[0].doc.modified = false;
+    gui.frames(2);
+    assert_eq!(
+        gui.app.window_title(),
+        Some("*l.txt ↔ r.txt — OxideMerge"),
+        "one side is still unsaved"
+    );
+    text_view_mut(&mut gui).panes[1].doc.modified = false;
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some("l.txt ↔ r.txt — OxideMerge"));
+}
+
+#[test]
+fn the_window_title_follows_the_language() {
+    let mut gui = Gui::start("window_title_language", None);
+    let mut v = TextView::new(vec![blank_doc(), blank_doc()], &gui.app.cfg);
+    v.rediff();
+    gui.app.push_tab(Content::Text(v), Vec::new());
+    gui.frames(2);
+    assert_eq!(
+        gui.app.window_title(),
+        Some("Left ↔ Right — OxideMerge"),
+        "unnamed sides take their panes' names"
+    );
+    i18n::set_language("zh-TW");
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some("左側 ↔ 右側 — OxideMerge"));
+    i18n::set_language("en");
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some("Left ↔ Right — OxideMerge"));
+}
+
+#[test]
+fn a_workspace_names_the_window_while_no_compare_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("a.txt", "x\n"), ("b.txt", "y\n")]);
+    let mut gui = Gui::start(
+        "window_title_workspace",
+        compare(&[d.join("a.txt"), d.join("b.txt")]),
+    );
+    gui.app.save_workspace("Firmware Review".into());
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some("a.txt ↔ b.txt — OxideMerge"));
+    gui.app.showing_start = true;
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some("Firmware Review — OxideMerge"));
+    gui.app.showing_start = false;
+    gui.key(CMD, Key::W);
+    gui.frames(2);
+    assert_eq!(gui.app.window_title(), Some("OxideMerge"));
 }
 
 #[test]

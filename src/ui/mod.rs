@@ -34,6 +34,7 @@ pub mod theme_import;
 pub mod theme_labels;
 pub mod web_view;
 pub mod widgets;
+pub mod window_title;
 pub mod xml_tree_view;
 
 pub mod analysis;

@@ -94,9 +94,17 @@ pub struct ImageView {
     images: Vec<RgbaImage>,
     textures: Vec<Option<TextureHandle>>,
     diff_tex: Option<TextureHandle>,
-    /// The pixels that differ, white on nothing, tinted over the images where the regions in
-    /// view are too many to frame: made only for a comparison with that many regions.
-    mask_tex: Option<TextureHandle>,
+    /// The pixels that differ, white on nothing, tinted over the images where frames would
+    /// not show them (see [`Self::uses_diff_mask`]): one for every image, or one for each
+    /// when their rows are lined up and a pixel is in another place in each. Empty when
+    /// nothing is tinted.
+    mask_tex: Vec<TextureHandle>,
+    /// The rows of the images are lined up before their pixels are compared (see
+    /// [`image_cmp::compare_aligned`]): the setting.
+    align: bool,
+    /// Each image's differing pixels where the rows are lined up; empty where they are not
+    /// (the setting is off, there are not two images, or their widths differ).
+    pane_masks: Vec<Vec<bool>>,
     textures_dirty: bool,
     diff_dirty: bool,
     diff: ImageDiff,
@@ -170,9 +178,9 @@ impl ImageView {
         // side stays sharper than upscaling the smaller one. Region frames for "changed"
         // pixels are skipped when sizes differed — layout reflow makes those boxes wrong.
         images = scale_shared_aspect(images);
-        let refs: Vec<&RgbaImage> = images.iter().collect();
-        let diff = image_cmp::compare(&refs, cfg.image_threshold, cfg.image_block);
-        let region_info = region_info(&images, &diff);
+        let block = cfg.image_block;
+        let (diff, region_info, pane_masks) =
+            diff_images(&images, cfg.image_threshold, block, cfg.image_align_rows);
         let n = paths.len();
         Ok(ImageView {
             paths,
@@ -180,7 +188,9 @@ impl ImageView {
             images,
             textures: vec![None; n],
             diff_tex: None,
-            mask_tex: None,
+            mask_tex: Vec::new(),
+            align: cfg.image_align_rows,
+            pane_masks,
             textures_dirty: true,
             diff_dirty: true,
             diff,
@@ -204,7 +214,7 @@ impl ImageView {
             show_blocks: true,
             overlay_alpha: 0.5,
             threshold: cfg.image_threshold,
-            block: cfg.image_block.max(1),
+            block,
             cur: None,
             modified: vec![false; n],
             read_only: vec![false; n],
@@ -245,10 +255,19 @@ impl ImageView {
         self.modified.iter().any(|&m| m)
     }
 
+    /// Takes on the image settings of `cfg`, as OK in Options gives them, and compares again
+    /// when one of them changed.
+    pub fn apply_settings(&mut self, cfg: &Config) {
+        let settings = (cfg.image_threshold, cfg.image_block, cfg.image_align_rows);
+        if settings != (self.threshold, self.block, self.align) {
+            (self.threshold, self.block, self.align) = settings;
+            self.recompute();
+        }
+    }
+
     fn recompute(&mut self) {
-        let refs: Vec<&RgbaImage> = self.images.iter().collect();
-        self.diff = image_cmp::compare(&refs, self.threshold, self.block);
-        self.region_info = region_info(&self.images, &self.diff);
+        (self.diff, self.region_info, self.pane_masks) =
+            diff_images(&self.images, self.threshold, self.block, self.align);
         self.diff_dirty = true;
         if self.cur.is_some_and(|c| c >= self.diff.regions.len()) {
             self.cur = None;
@@ -395,8 +414,20 @@ impl ImageView {
             return;
         }
         // The pixels framed, not the whole blocks: those past them, too little apart to count
-        // as different, are left as they are.
-        let [x, y, w, h] = self.bounds(i);
+        // as different, are left as they are. Where the rows are lined up, the region is in
+        // another place on each image, and is copied only where it is as large on both.
+        let ([x, y, w, h], [tx, ty]) = if self.aligned() {
+            match (self.bounds_for_pane(i, from), self.bounds_for_pane(i, to)) {
+                (Some(s), Some(d)) if s[2..] == d[2..] => (s, [d[0], d[1]]),
+                _ => {
+                    self.status = tr("img.copy_aligned").into();
+                    return;
+                }
+            }
+        } else {
+            let b = self.bounds(i);
+            (b, [b[0], b[1]])
+        };
         self.undo.push((self.images.clone(), self.modified.clone()));
         let (src, dst) = if from < to {
             let (a, b) = self.images.split_at_mut(to);
@@ -405,10 +436,11 @@ impl ImageView {
             let (a, b) = self.images.split_at_mut(from);
             (&b[0], &mut a[to])
         };
-        for yy in y..y + h {
-            for xx in x..x + w {
-                if xx < src.width() && yy < src.height() && xx < dst.width() && yy < dst.height() {
-                    dst.put_pixel(xx, yy, *src.get_pixel(xx, yy));
+        for dy in 0..h {
+            for dx in 0..w {
+                let (sx, sy, dx, dy) = (x + dx, y + dy, tx + dx, ty + dy);
+                if sx < src.width() && sy < src.height() && dx < dst.width() && dy < dst.height() {
+                    dst.put_pixel(dx, dy, *src.get_pixel(sx, sy));
                 }
             }
         }
@@ -433,7 +465,7 @@ impl ImageView {
             *t = None;
         }
         self.diff_tex = None;
-        self.mask_tex = None;
+        self.mask_tex.clear();
         self.thumbs.clear();
         self.checker_tex = None;
         self.textures_dirty = true;
@@ -539,33 +571,69 @@ impl ImageView {
             .map_or(self.diff.regions[i], |info| info.bounds)
     }
 
-    /// Bounds of region `i` to frame on pane `p`: content on that image, not a ghost of the
-    /// other side. Falls back to the shared bounds when the pane has no per-image box.
+    /// Bounds of region `i` to frame on pane `p`: round what the change shows on that image,
+    /// where it shows something; else round the pixels that differ, at the same place, so
+    /// that every pane frames every region. Where the rows are lined up, a region has no
+    /// place on an image that has none of its rows: `None`.
     fn bounds_for_pane(&self, i: usize, p: usize) -> Option<[u32; 4]> {
         let Some(info) = self.region_info.get(i) else {
             return Some(self.diff.regions[i]);
         };
         match info.pane_bounds.get(p) {
             Some(Some(b)) => Some(*b),
-            Some(None) => None,
-            None => Some(info.bounds),
+            Some(None) if self.aligned() => None,
+            _ => Some(info.bounds),
         }
     }
 
     /// Whether region `i` gets a dashed frame. When source sizes differed, "changed" frames
     /// are skipped (layout reflow makes them sit on the wrong controls); the pixel mask shows
-    /// those differences instead. Added/removed still frame.
+    /// those differences instead. Added/removed still frame. A region that covers much of the
+    /// image is not framed either: see [`Self::covers_image`].
     fn frames_region(&self, i: usize) -> bool {
-        !matches!(
+        let reflowed = matches!(
             self.region_info.get(i).map(|r| r.kind),
-            Some(RegionKind::Changed) if self.sizes_differed
-        )
+            Some(RegionKind::Changed) if self.sizes_differed && !self.aligned()
+        );
+        !reflowed && !self.covers_image(i)
     }
 
-    /// Pixel tint instead of dashed frames: too many regions, or source sizes differed (scaled
-    /// screenshots reflow, so boxes mislead while the mask still shows every differing pixel).
+    /// Whether region `i` covers a quarter of the image or more. Its frame would run near the
+    /// image's edges and tell nothing apart, as when everything below a change has moved and
+    /// differs with it; its pixels are tinted instead.
+    fn covers_image(&self, i: usize) -> bool {
+        let [_, _, w, h] = self.bounds(i);
+        let image = u64::from(self.diff.width) * u64::from(self.diff.height);
+        u64::from(w) * u64::from(h) * 4 >= image.max(1)
+    }
+
+    /// Differing pixels are tinted where frames would not show them: source sizes differed
+    /// (scaled screenshots reflow, so boxes mislead while the mask still shows every differing
+    /// pixel), or, side by side, a region covers much of the image. Frames still go round the
+    /// other regions. The other modes show the images themselves, or their difference, which
+    /// a tint over most of the image would hide.
+    fn tints_pixels(&self) -> bool {
+        (self.sizes_differed && !self.aligned())
+            || (self.mode == ImgMode::SideBySide && self.has_covering_region())
+    }
+
+    /// Whether a region covers much of the image: see [`Self::covers_image`].
+    fn has_covering_region(&self) -> bool {
+        (0..self.diff.regions.len()).any(|i| self.covers_image(i))
+    }
+
+    /// Whether the rows of the images were lined up before their pixels were compared. Then
+    /// images of different heights are not reflowed: each region has a box on each image.
+    fn aligned(&self) -> bool {
+        !self.pane_masks.is_empty()
+    }
+
+    /// Whether the pixel tint may be drawn, in any mode: see [`Self::tints_pixels`]; or too
+    /// many regions to frame. Made once for the comparison, whatever mode is shown.
     fn uses_diff_mask(&self) -> bool {
-        self.sizes_differed || self.diff.regions.len() > MAX_REGION_FRAMES
+        (self.sizes_differed && !self.aligned())
+            || self.has_covering_region()
+            || self.diff.regions.len() > MAX_REGION_FRAMES
     }
 
     /// The colors of every image at `(x, y)`; `None` where an image is smaller.
@@ -600,8 +668,21 @@ impl ImageView {
         );
         self.diff_tex = Some(ctx.load_texture(format!("{:?}diff", self.id), ci, IMAGE_TEXTURE));
         self.thumbs.clear();
-        self.mask_tex = self.uses_diff_mask().then(|| {
-            let pixels = (self.diff.mask.iter())
+        self.mask_tex.clear();
+        if !self.uses_diff_mask() {
+            return;
+        }
+        let masks: Vec<(&[bool], [usize; 2])> = if self.aligned() {
+            (self.pane_masks.iter().zip(&self.images))
+                .map(|(m, img)| (m.as_slice(), [img.width() as usize, img.height() as usize]))
+                .collect()
+        } else {
+            let size = [self.diff.width as usize, self.diff.height as usize];
+            vec![(self.diff.mask.as_slice(), size)]
+        };
+        for (i, (mask, size)) in masks.into_iter().enumerate() {
+            let pixels = mask
+                .iter()
                 .map(|&d| {
                     if d {
                         Color32::WHITE
@@ -610,13 +691,12 @@ impl ImageView {
                     }
                 })
                 .collect();
-            let size = [self.diff.width as usize, self.diff.height as usize];
-            ctx.load_texture(
-                format!("{:?}mask", self.id),
+            self.mask_tex.push(ctx.load_texture(
+                format!("{:?}mask{i}", self.id),
                 ColorImage::new(size, pixels),
                 IMAGE_TEXTURE,
-            )
-        });
+            ));
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cfg: &Config, c: &Colors) {
@@ -1140,8 +1220,8 @@ impl ImageView {
                 if !self.frames_region(i) {
                     return None;
                 }
-                // Side-by-side: frame only content on this pane (skip empty ghosts). Other
-                // modes share one canvas and use the full region bounds.
+                // Side by side: each pane frames the region round what it shows there (see
+                // `bounds_for_pane`). Other modes share one canvas and use the region's bounds.
                 let raw = if map_frames {
                     self.bounds_for_pane(i, p)?
                 } else {
@@ -1159,6 +1239,13 @@ impl ImageView {
                 Some(frame_rect(origin, self.zoom, bounds))
             };
             if self.show_blocks {
+                // This pane's own mask where the rows are lined up: it is the pane's size.
+                let pane_mask = map_frames && self.aligned();
+                let mask = if map_frames {
+                    self.mask_tex.get(p).or(self.mask_tex.first())
+                } else {
+                    self.mask_tex.first()
+                };
                 let paint_mask = |painter: &egui::Painter, t: &TextureHandle| {
                     let tint = c.change_marker.gamma_multiply(MASK_TINT);
                     // Same mapping as frames: cover this pane's image only.
@@ -1167,7 +1254,9 @@ impl ImageView {
                     } else {
                         whole
                     };
-                    let mask_uv = if map_frames && !proportional {
+                    let mask_uv = if pane_mask {
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+                    } else if map_frames && !proportional {
                         Rect::from_min_max(
                             pos2(0.0, 0.0),
                             pos2(
@@ -1182,17 +1271,19 @@ impl ImageView {
                     };
                     painter.image(t.id(), dest, mask_uv, tint);
                 };
-                // Different source sizes: tint every differing pixel (the ~% in the status
-                // line). Dashed boxes for "changed" would sit on reflowed controls; only
-                // added/removed still get frames on top of the mask.
-                if self.sizes_differed {
-                    if let Some(t) = &self.mask_tex {
+                // Pixels that frames would not show are tinted: see `tints_pixels`. The
+                // regions that frame still do, on top.
+                let tinted = self.tints_pixels();
+                if tinted {
+                    if let Some(t) = mask {
                         paint_mask(&painter, t);
                     }
-                    let onesided = (0..self.diff.regions.len())
-                        .filter(|&i| self.cur != Some(i))
-                        .filter_map(frame_of);
-                    if let Some(frames) = region_frames(onesided, view) {
+                }
+                let others = (0..self.diff.regions.len())
+                    .filter(|&i| self.cur != Some(i))
+                    .filter_map(frame_of);
+                match region_frames(others, view) {
+                    Some(frames) => {
                         for (r, dashed) in frames {
                             let stroke = Stroke::new(1.5_f32, c.change_marker);
                             if dashed {
@@ -1202,29 +1293,14 @@ impl ImageView {
                             }
                         }
                     }
-                } else {
-                    let others = (0..self.diff.regions.len())
-                        .filter(|&i| self.cur != Some(i))
-                        .filter_map(frame_of);
-                    match region_frames(others, view) {
-                        Some(frames) => {
-                            for (r, dashed) in frames {
-                                let stroke = Stroke::new(1.5_f32, c.change_marker);
-                                if dashed {
-                                    paint_dashed_rect(&painter, r, stroke);
-                                } else {
-                                    painter.rect_stroke(r, 0.0, stroke, StrokeKind::Middle);
-                                }
-                            }
-                        }
-                        // Too many to frame: the pixels that differ are tinted instead, in one
-                        // picture drawn over the image.
-                        None => {
-                            if let Some(t) = &self.mask_tex {
-                                paint_mask(&painter, t);
-                            }
+                    // Too many to frame: the pixels that differ are tinted instead, in one
+                    // picture drawn over the image.
+                    None if !tinted => {
+                        if let Some(t) = mask {
+                            paint_mask(&painter, t);
                         }
                     }
+                    None => {}
                 }
             }
             if let Some(i) = self.cur {
@@ -1330,15 +1406,29 @@ impl ImageView {
                             recompute |= settled(r);
                             ui.end_row();
                             ui.label(tr("img.block_size"));
-                            let r = ui
-                                .add_sized(
-                                    field,
-                                    egui::DragValue::new(&mut self.block).range(1..=256),
-                                )
-                                .on_hover_text(tr("img.block_size"));
-                            recompute |= settled(r);
+                            ui.horizontal(|ui| {
+                                let mut auto = self.block == image_cmp::AUTO_BLOCK;
+                                let r = widgets::checkbox(ui, &mut auto, tr("img.block_auto"))
+                                    .on_hover_text(tr("img.block_auto_hint"));
+                                if r.changed() {
+                                    self.block = if auto { image_cmp::AUTO_BLOCK } else { 8 };
+                                    recompute = true;
+                                }
+                                if !auto {
+                                    let r = ui
+                                        .add_sized(
+                                            field,
+                                            egui::DragValue::new(&mut self.block).range(1..=256),
+                                        )
+                                        .on_hover_text(tr("img.block_size"));
+                                    recompute |= settled(r);
+                                }
+                            });
                             ui.end_row();
                         });
+                    let r = widgets::checkbox(ui, &mut self.align, tr("img.align_rows"))
+                        .on_hover_text(tr("img.align_rows_hint"));
+                    recompute |= r.changed();
                 });
             ui.add_space(f32::from(crate::ui::theme::space::XS));
             ui.horizontal(|ui| {
@@ -1618,9 +1708,14 @@ impl ImageView {
                 return;
             }
             *made += 1;
-            let region = self.bounds(i);
             let last = self.n() - 1;
             let pair = [0, last].map(|side| {
+                // Where the rows are lined up, the region is in another place on each image.
+                let region = if self.aligned() {
+                    self.bounds_for_pane(i, side)?
+                } else {
+                    self.bounds(i)
+                };
                 thumbnail(&self.images[side], region).map(|ci| {
                     ui.ctx().load_texture(
                         format!("{:?}thumb{i}_{side}", self.id),
@@ -2021,6 +2116,39 @@ fn near_background(px: [u8; 4], bg: [u8; 4]) -> bool {
     d(0) + d(1) + d(2) <= THR
 }
 
+/// The comparison of `images`: their difference, what each region is, and, where their rows
+/// are lined up first (`align`, for two images of one width), each image's differing pixels.
+fn diff_images(
+    images: &[RgbaImage],
+    threshold: u8,
+    block: u32,
+    align: bool,
+) -> (ImageDiff, Vec<RegionInfo>, Vec<Vec<bool>>) {
+    if let (true, [a, b]) = (align, images) {
+        if let Some(d) = image_cmp::compare_aligned(a, b, threshold, block) {
+            let info = (d.panes.iter().zip(&d.pixels))
+                .zip(&d.diff.regions)
+                .map(|((pane, &pixels), &bounds)| RegionInfo {
+                    kind: match pane {
+                        [None, _] => RegionKind::Added,
+                        [_, None] => RegionKind::Removed,
+                        _ => RegionKind::Changed,
+                    },
+                    bounds,
+                    pane_bounds: pane.to_vec(),
+                    pixels,
+                })
+                .collect();
+            let [ma, mb] = d.masks;
+            return (d.diff, info, vec![ma, mb]);
+        }
+    }
+    let refs: Vec<&RgbaImage> = images.iter().collect();
+    let diff = image_cmp::compare(&refs, threshold, block);
+    let info = region_info(images, &diff);
+    (diff, info, Vec::new())
+}
+
 /// What each region of `diff` is and how many of its pixels differ, from the first image to
 /// the last.
 fn region_info(images: &[RgbaImage], diff: &ImageDiff) -> Vec<RegionInfo> {
@@ -2377,7 +2505,7 @@ mod tests {
         let ctx = egui::Context::default();
         v.ensure_textures(&ctx);
         assert!(
-            v.mask_tex.is_some(),
+            !v.mask_tex.is_empty(),
             "size mismatch must build the pixel mask"
         );
         assert!(
@@ -2399,10 +2527,11 @@ mod tests {
         }
     }
 
-    /// When a control moves between sides, each pane frames only its own content — not an
-    /// empty ghost where the other side's control sits after a layout shift.
+    /// When a control moves between sides, each pane's frame of a region goes round what that
+    /// pane shows of it; a pane that shows only background there frames the pixels that
+    /// differ, so both panes frame every region.
     #[test]
-    fn side_by_side_frames_skip_empty_ghosts_of_the_other_pane() {
+    fn side_by_side_frames_hug_each_panes_content_and_frame_both_panes() {
         let bg = image::Rgba([240, 240, 245, 255]);
         let ink = image::Rgba([40, 40, 45, 255]);
         let mut a = RgbaImage::from_pixel(64, 32, bg);
@@ -2424,7 +2553,7 @@ mod tests {
         let right = info.iter().find_map(|r| r.pane_bounds[1]).unwrap();
         assert!(left[0] < 20, "left frame {left:?}");
         assert!(right[0] > 30, "right frame {right:?}");
-        // A pane with only background in a region has nothing to frame.
+        // A pane with only background in a region has no box of its own.
         let only_left = info
             .iter()
             .any(|r| r.pane_bounds[0].is_some() && r.pane_bounds[1].is_none());
@@ -2438,6 +2567,28 @@ mod tests {
                 .map(|r| (r.kind, r.pane_bounds.clone()))
                 .collect::<Vec<_>>()
         );
+        // Yet both panes frame every region: one without a box of its own frames the pixels
+        // that differ.
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = images
+            .iter()
+            .enumerate()
+            .map(|(i, img)| {
+                let path = dir.path().join(format!("{i}.png"));
+                img.save(&path).unwrap();
+                path
+            })
+            .collect();
+        let v = ImageView::load(paths, &Config::default()).unwrap();
+        for i in 0..v.diff.regions.len() {
+            for pane in 0..2 {
+                let b = v.bounds_for_pane(i, pane).expect("framed on both panes");
+                match v.region_info[i].pane_bounds[pane] {
+                    Some(own) => assert_eq!(b, own),
+                    None => assert_eq!(b, v.bounds(i)),
+                }
+            }
+        }
     }
 
     /// Screenshots of the same window at another width share an aspect ratio and are scaled to
@@ -2581,17 +2732,118 @@ mod tests {
                     path
                 })
                 .collect();
-            // Blocks of 8 pixels, the default.
-            ImageView::load(paths, &Config::default()).unwrap()
+            // Blocks of 8 pixels, set: the automatic size would join the dots.
+            let cfg = Config {
+                image_block: 8,
+                ..Config::default()
+            };
+            ImageView::load(paths, &cfg).unwrap()
         };
         let ctx = egui::Context::default();
         let mut few = load(3);
         few.ensure_textures(&ctx);
-        assert!(few.mask_tex.is_none());
+        assert!(few.mask_tex.is_empty());
         let mut many = load(MAX_REGION_FRAMES as u32 + 1);
         assert_eq!(many.diff.regions.len(), MAX_REGION_FRAMES + 1);
         many.ensure_textures(&ctx);
-        assert!(many.mask_tex.is_some());
+        assert!(!many.mask_tex.is_empty());
+    }
+
+    /// With the setting on, two images whose rows moved are lined up: images of different
+    /// heights are not taken for a reflowed layout, each region is framed where it is on each
+    /// image, and a region is copied between those places.
+    #[test]
+    fn lined_up_rows_frame_each_image_in_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = RgbaImage::from_fn(32, 64, |x, y| {
+            image::Rgba([(y * 3) as u8, (x * 5) as u8, 0, 255])
+        });
+        let mut b = RgbaImage::new(32, 58);
+        for y in 0..58 {
+            let from = if y < 4 { y } else { y + 6 };
+            for x in 0..32 {
+                b.put_pixel(x, y, *a.get_pixel(x, from));
+            }
+        }
+        b.put_pixel(20, 40, image::Rgba([1, 2, 3, 255]));
+        let paths: Vec<_> = [a, b]
+            .iter()
+            .enumerate()
+            .map(|(i, img)| {
+                let path = dir.path().join(format!("{i}.png"));
+                img.save(&path).unwrap();
+                path
+            })
+            .collect();
+        let cfg = Config {
+            image_align_rows: true,
+            ..Config::default()
+        };
+        let mut v = ImageView::load(paths.clone(), &cfg).unwrap();
+        assert!(v.aligned() && v.sizes_differed);
+        assert_eq!(v.diff.regions.len(), 2);
+        let (rows, pixel) = (0, 1);
+        assert_eq!(v.region_info[rows].kind, RegionKind::Removed);
+        assert_eq!(v.region_info[pixel].kind, RegionKind::Changed);
+        assert!(v.frames_region(pixel), "not taken for a reflowed layout");
+        assert_eq!(v.bounds_for_pane(pixel, 0), Some([20, 46, 1, 1]));
+        assert_eq!(v.bounds_for_pane(pixel, 1), Some([20, 40, 1, 1]));
+        // Copied from where it is on the left to where it is on the right.
+        v.cur = Some(pixel);
+        v.copy_current(true);
+        assert_eq!(v.images[1].get_pixel(20, 40), v.images[0].get_pixel(20, 46));
+        assert_eq!(v.diff.regions.len(), 1);
+        // Rows only the left image has are nowhere on the right to copy to.
+        v.cur = Some(0);
+        v.copy_current(true);
+        assert_eq!(v.status, tr("img.copy_aligned"));
+        // Off, the same images are compared where their pixels are.
+        let v = ImageView::load(paths, &Config::default()).unwrap();
+        assert!(!v.aligned());
+    }
+
+    /// Everything below a change moved, as in two screenshots of a window whose menu bar
+    /// changed height: that region covers most of the image, and a frame round it would run
+    /// along the image's edges. Its pixels are tinted instead; a small region keeps its frame.
+    #[test]
+    fn a_region_over_much_of_the_image_is_tinted_not_framed() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..2u8)
+            .map(|i| {
+                let path = dir.path().join(format!("{i}.png"));
+                let mut img = RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 255]));
+                if i == 1 {
+                    // A dot apart from the rest, and the whole lower half moved.
+                    img.put_pixel(200, 10, image::Rgba([255, 0, 0, 255]));
+                    for y in 128..256 {
+                        for x in 0..256 {
+                            img.put_pixel(x, y, image::Rgba([(x + y) as u8, 0, 0, 255]));
+                        }
+                    }
+                }
+                img.save(&path).unwrap();
+                path
+            })
+            .collect();
+        let mut v = ImageView::load(paths, &Config::default()).unwrap();
+        assert_eq!(v.diff.regions.len(), 2);
+        let (dot, half) = (0, 1);
+        assert!(v.frames_region(dot) && !v.covers_image(dot));
+        assert!(v.covers_image(half) && !v.frames_region(half));
+        assert!(v.tints_pixels());
+        // The other modes show the images, or their difference, untinted.
+        for mode in [
+            ImgMode::Overlay,
+            ImgMode::Swipe,
+            ImgMode::Blink,
+            ImgMode::Difference,
+        ] {
+            v.mode = mode;
+            assert!(!v.tints_pixels());
+        }
+        v.mode = ImgMode::SideBySide;
+        v.ensure_textures(&egui::Context::default());
+        assert!(!v.mask_tex.is_empty(), "the moved half is tinted");
     }
 
     /// Frames are drawn only in view, dashed only where large enough, and not at all when
