@@ -245,7 +245,8 @@ pub(crate) fn export(path: &Path, mut cfg: Config, history: bool) -> Result<()> 
         }
     }
     bundle.validate()?;
-    let bytes = serde_json::to_vec(&bundle)?;
+    let mut bytes = serde_json::to_vec_pretty(&bundle)?;
+    bytes.push(b'\n');
     ensure!(
         bytes.len() as u64 <= LIMIT,
         "Settings bundle exceeds 32 MiB"
