@@ -75,6 +75,33 @@ pub enum Action {
     Compare(Request),
 }
 
+/// When `left` is `right^` or `right^N`, the parent number that Commit mode should show.
+fn commit_parent_num(left: &str, right: &str) -> Option<usize> {
+    let rest = left.trim().strip_prefix(right.trim())?.strip_prefix('^')?;
+    if rest.is_empty() {
+        Some(1)
+    } else {
+        rest.parse().ok().filter(|&n| (1..=16).contains(&n))
+    }
+}
+
+/// Whether the form offers *Changed files only*: a folder on disk, or any Perforce depot
+/// path (a depot file is forced to Full when the request is built).
+fn offers_changed_scope(path: &std::path::Path) -> bool {
+    path.is_dir() || crate::core::perforce::is_depot_path(path)
+}
+
+/// `Changed` for a local folder, or a Perforce depot path when the checkbox is on (capture
+/// falls back to full for a depot file). A local file always uses `Full`. Does not talk to
+/// the server: that belongs on the capture thread.
+fn scope_for(changed_only: bool, path: &std::path::Path, depot: bool) -> Scope {
+    if changed_only && (path.is_dir() || depot) {
+        Scope::Changed
+    } else {
+        Scope::Full
+    }
+}
+
 /// A system as the form names it.
 fn provider_name(p: Provider) -> String {
     match p {
@@ -94,7 +121,7 @@ impl RevisionsDialog {
             right: String::new(),
             mode: Mode::Two,
             parent: 1,
-            changed_only: false,
+            changed_only: true,
             provider: Provider::Auto,
             git: false,
             pinned: Default::default(),
@@ -116,16 +143,13 @@ impl RevisionsDialog {
         d.pinned = (req.pinned.clone(), req.left.clone(), req.right.clone());
         d.mode = if req.merge_base {
             Mode::MergeBase
+        } else if let Some(n) = commit_parent_num(&req.left, &req.right) {
+            d.parent = n;
+            Mode::Commit
         } else {
             Mode::Two
         };
         d
-    }
-
-    /// The recent revisions offered for the typed path: short id and subject.
-    #[cfg(test)]
-    pub fn recent(&self) -> &[(String, String)] {
-        &self.commits
     }
 
     /// The pinned commits, while the revisions are still those they were pinned for.
@@ -141,32 +165,44 @@ impl RevisionsDialog {
     /// The capture the form describes, or why it cannot be made.
     pub fn request(&self) -> Result<Request, String> {
         let path = PathBuf::from(self.path.trim());
-        let depot =
-            self.provider == Provider::Perforce && crate::core::perforce::is_depot_path(&path);
-        if self.path.trim().is_empty() || !(path.exists() || depot) {
+        // Auto resolves a `//depot/...` path to Perforce, same as capture.
+        let depot = crate::core::perforce::is_depot_path(&path);
+        let parent_there = path.parent().is_some_and(|p| {
+            let p = if p.as_os_str().is_empty() {
+                std::path::Path::new(".")
+            } else {
+                p
+            };
+            std::fs::symlink_metadata(p).is_ok()
+        });
+        if self.path.trim().is_empty()
+            || !(std::fs::symlink_metadata(&path).is_ok() || depot || parent_there)
+        {
             return Err(tr("revisions.err_path").to_string());
         }
         let (left, right) = (self.left.trim(), self.right.trim());
-        let scope = if self.changed_only {
-            Scope::Changed
-        } else {
-            Scope::Full
-        };
         match self.mode {
             Mode::Commit => {
                 if right.is_empty() {
                     return Err(tr("revisions.err_commit").to_string());
                 }
+                let parent = self.parent.max(1);
+                let scope = scope_for(self.changed_only, &path, depot);
+                // The parent side must follow `rev^N` (and the right pin), never a stale left
+                // pin from a prior two-revision compare or an older parent number.
+                let mut pinned = self.pins();
+                pinned[0] = None;
                 Ok(Request {
                     provider: self.provider,
-                    pinned: self.pins(),
-                    ..Request::commit(path, right, self.parent.max(1), scope)
+                    pinned,
+                    ..Request::commit(path, right, parent, scope)
                 })
             }
             Mode::Two | Mode::MergeBase => {
                 if left.is_empty() || right.is_empty() {
                     return Err(tr("revisions.err_two").to_string());
                 }
+                let scope = scope_for(self.changed_only, &path, depot);
                 Ok(Request {
                     path,
                     left: left.to_string(),
@@ -215,7 +251,15 @@ impl RevisionsDialog {
         let cancel = Arc::new(AtomicBool::new(false));
         let (p, stop) = (PathBuf::from(self.path.trim()), cancel.clone());
         std::thread::spawn(move || {
-            let commits = if p.exists() {
+            let commits = if p.exists()
+                || p.parent().is_some_and(|parent| {
+                    let parent = if parent.as_os_str().is_empty() {
+                        std::path::Path::new(".")
+                    } else {
+                        parent
+                    };
+                    parent.exists()
+                }) {
                 vcs::recent_revisions(&p, RECENT, &stop)
             } else {
                 Vec::new()
@@ -372,10 +416,12 @@ impl RevisionsDialog {
                             field(ui, tr("revisions.right"), &mut self.right, "HEAD", &mut go);
                         }
                     }
-                    ui.label("");
-                    widgets::checkbox(ui, &mut self.changed_only, tr("revisions.changed_only"))
-                        .on_hover_text(tr("revisions.changed_only_tip"));
-                    ui.end_row();
+                    if offers_changed_scope(PathBuf::from(self.path.trim()).as_path()) {
+                        ui.label("");
+                        widgets::checkbox(ui, &mut self.changed_only, tr("revisions.changed_only"))
+                            .on_hover_text(tr("revisions.changed_only_tip"));
+                        ui.end_row();
+                    }
                 });
             if self.mode == Mode::MergeBase {
                 widgets::dialog_hint(ui, tr("revisions.merge_base_hint"));
@@ -434,6 +480,9 @@ mod tests {
         let r = d.request().unwrap();
         assert_eq!((r.left.as_str(), r.right.as_str()), ("v1", "HEAD"));
         assert!(!r.merge_base);
+        assert_eq!(r.scope, Scope::Changed);
+        d.changed_only = false;
+        let r = d.request().unwrap();
         assert_eq!(r.scope, Scope::Full);
 
         d.mode = Mode::MergeBase;
@@ -448,7 +497,63 @@ mod tests {
         let r = d.request().unwrap();
         assert_eq!((r.left.as_str(), r.right.as_str()), ("HEAD^2", "HEAD"));
 
+        // A stale left pin from Two mode must not override the parent spinner.
+        d.left = "v1".into();
+        d.pinned = (
+            [Some("deadbeef".into()), Some("cafebabe".into())],
+            "v1".into(),
+            "HEAD".into(),
+        );
+        d.parent = 2;
+        let r = d.request().unwrap();
+        assert_eq!(r.pinned[0], None);
+        assert_eq!(r.pinned[1].as_deref(), Some("cafebabe"));
+        assert_eq!(r.left, "HEAD^2");
+        d.parent = 1;
+        let r = d.request().unwrap();
+        assert_eq!(r.left, "HEAD^");
+
+        let again = RevisionsDialog::from_request(&Request::commit(
+            dir.path().to_path_buf(),
+            "main",
+            2,
+            Scope::Full,
+        ));
+        assert_eq!(again.mode, Mode::Commit);
+        assert_eq!(again.parent, 2);
+        assert_eq!(again.right, "main");
+
+        // A file path keeps Full even when the folder default is Changed.
+        let file = dir.path().join("one.txt");
+        std::fs::write(&file, "a\n").unwrap();
+        d.path = file.display().to_string();
+        d.mode = Mode::Two;
+        d.left = "v1".into();
+        d.right = "HEAD".into();
+        d.changed_only = true;
+        let r = d.request().unwrap();
+        assert_eq!(r.scope, Scope::Full);
+        assert!(!offers_changed_scope(&file));
+        assert!(offers_changed_scope(dir.path()));
+
+        // Auto + a depot path is accepted (capture resolves Auto to Perforce).
+        d.provider = Provider::Auto;
+        d.path = "//depot/app/src".into();
+        d.changed_only = false;
+        let r = d.request().unwrap();
+        assert_eq!(r.scope, Scope::Full);
+        assert!(crate::core::perforce::is_depot_path(&r.path));
+
         d.path = dir.path().join("missing").display().to_string();
+        assert!(
+            d.request().is_ok(),
+            "a file gone from the working copy can still be compared between revisions"
+        );
+        d.path = dir
+            .path()
+            .join("no-such-folder/missing")
+            .display()
+            .to_string();
         assert!(d.request().is_err());
     }
 }

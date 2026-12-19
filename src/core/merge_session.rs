@@ -76,6 +76,15 @@ impl Sources {
         }
     }
 
+    /// An intentional write to `path` is the new input, not a foreign change.
+    pub fn refresh_input(&mut self, path: &Path) {
+        for f in &mut self.inputs {
+            if same_file(&f.path, path) {
+                *f = f.again();
+            }
+        }
+    }
+
     /// The inputs changed or removed since they were captured.
     pub fn stale(&self) -> Vec<PathBuf> {
         self.inputs
@@ -156,7 +165,7 @@ pub fn blockers_for(
     sources: &Sources,
 ) -> Vec<Blocker> {
     let mut out = blockers(conflicts, lines, sources);
-    if let Syntax::Invalid { format, error } = check_syntax(dest, text) {
+    if let Syntax::Invalid { format, error } = check_syntax(syntax_path(dest, sources), text) {
         out.push(Blocker::InvalidSyntax { format, error });
     }
     out
@@ -216,7 +225,9 @@ impl Phase {
             Phase::DraftSaved
         } else if p.unresolved > 0 {
             Phase::Unresolved
-        } else if modified && p.conflicts > 0 {
+        } else if p.conflicts > 0 {
+            // Marking a conflict resolved (or taking a side that was already in the result)
+            // can leave the text unchanged. The bar still names that "all conflicts resolved".
             Phase::Resolved
         } else if modified {
             Phase::Modified
@@ -291,6 +302,20 @@ pub fn format_of(path: &Path) -> Option<&'static str> {
     })
 }
 
+/// Path whose extension names the format to check: the destination when it has one, otherwise
+/// an input (Perforce writes the result as `tmp.…` / `t…t…t….tmp`).
+fn syntax_path<'a>(dest: Option<&'a Path>, sources: &'a Sources) -> Option<&'a Path> {
+    if dest.is_some_and(|p| format_of(p).is_some()) {
+        return dest;
+    }
+    sources
+        .inputs
+        .iter()
+        .find(|f| format_of(&f.path).is_some())
+        .map(|f| f.path.as_path())
+        .or(dest)
+}
+
 /// Whether `text` parses as the format its file's extension names: a check of syntax only.
 pub fn check_syntax(path: Option<&Path>, text: &str) -> Syntax {
     let Some(format) = path.and_then(format_of) else {
@@ -352,9 +377,10 @@ fn without_json_comments(text: &str) -> String {
         b,
         Box::new(|i| match (b[i], b.get(i + 1)) {
             (b'/', Some(b'/')) => {
+                // Classic Mac and some Windows editors end a line with `\r` only.
                 let end = b[i..]
                     .iter()
-                    .position(|&c| c == b'\n')
+                    .position(|&c| c == b'\n' || c == b'\r')
                     .map_or(b.len(), |n| i + n);
                 blanked.push(i..end);
                 end
@@ -372,7 +398,7 @@ fn without_json_comments(text: &str) -> String {
     );
     for range in blanked {
         for c in &mut out[range] {
-            if *c != b'\n' {
+            if *c != b'\n' && *c != b'\r' {
                 *c = b' ';
             }
         }
@@ -414,6 +440,19 @@ fn xml_error(text: &str) -> Option<String> {
             Ok(Event::Empty(_)) if depth == 0 => roots += 1,
             Ok(Event::End(_)) => depth = depth.saturating_sub(1),
             Ok(Event::Text(t)) if depth == 0 && !t.as_ref().trim().is_empty() => {
+                return Some(format!(
+                    "text outside the root element at byte {}",
+                    reader.buffer_position()
+                ));
+            }
+            // CDATA and entity references are character data, not Misc (comment / PI / S).
+            Ok(Event::CData(_)) if depth == 0 => {
+                return Some(format!(
+                    "text outside the root element at byte {}",
+                    reader.buffer_position()
+                ));
+            }
+            Ok(Event::GeneralRef(_)) if depth == 0 => {
                 return Some(format!(
                     "text outside the root element at byte {}",
                     reader.buffer_position()
@@ -486,7 +525,7 @@ pub fn verify(
 ) -> Verification {
     Verification {
         blockers: blockers_for(conflicts, lines, text, destination, sources),
-        syntax: check_syntax(destination, text),
+        syntax: check_syntax(syntax_path(destination, sources), text),
         digest: hex(&sha256(bytes)),
     }
 }
@@ -698,6 +737,11 @@ mod tests {
             Phase::of(State::Pristine, true, open(0), false, false),
             Resolved
         );
+        // marking resolved without changing the result still leaves every conflict closed
+        assert_eq!(
+            Phase::of(State::Pristine, false, open(0), false, false),
+            Resolved
+        );
         assert_eq!(
             Phase::of(State::Pristine, true, none, false, false),
             Modified
@@ -762,6 +806,12 @@ mod tests {
                 "{bad}"
             );
         }
+        // a line comment ends at `\r` too, so a CR-only file is not swallowed
+        let cr = "{\r  // options\r  \"a\": 1\r}\r";
+        assert!(matches!(
+            check_syntax(Some(tsconfig), cr),
+            Syntax::Valid { .. }
+        ));
     }
 
     #[test]
@@ -801,6 +851,14 @@ mod tests {
             check("a.xml", "<a></a><b/>"),
             Syntax::Invalid { .. }
         ));
+        assert!(matches!(
+            check("a.xml", "<![CDATA[x]]><a/>"),
+            Syntax::Invalid { .. }
+        ));
+        assert!(matches!(
+            check("a.xml", "&amp;<a/>"),
+            Syntax::Invalid { .. }
+        ));
         assert!(matches!(check("a.svg", "<a>"), Syntax::Invalid { .. }));
         assert_eq!(check("a.rs", "fn {"), Syntax::NotChecked);
         assert_eq!(check_syntax(None, "{"), Syntax::NotChecked);
@@ -820,6 +878,18 @@ mod tests {
         // a format not checked here is not held back
         let other = std::path::PathBuf::from("notes.txt");
         assert!(blockers_for(0, &lines(bad), bad, Some(&other), &sources).is_empty());
+        // Perforce writes the result as a temp name: the workspace file's extension is used
+        let yours = std::path::PathBuf::from("depot/settings.json");
+        let p4_out = std::path::PathBuf::from("tmp.1234.0xabc.90");
+        let sources = Sources::capture([
+            yours.as_path(),
+            Path::new("t1t2t3.tmp"),
+            Path::new("t4t5t6.tmp"),
+        ]);
+        assert!(matches!(
+            blockers_for(0, &lines(bad), bad, Some(&p4_out), &sources)[..],
+            [Blocker::InvalidSyntax { format: "json", .. }]
+        ));
     }
 
     #[test]

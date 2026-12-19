@@ -33,7 +33,7 @@ pub enum Vcs {
 impl Vcs {
     /// The version control system of the working copy holding `path`, if any.
     pub fn detect(path: &Path) -> Option<Vcs> {
-        let abs = git::dunce_canonical(path).ok()?;
+        let abs = git::canonical_path(path).ok()?;
         let start = if abs.is_dir() {
             abs.as_path()
         } else {
@@ -193,8 +193,16 @@ fn svn_rev(rev: &str) -> Result<String> {
 /// not ASCII is `.` from inside it. A file that is not ASCII is read through its repository
 /// URL, which `svn info` of its folder gives.
 enum SvnTarget {
-    Local { cwd: PathBuf, path: String },
+    Local {
+        cwd: PathBuf,
+        path: String,
+    },
     Remote(SvnNode),
+    /// A working-copy path that is gone, named by its repository URL.
+    Url {
+        cwd: PathBuf,
+        url: String,
+    },
 }
 
 /// A working-copy file `svn` cannot be given, read through its repository URL.
@@ -219,16 +227,26 @@ fn svn_path_is_ascii(path: &Path) -> bool {
     if !cfg!(windows) {
         return true;
     }
-    git::dunce_canonical(path)
+    git::canonical_path(path)
         .ok()
         .and_then(|p| p.to_str().map(|s| s.is_ascii()))
         .unwrap_or(true)
 }
 
+/// A folder `svn` can be started in for `path`: the path itself if it is a folder, otherwise
+/// the nearest folder above it that is still on disk.
+fn svn_cwd(abs: &Path) -> PathBuf {
+    if abs.is_dir() {
+        abs.to_path_buf()
+    } else {
+        git::existing_dir(abs.parent().unwrap_or(abs))
+    }
+}
+
 fn svn_open(path: &Path, cancel: &AtomicBool) -> Result<SvnTarget> {
-    let abs = git::dunce_canonical(path)?;
+    let abs = git::canonical_path(path)?;
     if svn_path_is_ascii(&abs) {
-        let cwd = abs.parent().context("no parent folder")?.to_path_buf();
+        let cwd = svn_cwd(&abs);
         let local = abs
             .to_str()
             .with_context(|| format!("{}: the name is not valid UTF-8", abs.display()))?;
@@ -243,13 +261,19 @@ fn svn_open(path: &Path, cancel: &AtomicBool) -> Result<SvnTarget> {
             path: ".".to_string(),
         });
     }
+    // A non-ASCII name cannot be an `svn` argument on Windows. Once the working-copy node
+    // is gone, the parent listing no longer has it: read the repository URL instead.
+    if !git::entry_present(&abs) {
+        let (cwd, url) = svn_missing_url(&abs, cancel)?;
+        return Ok(SvnTarget::Url { cwd, url });
+    }
     Ok(SvnTarget::Remote(svn_node(&abs, cancel)?))
 }
 
 /// The node of a non-ASCII file `abs`: its URL and the revisions recorded in the working copy,
 /// from `svn info` of `.` in the folder holding it.
 fn svn_node(abs: &Path, cancel: &AtomicBool) -> Result<SvnNode> {
-    let cwd = abs.parent().context("no parent folder")?.to_path_buf();
+    let cwd = svn_cwd(abs);
     let name = abs
         .file_name()
         .and_then(|n| n.to_str())
@@ -333,7 +357,94 @@ pub fn copy_of_with(
     rev: &str,
     cancel: &AtomicBool,
 ) -> Result<(tempfile::TempDir, PathBuf)> {
+    let folder = captured_as_folder(vcs, path, &[rev], cancel)?;
+    copy_revision(vcs, path, rev, folder, cancel)
+}
+
+/// Whether `path` is compared as a folder with revision `rev`: the working copy when it is
+/// still there, otherwise the revision. A file on one side and a folder on the other is an
+/// error, so neither side is dropped or read as the other kind.
+pub fn captured_as_folder(
+    vcs: Vcs,
+    path: &Path,
+    revs: &[&str],
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    let mut sides = vec![("the working copy", node_on_disk(path))];
+    let resolved: Vec<String> = revs
+        .iter()
+        .map(|rev| vcs.rev_or_default(rev).to_string())
+        .collect();
+    for rev in &resolved {
+        sides.push((rev.as_str(), revision_node(vcs, path, rev, cancel)?));
+    }
+    same_node_shape(path, &sides)
+}
+
+/// What `path` is on disk: a folder, a file, or not there.
+pub fn node_on_disk(path: &Path) -> Option<bool> {
     if path.is_dir() {
+        Some(true)
+    } else if git::entry_present(path) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// What `path` is in `rev`: `Some(true)` a folder, `Some(false)` a file, `None` not there.
+pub fn revision_node(
+    vcs: Vcs,
+    path: &Path,
+    rev: &str,
+    cancel: &AtomicBool,
+) -> Result<Option<bool>> {
+    let found = (|| {
+        if folder_in_rev(vcs, path, rev, cancel)? {
+            Ok(Some(true))
+        } else if revision_has_file(vcs, path, rev, cancel)? {
+            Ok(Some(false))
+        } else {
+            Ok(None)
+        }
+    })();
+    if vcs == Vcs::Git {
+        no_working_copy(path, found)
+    } else {
+        found
+    }
+}
+
+/// Whether the sides of one capture are all folders or all files. `None` is a side where
+/// `path` is not there. A file on one side and a folder on another cannot be compared.
+pub fn same_node_shape(path: &Path, sides: &[(&str, Option<bool>)]) -> Result<bool> {
+    let mut file = None;
+    let mut folder = None;
+    for (label, kind) in sides {
+        match kind {
+            Some(true) => folder = Some(*label),
+            Some(false) => file = Some(*label),
+            None => {}
+        }
+    }
+    if let (Some(file), Some(folder)) = (file, folder) {
+        bail!(
+            "{} is a file in {file} and a folder in {folder}",
+            path.display()
+        );
+    }
+    Ok(folder.is_some())
+}
+
+/// [`copy_of_with`] when the caller already knows whether `path` is a folder.
+pub fn copy_revision(
+    vcs: Vcs,
+    path: &Path,
+    rev: &str,
+    folder: bool,
+    cancel: &AtomicBool,
+) -> Result<(tempfile::TempDir, PathBuf)> {
+    if folder {
         return export_folder(vcs, path, rev, cancel);
     }
     let temp = tempfile::Builder::new()
@@ -342,6 +453,108 @@ pub fn copy_of_with(
     let copy = temp.path().join(path.file_name().unwrap_or_default());
     save_file(vcs, path, rev, &copy, cancel)?;
     Ok((temp, copy))
+}
+
+fn folder_in_rev(vcs: Vcs, path: &Path, rev: &str, cancel: &AtomicBool) -> Result<bool> {
+    match vcs {
+        Vcs::Git => git::tree_in_rev(path, vcs.rev_or_default(rev), cancel),
+        Vcs::Mercurial => hg_folder_in_rev(path, rev, cancel),
+        Vcs::Subversion => svn_folder_in_rev(path, rev, cancel),
+    }
+}
+
+fn hg_folder_in_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<bool> {
+    let rev = hg_rev(rev)?;
+    let (root, rel) = hg_locate(path, Repo::Trusted)?;
+    if rel.is_empty() {
+        return Ok(true);
+    }
+    let pattern = format!("path:{rel}");
+    let out = match git::run_cancellable(
+        hg_command(&root, &["files", &rev, "--", &pattern], Repo::Trusted),
+        cancel,
+    ) {
+        Ok(out) => out,
+        Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => return Err(e),
+        // Gone from this revision: not a folder here. An unknown revision still fails.
+        Err(e) if e.to_string().contains("no such file") => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let prefix = format!("{rel}/");
+    Ok(tool_text(&out)
+        .lines()
+        .any(|line| line.trim().replace('\\', "/").starts_with(&prefix)))
+}
+
+/// Whether Subversion still has a working-copy node for `path`, even when the file is gone
+/// from disk (`svn delete`, or removed without `svn delete`). `BASE` and the other
+/// working-copy revision words are valid only for such a node.
+fn svn_wc_node(path: &Path, cancel: &AtomicBool) -> Result<bool> {
+    if !svn_path_is_ascii(path) {
+        return Ok(false);
+    }
+    let abs = git::canonical_path(path)?;
+    let cwd = svn_cwd(&abs);
+    let local = abs
+        .to_str()
+        .with_context(|| format!("{}: the name is not valid UTF-8", abs.display()))?;
+    match svn(&cwd, &["info", "--", local], cancel) {
+        Ok(_) => Ok(true),
+        Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => Err(e),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether a path that is not on disk has to be read through its repository URL.
+fn svn_read_url(path: &Path, cancel: &AtomicBool) -> Result<bool> {
+    Ok(!git::entry_present(path) && !svn_wc_node(path, cancel)?)
+}
+
+fn svn_wc_keyword(rev: &str) -> bool {
+    matches!(rev, "BASE" | "COMMITTED" | "PREV")
+}
+
+fn svn_folder_in_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<bool> {
+    let rev = svn_rev(rev)?;
+    match svn_open(path, cancel)? {
+        SvnTarget::Local { cwd, path: local } => {
+            if svn_read_url(path, cancel)? {
+                return Ok(svn_url_kind(path, &rev, cancel)?.as_deref() == Some("dir"));
+            }
+            Ok(svn_info_kind(&cwd, &local, &rev, cancel)?.as_deref() == Some("dir"))
+        }
+        SvnTarget::Remote(node) => {
+            let rev = svn_number(&rev, &node).unwrap_or(rev);
+            let target = format!("{}@{}", node.url, node.base);
+            svn_url_info_kind(&node.cwd, &target, &rev, cancel)
+                .map(|kind| kind.as_deref() == Some("dir"))
+        }
+        SvnTarget::Url { cwd, url } => {
+            let target = format!("{url}@{rev}");
+            svn_url_info_kind(&cwd, &target, &rev, cancel)
+                .map(|kind| kind.as_deref() == Some("dir"))
+        }
+    }
+}
+
+/// The working side of a file compared with a revision. A single-file revision copy of a
+/// symlink is the link text (see [`git::save_file`]); opening the live symlink would follow
+/// it and show the target file instead. The snapshot is read-only: writing it would not
+/// update the link.
+pub fn working_side_of_revision(path: &Path) -> Result<(Option<tempfile::TempDir>, PathBuf)> {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok((None, path.to_path_buf()));
+    };
+    if !meta.file_type().is_symlink() || path.is_dir() {
+        return Ok((None, path.to_path_buf()));
+    }
+    let temp = tempfile::Builder::new()
+        .prefix("oxidemerge-rev-")
+        .tempdir()?;
+    let copy = temp.path().join(path.file_name().unwrap_or_default());
+    let target = std::fs::read_link(path)?;
+    std::fs::write(&copy, target.to_string_lossy().as_bytes())?;
+    Ok((Some(temp), copy))
 }
 
 /// Writes file `path` as it was in revision `rev` to the new file `dest`.
@@ -471,6 +684,7 @@ pub fn recent_revisions(path: &Path, n: usize, cancel: &AtomicBool) -> Vec<(Stri
                 SvnTarget::Remote(node) => {
                     (node.cwd.as_path(), format!("{}@{}", node.url, node.base))
                 }
+                SvnTarget::Url { cwd, url } => (cwd.as_path(), url.clone()),
             };
             let limit = n.to_string();
             git::run_cancellable(
@@ -615,14 +829,206 @@ pub fn rev_or_default<'a>(path: &Path, rev: &'a str) -> &'a str {
     Vcs::of(path).rev_or_default(rev)
 }
 
+/// Whether `path` is a file in `rev`. A folder is handled separately.
+pub fn revision_has_file(vcs: Vcs, path: &Path, rev: &str, cancel: &AtomicBool) -> Result<bool> {
+    match vcs {
+        Vcs::Git => {
+            let rev = vcs.rev_or_default(rev);
+            Ok(git::path_in_rev(path, rev, cancel)? && !git::tree_in_rev(path, rev, cancel)?)
+        }
+        Vcs::Mercurial => hg_file_in_rev(path, rev, cancel),
+        Vcs::Subversion => svn_file_in_rev(path, rev, cancel),
+    }
+}
+
+fn hg_file_in_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<bool> {
+    let rev = hg_rev(rev)?;
+    let (root, rel) = hg_locate(path, Repo::Trusted)?;
+    if rel.is_empty() {
+        return Ok(false);
+    }
+    let pattern = format!("path:{rel}");
+    match git::run_cancellable(
+        hg_command(&root, &["files", &rev, "--", &pattern], Repo::Trusted),
+        cancel,
+    ) {
+        Ok(out) => Ok(tool_text(&out)
+            .lines()
+            .any(|line| line.trim().replace('\\', "/") == rel)),
+        Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => Err(e),
+        Err(e) if e.to_string().contains("no such file") => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn svn_file_in_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<bool> {
+    let rev = svn_rev(rev)?;
+    if svn_read_url(path, cancel)? {
+        return Ok(svn_url_kind(path, &rev, cancel)?.as_deref() == Some("file"));
+    }
+    match svn_open(path, cancel)? {
+        SvnTarget::Local { cwd, path } => {
+            Ok(svn_info_kind(&cwd, &path, &rev, cancel)?.as_deref() == Some("file"))
+        }
+        SvnTarget::Remote(node) => {
+            let rev = svn_number(&rev, &node)?;
+            let target = format!("{}@{}", node.url, node.base);
+            Ok(svn_url_info_kind(&node.cwd, &target, &rev, cancel)?.as_deref() == Some("file"))
+        }
+        SvnTarget::Url { cwd, url } => {
+            let target = format!("{url}@{rev}");
+            Ok(svn_url_info_kind(&cwd, &target, &rev, cancel)?.as_deref() == Some("file"))
+        }
+    }
+}
+
+/// `svn info` kind of a working-copy path. The operative peg is tried first, then the
+/// revision itself, so a file deleted and committed can still be read from older revisions.
+fn svn_info_kind(cwd: &Path, path: &str, rev: &str, cancel: &AtomicBool) -> Result<Option<String>> {
+    for target in [format!("{path}@"), format!("{path}@{rev}")] {
+        match svn(cwd, &["info", "--xml", "-r", rev, "--", &target], cancel) {
+            Ok(xml) => {
+                let text = tool_text(&xml);
+                if text.contains("kind=\"dir\"") {
+                    return Ok(Some("dir".into()));
+                }
+                if text.contains("kind=\"file\"") {
+                    return Ok(Some("file".into()));
+                }
+                return Ok(None);
+            }
+            Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => return Err(e),
+            Err(e) if svn_bad_revision(&e) => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Ok(None)
+}
+
+fn svn_bad_revision(err: &anyhow::Error) -> bool {
+    let text = format!("{err:#}");
+    text.contains("E160006") || text.contains("No such revision")
+}
+
+/// The repository URL of a working-copy path that is no longer on disk, from the nearest
+/// folder that is, and the folder `svn` can be started in.
+fn svn_missing_url(path: &Path, cancel: &AtomicBool) -> Result<(PathBuf, String)> {
+    let abs = git::canonical_path(path)?;
+    let mut rest = Vec::new();
+    let mut at = abs.clone();
+    while !git::entry_present(&at) {
+        rest.push(at.file_name().context("no file name")?.to_os_string());
+        at = at.parent().context("no parent folder")?.to_path_buf();
+    }
+    let cwd = if at.is_dir() {
+        at.clone()
+    } else {
+        at.parent().context("no parent folder")?.to_path_buf()
+    };
+    let target = if at.is_dir() {
+        ".".to_string()
+    } else {
+        at.file_name()
+            .and_then(|n| n.to_str())
+            .context("the name is not valid UTF-8")?
+            .to_string()
+    };
+    let url = tool_text(&svn(
+        &cwd,
+        &["info", "--show-item", "url", "--", &target],
+        cancel,
+    )?)
+    .trim()
+    .to_string();
+    let mut url = url.trim_end_matches('/').to_string();
+    for name in rest.into_iter().rev() {
+        let name = name.to_str().context("the name is not valid UTF-8")?;
+        url.push('/');
+        url.push_str(&svn_url_segment(name));
+    }
+    Ok((cwd, url))
+}
+
+fn svn_url_segment(name: &str) -> String {
+    let mut out = String::new();
+    for b in name.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn svn_url_kind(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<Option<String>> {
+    // `BASE`, `COMMITTED` and `PREV` name a working-copy node. A path the working copy no
+    // longer has is not there at those revisions, and `svn` rejects the words on a URL.
+    if svn_wc_keyword(rev) {
+        return Ok(None);
+    }
+    let (cwd, url) = svn_missing_url(path, cancel)?;
+    let target = format!("{url}@{rev}");
+    svn_url_info_kind(&cwd, &target, rev, cancel)
+}
+
+fn svn_url_info_kind(
+    cwd: &Path,
+    target: &str,
+    rev: &str,
+    cancel: &AtomicBool,
+) -> Result<Option<String>> {
+    match svn(cwd, &["info", "--xml", "-r", rev, "--", target], cancel) {
+        Ok(xml) => {
+            let text = tool_text(&xml);
+            if text.contains("kind=\"dir\"") {
+                Ok(Some("dir".into()))
+            } else if text.contains("kind=\"file\"") {
+                Ok(Some("file".into()))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => Err(e),
+        Err(e) if svn_bad_revision(&e) || svn_url_keyword(&e) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+fn svn_url_keyword(err: &anyhow::Error) -> bool {
+    format!("{err:#}").contains("E195002")
+}
+
 /// Writes file `path` as Subversion has it in `rev`.
 fn svn_save(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Result<()> {
+    if svn_read_url(path, cancel)? {
+        let rev = svn_rev(rev)?;
+        anyhow::ensure!(
+            !svn_wc_keyword(&rev),
+            "{}: {rev} needs the working-copy path",
+            path.display()
+        );
+        let (cwd, url) = svn_missing_url(path, cancel)?;
+        let target = format!("{url}@{rev}");
+        let cmd = svn_command(&cwd, &["cat", "-r", &rev, "--", &target]);
+        return git::run_to_file(cmd, dest, MAX_EXPORTED_BYTES, cancel);
+    }
     match svn_open(path, cancel)? {
         SvnTarget::Local { cwd, path } => {
             let rev = svn_rev(rev)?;
-            let target = format!("{path}@");
-            let cmd = svn_command(&cwd, &["cat", "-r", &rev, "--", &target]);
-            git::run_to_file(cmd, dest, MAX_EXPORTED_BYTES, cancel)
+            let mut last = None;
+            for target in [format!("{path}@"), format!("{path}@{rev}")] {
+                let _ = std::fs::remove_file(dest);
+                let cmd = svn_command(&cwd, &["cat", "-r", &rev, "--", &target]);
+                match git::run_to_file(cmd, dest, MAX_EXPORTED_BYTES, cancel) {
+                    Ok(()) => return Ok(()),
+                    Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => return Err(e),
+                    Err(e) if svn_bad_revision(&e) => return Err(e),
+                    Err(e) => last = Some(e),
+                }
+            }
+            Err(last.unwrap_or_else(|| anyhow::anyhow!("{}: not in revision {rev}", path)))
         }
         SvnTarget::Remote(node) => {
             let rev = svn_number(rev, &node)?;
@@ -643,6 +1049,12 @@ fn svn_save(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Result<
             // Pegged at BASE, as a working-copy path is, so the file is followed across renames.
             let target = format!("{}@{}", node.url, node.base);
             let cmd = svn_command(&node.cwd, &["cat", "-r", &rev, "--", &target]);
+            git::run_to_file(cmd, dest, MAX_EXPORTED_BYTES, cancel)
+        }
+        SvnTarget::Url { cwd, url } => {
+            let rev = svn_rev(rev)?;
+            let target = format!("{url}@{rev}");
+            let cmd = svn_command(&cwd, &["cat", "-r", &rev, "--", &target]);
             git::run_to_file(cmd, dest, MAX_EXPORTED_BYTES, cancel)
         }
     }
@@ -740,14 +1152,15 @@ fn translate_eol(bytes: Vec<u8>, eol_style: Option<&str>) -> Vec<u8> {
 
 /// Folder `path` as Subversion has it in `rev`, in a temporary folder.
 fn svn_export(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<(tempfile::TempDir, PathBuf)> {
-    let SvnTarget::Local { cwd, path: source } = svn_open(path, cancel)? else {
-        bail!("{} is not a folder", path.display());
+    let (cwd, source) = match svn_open(path, cancel)? {
+        SvnTarget::Local { cwd, path } => (cwd, path),
+        SvnTarget::Url { cwd, url } => (cwd, url),
+        SvnTarget::Remote(_) => bail!("{} is not a folder", path.display()),
     };
     let temp = tempfile::Builder::new()
         .prefix("oxidemerge-svn-")
         .tempdir()?;
-    let name = path
-        .canonicalize()?
+    let name = git::canonical_path(path)?
         .file_name()
         .map(|n| n.to_owned())
         .unwrap_or_else(|| "export".into());
@@ -760,24 +1173,41 @@ fn svn_export(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<(tempfile::
     };
     let dest = format!("{}@", argv_path(&staging).display());
     let rev = svn_rev(rev)?;
-    let pegged = format!("{source}@");
-    let export = &["export", "-q", "-r", &rev, "--", &pegged, &dest];
-    match svn(&cwd, export, cancel) {
-        Ok(_) => {}
-        // the folder was not there in that revision: it compares as empty, as in Git
-        // and Mercurial (the codes are the same in every language)
-        Err(e) if SVN_NOT_THERE.iter().any(|c| e.to_string().contains(c)) => {}
-        // also a repository the server no longer has: the folder is missing only if
-        // the folder holding it is there
-        Err(e) if e.to_string().contains(SVN_NO_URL) => {
-            let parent = svn_parent(&source).map_err(|_| anyhow::anyhow!("{e}"))?;
-            let info = &["info", "-r", &rev, "--depth", "empty", "--", &parent];
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) || svn(&cwd, info, cancel).is_err()
-            {
-                return Err(e);
+    let pegs = if !svn_read_url(path, cancel)? && !source.contains("://") {
+        // The operative peg follows the node that is here now. After that node was
+        // replaced, the older folder is still named by pegging at the revision itself.
+        vec![format!("{source}@"), format!("{source}@{rev}")]
+    } else {
+        anyhow::ensure!(
+            !svn_wc_keyword(&rev),
+            "{}: {rev} needs the working-copy path",
+            path.display()
+        );
+        let (_, url) = svn_missing_url(path, cancel)?;
+        vec![format!("{url}@{rev}")]
+    };
+    for pegged in &pegs {
+        let _ = std::fs::remove_dir_all(&staging);
+        let export = &["export", "-q", "-r", &rev, "--", pegged, &dest];
+        match svn(&cwd, export, cancel) {
+            Ok(_) => break,
+            // the folder was not there in that revision: try the other peg, then compare
+            // as empty, as Git and Mercurial do (the codes are the same in every language)
+            Err(e) if SVN_NOT_THERE.iter().any(|c| e.to_string().contains(c)) => {}
+            // also a repository the server no longer has: the folder is missing only if
+            // the folder holding it is there
+            Err(e) if e.to_string().contains(SVN_NO_URL) => {
+                let parent = svn_parent(&source).map_err(|_| anyhow::anyhow!("{e}"))?;
+                let info = &["info", "-r", &rev, "--depth", "empty", "--", &parent];
+                if cancel.load(std::sync::atomic::Ordering::Relaxed)
+                    || svn(&cwd, info, cancel).is_err()
+                {
+                    return Err(e);
+                }
+                break;
             }
+            Err(e) => return Err(e),
         }
-        Err(e) => return Err(e),
     }
     if staging != copy && staging.exists() {
         std::fs::rename(&staging, &copy)?;
@@ -1151,6 +1581,25 @@ pub fn file_digest(path: &Path) -> Option<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_working_side_is_the_link_text() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink("a.txt", &link).unwrap();
+        let (temp, copy) = working_side_of_revision(&link).unwrap();
+        assert!(temp.is_some());
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "a.txt");
+        assert!(std::fs::symlink_metadata(&copy)
+            .unwrap()
+            .file_type()
+            .is_file());
+        let (none, same) = working_side_of_revision(&dir.path().join("a.txt")).unwrap();
+        assert!(none.is_none());
+        assert_eq!(same, dir.path().join("a.txt"));
+    }
 
     #[test]
     fn svn_log_entries_give_their_revision_and_first_message_line() {

@@ -287,7 +287,7 @@ fn read_only(dir: &Path) {
 }
 
 /// An empty folder standing for a side with nothing in it, named like `path`.
-fn empty_side(path: &Path) -> Result<(tempfile::TempDir, PathBuf)> {
+fn empty_side(path: &Path, folder: bool) -> Result<(tempfile::TempDir, PathBuf)> {
     let temp = tempfile::Builder::new()
         .prefix("oxidemerge-rev-")
         .tempdir()?;
@@ -296,7 +296,7 @@ fn empty_side(path: &Path) -> Result<(tempfile::TempDir, PathBuf)> {
         .map(|n| n.to_os_string())
         .unwrap_or_else(|| "empty".into());
     let copy = temp.path().join(name);
-    if path.is_dir() {
+    if folder {
         std::fs::create_dir(&copy)?;
     } else {
         std::fs::write(&copy, b"")?;
@@ -304,13 +304,17 @@ fn empty_side(path: &Path) -> Result<(tempfile::TempDir, PathBuf)> {
     Ok((temp, copy))
 }
 
-/// The parent revision of a Git `<rev>^` / `<rev>^N` spec, when `rev` is a root commit.
+/// The parent revision of a Git `<rev>^` / `<rev>^1` spec, when `rev` is a root commit.
+/// Higher parents (`^2`, …) are not treated as empty — those fail to resolve instead.
 fn root_commit_parent(path: &Path, spec: &str) -> Option<()> {
     let (rev, n) = spec.rsplit_once('^')?;
     let n: usize = if n.is_empty() { 1 } else { n.parse().ok()? };
+    if n != 1 {
+        return None;
+    }
     let id = git::resolve_commit(path, rev).ok()?;
     let info = git::commit_info(path, &id).ok()?;
-    (info.parents.len() < n && info.parents.is_empty()).then_some(())
+    info.parents.is_empty().then_some(())
 }
 
 /// Captures both revisions of `req`. Setting `cancel` stops the commands reading them, as
@@ -361,6 +365,9 @@ fn requested_path(req: &Request) -> Result<PathBuf> {
     };
     anyhow::ensure!(repo.is_dir(), "{}: not a folder", repo.display());
     let repo = git::dunce_canonical(repo)?;
+    if super::perforce::is_depot_path(&req.path) {
+        return Ok(req.path.clone());
+    }
     let path = if req.path.as_os_str().is_empty() || req.path == Path::new(".") {
         repo.clone()
     } else if req.path.is_absolute() {
@@ -368,14 +375,13 @@ fn requested_path(req: &Request) -> Result<PathBuf> {
     } else {
         repo.join(&req.path)
     };
-    if path.exists() {
-        anyhow::ensure!(
-            git::dunce_canonical(&path)?.starts_with(&repo),
-            "{} is not inside {}",
-            path.display(),
-            repo.display()
-        );
-    }
+    let abs = git::canonical_path(&path)?;
+    anyhow::ensure!(
+        abs.starts_with(&repo),
+        "{} is not inside {}",
+        path.display(),
+        repo.display()
+    );
     Ok(path)
 }
 
@@ -391,14 +397,24 @@ fn capture_now(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
             cancel,
         );
     }
-    anyhow::ensure!(
-        path.exists(),
-        "{}: not found in the working copy",
-        path.display()
-    );
-    // By its real name, so `.` is captured under the folder's own name.
+    // A file deleted from the working copy can still be compared between revisions.
+    // The repository is found from the nearest folder that is still there.
+    if !git::entry_present(&path) {
+        let mut at = path.as_path();
+        while !git::entry_present(at) {
+            at = match at.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                Some(_) => Path::new("."),
+                None => {
+                    bail!("{}: not found in the working copy", path.display());
+                }
+            };
+        }
+    }
+    // By its real name, so `.` is captured under the folder's own name. A final
+    // symlink-to-file keeps its own path so INDEX / WORKTREE / commit exports agree.
     let req = &Request {
-        path: git::dunce_canonical(&path)?,
+        path: git::canonical_path(&path)?,
         provider,
         ..req.clone()
     };
@@ -418,20 +434,44 @@ fn capture_now(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
             spec.trim()
         );
     }
+    let left = vcs.rev_or_default(&req.left).to_string();
+    let right = vcs.rev_or_default(&req.right).to_string();
+    // The working copy is not a side of this compare: a file or folder there now must not
+    // hide what the two revisions have.
+    let folder = vcs::same_node_shape(
+        path,
+        &[
+            (left.as_str(), vcs::revision_node(vcs, path, &left, cancel)?),
+            (
+                right.as_str(),
+                vcs::revision_node(vcs, path, &right, cancel)?,
+            ),
+        ],
+    )?;
     let mut temps = Vec::new();
     let mut paths = Vec::new();
     let mut sides = Vec::new();
-    for spec in [&req.left, &req.right] {
-        let rev = vcs.rev_or_default(spec).to_string();
-        let (temp, copy) = vcs::copy_of_with(vcs, path, &rev, cancel)
-            .with_context(|| format!("revision {rev}"))?;
+    for (spec, rev) in [(&req.left, &left), (&req.right, &right)] {
+        let absent = !folder && !vcs::revision_has_file(vcs, path, rev, cancel)?;
+        let (temp, copy, empty) = if absent {
+            let (temp, copy) = empty_side(path, false)?;
+            (temp, copy, true)
+        } else {
+            let (temp, copy) = vcs::copy_revision(vcs, path, rev, folder, cancel)
+                .with_context(|| format!("revision {rev}"))?;
+            (temp, copy, false)
+        };
         temps.push(temp);
         paths.push(copy);
         sides.push(Side {
             spec: spec.clone(),
             commit: None,
-            label: format!("{} @ {rev}", file_name(path)),
-            empty: false,
+            label: if empty {
+                format!("{} @ {rev} (not there)", file_name(path))
+            } else {
+                format!("{} @ {rev}", file_name(path))
+            },
+            empty,
         });
     }
     finish(req, [None, None], sides, paths, temps, Vec::new(), cancel)
@@ -467,13 +507,10 @@ fn finish(
     cancel: &AtomicBool,
 ) -> Result<Capture> {
     let [l, r]: [PathBuf; 2] = paths.try_into().expect("two sides");
-    let unchanged_omitted = if req.scope == Scope::Changed {
-        anyhow::ensure!(
-            l.is_dir() && r.is_dir(),
-            "--revision-scope changed compares a folder"
-        );
+    let unchanged_omitted = if req.scope == Scope::Changed && l.is_dir() && r.is_dir() {
         Some(prune_unchanged(&l, &r)?)
     } else {
+        // A file path (or a Perforce depot file) has nothing to prune; keep both sides whole.
         None
     };
     for t in &temps {
@@ -509,17 +546,33 @@ fn resolvable(req: &Request, i: usize) -> String {
     [left, right][i].to_string()
 }
 
-/// Takes out of both copies every file that is byte for byte the same in both, and the
-/// folders left empty by that; returns how many files were taken out of each.
+/// Takes out of both copies every file that is byte for byte the same in both, identical
+/// symlinks (same target text), and the folders left empty by that; returns how many entries
+/// were taken out of each.
 fn prune_unchanged(left: &Path, right: &Path) -> Result<usize> {
     let mut same = 0;
     for entry in walkdir::WalkDir::new(left) {
         let entry = entry?;
-        if !entry.file_type().is_file() {
-            continue;
-        }
+        let ft = entry.file_type();
         let rel = entry.path().strip_prefix(left).expect("under left");
         let other = right.join(rel);
+        if ft.is_symlink() {
+            let Ok(other_md) = std::fs::symlink_metadata(&other) else {
+                continue;
+            };
+            if !other_md.file_type().is_symlink() {
+                continue;
+            }
+            if std::fs::read_link(entry.path())? == std::fs::read_link(&other)? {
+                std::fs::remove_file(entry.path())?;
+                std::fs::remove_file(&other)?;
+                same += 1;
+            }
+            continue;
+        }
+        if !ft.is_file() {
+            continue;
+        }
         let is_file = std::fs::symlink_metadata(&other).is_ok_and(|m| m.is_file());
         if is_file && same_bytes(entry.path(), &other)? {
             std::fs::remove_file(entry.path())?;
@@ -575,12 +628,8 @@ fn capture_p4(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
     let path = if perforce::is_depot_path(&req.path) {
         req.path.clone()
     } else {
-        anyhow::ensure!(
-            req.path.exists(),
-            "{}: not found in the workspace",
-            req.path.display()
-        );
-        git::dunce_canonical(&req.path)?
+        git::canonical_path(&req.path)
+            .with_context(|| format!("{}: not found in the workspace", req.path.display()))?
     };
     let req = &Request {
         path: path.clone(),
@@ -614,6 +663,28 @@ fn capture_p4(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
     finish(req, [None, None], sides, paths, temps, skipped, cancel)
 }
 
+/// What `path` is in commit `id`: a folder, a file, or not there.
+fn git_commit_node(path: &Path, id: &str, cancel: &AtomicBool) -> Result<Option<bool>> {
+    if git::tree_in_rev(path, id, cancel)? {
+        Ok(Some(true))
+    } else if git::path_in_rev(path, id, cancel)? {
+        Ok(Some(false))
+    } else {
+        Ok(None)
+    }
+}
+
+/// What `path` is in the index.
+fn git_index_node(path: &Path, cancel: &AtomicBool) -> Result<Option<bool>> {
+    if git::index_has_folder(path, cancel)? {
+        Ok(Some(true))
+    } else if git::index_has_file(path, cancel)? {
+        Ok(Some(false))
+    } else {
+        Ok(None)
+    }
+}
+
 fn pseudo(spec: &str) -> Option<&'static str> {
     match spec.trim() {
         INDEX => Some(INDEX),
@@ -633,6 +704,21 @@ fn capture_git_states(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
     let (mut temps, mut paths, mut sides, mut skipped) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut pins = [None, None];
+    let mut kinds = [None, None];
+    for (i, spec) in [&req.left, &req.right].into_iter().enumerate() {
+        kinds[i] = match pseudo(spec) {
+            Some(INDEX) => git_index_node(path, cancel)?,
+            Some(_) => vcs::node_on_disk(path),
+            None => match git::resolve_commit(path, &resolvable(req, i)) {
+                Ok(id) => git_commit_node(path, &id, cancel)?,
+                Err(e) => return Err(e.context(format!("revision {}", spec.trim()))),
+            },
+        };
+    }
+    let folder = vcs::same_node_shape(
+        path,
+        &[(req.left.trim(), kinds[0]), (req.right.trim(), kinds[1])],
+    )?;
     for (i, spec) in [&req.left, &req.right].into_iter().enumerate() {
         match pseudo(spec) {
             Some(state) => {
@@ -640,9 +726,9 @@ fn capture_git_states(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
                     .prefix("oxidemerge-rev-")
                     .tempdir()?;
                 let export = if state == INDEX {
-                    git::export_index(path, temp.path(), cancel)?
+                    git::export_index_as(path, temp.path(), folder, cancel)?
                 } else {
-                    git::export_worktree(path, temp.path(), cancel)?
+                    git::export_worktree_as(path, temp.path(), folder, cancel)?
                 };
                 let label = if state == INDEX {
                     crate::i18n::tr("revisions.index").to_string()
@@ -673,13 +759,26 @@ fn capture_git_states(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
                     .with_context(|| format!("revision {}", spec.trim()))?;
                 let info = git::commit_info(path, &id)?;
                 pins[i] = Some(info.id.clone());
-                let (temp, copy) = vcs::copy_of_with(Vcs::Git, path, &info.id, cancel)
-                    .with_context(|| format!("revision {}", info.short()))?;
+                let absent = if folder {
+                    !git::tree_in_rev(path, &info.id, cancel)?
+                } else {
+                    !git::path_in_rev(path, &info.id, cancel)?
+                };
+                let (temp, copy) = if absent {
+                    empty_side(path, folder)?
+                } else {
+                    vcs::copy_revision(Vcs::Git, path, &info.id, folder, cancel)
+                        .with_context(|| format!("revision {}", info.short()))?
+                };
+                let mut side_label = label(spec, &info);
+                if absent && !side_label.contains("not there") {
+                    side_label = format!("{side_label} (not there)");
+                }
                 sides.push(Side {
                     spec: spec.clone(),
-                    label: label(spec, &info),
+                    label: side_label,
                     commit: Some(info),
-                    empty: false,
+                    empty: absent,
                 });
                 paths.push(copy);
                 temps.push(temp);
@@ -730,7 +829,7 @@ fn capture_git(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
             Err(e) => return Err(e.context(format!("revision {}", req.left.trim()))),
         }
     };
-    let sides = [
+    let mut sides = [
         Side {
             label: match &left {
                 Some(info) => label(&left_spec, info),
@@ -747,9 +846,21 @@ fn capture_git(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
             empty: false,
         },
     ];
+    let left_kind = match &left {
+        Some(info) => git_commit_node(path, &info.id, cancel)?,
+        None => None,
+    };
+    let folder = vcs::same_node_shape(
+        path,
+        &[
+            (req.left.trim(), left_kind),
+            (req.right.trim(), git_commit_node(path, &right.id, cancel)?),
+        ],
+    )?;
     let mut temps = Vec::new();
-    let (paths, unchanged_omitted, skipped) = if req.scope == Scope::Changed {
-        anyhow::ensure!(path.is_dir(), "--revision-scope changed compares a folder");
+    // A file has nothing to leave out: changed scope compares the file itself, as
+    // Subversion, Mercurial and Perforce do. The fast changed-files export is for folders.
+    let (paths, unchanged_omitted, skipped) = if req.scope == Scope::Changed && folder {
         let name = path
             .file_name()
             .map(|n| n.to_os_string())
@@ -775,12 +886,36 @@ fn capture_git(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
         ([l, r], Some(export.unchanged_omitted), export.skipped)
     } else {
         let mut paths = Vec::new();
-        for info in [&left, &Some(right.clone())] {
-            let (temp, copy) = match info {
-                Some(info) => vcs::copy_of(path, &info.id, cancel)
-                    .with_context(|| format!("revision {}", info.short()))?,
-                None => empty_side(path)?,
+        for (i, info) in [&left, &Some(right.clone())].into_iter().enumerate() {
+            let (temp, copy, missing) = match info {
+                Some(info) => {
+                    // A path not in that commit: empty side, as INDEX / WORKTREE / Perforce do.
+                    let absent = if folder {
+                        !git::tree_in_rev(path, &info.id, cancel)?
+                    } else {
+                        !git::path_in_rev(path, &info.id, cancel)?
+                    };
+                    if absent {
+                        let (temp, copy) = empty_side(path, folder)?;
+                        (temp, copy, true)
+                    } else {
+                        let (temp, copy) =
+                            vcs::copy_revision(Vcs::Git, path, &info.id, folder, cancel)
+                                .with_context(|| format!("revision {}", info.short()))?;
+                        (temp, copy, false)
+                    }
+                }
+                None => {
+                    let (temp, copy) = empty_side(path, folder)?;
+                    (temp, copy, true)
+                }
             };
+            if missing {
+                sides[i].empty = true;
+                if !sides[i].label.contains("empty") && !sides[i].label.contains("not there") {
+                    sides[i].label = format!("{} (not there)", sides[i].label);
+                }
+            }
             temps.push(temp);
             paths.push(copy);
         }
@@ -995,6 +1130,171 @@ mod tests {
         assert_eq!(files(&c.paths[0]), ["a.txt"]);
         assert_eq!(files(&c.paths[1]), ["a.txt", "ünï.txt"]);
         assert_eq!(c.unchanged_omitted, Some(1));
+        // a folder nested deeper than one level: the copy is named `lib`, not `src/lib`
+        let d = r.path();
+        std::fs::create_dir_all(d.join("src/lib")).unwrap();
+        std::fs::write(d.join("src/lib/x.txt"), "nested\n").unwrap();
+        run(d, &["add", "src/lib/x.txt"]);
+        run(d, &["commit", "-q", "-m", "nested"]);
+        std::fs::write(d.join("src/lib/x.txt"), "changed\n").unwrap();
+        run(d, &["commit", "-q", "-am", "nested change"]);
+        let nested = Request {
+            path: r.path().join("src/lib"),
+            left: "HEAD~1".into(),
+            right: "HEAD".into(),
+            scope: Scope::Changed,
+            ..Default::default()
+        };
+        let c = capture(&nested, &AtomicBool::new(false)).unwrap();
+        assert_eq!(files(&c.paths[0]), ["x.txt"]);
+        assert_eq!(files(&c.paths[1]), ["x.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(c.paths[1].join("x.txt")).unwrap(),
+            "changed\n"
+        );
+    }
+
+    #[test]
+    fn a_file_missing_from_one_revision_is_an_empty_side() {
+        if !git_available() {
+            return;
+        }
+        let r = repo();
+        let c = capture(
+            &req(&r.path().join("src/ünï.txt"), "v1", "main", Scope::Full),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(c.sides[0].empty && c.sides[0].label.contains("not there"));
+        assert!(!c.sides[1].empty);
+        assert_eq!(std::fs::read_to_string(&c.paths[1]).unwrap(), "new\n");
+        assert_eq!(std::fs::read(&c.paths[0]).unwrap(), b"");
+
+        // The working copy becoming a folder does not turn two file revisions into folders.
+        let node = r.path().join("node");
+        std::fs::write(&node, "one\n").unwrap();
+        run(r.path(), &["add", "node"]);
+        run(r.path(), &["commit", "-q", "-m", "node one"]);
+        std::fs::write(&node, "two\n").unwrap();
+        run(r.path(), &["commit", "-q", "-am", "node two"]);
+        std::fs::remove_file(&node).unwrap();
+        std::fs::create_dir(&node).unwrap();
+        let c = capture(
+            &req(&node, "HEAD~1", "HEAD", Scope::Full),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(c.paths[0].is_file() && c.paths[1].is_file());
+        assert_eq!(std::fs::read_to_string(&c.paths[0]).unwrap(), "one\n");
+        assert_eq!(std::fs::read_to_string(&c.paths[1]).unwrap(), "two\n");
+        // Changed scope has nothing to leave out of a file, and still compares it.
+        let c = capture(
+            &req(&node, "HEAD~1", "HEAD", Scope::Changed),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(c.paths[0].is_file() && c.paths[1].is_file());
+        assert_eq!(std::fs::read_to_string(&c.paths[0]).unwrap(), "one\n");
+        assert_eq!(std::fs::read_to_string(&c.paths[1]).unwrap(), "two\n");
+
+        // Deleted from the working copy after the second commit: the revisions still have it.
+        let c = capture(
+            &req(&r.path().join("gone.txt"), "v1", "main", Scope::Full),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&c.paths[0]).unwrap(), "old\n");
+        assert!(c.sides[1].empty && c.sides[1].label.contains("not there"));
+
+        // A file staged but not in HEAD compares with the index as an empty left side.
+        let d = r.path();
+        std::fs::write(d.join("fresh.txt"), "new\n").unwrap();
+        run(d, &["add", "fresh.txt"]);
+        let c = capture(
+            &req(&d.join("fresh.txt"), "HEAD", INDEX, Scope::Full),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(c.sides[0].empty && c.sides[0].label.contains("not there"));
+        assert_eq!(std::fs::read_to_string(&c.paths[1]).unwrap(), "new\n");
+    }
+
+    #[test]
+    fn a_relative_missing_file_and_a_deleted_folder_still_compare() {
+        if !git_available() {
+            return;
+        }
+        let r = repo();
+        let d = r.path();
+        // Relative names resolve against the process folder; capture from the repository
+        // with an absolute missing path covers the same ancestor walk, and a relative
+        // name is checked through locate.
+        let gone = d.join("gone.txt");
+        assert_eq!(crate::core::git::locate(&gone).unwrap().1, "gone.txt");
+
+        std::fs::remove_dir_all(d.join("src")).unwrap();
+        let nested = d.join("src/a.txt");
+        let c = capture(
+            &req(&nested, "v1", "main", Scope::Full),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&c.paths[0]).unwrap(), "one\n");
+        assert_eq!(std::fs::read_to_string(&c.paths[1]).unwrap(), "two\n");
+
+        let folder = d.join("src");
+        let c = capture(
+            &req(&folder, "v1", "main", Scope::Full),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(c.paths[0].is_dir() && c.paths[1].is_dir());
+        assert_eq!(files(&c.paths[0]), ["a.txt", "keep.txt"]);
+        assert_eq!(files(&c.paths[1]), ["a.txt", "keep.txt", "ünï.txt"]);
+
+        let c = capture(
+            &req(&folder, INDEX, WORKTREE, Scope::Full),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(c.paths[0].is_dir() && c.paths[1].is_dir());
+        assert!(!files(&c.paths[0]).is_empty());
+        assert!(files(&c.paths[1]).is_empty());
+
+        // Deleted and committed: the index no longer has the folder, an older commit still does.
+        run(d, &["checkout", "-q", "--", "src"]);
+        run(d, &["rm", "-qr", "src"]);
+        run(d, &["commit", "-q", "-m", "drop src"]);
+        let c = capture(
+            &req(&folder, INDEX, "HEAD~1", Scope::Full),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(c.paths[0].is_dir() && c.paths[1].is_dir());
+        assert!(files(&c.paths[0]).is_empty());
+        assert!(!files(&c.paths[1]).is_empty());
+    }
+
+    #[test]
+    fn a_missing_path_outside_the_given_repository_is_refused() {
+        if !git_available() {
+            return;
+        }
+        let r = repo();
+        let outside = tempfile::tempdir().unwrap();
+        let missing = outside.path().join("gone.txt");
+        let e = capture(
+            &Request {
+                path: missing,
+                repo: Some(r.path().to_path_buf()),
+                left: "v1".into(),
+                right: "main".into(),
+                ..Request::default()
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("not inside"), "{e:#}");
     }
 
     #[test]
@@ -1077,6 +1377,9 @@ mod tests {
         }
         // a non-root commit's missing second parent is an error too
         let req = Request::commit(r.path().to_path_buf(), "main", 2, Scope::Full);
+        assert!(capture(&req, &AtomicBool::new(false)).is_err());
+        // a root commit's second parent is an error, not an empty side
+        let req = Request::commit(r.path().to_path_buf(), "v1", 2, Scope::Full);
         assert!(capture(&req, &AtomicBool::new(false)).is_err());
     }
 
@@ -1218,6 +1521,49 @@ mod tests {
             ..req(d, INDEX, "HEAD", Scope::Full)
         };
         assert!(capture(&mb, &AtomicBool::new(false)).is_err());
+    }
+
+    #[test]
+    fn a_conflicted_index_file_is_captured() {
+        if !git_available() {
+            return;
+        }
+        let r = tempfile::tempdir().unwrap();
+        let d = r.path();
+        run(d, &["init", "-q"]);
+        std::fs::write(d.join("f.txt"), "base\n").unwrap();
+        run(d, &["add", "f.txt"]);
+        run(d, &["commit", "-q", "-m", "first"]);
+        run(d, &["checkout", "-q", "-b", "topic"]);
+        std::fs::write(d.join("f.txt"), "theirs\n").unwrap();
+        run(d, &["commit", "-q", "-am", "topic"]);
+        run(d, &["checkout", "-q", "-"]);
+        std::fs::write(d.join("f.txt"), "ours\n").unwrap();
+        run(d, &["commit", "-q", "-am", "ours"]);
+        let merge = Command::new("git")
+            .args(["merge", "topic"])
+            .current_dir(d)
+            .output()
+            .unwrap();
+        assert!(!merge.status.success(), "expected a merge conflict");
+        let c = capture(
+            &req(&d.join("f.txt"), INDEX, WORKTREE, Scope::Full),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(!c.sides[0].empty, "{}", c.sides[0].label);
+        assert!(c.paths[0].is_file());
+        let left = std::fs::read_to_string(&c.paths[0]).unwrap();
+        assert_eq!(left, "ours\n", "{left}");
+        let right = std::fs::read_to_string(&c.paths[1]).unwrap();
+        assert!(right.contains("<<<<<<<"), "{right}");
+        let folder = capture(
+            &req(d, INDEX, WORKTREE, Scope::Full),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(folder.paths[0].join("f.txt").is_file());
+        assert!(folder.paths[1].join("f.txt").is_file());
     }
 
     #[test]
@@ -1441,24 +1787,50 @@ echo "$@" >> "{log}"
 cmd=$1; shift
 case "$cmd" in
 where)
-  printf '... depotFile //depot/proj/...\n... clientFile //ws/proj/...\n... path %s\n' "$1" ;;
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    //depot/proj/*)
+      rest=${{1#//depot/proj/}}
+      rest=$(printf '%s' "$rest" | sed 's/%40/@/g; s/%23/#/g; s/%2A/*/g; s/%2a/*/g; s/%25/%/g')
+      printf '... depotFile %s\n... clientFile //ws/proj/%s\n... path %s/%s\n\n' "$1" "$rest" "{ws}" "$rest" ;;
+    *)
+      printf '... depotFile //depot/proj\n... clientFile //ws/proj\n... path %s\n\n' "$1" ;;
+    esac
+    shift
+  done ;;
 files)
   case "$1" in
   //depot/proj/...@1|//depot/proj/...@rel) printf '{one}' ;;
   //depot/proj/...@2|//depot/proj/...#head) printf '{two}' ;;
   //depot/proj/a.txt@1) printf '{a1}' ;;
   //depot/proj/a.txt@2) printf '{a2}' ;;
+  //*) echo "$1 - no such file(s)." >&2; exit 1 ;;
+  */...@1|*/...@rel) printf '{one}' ;;
+  */...@2|*/...#head) printf '{two}' ;;
   *) echo "$1 - no such file(s)." >&2; exit 1 ;;
   esac ;;
 print)
-  shift
+  dest=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -q) shift ;;
+      -o) dest=$2; shift 2 ;;
+      *) break ;;
+    esac
+  done
   f=$(echo "$1" | sed 's#^//depot/proj/##; s#/#_#g')
-  cat "{depot}/$f" || exit 1 ;;
+  if [ -n "$dest" ]; then
+    dest=$(printf '%s' "$dest" | sed 's/%40/@/g; s/%23/#/g; s/%2A/*/g; s/%2a/*/g; s/%25/%/g')
+    cat "{depot}/$f" > "$dest" || exit 1
+  else
+    cat "{depot}/$f" || exit 1
+  fi ;;
 *) echo "unexpected $cmd" >&2; exit 1 ;;
 esac
 "#,
             log = dir.join("log").display(),
             depot = depot.display(),
+            ws = dir.join("ws").display(),
             a1 = rec("a.txt", 1, "add"),
             a2 = rec("a.txt", 2, "edit"),
         );
@@ -1527,7 +1899,12 @@ esac
                 .readonly());
             // each file printed at the revision listed, and nothing synced or opened
             let log = std::fs::read_to_string(dir.join("log")).unwrap();
-            assert!(log.contains("print -q //depot/proj/a.txt#2"), "{log}");
+            assert!(
+                log.lines().any(|l| l.contains("print")
+                    && l.contains("-o")
+                    && l.contains("//depot/proj/a.txt#2")),
+                "{log}"
+            );
             for verb in ["sync", "edit", "add ", "delete", "revert", "submit"] {
                 assert!(
                     !log.lines().any(|l| l.split(' ').any(|w| w == verb.trim())),
@@ -1575,15 +1952,41 @@ esac
 
     #[test]
     fn a_local_workspace_folder_is_read_through_its_mapping() {
-        with_stub("", |_| {
-            let ws = tempfile::tempdir().unwrap();
+        with_stub("", |dir| {
+            let ws = dir.join("ws");
+            std::fs::create_dir(&ws).unwrap();
             let c = capture(
-                &p4_req(&ws.path().display().to_string(), "1", "2", Scope::Full),
+                &p4_req(&ws.display().to_string(), "1", "2", Scope::Full),
                 &AtomicBool::new(false),
             )
             .unwrap();
             assert_eq!(files(&c.paths[1]), ["a.txt", "b.txt", "sub/x@y.txt"]);
+            let log = std::fs::read_to_string(dir.join("log")).unwrap();
+            let where_calls = log
+                .lines()
+                .filter(|l| l.split_whitespace().any(|w| w == "where"))
+                .count();
+            // One mapping of the folder, then one batched `where` of its files, not one per file.
+            assert!(
+                where_calls <= 4,
+                "local folder capture asked p4 where once per file:\n{log}"
+            );
         });
+    }
+
+    #[test]
+    fn a_protections_denial_that_exits_zero_is_an_error() {
+        with_stub(
+            r#"echo "//depot/proj - protected namespace - access denied." >&2; exit 0"#,
+            |_| {
+                let e = capture(
+                    &p4_req("//depot/proj", "1", "2", Scope::Full),
+                    &AtomicBool::new(false),
+                )
+                .unwrap_err();
+                assert!(format!("{e:#}").contains("access denied"), "{e:#}");
+            },
+        );
     }
 
     #[test]

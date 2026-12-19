@@ -93,6 +93,14 @@ impl From<DetailArg> for core::report::ReportDetail {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum ScopeArg {
+    /// Every file of the folder in both revisions
+    Full,
+    /// Only the files that differ; the others are counted, not kept
+    Changed,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum PatchArg {
     Normal,
     Context,
@@ -246,6 +254,43 @@ struct Cli {
     /// number) or Mercurial repository (., .^, tip, a number or tag)
     #[arg(long, visible_alias = "rev", value_name = "REV")]
     git_rev: Option<String>,
+    /// Compare two revisions, neither the working copy: this one on the left, --rev-right on
+    /// the right, of the file or folder given (default: the current folder). With Git both are
+    /// resolved to commits first and the panes are labeled with them; both sides are read-only
+    #[arg(
+        long,
+        value_name = "REV",
+        requires = "rev_right",
+        conflicts_with_all = ["git_rev", "commit"]
+    )]
+    rev_left: Option<String>,
+    /// The right-hand revision of --rev-left
+    #[arg(long, value_name = "REV", requires = "rev_left")]
+    rev_right: Option<String>,
+    /// Compare this commit with its parent (an empty side for a root commit), of the file or
+    /// folder given (default: the current folder)
+    #[arg(long, value_name = "REV", conflicts_with = "git_rev")]
+    commit: Option<String>,
+    /// With --commit: which parent of a merge commit (1 = first)
+    #[arg(long, value_name = "N", default_value_t = 1, requires = "commit")]
+    parent: usize,
+    /// With --rev-left/--rev-right: compare their common ancestor with --rev-right (Git)
+    #[arg(long, requires = "rev_left")]
+    merge_base: bool,
+    /// With --rev-left/--rev-right or --commit: capture every file, or only the changed ones,
+    /// counting the unchanged files left out
+    #[arg(long, value_enum, value_name = "SCOPE")]
+    revision_scope: Option<ScopeArg>,
+    /// With --rev-left/--rev-right or --commit: the working copy's top folder. The file or
+    /// folder given is taken inside it, and its version control system is used even when the
+    /// path is in another one nested deeper
+    #[arg(long, value_name = "DIR")]
+    repo: Option<PathBuf>,
+    /// With --rev-left/--rev-right or --commit: the version control system to read from
+    /// (default: the one whose working copy holds the path; Perforce must be named, or a
+    /// //depot path given)
+    #[arg(long, value_enum, value_name = "VCS")]
+    vcs: Option<VcsArg>,
     /// Write a patch file without opening the GUI
     #[arg(long)]
     patch: Option<PathBuf>,
@@ -292,6 +337,10 @@ struct Cli {
     /// Undo folder synchronizations that did not finish; exit code 0 = undone, 5 = not all
     #[arg(long)]
     sync_recover: bool,
+    /// Undo automatic 3-way folder merges that did not finish (the program ended during one);
+    /// prints a JSON summary. Exit code 0 = undone or none, 5 = not all could be undone
+    #[arg(long)]
+    merge_recover: bool,
     /// Read-only JSON/XML/TOML/YAML semantic comparison of two files, or of three (left, base,
     /// right) with conflicts by path
     #[arg(long)]
@@ -511,6 +560,85 @@ fn patch_style(p: PatchArg) -> PatchStyle {
 
 /// `path` as it was in revision `rev` of its Git repository, Subversion working copy or
 /// Mercurial repository, in a temporary folder that lives as long as the returned guard.
+/// With --rev-left/--rev-right or --commit, captures both revisions of the one path given
+/// (or the current folder) and puts their copies in its place, read-only and labeled.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum VcsArg {
+    Git,
+    Svn,
+    Hg,
+    P4,
+}
+
+fn capture_revisions(
+    cli: &mut Cli,
+    paths: &mut Vec<PathBuf>,
+) -> anyhow::Result<Option<core::revisions::Capture>> {
+    use core::revisions::{Request, Scope};
+    if cli.rev_left.is_none() && cli.commit.is_none() {
+        anyhow::ensure!(
+            cli.revision_scope.is_none() && cli.repo.is_none() && cli.vcs.is_none(),
+            "--revision-scope, --repo and --vcs need --rev-left/--rev-right or --commit"
+        );
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        paths.len() <= 1,
+        "--rev-left/--rev-right and --commit compare one file or folder"
+    );
+    let path = paths.first().cloned().unwrap_or_else(|| PathBuf::from("."));
+    let scope = match cli.revision_scope {
+        Some(ScopeArg::Changed) => Scope::Changed,
+        _ => Scope::Full,
+    };
+    let req = match (&cli.rev_left, &cli.rev_right, &cli.commit) {
+        (Some(left), Some(right), _) => Request {
+            path,
+            left: left.clone(),
+            right: right.clone(),
+            scope,
+            merge_base: cli.merge_base,
+            ..Request::default()
+        },
+        (_, _, Some(commit)) => {
+            anyhow::ensure!(cli.parent >= 1, "--parent counts from 1");
+            Request::commit(path, commit, cli.parent, scope)
+        }
+        _ => unreachable!("clap requires both revisions"),
+    };
+    let req = Request {
+        repo: cli.repo.clone(),
+        provider: match cli.vcs {
+            None => core::revisions::Provider::Auto,
+            Some(VcsArg::Git) => core::revisions::Provider::Git,
+            Some(VcsArg::Svn) => core::revisions::Provider::Subversion,
+            Some(VcsArg::Hg) => core::revisions::Provider::Mercurial,
+            Some(VcsArg::P4) => core::revisions::Provider::Perforce,
+        },
+        ..req
+    };
+    let capture = core::revisions::capture(&req, &AtomicBool::new(false))?;
+    let labels = capture.labels();
+    if let Some(n) = capture.unchanged_omitted {
+        let note = i18n::trf("revisions.unchanged_omitted", &[("n", n.to_string())]);
+        eprintln!("note: {note}");
+    }
+    if !capture.skipped.is_empty() {
+        eprintln!(
+            "note: {} changed paths not captured (submodules or names not valid here): {}",
+            capture.skipped.len(),
+            capture.skipped.join(", ")
+        );
+    }
+    cli.dl.get_or_insert(labels[0].clone());
+    cli.dr.get_or_insert(labels[1].clone());
+    // Copies of revisions: never saved over.
+    cli.wl = true;
+    cli.wr = true;
+    *paths = capture.paths.to_vec();
+    Ok(Some(capture))
+}
+
 fn git_copy(path: &std::path::Path, rev: &str) -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
     core::vcs::copy_of(path, rev, &AtomicBool::new(false))
 }
@@ -628,13 +756,18 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
     }
     let mut cli_paths = cli.paths.clone();
     let mut _git_temp = None;
+    let mut _git_work_temp = None;
     let mut git_desc = None;
     if let (Some(rev), [path]) = (&cli.git_rev, &cli.paths[..]) {
         let (temp, copy) = git_copy(path, rev)?;
         let rev = core::vcs::rev_or_default(path, rev);
         git_desc = Some(format!("{} @ {rev}", path.display()));
-        cli_paths = vec![copy, path.clone()];
+        let (work_temp, work) = core::vcs::working_side_of_revision(path)?;
+        cli_paths = vec![copy, work];
         _git_temp = Some(temp);
+        if let Some(work_temp) = work_temp {
+            _git_work_temp = Some(work_temp);
+        }
     }
     // Archives are compared as the folders they unpack to, as the window compares them,
     // under their own names; so is an archive with a folder. An encrypted one is opened with
@@ -1092,6 +1225,7 @@ fn analysis_mode(cli: &Cli) -> bool {
         || cli.sync_plan.is_some()
         || cli.sync_apply.is_some()
         || cli.sync_recover
+        || cli.merge_recover
         || cli.validate_merge.is_some()
         || cli.semantic
         || cli.review_summary.is_some()
@@ -1271,6 +1405,7 @@ fn run_analysis(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
         + usize::from(cli.sync_plan.is_some())
         + usize::from(cli.sync_apply.is_some())
         + usize::from(cli.sync_recover)
+        + usize::from(cli.merge_recover)
         + usize::from(cli.semantic)
         + usize::from(cli.review_summary.is_some())
         + usize::from(cli.impact || cli.baseline_left.is_some() || cli.release_report.is_some());
@@ -1284,6 +1419,32 @@ fn run_analysis(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
     anyhow::ensure!(modes == 1, "Choose one analysis mode per invocation");
     if cli.sync_plan.is_some() || cli.sync_apply.is_some() || cli.sync_recover {
         return run_sync(cli, cfg);
+    }
+    if cli.merge_recover {
+        anyhow::ensure!(cli.paths.is_empty(), "--merge-recover takes no paths");
+        let root =
+            core::merge_journal::root().ok_or_else(|| anyhow::anyhow!("No settings folder"))?;
+        let mut report = SyncReport {
+            status: "recovered",
+            problem: None,
+            changes: 0,
+            messages: Vec::new(),
+            journals: Vec::new(),
+        };
+        for u in core::merge_journal::unfinished(&root) {
+            let r = core::merge_journal::recover(&u);
+            report.changes += r.restored;
+            if !r.complete() {
+                report.status = "recovery_required";
+                report.problem = Some(core::problem::Problem::RecoveryNeeded);
+                report.journals.extend(r.journal);
+                report
+                    .messages
+                    .extend(r.failed.into_iter().map(|(p, e)| format!("{p}: {e}")));
+            }
+        }
+        println!("{}", core::analysis::json(&report)?);
+        return Ok(if report.status == "recovered" { 0 } else { 5 });
     }
     if let Some(path) = &cli.review_summary {
         anyhow::ensure!(
@@ -2125,6 +2286,12 @@ fn main() -> ExitCode {
         }
     }
 
+    // A 3-way merge into a separate result (`git mergetool` passes --output) reports to its
+    // caller whether the result was finalized, as the tools recognized above do.
+    if merge_result.is_none() && paths.len() == 3 {
+        merge_result = cli.output.clone();
+    }
+
     // What each job of --job starts from: the settings, without this command line's options.
     let base_cfg = cfg.clone();
     apply_cli_options(&cli, &mut cfg);
@@ -2163,6 +2330,15 @@ fn main() -> ExitCode {
         eprintln!("error: --git-rev compares exactly one file or folder with a revision");
         return ExitCode::from(2);
     }
+    // Two revisions are captured before anything else, and kept until the program ends,
+    // whichever compare, report or window then reads them.
+    let _revisions = match capture_revisions(&mut cli, &mut paths) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            return ExitCode::from(2);
+        }
+    };
 
     let never = AtomicBool::new(false);
     cli.paths = paths;
@@ -2249,6 +2425,13 @@ fn main() -> ExitCode {
             paths,
             descriptions,
             read_only,
+            // Two revisions are remembered as what to capture, not as their copies.
+            skip_recent: _revisions.is_some(),
+            recent: _revisions.as_ref().map(|c| c.request.recent_entry()),
+            pins: _revisions
+                .as_ref()
+                .map(|c| c.pins.clone())
+                .unwrap_or([None, None]),
             kind: cli.kind.map(file_kind),
             recursive: if cli.recursive { Some(true) } else { None },
             filter: cli.filter.clone(),
@@ -2299,11 +2482,10 @@ fn main() -> ExitCode {
             .map(|d| d.join("app.ron")),
         ..Default::default()
     };
-    // An unchanged result leaves the conflict unresolved. Subversion and Perforce treat an
-    // exit code of 1 that way; saving the merge changes the file, and creating it does too.
-    let merge_digest = merge_result
-        .as_ref()
-        .map(|path| core::vcs::file_digest(path));
+    // Only a finalized result resolves the conflict: saved with every conflict resolved, no
+    // conflict markers, from inputs unchanged since they were opened, and not written to since.
+    // An unchanged result, a draft, or one closed without saving leaves it unresolved, which
+    // Subversion and Perforce take from an exit code of 1.
     // The installed fonts, read while the window opens.
     ui::system_fonts::warm();
     let result = eframe::run_native(
@@ -2318,9 +2500,9 @@ fn main() -> ExitCode {
     match result {
         Ok(()) if ui::app::screenshot_failed() => ExitCode::from(2),
         Ok(())
-            if merge_result.as_ref().is_some_and(|path| {
-                core::vcs::file_digest(path) == merge_digest.unwrap_or(None)
-            }) =>
+            if merge_result
+                .as_ref()
+                .is_some_and(|path| core::merge_session::external_exit_code(path) != 0) =>
         {
             ExitCode::from(1)
         }

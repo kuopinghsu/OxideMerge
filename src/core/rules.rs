@@ -510,7 +510,7 @@ pub fn absolute_spec(name: &str, base: &Path) -> String {
     if name.is_empty() || p.is_absolute() || (bare && !is_rules_file(p)) {
         return name.to_string();
     }
-    let abs = base.join(p);
+    let abs = super::project::resolve_beside(base, p);
     if bare && !abs.is_file() {
         return name.to_string();
     }
@@ -786,6 +786,33 @@ mod tests {
             sub
         );
         assert_eq!(absolute_spec(&team, Path::new("/elsewhere")), team);
+    }
+
+    /// A rules file stored as `..` from the real folder is found when that folder is opened
+    /// through a link, including where `..` does not climb the link.
+    #[cfg(unix)]
+    #[test]
+    fn rules_beside_a_linked_folder_resolve_from_the_real_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("a/b/job");
+        std::fs::create_dir_all(&real).unwrap();
+        let rules = dir.path().join("a/team.oxrules");
+        std::fs::write(&rules, "{}").unwrap();
+        let alias = dir.path().join("short");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let saved = crate::core::project::relative_path(&rules.to_string_lossy(), &alias).unwrap();
+        let got = absolute_spec(&saved, &alias);
+        assert_eq!(
+            std::fs::read_to_string(&got).unwrap(),
+            "{}",
+            "resolved {got} from {saved}"
+        );
+        // A rules path saved earlier as `..` from the real folder still opens.
+        let earlier = crate::core::project::resolve_beside(
+            &alias,
+            Path::new("../../team.oxrules"),
+        );
+        assert_eq!(std::fs::read_to_string(&earlier).unwrap(), "{}");
     }
 
     #[test]

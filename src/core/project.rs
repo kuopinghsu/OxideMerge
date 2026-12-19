@@ -175,7 +175,7 @@ impl Project {
             .map(|p| {
                 let path = PathBuf::from(p);
                 if path.is_relative() && !super::web::is_url(p) {
-                    base.join(path)
+                    resolve_beside(base, &path)
                 } else {
                     path
                 }
@@ -273,22 +273,47 @@ fn entity(name: &str) -> String {
 /// job or project file saved on Windows still opens elsewhere. URLs, and paths that share
 /// nothing with `base` (another Windows drive), stay unchanged.
 pub fn relative_path(value: &str, base: &Path) -> Result<String> {
-    if super::web::is_url(value) {
+    if super::web::is_url(value) || value.starts_with("//") {
         return Ok(value.to_string());
     }
     let path = std::path::absolute(value)?;
+    let base_abs = std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
+    let linked = folder_is_link(base);
+    // Keep the spelling that was opened, including a folder symlink, when joining it back
+    // reaches the same file. `..` through a linked folder is not kept: Windows applies `..`
+    // to the link's own parent.
+    if let Some(parts) = relative_parts(&path, &base_abs) {
+        let climbs = parts.iter().any(|p| p == "..");
+        let joined = base_abs.join(parts.join("/"));
+        if !(climbs && linked) && same_location(&joined, &path) {
+            return Ok(parts.join("/"));
+        }
+    }
     // Through links (`/var` to `/private/var` on macOS, say) both by their real names, as `..`
     // from the project's folder climbs the real folders, not the link's.
-    let real = |p: &Path| super::git::dunce_canonical(p).ok();
-    let (path, base) = match (real(&path), real(base)) {
+    // Keep a final file symlink's own name; only folder links are followed.
+    let real = |p: &Path| super::git::canonical_path(p).ok();
+    let (path, canon_base) = match (real(&path), real(base)) {
         (Some(p), Some(b)) => (p, b),
         _ => (path, base.to_path_buf()),
     };
+    let Some(parts) = relative_parts(&path, &canon_base) else {
+        return Ok(path.display().to_string());
+    };
+    // `..` is counted from the real folder. Through a link, Windows applies `..` to the
+    // link's own parent, so an outside path is stored absolute and still opens.
+    if parts.iter().any(|p| p == "..") && linked {
+        return Ok(path.display().to_string());
+    }
+    Ok(parts.join("/"))
+}
+
+fn relative_parts(path: &Path, base: &Path) -> Option<Vec<String>> {
     let a: Vec<_> = path.components().collect();
     let b: Vec<_> = base.components().collect();
     let common = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
     if common == 0 {
-        return Ok(path.display().to_string());
+        return None;
     }
     let mut parts = Vec::new();
     for _ in &b[common..] {
@@ -300,7 +325,45 @@ pub fn relative_path(value: &str, base: &Path) -> Result<String> {
     if parts.is_empty() {
         parts.push(".".to_string());
     }
-    Ok(parts.join("/"))
+    Some(parts)
+}
+
+fn same_location(left: &Path, right: &Path) -> bool {
+    match (
+        super::git::canonical_path(left),
+        super::git::canonical_path(right),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => left == right,
+    }
+}
+
+fn folder_is_link(base: &Path) -> bool {
+    std::fs::symlink_metadata(base).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// A path stored relative to `base`. A path that stays inside `base` keeps the name the
+/// folder was opened with. `..` is tried on the opened folder first, so a file saved before
+/// `..` was measured from the real folder still opens; otherwise it is taken from the real
+/// folder, which is where a newly saved `..` was counted.
+pub fn resolve_beside(base: &Path, relative: &Path) -> PathBuf {
+    let climbs = relative
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
+    if !climbs {
+        return base.join(relative);
+    }
+    let direct = base.join(relative);
+    if direct.exists() {
+        return direct;
+    }
+    let real = super::git::canonical_path(base).unwrap_or_else(|_| base.to_path_buf());
+    let via_real = real.join(relative);
+    if via_real.exists() || !folder_is_link(base) {
+        via_real
+    } else {
+        direct
+    }
 }
 
 #[cfg(test)]
@@ -399,6 +462,94 @@ mod tests {
         // Older projects have no revision.
         std::fs::write(&file, r#"{"paths":["a","b"]}"#).unwrap();
         assert!(Project::load(&file).unwrap().rev.is_none());
+    }
+
+    #[test]
+    fn a_depot_path_is_not_rewritten_as_a_filesystem_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let got = relative_path("//depot/app/src", dir.path()).unwrap();
+        assert_eq!(got, "//depot/app/src");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_reached_through_a_symlink_reopens_an_outside_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("a/b/c/project");
+        std::fs::create_dir_all(&real).unwrap();
+        let other = dir.path().join("a/b/other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(real.join("left.txt"), "L\n").unwrap();
+        std::fs::write(other.join("right.txt"), "R\n").unwrap();
+        let alias = dir.path().join("short");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let file = alias.join("p.oxmproj");
+        let p = Project {
+            paths: vec![
+                real.join("left.txt").to_string_lossy().into_owned(),
+                other.join("right.txt").to_string_lossy().into_owned(),
+            ],
+            ..Default::default()
+        };
+        let saved = p.relative_to(&file).unwrap();
+        saved.save(&file).unwrap();
+        let back = Project::load(&file).unwrap();
+        let opened = back.resolved_paths(&file);
+        assert_eq!(std::fs::read_to_string(&opened[0]).unwrap(), "L\n");
+        assert_eq!(
+            std::fs::read_to_string(&opened[1]).unwrap(),
+            "R\n",
+            "reopened {:?} from {:?}",
+            opened[1],
+            saved.paths
+        );
+        // Through a link, `..` is not stored: Windows would climb the link's own parent.
+        assert!(
+            Path::new(&saved.paths[1]).is_absolute(),
+            "outside path through a link: {:?}",
+            saved.paths
+        );
+        // A project saved earlier counted `..` from the real folder.
+        let earlier = resolve_beside(&alias, Path::new("../../other/right.txt"));
+        assert_eq!(std::fs::read_to_string(&earlier).unwrap(), "R\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_through_a_folder_symlink_keeps_the_link_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        let jobs = proj.join("jobs");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&jobs).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("file.txt"), "x\n").unwrap();
+        std::os::unix::fs::symlink(&outside, proj.join("link")).unwrap();
+        let opened = proj.join("link").join("file.txt");
+        assert_eq!(
+            relative_path(&opened.to_string_lossy(), &proj).unwrap(),
+            "link/file.txt"
+        );
+        assert_eq!(
+            relative_path(&proj.join("link").to_string_lossy(), &proj).unwrap(),
+            "link"
+        );
+        assert_eq!(
+            relative_path(&opened.to_string_lossy(), &jobs).unwrap(),
+            "../link/file.txt"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_symlink_keeps_its_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        let link = dir.path().join("link.txt");
+        std::fs::write(&target, "a\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let got = relative_path(&link.to_string_lossy(), dir.path()).unwrap();
+        assert_eq!(got, "link.txt");
     }
 
     #[test]

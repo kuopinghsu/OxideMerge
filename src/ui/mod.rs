@@ -19,6 +19,7 @@ mod os_cursor;
 pub mod page_images;
 pub mod palette;
 pub(crate) mod remote_folder;
+pub mod revisions_dialog;
 pub mod screenshot_steps;
 pub mod sync_dialog;
 pub mod syntax;

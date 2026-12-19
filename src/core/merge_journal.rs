@@ -547,11 +547,12 @@ fn undo(c: &Change, path: &Path, copies: Option<&Path>) -> std::io::Result<bool>
     match &c.before {
         Before::Missing => match &now {
             State::Missing => Ok(false),
-            State::Dir => match std::fs::remove_dir(path) {
+            // Same `ours` rule as files: an empty directory that appeared later is not
+            // removed just because the merge once planned something at this path.
+            State::Dir if ours(&State::Dir) => match std::fs::remove_dir(path) {
                 Ok(()) => Ok(true),
                 // Holding files the merge did not record: not removed.
-                Err(_) if c.after.is_some() || c.intended.is_some() => Err(not_ours()),
-                Err(e) => Err(e),
+                Err(_) => Err(not_ours()),
             },
             s @ State::File { .. } if ours(s) => {
                 if cfg!(windows) {
@@ -854,6 +855,34 @@ mod tests {
             "edited by the user\n"
         );
         // kept for another try
+        assert_eq!(unfinished(journal.path()).len(), 1);
+    }
+
+    #[test]
+    fn recovery_leaves_an_empty_directory_it_did_not_create() {
+        // Merge meant to add a file; an empty directory sits there instead. Recovery must
+        // not treat that directory as the merge's and remove it.
+        let journal = tempfile::tempdir().unwrap();
+        let (_d, roots) = roots();
+        let base = &roots[1];
+        let mut w = Writer::create(journal.path(), &roots).unwrap();
+        let e = w
+            .change(
+                "new",
+                Before::Missing,
+                Some(State::File {
+                    sha256: bytes_sha256(b"merged\n"),
+                }),
+            )
+            .unwrap();
+        std::fs::write(base.join("new"), "merged\n").unwrap();
+        w.written(e, state_of(&base.join("new")).unwrap()).unwrap();
+        w.keep();
+        std::fs::remove_file(base.join("new")).unwrap();
+        std::fs::create_dir(base.join("new")).unwrap();
+        let out = recover(&unfinished(journal.path())[0]);
+        assert!(!out.complete(), "{:?}", out.failed);
+        assert!(base.join("new").is_dir());
         assert_eq!(unfinished(journal.path()).len(), 1);
     }
 

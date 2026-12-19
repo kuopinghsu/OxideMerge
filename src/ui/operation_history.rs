@@ -1,6 +1,7 @@
 //! Tools → Operation History: unfinished folder syncs and abandoned session snapshots.
 
 use crate::core::folder_sync::{self, Unfinished};
+use crate::core::merge_journal;
 use crate::core::operation_history::{self, OpKind, OpState, OperationSummary};
 use crate::core::recovery;
 use crate::i18n::{tr, trf};
@@ -31,12 +32,17 @@ enum Confirm {
     DiscardSync(Unfinished),
     DiscardSession(PathBuf),
     RecoverSync(Unfinished),
+    DiscardMerge(merge_journal::Unfinished),
+    RecoverMerge(merge_journal::Unfinished),
 }
 
-/// Background undo of a sync journal.
+/// Background undo or discard of a sync or merge journal.
 struct SyncJob {
     handle: JoinHandle<Result<folder_sync::RollbackOutcome, String>>,
+    /// True when the job undoes changes; false when it only discards the journal.
     undo: bool,
+    /// True when undoing a folder merge (not a folder sync).
+    merge: bool,
 }
 
 pub struct OperationHistoryDialog {
@@ -114,7 +120,12 @@ impl OperationHistoryDialog {
                         .join("\n");
                     self.result = Some((msg, true));
                 } else {
-                    self.result = Some((tr("op_history.sync_recovered").to_string(), false));
+                    let key = if job.merge {
+                        "op_history.merge_recovered"
+                    } else {
+                        "op_history.sync_recovered"
+                    };
+                    self.result = Some((tr(key).to_string(), false));
                 }
             }
             Ok(_) => {
@@ -200,6 +211,7 @@ impl OperationHistoryDialog {
                 .map(|(i, row)| {
                     let kind = match row.kind {
                         OpKind::FolderSync => tr("op_history.kind_sync"),
+                        OpKind::FolderMerge => tr("op_history.kind_merge"),
                         OpKind::Session => tr("op_history.kind_session"),
                     };
                     let state = match row.state {
@@ -233,7 +245,7 @@ impl OperationHistoryDialog {
                     (
                         row.location_display.clone(),
                         row.recoverable,
-                        row.session_path.is_some() || row.sync.is_some(),
+                        row.session_path.is_some() || row.sync.is_some() || row.merge.is_some(),
                     )
                 })
             });
@@ -261,6 +273,11 @@ impl OperationHistoryDialog {
                             .sync
                             .as_ref()
                             .map(operation_history::sync_preview)
+                            .unwrap_or_default(),
+                        OpKind::FolderMerge => row
+                            .merge
+                            .as_ref()
+                            .map(merge_journal::preview)
                             .unwrap_or_default(),
                     };
                     if !preview.is_empty() {
@@ -347,6 +364,8 @@ impl OperationHistoryDialog {
             Confirm::DiscardSync(_) => tr("op_history.discard_sync_warn"),
             Confirm::DiscardSession(_) => tr("op_history.discard_session_warn"),
             Confirm::RecoverSync(_) => tr("op_history.recover_sync_warn"),
+            Confirm::DiscardMerge(_) => tr("op_history.discard_merge_warn"),
+            Confirm::RecoverMerge(_) => tr("op_history.recover_merge_warn"),
         };
         widgets::dialog_note_row(ui, Icon::Warning, p.warning, |ui| {
             ui.add(egui::Label::new(egui::RichText::new(warn).color(p.text)).wrap());
@@ -356,9 +375,10 @@ impl OperationHistoryDialog {
             ui.spacing_mut().item_spacing.x = theme::space::MD as f32;
             let confirm_label = match &confirm {
                 Confirm::RecoverSync(_) => tr("op_history.recover_confirm"),
+                Confirm::RecoverMerge(_) => tr("op_history.recover_merge_confirm"),
                 _ => tr("op_history.discard_confirm"),
             };
-            let go = if matches!(confirm, Confirm::RecoverSync(_)) {
+            let go = if matches!(confirm, Confirm::RecoverSync(_) | Confirm::RecoverMerge(_)) {
                 widgets::primary_button(ui, confirm_label).clicked()
             } else {
                 widgets::danger_button(ui, confirm_label).clicked()
@@ -374,6 +394,8 @@ impl OperationHistoryDialog {
                         self.refresh();
                     }
                     Confirm::RecoverSync(u) => self.start_recover_sync(u),
+                    Confirm::DiscardMerge(u) => self.start_discard_merge(u),
+                    Confirm::RecoverMerge(u) => self.start_recover_merge(u),
                 }
                 self.confirm = None;
             }
@@ -387,6 +409,8 @@ impl OperationHistoryDialog {
         let Some(row) = self.rows.get(i) else { return };
         if let Some(u) = row.sync.clone() {
             self.confirm = Some(Confirm::DiscardSync(u));
+        } else if let Some(u) = row.merge.clone() {
+            self.confirm = Some(Confirm::DiscardMerge(u));
         } else if let Some(path) = row.session_path.clone() {
             self.confirm = Some(Confirm::DiscardSession(path));
         }
@@ -402,6 +426,10 @@ impl OperationHistoryDialog {
                 // Sync undo writes to destinations; require an explicit confirm after preview.
                 self.confirm = Some(Confirm::RecoverSync(u));
             }
+            OpKind::FolderMerge => {
+                let Some(u) = row.merge else { return };
+                self.confirm = Some(Confirm::RecoverMerge(u));
+            }
             OpKind::Session => {
                 if let Some(found) = row.session.filter(|f| f.snapshot.is_ok()) {
                     self.restore_session = Some(found);
@@ -413,7 +441,42 @@ impl OperationHistoryDialog {
     fn start_recover_sync(&mut self, u: Unfinished) {
         let handle = std::thread::spawn(move || Ok(folder_sync::recover(&u)));
         self.result = None;
-        self.job = Some(SyncJob { handle, undo: true });
+        self.job = Some(SyncJob {
+            handle,
+            undo: true,
+            merge: false,
+        });
+    }
+
+    fn start_recover_merge(&mut self, u: merge_journal::Unfinished) {
+        let handle = std::thread::spawn(move || {
+            let out = merge_journal::recover(&u);
+            Ok(folder_sync::RollbackOutcome {
+                restored: out.restored,
+                failed: out.failed,
+                journal: out.journal,
+            })
+        });
+        self.result = None;
+        self.job = Some(SyncJob {
+            handle,
+            undo: true,
+            merge: true,
+        });
+    }
+
+    fn start_discard_merge(&mut self, u: merge_journal::Unfinished) {
+        let handle = std::thread::spawn(move || {
+            merge_journal::discard(&u)
+                .map(|()| folder_sync::RollbackOutcome::default())
+                .map_err(|e| e.to_string())
+        });
+        self.result = None;
+        self.job = Some(SyncJob {
+            handle,
+            undo: false,
+            merge: true,
+        });
     }
 
     /// Removes unreadable session snapshots only; never discards valid recovery journals.
@@ -453,6 +516,7 @@ impl OperationHistoryDialog {
         self.job = Some(SyncJob {
             handle,
             undo: false,
+            merge: false,
         });
     }
 }

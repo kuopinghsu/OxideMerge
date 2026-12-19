@@ -403,7 +403,7 @@ git config --global difftool.oxidemerge.cmd 'oxidemerge "$LOCAL" "$REMOTE"'
 git config --global merge.tool oxidemerge
 git config --global mergetool.oxidemerge.cmd \
   'oxidemerge "$LOCAL" "$BASE" "$REMOTE" -o "$MERGED" --dl Local --dr Remote --wl --wr'
-git config --global mergetool.oxidemerge.trustExitCode false
+git config --global mergetool.oxidemerge.trustExitCode true
 ```
 
 - `git difftool` 可比較個別檔案；`git difftool --dir-diff` 會開啟資料夾比較。

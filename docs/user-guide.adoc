@@ -333,8 +333,8 @@ again, and the width you saved is kept. A search hides tabs that do not match, i
 current one, until you clear it. Changing the layout does not reopen the comparison.
 When the tabs do not all fit, the controls at the ends of the row, or at the top and bottom of the
 list, scroll a page of tabs. When the current tab is out of view, the control on its side brings it
-back (*Show current tab*). The *Switch tab* button at the end of the tab row shows how many tabs are
-out of view.
+back (*Show current tab*). The *Switch tab* search button at the start of the tab row opens the
+tab menu.
 Status bar:: Shows whether the sides are different, and the current line or offset.
 The interface language is at the right end. The numbers of differences and items are shown in the
 toolbar and in the folder chips.
@@ -342,12 +342,13 @@ toolbar and in the folder chips.
 To work with tabs:
 
 * kbd:[Ctrl+Tab] and kbd:[Ctrl+Shift+Tab] go to the next and the previous tab.
-* *View → Switch tab…* (kbd:[Ctrl+Shift+A]), or the *Switch tab* button at the end of the tab row,
-  opens a searchable overview of the open comparisons. Each row shows the comparison type and, when
-  available, read-only state, active rules, unresolved conflicts and folder review progress. Choose
-  a row to switch to it, or use the pin and close controls on the row (unsaved work is confirmed
-  before close). Closing the overview without switching restores the keyboard focus that was active
-  before it opened.
+* *View → Switch tab…* (kbd:[Ctrl+Shift+A]), or the search button at the start of the tab row,
+  opens a menu under that button (always available). Type to search titles and paths. *Open tabs*
+  lists each comparison with its place, status and when it was last shown (times freeze when the
+  menu opens), and a close icon (unsaved work is confirmed before close). *Recently closed* lists
+  comparisons closed in this session; choose one to open it again. Up and Down move through the
+  list and Enter opens the highlighted row. Closing the menu without switching restores the
+  keyboard focus that was active before it opened.
 * kbd:[Ctrl+W] or kbd:[Esc] closes the current tab. If a dialog, search bar, preview or editor is
   open, kbd:[Esc] closes it first. If the tab has unsaved changes, OxideMerge asks before it closes
   the tab.
@@ -1271,6 +1272,76 @@ oxidemerge --rev PREV src/main.c
 oxidemerge --rev .^ docs
 ----
 
+[[two-revisions]]
+==== Comparing two revisions
+
+To compare two revisions with each other, neither of them the working copy, choose
+*File → More comparisons → Compare two revisions...*, *Compare revisions* on the start page, or the
+command palette. Pick the file or folder and the version control system (*Detect from the path* by
+default; name one for a working copy nested inside another), then one of:
+
+* *Two revisions*: any two tags, branches or commits, each with a list of recent commits beside it.
+* *Commit and parent*: a commit with its first parent, or the parent number given.
+* *Since branch point* (Git): what the right revision changed since it branched from the left one.
+
+*Changed files only* (folders, on by default) keeps only the files that differ. With Git a side may also be
+`INDEX`, what is staged, or `WORKTREE`, a snapshot of the working tree with the untracked files
+that are not ignored (both are offered beside each revision field):
+
+* `HEAD` and `INDEX`: what `git diff --cached` shows. A file deleted from the index (staged with
+  `git rm`) is on the left only.
+* `INDEX` and `WORKTREE`: what `git diff` shows, plus the untracked files, counted in the pane's
+  label.
+
+Both revisions are read on another thread, with a button to stop; if one cannot be read the
+window comes back with the reason, and no compare is opened. A capture is stopped after ten
+minutes as failed. On the command line, give both revisions:
+
+[source,sh]
+----
+oxidemerge --rev-left v1.0 --rev-right main src          # two tags, branches or commits
+oxidemerge --commit 3f2a9c1                              # a commit with its parent
+oxidemerge --commit 3f2a9c1 --parent 2                   # a merge commit with its second parent
+oxidemerge --rev-left main --rev-right topic --merge-base   # what topic changed since it branched
+oxidemerge --rev-left v1.0 --rev-right HEAD --revision-scope changed -r
+oxidemerge --rev-left HEAD --rev-right INDEX              # what is staged
+oxidemerge --repo ~/work/app --vcs hg --rev-left 10 --rev-right tip src
+oxidemerge --vcs p4 --rev-left rel-1.0 --rev-right 4512 //depot/app/src
+----
+
+The path is a file or folder in a working copy; without one, the current folder is compared. Both
+sides are read-only copies, removed when OxideMerge closes.
+
+* With Git, both revisions are resolved to commits before anything is read, so a branch that moves
+  meanwhile cannot mix two states, and each pane is labeled with its commit and subject.
+* `--commit` compares a commit with its first parent, or the parent `--parent` names. The parent
+  side of a root commit is empty.
+* `--merge-base` (Git) compares the common ancestor of the two revisions with `--rev-right`.
+* `--revision-scope changed` keeps only the files that differ and says how many unchanged files
+  it left out; the default, `full`, keeps every file of both revisions. Git copies only the
+  changed files; Subversion, Mercurial and Perforce copy both revisions and then take out the
+  files the same on both sides. Submodules and names that cannot be written on this system are
+  listed and left out.
+* `--repo <DIR>` names the working copy's top folder: a relative path is taken inside it, and its
+  system is used. `--vcs git|svn|hg|p4` names the system.
+* With Subversion and Mercurial, `--rev-left` and `--rev-right` accept the revisions `--rev` does;
+  a moving name there (`HEAD`, `tip`) is read once for each side.
+* With Perforce (`--vcs p4`, or a `//depot/...` path), a revision is a file revision (`#3`,
+  `#head`), a changelist (`@4512`, or just `4512`) or a label, client or date (`@rel-1.0`, or just
+  `rel-1.0`). The path is a depot path or a local one in the current workspace. Each file is read
+  with `p4 print` at the revision `p4 files` listed, so nothing is synced or opened in the
+  workspace; deleted files are not on that side. When `p4` is not signed in, the error says to run
+  `p4 login`.
+
+A compare of two revisions can be saved as a project (*File → Save project*) or kept in a
+workspace. Either keeps the commits the revisions resolved to (Git), and reads those again when
+reopened, so it compares the same revisions however the branches have moved since; the panes are
+still named as typed. In the project file, `"floating": true` under `revisions` resolves the names
+again instead. A recent comparison is captured again by its names.
+
+A revision that cannot be read, a stopped capture, or a failure to authenticate is an error, never
+an identical result.
+
 See also <<integration>>: you can also set up OxideMerge as the diff and merge tool of Git,
 Subversion, Mercurial or Perforce, so that they invoke it themselves instead of you opening a
 revision from within OxideMerge.
@@ -1321,10 +1392,66 @@ Use the merge bar above the panes to move through conflicts and apply a resoluti
   *Take right* are disabled when the result already has that side's lines; pointing at one says so.
 * *Mark resolved*, for a conflict that you have edited by hand. It keeps the middle text as it is
   and counts the conflict as resolved.
-* *Save result*, at the right end, which saves the middle pane. It becomes the main button when no
-  conflicts are left. Beside it, the bar names the file the result is saved to (point at it for the
-  whole path) and says *Not saved* while the result has changes not written there. When the result
-  has no file yet, it says that *Save result* asks where to save it.
+* *Save draft* or *Finalize merge*, at the right end, which saves the middle pane. It reads *Save
+  draft* while conflicts are left and *Finalize merge*, the main button, when none are. Beside it,
+  the bar names the file the result is saved to (point at it for the whole path) and says *Not
+  saved* while the result has changes not written there, *Draft saved* after a draft, and
+  *Finalized* after a finished merge. When the result has no file yet, it says that saving asks
+  where to save it.
+
+[[safe-merge]]
+===== Drafts and finalized merges
+
+A result is _finalized_ only when it is saved with no conflict left open, no conflict markers
+(`<<<<<<<` … `>>>>>>>`) in it, and the left, base and right files unchanged since the merge opened
+them. Anything else you save is a _draft_. Before saving a draft, the bar says why the result
+cannot be finalized and asks you to confirm; a draft is written where you asked, but it is never
+reported to Git, Subversion, Mercurial or Perforce as a resolved merge.
+
+* *Writing over an input asks first.* When the result would replace one of the merged files, the
+  base above all when no separate output was given, the bar asks once per comparison before
+  anything is written: choose *Overwrite input* or *Cancel*. Merges started by a version-control
+  tool write to the result file it passes and do not ask.
+* *Changed inputs.* When another program changes the left, base or right file after the merge
+  opened it, the result can only be saved as a draft. Reload the changed file to see what changed,
+  then choose *Use changed inputs* to merge from the files as they are now.
+* *Inputs stay as they are.* Saving an edited left or right pane writes over a file the merge
+  reads, so it too asks once per comparison (*Save input*).
+* *A result of its own.* Where the result would replace an input, *Save result as...* writes it to a
+  file of its own instead (offered as `name.merged.ext`) and leaves every input untouched.
+* *Syntax.* A result saved as JSON, TOML, YAML or XML (by its extension) is finalized only when it
+  parses. JSON may have comments and trailing commas, as `tsconfig.json` does. A valid syntax shows
+  only that it parses, not that it builds or does what was intended.
+* *Exit code.* When a version-control tool started the merge, or the command line gave a separate
+  result with `-o`, OxideMerge exits with code 0 only when the result was finalized and has not been
+  written to since. A draft, a result that does not parse, or closing without finishing exits with
+  code 1, so the file stays unresolved. A result whose conflicts were all resolved as the base has
+  them can be finalized without editing anything: *Finalize merge* stays available.
+
+The merge bar shows where the merge stands: the conflicts left, how many were resolved by hand
+and how many changes *Auto merge* applied, and a warning when an input changed or the last
+verification failed. Undoing a resolution opens its conflict again.
+
+*Verify* checks the result as it is, unsaved edits included, without writing anything: open
+conflicts, markers, changed inputs and the syntax above. Its bar offers *Export evidence...*, a JSON
+report with the SHA-256 of every input when it was opened and now and of the result, the conflicts
+resolved by hand and automatically, what the verification found and what it cannot tell. *Hide
+paths* reduces every path in it to a file name.
+
+How each tool takes the exit code, as checked with Git 2.5x, Mercurial 7 and Subversion 1.15:
+
+[cols="1,3",options="header"]
+|===
+|Tool |A draft or closing without finishing (exit 1)
+|Git (`trustExitCode true`) |The file stays unmerged.
+|Mercurial (`[merge-tools]` above) |The file stays unresolved (`hg resolve --list` shows `U`).
+|Subversion (`--accept launch`) |The file stays conflicted; after exit 0 svn asks whether to mark it resolved.
+|p4 resolve |p4 suggests *e* rather than *ae* and the file stays unresolved.
+|P4V |P4V does not read the exit code: click *Accept Merged* only once the merge bar says *Finalized*.
+|===
+
+Finalizing checks the text, its syntax and the inputs; it does not check that the merged program or
+document is correct.
 
 The toolbar keeps going from difference to difference and from conflict to conflict in its
 *Differences* group, apart from the *Merge* group, which copies into the result.
@@ -1719,6 +1846,29 @@ folder, and is moved back if the merge is undone.
 If OxideMerge cannot restore a file, it keeps the undo folder and shows its location. The
 `index.txt` file in that folder lists the original path of each copy, so you can restore the files
 manually.
+
+Before it changes anything, the merge also starts a recovery journal in the `merge-recovery` folder
+of the settings folder, never inside the merged folders. Each change is written to the journal, and
+to disk, before it is made, together with the copy of the file it replaces. When OxideMerge ends
+during a merge (a crash, a forced quit, a power cut), the journal stays: undo the merge from
+<<operation-history,*Tools → Operation History*>>, or with `oxidemerge --merge-recover`. Undoing
+puts back, last change first, only what the journal shows the merge wrote: a file changed since is
+left as it is and listed, and undoing again is harmless. Undoing restores contents and Unix
+permissions; access lists and extended attributes are restored only by the undo done while the
+merge is still running. When the journal cannot be written, the merge does not start.
+
+Journals are kept as follows: a finished merge, or one undone in full, removes its journal and its
+undo folder at once. An unfinished one is never removed by itself: it stays, with its copies,
+until you choose *Recover* or *Discard* for it in *Operation History*. Discarding forgets the
+journal but leaves its undo folder, whose location the history shows, for you to delete.
+
+Before the merge starts, it also checks that the middle folder's volume has room for the merged
+files and the copies kept to undo it, and does not start when it has not (on Windows the free
+space is not checked). Every step checks again, just before it writes, that the file is still as
+it was when the merge was planned, writes through a temporary file renamed into place on the same
+volume, and refuses a path that leaves the middle folder through a link. A merge has no renames: a
+moved file is deleted at one place and created at the other. The journal records a fingerprint of
+the plan and its number of steps, and the history shows how many of them were done.
 
 [[folder-sync]]
 === Synchronizing two folders
@@ -3546,9 +3696,9 @@ browser, without OxideMerge.
 * The search box searches file names and paths (or difference headings in a text report), or, with
   *Search diff content*, the text of the differences shown, whether their files are expanded or not.
   It shows how many files or differences match, and *Clear* empties it.
-* The header carries the OxideMerge icon, and the page animates as it opens: the sections fade in
-  and the counts in the summary cards count up. A browser set to reduce motion shows a still page,
-  and so does printing.
+* The header carries the OxideMerge icon, and the page animates as it opens: the sections fade in,
+  the counts in the summary cards count up, and the change and difference distribution bars grow
+  into place. A browser set to reduce motion shows a still page, and so does printing.
 * The report names the compare rules file and counts the ignored differences.
 * On a narrow window or a phone, the index folds into a heading you tap to open, and the page fits
   the screen width.
@@ -3677,6 +3827,8 @@ comparison was read and matched, without re-running the compare:
 the next startup prompt:
 
 * unfinished folder synchronizations (journals under `sync-recovery`);
+* unfinished automatic folder merges (journals under `merge-recovery`), which *Recover* undoes and
+  *Discard* forgets, leaving the merged folder and the kept copies as they are;
 * abandoned session snapshots from windows that did not close normally.
 
 Completed work is not listed. Filter by *All*, *Recoverable* or *Failed*. For a recoverable sync
@@ -4530,6 +4682,25 @@ key is not in the same file (see <<remote-advanced>>).
 |`--rev`, `--git-rev <REV>`
 |Compares the single path given with its version in a Git, Subversion or Mercurial revision
 (see <<git-revision>>).
+
+|`--rev-left <REV>`, `--rev-right <REV>`
+|Compares two revisions of the path given, or of the current folder, with each other (see
+<<two-revisions>>).
+
+|`--commit <REV>`, `--parent <N>`
+|Compares a commit with its parent, the first unless `--parent` names another.
+
+|`--merge-base`
+|With `--rev-left`/`--rev-right`: compares their common ancestor with `--rev-right` (Git).
+
+|`--revision-scope full\|changed`
+|With two revisions: copies every file (`full`, the default) or only the changed ones (`changed`).
+
+|`--repo <DIR>`
+|With two revisions: the working copy's top folder; a relative path is taken inside it.
+
+|`--vcs git\|svn\|hg\|p4`
+|With two revisions: the version control system to read from (default: found from the path).
 |===
 
 .Folder comparisons
@@ -4695,6 +4866,10 @@ folder.
 
 |`--sync-recover`
 |Undoes the folder synchronizations that did not finish.
+
+|`--merge-recover`
+|Undoes the automatic folder merges that did not finish and prints a JSON summary. Exit code 0:
+undone, or nothing to undo; 5: not everything could be undone.
 
 |`--job <FILE>`
 |Runs the jobs of a job file in order and prints a JSON summary (see <<jobs>>).
@@ -5074,7 +5249,7 @@ git config --global difftool.oxidemerge.cmd 'oxidemerge "$LOCAL" "$REMOTE"'
 git config --global merge.tool oxidemerge
 git config --global mergetool.oxidemerge.cmd \
   'oxidemerge "$LOCAL" "$BASE" "$REMOTE" -o "$MERGED" --dl Local --dr Remote --wl --wr'
-git config --global mergetool.oxidemerge.trustExitCode false
+git config --global mergetool.oxidemerge.trustExitCode true
 ----
 
 On macOS, use the full path `/Applications/OxideMerge.app/Contents/MacOS/oxidemerge` unless you have
@@ -5089,9 +5264,11 @@ the merged file, never to the base. Files that OxideMerge would otherwise read a
 Jupyter notebooks, are merged here as the files they are, so the result that you save is still a
 valid file.
 +
-With `trustExitCode false`, Git checks whether the output file has changed. If the file appears
-unchanged, Git can ask you whether the merge was successful. Answer yes only after you have saved
-and checked the result. Closing the window alone does not mean that the merge was successful.
+With `trustExitCode true`, Git goes by OxideMerge's exit code: the file is resolved only when the
+result was finalized (see <<safe-merge>>). A draft, or closing without finishing, leaves it
+unresolved. With `trustExitCode false`, the setting of earlier versions of this guide, Git looks
+only at whether the merged file changed, so a saved draft would count as resolved: change it to
+`true`.
 
 [[other-vcs]]
 === Subversion, Mercurial and Perforce
@@ -5349,12 +5526,13 @@ Diff chunks: 0 yours + 1 theirs + 0 both + 1 conflicting
 Accept(a) Edit(e) Diff(d) Merge (m) Skip(s) Help(?) e:
 ----
 . At the prompt, type *m* (merge). OxideMerge opens with *Yours* on the left, *Base* in the middle
-  and *Theirs* on the right. The middle pane starts as the base, and *Save result* writes it to the
+  and *Theirs* on the right. The middle pane starts as the base, and saving writes it to the
   result file that p4 passed, never to the base.
 . Resolve each conflict, either with *Next conflict* followed by *Take left*, *Take right* or *Take
-  both*, or by editing the middle pane. Check that the toolbar says *No conflicts left*: *Save
-  result* also saves a result that still has conflicts, with the base text in their place.
-. Click *Save result* and close the window.
+  both*, or by editing the middle pane (then *Mark resolved*). Check that the toolbar says *No
+  conflicts left*: while conflicts remain, saving makes a <<safe-merge,draft>>, which leaves the
+  file unresolved.
+. Click *Finalize merge* and close the window.
 . Back at the prompt, p4 suggests *ae* (accept edit), or *at* (accept theirs) when the result is the
   same as theirs. Type *ae* to accept the merged file as you saved it. p4 then reports, for example,
   `//ws/f.txt - edit from //depot/main/f.txt`.
@@ -5898,7 +6076,7 @@ afterward.
 |kbd:[F5] |Refresh
 |kbd:[Ctrl+W], kbd:[Ctrl+F4], kbd:[Esc] |Close the tab. kbd:[Esc] first closes an open dialog, search bar or editor
 |kbd:[Ctrl+Tab], kbd:[Ctrl+Shift+Tab] |Next or previous tab
-|kbd:[Ctrl+Shift+A] |Switch tab: search the open comparisons and switch to one
+|kbd:[Ctrl+Shift+A] |Switch tab: search open tabs, close one, or reopen a recently closed comparison
 |kbd:[Alt+F4] (kbd:[Cmd+Q] on macOS) |Exit. OxideMerge first asks about unsaved changes
 |kbd:[Ctrl+{plus}], kbd:[Ctrl+-], kbd:[Ctrl+0] |Zoom in, zoom out, reset the zoom
 |===

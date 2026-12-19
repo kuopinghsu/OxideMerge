@@ -579,6 +579,20 @@ fn named(w: &Widget, label: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with("  ("))
 }
 
+/// Saves a three-way result: *Finalize merge* or *Save draft*, then *Overwrite input* when the
+/// result would replace the base.
+fn save_merge_result(gui: &mut Gui) {
+    let label = if gui.shows(tr("merge.finalize")) {
+        tr("merge.finalize")
+    } else {
+        tr("merge.save_draft")
+    };
+    gui.click(label);
+    if gui.shows(tr("merge.overwrite_input")) {
+        gui.click(tr("merge.overwrite_input"));
+    }
+}
+
 /// Where the popups shown are, menus and their submenus among them.
 fn popups(gui: &Gui) -> Vec<Rect> {
     gui.ctx.memory(|m| {
@@ -815,6 +829,9 @@ fn three_way_conflicts_are_resolved_and_the_middle_saved() {
     assert_eq!(gui.text_view().diff.blocks[b].kind, BlockKind::Conflict);
     gui.key(ALT, Key::ArrowRight);
     gui.key(CMD, Key::S);
+    if gui.shows(tr("merge.overwrite_input")) {
+        gui.click(tr("merge.overwrite_input"));
+    }
     assert_eq!(read(&paths[1]), "a\nleft\nc\nd\nE\n");
     assert_eq!(read(&paths[0]), "a\nleft\nc\nd\ne\n");
     assert_eq!(read(&paths[2]), "a\nright\nc\nd\nE\n");
@@ -2392,7 +2409,7 @@ fn the_merge_bar_counts_conflicts_down_to_a_saved_result() {
     let mut gui = Gui::start("merge_bar", compare(&paths));
     let left = |n: usize| trf("merge.conflicts_left", &[("n", n.to_string())]);
     assert!(gui.shows_text(&left(2)));
-    assert!(!gui.widget(tr("merge.save_result")).enabled);
+    assert!(!gui.widget(tr("merge.save_draft")).enabled);
 
     gui.click(tr("merge.next_conflict"));
     gui.click(tr("merge.take_both"));
@@ -2407,7 +2424,7 @@ fn the_merge_bar_counts_conflicts_down_to_a_saved_result() {
     assert!(gui.shows_text(tr("merge.no_conflicts")));
     assert_eq!(gui.text_view().conflicts_left(), 0);
 
-    gui.click(tr("merge.save_result"));
+    save_merge_result(&mut gui);
     assert_eq!(read(&paths[1]), "a\nb\nc\nd\ne\nL2\nR2\n");
     assert!(!gui.app.tabs[0].is_modified());
 }
@@ -2519,7 +2536,7 @@ fn git_mergetool_conflicts_are_resolved_into_the_merged_file() {
     while backup.elapsed() < Duration::from_millis(1100) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    gui.click(tr("merge.save_result"));
+    save_merge_result(&mut gui);
     let expected = "a\nOURS\nTHEIRS\nc\nd\nTHEIRS-E\nf\nOURS-G\nh\n";
     assert_eq!(read(&merged), expected);
     assert_eq!(read(&base_file), base, "the common base was changed");
@@ -2531,6 +2548,598 @@ fn git_mergetool_conflicts_are_resolved_into_the_merged_file() {
     let staged = git(&["show", ":file.txt"]);
     assert_eq!(String::from_utf8_lossy(&staged.stdout), expected);
     assert_eq!(read(&repo.join("file.txt")), expected);
+}
+
+/// Closing a mergetool tab and opening it from Recently closed still writes `--output`.
+#[test]
+fn reopening_a_closed_image_mergetool_still_writes_the_output_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = |name: &str, color: [u8; 4]| {
+        let path = dir.path().join(name);
+        image::RgbaImage::from_pixel(2, 2, image::Rgba(color))
+            .save(&path)
+            .unwrap();
+        path
+    };
+    let left = png("left.png", [255, 0, 0, 255]);
+    let base = png("base.png", [0, 255, 0, 255]);
+    let right = png("right.png", [0, 0, 255, 255]);
+    let out = dir.path().join("merged.png");
+    let base_before = std::fs::read(&base).unwrap();
+    let mut gui = Gui::start(
+        "reopen_image_mergetool",
+        Some(OpenRequest {
+            paths: vec![left, base.clone(), right],
+            read_only: vec![true, false, true],
+            output: Some(out.clone()),
+            wait: true,
+            ..Default::default()
+        }),
+    );
+    gui.settle();
+    gui.app.close_tab(0, true);
+    gui.settle();
+    assert_eq!(gui.app.closed_tabs.len(), 1);
+    let entry = gui.app.closed_tabs[0].clone();
+    assert!(gui.app.reopen_closed(&entry));
+    gui.settle();
+    let Content::Image(v) = &mut gui.app.tabs[0].content else {
+        panic!("image view");
+    };
+    v.first_diff();
+    v.copy_current(true);
+    v.save().unwrap();
+    assert!(out.is_file(), "reopened mergetool did not write the output");
+    assert_eq!(std::fs::read(&base).unwrap(), base_before);
+}
+
+/// A restored session keeps a revision tab in front of a file compare that was saved after it.
+#[test]
+fn a_restored_session_keeps_a_revision_tab_in_its_saved_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", dir.path().join(".gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap()
+    };
+    if git(&["init", "-q"]).status.success() {
+        assert!(git(&["config", "user.email", "t@example.com"])
+            .status
+            .success());
+        assert!(git(&["config", "user.name", "T"]).status.success());
+        assert!(git(&["config", "commit.gpgsign", "false"]).status.success());
+        std::fs::write(repo.join("f.txt"), "one\n").unwrap();
+        assert!(git(&["add", "f.txt"]).status.success());
+        assert!(git(&["commit", "-qm", "first"]).status.success());
+        std::fs::write(repo.join("f.txt"), "two\n").unwrap();
+        assert!(git(&["commit", "-qam", "second"]).status.success());
+    } else {
+        return;
+    }
+    write(dir.path(), &[("left.txt", "a\n"), ("right.txt", "b\n")]);
+    let req = crate::core::revisions::Request {
+        path: repo.join("f.txt"),
+        left: "HEAD~1".into(),
+        right: "HEAD".into(),
+        scope: crate::core::revisions::Scope::Full,
+        merge_base: false,
+        provider: crate::core::revisions::Provider::Auto,
+        repo: None,
+        timeout: None,
+        pinned: [None, None],
+    };
+    let tabs = [
+        SessionTab {
+            paths: req.pinned_entry(&[None, None]),
+            kind: Some("revisions".into()),
+            ..Default::default()
+        },
+        SessionTab {
+            paths: vec![
+                dir.path().join("left.txt").display().to_string(),
+                dir.path().join("right.txt").display().to_string(),
+            ],
+            kind: Some("text".into()),
+            ..Default::default()
+        },
+    ];
+    let mut gui = Gui::start("restore_revision_order", None);
+    let (_active, failed) = gui.app.open_saved_tabs(&tabs, 0);
+    assert_eq!(failed, 0);
+    gui.wait_until("revision tab", |g| {
+        g.app.tabs.len() == 2
+            && g.app.revisions_load.is_none()
+            && g.app.pending_revisions.is_empty()
+    });
+    assert_eq!(gui.app.tabs.len(), 2);
+    assert!(
+        gui.app.tabs[0].revisions().is_some(),
+        "the revision tab was restored after the file compare"
+    );
+    assert_eq!(
+        gui.app.active, 0,
+        "the restored session must focus the saved active revision tab"
+    );
+}
+
+/// A tab the session leaves out must not shift a revision tab still being captured.
+#[test]
+fn saving_a_workspace_during_revision_capture_keeps_the_saved_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", dir.path().join(".gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap()
+    };
+    if !git(&["init", "-q"]).status.success() {
+        return;
+    }
+    assert!(git(&["config", "user.email", "t@example.com"])
+        .status
+        .success());
+    assert!(git(&["config", "user.name", "T"]).status.success());
+    assert!(git(&["config", "commit.gpgsign", "false"]).status.success());
+    std::fs::write(repo.join("f.txt"), "one\n").unwrap();
+    assert!(git(&["add", "f.txt"]).status.success());
+    assert!(git(&["commit", "-qm", "first"]).status.success());
+    std::fs::write(repo.join("f.txt"), "two\n").unwrap();
+    assert!(git(&["commit", "-qam", "second"]).status.success());
+    write(
+        dir.path(),
+        &[
+            ("left.txt", "a\n"),
+            ("right.txt", "b\n"),
+            ("other.txt", "c\n"),
+            ("more.txt", "d\n"),
+        ],
+    );
+    let req = crate::core::revisions::Request {
+        path: repo.join("f.txt"),
+        left: "HEAD~1".into(),
+        right: "HEAD".into(),
+        scope: crate::core::revisions::Scope::Full,
+        merge_base: false,
+        provider: crate::core::revisions::Provider::Auto,
+        repo: None,
+        timeout: None,
+        pinned: [None, None],
+    };
+    let left_dir = dir.path().join("folder-left");
+    let right_dir = dir.path().join("folder-right");
+    std::fs::create_dir(&left_dir).unwrap();
+    std::fs::create_dir(&right_dir).unwrap();
+    std::fs::write(left_dir.join("a.txt"), "a\n").unwrap();
+    std::fs::write(right_dir.join("a.txt"), "b\n").unwrap();
+    let mut gui = Gui::start(
+        "session_order_during_capture",
+        compare_folders(&[left_dir, right_dir]),
+    );
+    gui.wait_until("folder compare", |g| {
+        matches!(
+            g.app.tabs.first().map(|t| t.content.view()),
+            Some(Content::Folder(f)) if !f.is_running()
+        )
+    });
+    gui.app.run(Cmd::AllDiffs, &gui.ctx);
+    gui.settle();
+    assert!(
+        gui.app
+            .tabs
+            .iter()
+            .any(|t| matches!(t.content, Content::Diffs(_))),
+        "All differences did not open"
+    );
+    let tabs = [
+        SessionTab {
+            paths: req.pinned_entry(&[None, None]),
+            kind: Some("revisions".into()),
+            ..Default::default()
+        },
+        SessionTab {
+            paths: vec![
+                dir.path().join("other.txt").display().to_string(),
+                dir.path().join("more.txt").display().to_string(),
+            ],
+            kind: Some("text".into()),
+            ..Default::default()
+        },
+    ];
+    let (_, failed) = gui.app.open_saved_tabs(&tabs, 0);
+    assert_eq!(failed, 0);
+    assert!(
+        gui.app.revisions_load.is_some() || !gui.app.pending_revisions.is_empty(),
+        "the revision tab should still be capturing"
+    );
+    let saved = gui.app.session_tabs();
+    let kinds: Vec<_> = saved
+        .iter()
+        .map(|t| t.kind.clone().unwrap_or_else(|| "folder".into()))
+        .collect();
+    assert_eq!(
+        kinds,
+        ["folder", "revisions", "text"],
+        "session order while the revision tab was still capturing: {saved:?}"
+    );
+}
+
+/// Opening a workspace beside a tab already open keeps the revision tab in its saved place
+/// after a pinned tab is moved to the front.
+#[test]
+fn opening_a_workspace_beside_a_tab_keeps_a_pending_revision_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", dir.path().join(".gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap()
+    };
+    if !git(&["init", "-q"]).status.success() {
+        return;
+    }
+    assert!(git(&["config", "user.email", "t@example.com"])
+        .status
+        .success());
+    assert!(git(&["config", "user.name", "T"]).status.success());
+    assert!(git(&["config", "commit.gpgsign", "false"]).status.success());
+    std::fs::write(repo.join("f.txt"), "one\n").unwrap();
+    assert!(git(&["add", "f.txt"]).status.success());
+    assert!(git(&["commit", "-qm", "first"]).status.success());
+    std::fs::write(repo.join("f.txt"), "two\n").unwrap();
+    assert!(git(&["commit", "-qam", "second"]).status.success());
+    write(
+        dir.path(),
+        &[
+            ("left.txt", "a\n"),
+            ("right.txt", "b\n"),
+            ("more.txt", "c\n"),
+        ],
+    );
+    let left_dir = dir.path().join("folder-left");
+    let right_dir = dir.path().join("folder-right");
+    std::fs::create_dir(&left_dir).unwrap();
+    std::fs::create_dir(&right_dir).unwrap();
+    std::fs::write(left_dir.join("a.txt"), "a\n").unwrap();
+    std::fs::write(right_dir.join("a.txt"), "b\n").unwrap();
+    let req = crate::core::revisions::Request {
+        path: repo.join("f.txt"),
+        left: "HEAD~1".into(),
+        right: "HEAD".into(),
+        scope: crate::core::revisions::Scope::Full,
+        merge_base: false,
+        provider: crate::core::revisions::Provider::Auto,
+        repo: None,
+        timeout: None,
+        pinned: [None, None],
+    };
+    let mut gui = Gui::start(
+        "workspace_revision_order",
+        compare(&[dir.path().join("left.txt"), dir.path().join("right.txt")]),
+    );
+    gui.settle();
+    let tabs = [
+        SessionTab {
+            paths: vec![
+                left_dir.display().to_string(),
+                right_dir.display().to_string(),
+            ],
+            pinned: true,
+            ..Default::default()
+        },
+        SessionTab {
+            paths: req.pinned_entry(&[None, None]),
+            kind: Some("revisions".into()),
+            ..Default::default()
+        },
+        SessionTab {
+            paths: vec![
+                dir.path().join("more.txt").display().to_string(),
+                dir.path().join("left.txt").display().to_string(),
+            ],
+            kind: Some("text".into()),
+            ..Default::default()
+        },
+    ];
+    let (_, failed) = gui.app.open_saved_tabs(&tabs, 2);
+    assert_eq!(failed, 0);
+    gui.wait_until("revision tab", |g| {
+        g.app.tabs.iter().any(|t| t.revisions().is_some())
+            && g.app.revisions_load.is_none()
+            && g.app.pending_revisions.is_empty()
+    });
+    gui.settle();
+    let kinds: Vec<_> = gui
+        .app
+        .tabs
+        .iter()
+        .map(|t| match t.content.view() {
+            Content::Folder(_) => "folder",
+            Content::Text(_) if t.revisions().is_some() => "revisions",
+            Content::Text(_) => "text",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["folder", "text", "revisions", "text"],
+        "tab order after the revision tab opened: {kinds:?}"
+    );
+}
+
+/// Saving a three-way result under another name is not a merge-tool output: reopening the
+/// closed tab must show the saved result, not the base written back over it.
+#[test]
+fn reopening_a_merge_saved_under_another_name_keeps_the_saved_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left.txt", "a\nL\nc\nd\n"),
+            ("base.txt", "a\nb\nc\nd\n"),
+            ("right.txt", "a\nb\nc\nR\n"),
+        ],
+    );
+    let paths = ["left.txt", "base.txt", "right.txt"].map(|f| d.join(f));
+    let saved = d.join("merged.txt");
+    let mut gui = Gui::start("reopen_merge_save_as", compare(&paths));
+    gui.menu(&[tr("menu.merge"), tr("cmd.auto_merge")]);
+    let merged = gui.text_view().panes[1].doc.lines.clone();
+    assert_eq!(merged, ["a", "L", "c", "R"]);
+    std::fs::write(&saved, "a\nL\nc\nR\n").unwrap();
+    {
+        let v = text_view_mut(&mut gui);
+        v.panes[1].doc.path = Some(saved.clone());
+        v.panes[1].doc.modified = false;
+    }
+    gui.app.close_tab(0, true);
+    gui.settle();
+    assert_eq!(gui.app.closed_tabs.len(), 1);
+    let entry = gui.app.closed_tabs[0].clone();
+    assert!(gui.app.reopen_closed(&entry));
+    gui.settle();
+    assert_eq!(
+        gui.text_view().panes[1].doc.lines,
+        merged,
+        "reopened {:?}",
+        gui.text_view().panes[1].doc.path
+    );
+    assert_eq!(
+        std::fs::read_to_string(&saved).unwrap(),
+        "a\nL\nc\nR\n",
+        "reopening rewrote the saved result"
+    );
+}
+
+/// Quitting while a restored revision tab is still being captured keeps the saved focus.
+#[test]
+fn saving_the_session_during_revision_capture_keeps_the_focused_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", dir.path().join(".gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap()
+    };
+    if !git(&["init", "-q"]).status.success() {
+        return;
+    }
+    assert!(git(&["config", "user.email", "t@example.com"])
+        .status
+        .success());
+    assert!(git(&["config", "user.name", "T"]).status.success());
+    assert!(git(&["config", "commit.gpgsign", "false"]).status.success());
+    std::fs::write(repo.join("f.txt"), "one\n").unwrap();
+    assert!(git(&["add", "f.txt"]).status.success());
+    assert!(git(&["commit", "-qm", "first"]).status.success());
+    std::fs::write(repo.join("f.txt"), "two\n").unwrap();
+    assert!(git(&["commit", "-qam", "second"]).status.success());
+    write(dir.path(), &[("left.txt", "a\n"), ("right.txt", "b\n")]);
+    let req = crate::core::revisions::Request {
+        path: repo.join("f.txt"),
+        left: "HEAD~1".into(),
+        right: "HEAD".into(),
+        scope: crate::core::revisions::Scope::Full,
+        merge_base: false,
+        provider: crate::core::revisions::Provider::Auto,
+        repo: None,
+        timeout: None,
+        pinned: [None, None],
+    };
+    let tabs = [
+        SessionTab {
+            paths: req.pinned_entry(&[None, None]),
+            kind: Some("revisions".into()),
+            ..Default::default()
+        },
+        SessionTab {
+            paths: vec![
+                dir.path().join("left.txt").display().to_string(),
+                dir.path().join("right.txt").display().to_string(),
+            ],
+            kind: Some("text".into()),
+            ..Default::default()
+        },
+    ];
+    let mut gui = Gui::start("session_focus_during_capture", None);
+    let (active, failed) = gui.app.open_saved_tabs(&tabs, 1);
+    assert_eq!(failed, 0);
+    if let Some(a) = active {
+        gui.app.active = a;
+    }
+    assert!(
+        gui.app.revisions_load.is_some() || !gui.app.pending_revisions.is_empty(),
+        "the revision tab should still be capturing"
+    );
+    gui.app.track_session = true;
+    gui.app.cfg.restore_session = true;
+    gui.app.save_session();
+    assert_eq!(gui.app.cfg.session.len(), 2, "{:?}", gui.app.cfg.session);
+    assert_eq!(
+        gui.app.cfg.session_active, 1,
+        "focus saved while the revision tab was still capturing: {:?}",
+        gui.app.cfg.session
+    );
+
+    // The same restore with the revision tab focused: that tab is not open yet, so the
+    // saved focus must still be its place in the session, not the tab that did open.
+    let mut gui = Gui::start("session_focus_pending_revision", None);
+    let (active, failed) = gui.app.open_saved_tabs(&tabs, 0);
+    assert_eq!(failed, 0);
+    if let Some(a) = active {
+        gui.app.active = a;
+    }
+    gui.app.track_session = true;
+    gui.app.cfg.restore_session = true;
+    gui.app.save_session();
+    assert_eq!(
+        gui.app.cfg.session_active, 0,
+        "focus of a revision tab still capturing: {:?}",
+        gui.app.cfg.session
+    );
+    // Capture starts on the next frame; the saved focus stays on that tab.
+    gui.settle();
+    if gui.app.revisions_load.is_some() || !gui.app.pending_revisions.is_empty() {
+        gui.app.save_session();
+        assert_eq!(
+            gui.app.cfg.session_active, 0,
+            "focus after capture started: {:?}",
+            gui.app.cfg.session
+        );
+    }
+}
+
+/// *Verify result* must not make a later save look like an unanswered confirmation.
+#[test]
+fn verifying_a_merge_does_not_block_saving_the_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left.txt", "a\nleft\nc\n"),
+            ("base.txt", "a\nb\nc\n"),
+            ("right.txt", "a\nright\nc\n"),
+        ],
+    );
+    let paths = ["left.txt", "base.txt", "right.txt"].map(|f| d.join(f));
+    let mut gui = Gui::start("verify_then_save", compare(&paths));
+    gui.menu(&[tr("menu.merge"), tr("cmd.auto_merge")]);
+    gui.key(ALT, Key::PageDown);
+    gui.key(ALT, Key::ArrowRight);
+    save_merge_result(&mut gui);
+    assert!(!gui.app.tabs[0].is_modified());
+    text_view_mut(&mut gui).verify_merge();
+    gui.app.tabs[0]
+        .save()
+        .expect("a verified merge that is already saved should save again");
+}
+
+/// Exit *Save all* saves unsaved tabs. An unmodified merge must not open an overwrite confirm
+/// and keep the window from closing.
+#[test]
+fn exit_save_all_leaves_an_unmodified_merge_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left.txt", "same\n"),
+            ("base.txt", "same\n"),
+            ("right.txt", "same\n"),
+            ("a.txt", "old\n"),
+            ("b.txt", "new\n"),
+        ],
+    );
+    let paths = ["left.txt", "base.txt", "right.txt"].map(|f| d.join(f));
+    let mut gui = Gui::start("unmodified_merge_save", compare(&paths));
+    assert!(!gui.app.tabs[0].is_modified());
+    gui.drop_files(&[d.join("a.txt"), d.join("b.txt")]);
+    gui.settle();
+    assert_eq!(gui.app.tabs.len(), 2);
+    gui.app.active = 1;
+    gui.key(ALT, Key::ArrowRight);
+    assert!(gui.app.tabs[1].is_modified());
+    gui.close_asked = true;
+    gui.settle();
+    assert!(gui.shows(tr("btn.save_all")), "{}", gui.describe());
+    gui.click(tr("btn.save_all"));
+    gui.frames(3);
+    assert!(gui.closed, "exit stayed open: {:?}", gui.errors());
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+    assert_eq!(read(&d.join("base.txt")), "same\n");
+    assert_eq!(read(&d.join("b.txt")), "old\n");
+}
+
+/// A three-way image merge with `--output` writes the middle pane to that file, not the base.
+#[test]
+fn an_image_mergetool_save_writes_the_output_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = |name: &str, color: [u8; 4]| {
+        let path = dir.path().join(name);
+        image::RgbaImage::from_pixel(2, 2, image::Rgba(color))
+            .save(&path)
+            .unwrap();
+        path
+    };
+    let left = png("left.png", [255, 0, 0, 255]);
+    let base = png("base.png", [0, 255, 0, 255]);
+    let right = png("right.png", [0, 0, 255, 255]);
+    let out = dir.path().join("merged.png");
+    let base_before = std::fs::read(&base).unwrap();
+    let mut gui = Gui::start(
+        "image_mergetool",
+        Some(OpenRequest {
+            paths: vec![left, base.clone(), right],
+            read_only: vec![true, false, true],
+            output: Some(out.clone()),
+            wait: true,
+            ..Default::default()
+        }),
+    );
+    gui.settle();
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+    let Content::Image(v) = &mut gui.app.tabs[0].content else {
+        panic!("image view");
+    };
+    v.first_diff();
+    v.copy_current(true);
+    v.save().unwrap();
+    assert!(out.is_file(), "mergetool output was not written");
+    assert_eq!(
+        std::fs::read(&base).unwrap(),
+        base_before,
+        "the base was changed"
+    );
+    assert_eq!(
+        image::open(&out).unwrap().to_rgba8().get_pixel(0, 0).0,
+        [255, 0, 0, 255]
+    );
+    assert!(
+        crate::core::merge_session::is_finalized(&out),
+        "a resolved image merge must finalize for the mergetool exit code"
+    );
 }
 
 #[test]
@@ -2569,7 +3178,7 @@ fn a_notebook_merged_into_an_output_file_is_merged_as_the_file_itself() {
     }
     assert!(!v.panes[1].doc.read_only);
     gui.menu(&[tr("menu.merge"), tr("cmd.auto_merge")]);
-    gui.click(tr("merge.save_result"));
+    save_merge_result(&mut gui);
     let saved: serde_json::Value = serde_json::from_str(&read(&merged)).unwrap();
     assert_eq!(saved["cells"][0]["source"][0], "print(1)");
 }
@@ -6763,8 +7372,8 @@ fn a_merge_names_its_base_and_says_where_the_result_goes() {
     assert_eq!(gui.text_view().panes[1].doc.lines[1], "B");
     assert!(!gui.widget(tr("merge.take_left")).enabled);
     assert!(gui.shows(&trf("merge.unsaved_to", &[("file", "base.txt".into())])));
-    gui.click(tr("merge.save_result"));
-    assert!(gui.shows(&saves));
+    save_merge_result(&mut gui);
+    assert!(gui.shows(&trf("merge.finalized_to", &[("file", "base.txt".into())])));
     assert_eq!(read(&d.join("base.txt")), "a\nB\nc\nd\ne\n");
 
     // Its report calls the middle the base too.
@@ -7130,7 +7739,7 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
     let left = gui.widget(tr("tab.scroll_left")).rect;
     let right = gui.widget(tr("tab.scroll_right")).rect;
     let switcher = gui.widget(tr("tab.switcher")).rect;
-    assert!(left.right() < right.left() && right.right() <= switcher.left());
+    assert!(switcher.right() <= left.left() && left.right() < right.left());
     assert!((left.center().y - right.center().y).abs() < 2.0);
     assert!((right.center().y - switcher.center().y).abs() < 3.0);
     let visible_tab = gui.widgets.iter().find(|w| {
@@ -7198,28 +7807,34 @@ fn overflow_tab_menu_reaches_hidden_tabs() {
     );
     gui.click(tr("tab.switcher"));
     gui.settle();
-    let entry = gui
-        .widgets
-        .iter()
-        .find(|w| named(w, &first) && w.rect.top() > 90.0)
-        .unwrap();
+    // The menu opens on the current tab, so the first row may be above the list.
+    let menu_row = |gui: &Gui, title: &str| {
+        gui.widgets.iter().find_map(|w| {
+            (named(w, title)
+                && w.rect.top() > 90.0
+                && w.rect.bottom() <= gui.screen.y
+                && w.rect.left() >= 0.0)
+                .then_some(w.rect)
+        })
+    };
+    for _ in 0..20 {
+        if menu_row(&gui, &first).is_some() {
+            break;
+        }
+        gui.wheel(egui::pos2(200.0, 220.0), 80.0);
+        gui.settle();
+    }
+    let entry = menu_row(&gui, &first).unwrap();
     assert!(
-        entry.rect.left() >= 0.0 && entry.rect.right() <= gui.screen.x,
+        entry.left() >= 0.0 && entry.right() <= gui.screen.x,
         "{:?}",
-        entry.rect
+        entry
     );
     let second_title = gui.app.tabs[1].title();
-    let second = gui
-        .widgets
-        .iter()
-        .find(|w| named(w, &second_title) && w.rect.top() > 90.0)
-        .unwrap();
-    assert!(
-        entry.rect.bottom() <= second.rect.top(),
-        "tab switcher rows overlap"
-    );
-    assert!(second.rect.right() <= gui.screen.x && second.rect.bottom() <= gui.screen.y);
-    let pos = entry.rect.center();
+    let second = menu_row(&gui, &second_title).unwrap();
+    assert!(entry.bottom() <= second.top(), "tab switcher rows overlap");
+    assert!(second.right() <= gui.screen.x && second.bottom() <= gui.screen.y);
+    let pos = entry.center();
     gui.click_at(pos);
     assert_eq!(gui.app.active, 0);
 
@@ -7922,8 +8537,8 @@ fn idle_switcher_slot_is_narrower_than_hidden_count_label() {
         let idle = switcher_slot_width(ui, 0);
         let busy = switcher_slot_width(ui, 9);
         assert!(
-            idle + 8.0 < busy,
-            "idle icon slot {idle} should be narrower than hidden label {busy}"
+            (idle - busy).abs() < 0.5,
+            "switcher slot stays the icon width ({idle} vs {busy})"
         );
         assert!((idle - 30.0).abs() < 0.5, "idle floor is 30, got {idle}");
     });
@@ -7943,8 +8558,8 @@ fn overflowing_switcher_trail_width_stays_stable_across_hidden_counts() {
         );
         let idle = switcher_trail_slot_width(ui, 0, n_tabs);
         assert!(
-            idle + 8.0 < a,
-            "idle icon slot {idle} should be narrower than overflowing {a}"
+            (idle - a).abs() < 0.5,
+            "switcher slot stays the icon width when tabs overflow ({idle} vs {a})"
         );
         // Live label for 1 hidden can be narrower than the reserved worst-case slot.
         let live_one = switcher_slot_width(ui, 1);
@@ -12618,7 +13233,7 @@ fn start_page_stays_in_front_of_open_tabs() {
     assert!(!gui.shows(tr("start.task_sample")));
     gui.key(CMD, Key::N);
     assert_eq!(gui.app.tabs.len(), 2);
-    gui.click(tr("tab.start"));
+    gui.click(tr("tab.home"));
     assert_eq!(gui.app.tabs.len(), 2, "open tabs stay");
     assert!(
         gui.shows(tr("start.task_sample")),
@@ -12653,7 +13268,7 @@ fn start_page_stays_in_front_of_open_tabs() {
         "choosing a tab comes back to it"
     );
     gui.click(tr("tab.layout_vertical"));
-    gui.click(tr("tab.start"));
+    gui.click(tr("tab.home"));
     assert_eq!(gui.app.tabs.len(), 2);
     assert!(gui.shows(tr("start.task_sample")));
 }
@@ -14575,6 +15190,72 @@ fn a_compare_with_a_revision_keeps_the_options_it_was_opened_with() {
     assert_eq!(v.display_roots, ["Release", "Mine"]);
 }
 
+/// Opening two captured revisions the way the command line does must remember the revisions,
+/// not the temporary copies, which are gone by the next start.
+#[test]
+fn a_command_line_revision_compare_does_not_remember_its_temporary_copies() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !git(&["init", "-q"]) {
+        return;
+    }
+    for args in [
+        &["config", "user.email", "t@example.com"][..],
+        &["config", "user.name", "T"],
+        &["config", "commit.gpgsign", "false"],
+    ] {
+        assert!(git(args));
+    }
+    let file = root.join("notes.txt");
+    std::fs::write(&file, "old\n").unwrap();
+    assert!(git(&["add", "."]) && git(&["commit", "-q", "-m", "first"]));
+    std::fs::write(&file, "new\n").unwrap();
+    assert!(git(&["commit", "-q", "-am", "second"]));
+
+    let req = crate::core::revisions::Request {
+        path: file.clone(),
+        left: "HEAD~1".into(),
+        right: "HEAD".into(),
+        ..Default::default()
+    };
+    let capture =
+        crate::core::revisions::capture(&req, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let copies: Vec<String> = capture
+        .paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let recent = capture.request.recent_entry();
+    let mut gui = Gui::start("cli_rev_recent", None);
+    gui.app.open(OpenRequest {
+        paths: capture.paths.to_vec(),
+        descriptions: capture.labels().iter().cloned().map(Some).collect(),
+        read_only: vec![true, true],
+        recent: Some(recent.clone()),
+        pins: capture.pins.clone(),
+        wait: true,
+        ..Default::default()
+    });
+    gui.settle();
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+    for copy in &copies {
+        assert!(
+            !gui.app.cfg.recent_paths.contains(copy),
+            "temporary copy remembered: {copy} in {:?}",
+            gui.app.cfg.recent_paths
+        );
+    }
+    assert_eq!(gui.app.cfg.recent_compares.first(), Some(&recent));
+    let _keep = capture;
+}
+
 #[test]
 fn a_revision_is_read_on_another_thread_and_its_error_brings_the_dialog_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -15715,9 +16396,11 @@ fn each_density_sets_the_heights_of_toolbars_tabs_rows_and_the_status_bar() {
             folder_row,
         );
         near("tab", gui.widget("left ↔ right").rect.height(), tab);
-        let open = tr("menu.open").trim_end_matches(['.', '…']);
-        let open = gui.widget(&widgets::with_key(open, Cmd::Open.key()));
-        near("toolbar button", open.rect.height(), button);
+        near(
+            "toolbar button",
+            gui.widget("Refresh").rect.height(),
+            button,
+        );
         // The status bar's text sits in its middle, at the window's foot.
         let ready = gui.widget("English").rect.center().y;
         // Measured by its text, whose box is centered to within a point.
@@ -16381,7 +17064,8 @@ fn a_three_way_preview_still_steps_through_conflicts() {
     assert!(!below(tr(Cmd::CopyRight.label())));
     assert!(!below(tr(Cmd::NextConflict.label())));
     assert!(!below(tr("merge.next_conflict")));
-    assert!(!below(tr("merge.save_result")));
+    assert!(!below(tr("merge.save_draft")));
+    assert!(!below(tr("merge.finalize")));
 }
 
 #[test]

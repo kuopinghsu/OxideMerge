@@ -143,6 +143,21 @@ pub struct BinaryView {
     pub data: Vec<Arc<Vec<u8>>>,
     pub modified: Vec<bool>,
     pub read_only: Vec<bool>,
+    /// A merge whose result path is an output file (`git mergetool`): saving it may finalize.
+    pub merge_output: bool,
+    /// Inputs of that merge, so a save is not finalized after they change.
+    pub merge_sources: Option<crate::core::merge_session::Sources>,
+    /// The mergetool output path is not the file the result was opened from, and has not
+    /// been written yet. Undo back to the opened bytes must not clear that.
+    pub output_pending: bool,
+    /// The mergetool result has been written at least once in this view, so a later save
+    /// that only finishes a remaining input can still finalize.
+    result_written: bool,
+    /// Digest of the result bytes this view last wrote, so a later save does not finalize
+    /// a file that was replaced on disk.
+    result_digest: Option<[u8; 32]>,
+    /// The result pane as it was opened, so saving the base bytes again is a draft.
+    pub opened_result: Option<Vec<u8>>,
     /// A folder docked preview: locked for the whole view, with no unlock control.
     pub preview: bool,
     pub diffs: Vec<Range<usize>>,
@@ -264,6 +279,12 @@ impl BinaryView {
             data: data.into_iter().map(Arc::new).collect(),
             modified: vec![false; n],
             read_only: vec![false; n],
+            merge_output: false,
+            merge_sources: None,
+            output_pending: false,
+            result_written: false,
+            result_digest: None,
+            opened_result: None,
             preview: false,
             diffs: Vec::new(),
             moved: Vec::new(),
@@ -342,7 +363,20 @@ impl BinaryView {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.modified.iter().any(|&m| m)
+        self.output_pending || self.modified.iter().any(|&m| m)
+    }
+
+    fn result_pane(&self) -> usize {
+        if self.n() == 3 {
+            1
+        } else {
+            self.n().saturating_sub(1)
+        }
+    }
+
+    fn refresh_modified(&mut self, p: usize) {
+        self.modified[p] =
+            self.state[p] != self.saved[p] || (self.output_pending && p == self.result_pane());
     }
 
     fn recompute(&mut self) {
@@ -818,7 +852,7 @@ impl BinaryView {
         }
         let same = range.len() == bytes.len();
         data.splice(range.clone(), bytes.iter().copied());
-        self.modified[p] = self.state[p] != self.saved[p];
+        self.refresh_modified(p);
         // After a change of length, every byte after it moved; those before it did not.
         self.recompute_bytes(range.start, if same { range.end } else { usize::MAX });
     }
@@ -1153,7 +1187,7 @@ impl BinaryView {
             bytes: removed,
             state: std::mem::replace(&mut self.state[s], step.state),
         };
-        self.modified[s] = self.state[s] != self.saved[s];
+        self.refresh_modified(s);
         self.run = None;
         self.nibble = None;
         self.recompute_bytes(at, if same { at + len } else { usize::MAX });
@@ -1241,8 +1275,13 @@ impl BinaryView {
         self.run = None;
         let mut error = None;
         let mut saved = Vec::new();
+        let result = if self.n() == 3 {
+            1
+        } else {
+            self.n().saturating_sub(1)
+        };
         for i in 0..self.n() {
-            if !self.modified[i] {
+            if !self.modified[i] && !(self.output_pending && i == result) {
                 continue;
             }
             let written = if self.read_only[i] {
@@ -1258,11 +1297,42 @@ impl BinaryView {
                         self.paths[i].display().to_string(),
                         warning,
                     ));
+                    // Saving an edited input, or the result over a captured input, is
+                    // intentional: it is not a foreign change.
+                    if let Some(sources) = &mut self.merge_sources {
+                        sources.refresh_input(&self.paths[i]);
+                    }
+                    if i == result {
+                        self.output_pending = false;
+                        self.result_written = true;
+                        self.result_digest = crate::core::vcs::file_digest(&self.paths[i]);
+                    }
                 }
                 Err(e) => {
                     error.get_or_insert(e);
                 }
             }
+        }
+        // A mergetool output: finalize only after every edited input has been written, as a
+        // text merge saves left and right before the result. A retry that only writes a
+        // remaining input still finalizes a result this view already wrote.
+        if self.merge_output
+            && error.is_none()
+            && self.result_written
+            && !self.modified[result]
+            && !self.output_pending
+            && self.result_digest == crate::core::vcs::file_digest(&self.paths[result])
+        {
+            let stale = self
+                .merge_sources
+                .as_ref()
+                .is_some_and(|s| !s.stale().is_empty());
+            let changed = self
+                .opened_result
+                .as_ref()
+                .is_some_and(|opened| self.data[result].as_slice() != opened.as_slice());
+            let finalized = changed && !stale;
+            crate::core::merge_session::record_save(&self.paths[result], finalized);
         }
         if !saved.is_empty() {
             self.status = saved.join(" · ");
@@ -2984,6 +3054,231 @@ mod tests {
             let shown: Vec<usize> = (0..v.shown_len()).filter_map(|d| v.byte_at(p, d)).collect();
             assert_eq!(shown, (0..v.data[p].len()).collect::<Vec<_>>(), "side {p}");
         }
+    }
+
+    #[test]
+    fn a_mergetool_save_of_the_untouched_base_is_not_finalized() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = vec![
+            dir.path().join("left.bin"),
+            dir.path().join("base.bin"),
+            dir.path().join("right.bin"),
+        ];
+        std::fs::write(&paths[0], [1u8, 1]).unwrap();
+        std::fs::write(&paths[1], [0u8, 0]).unwrap();
+        std::fs::write(&paths[2], [2u8, 2]).unwrap();
+        let out = dir.path().join("merged.bin");
+        let mut v = BinaryView::load(paths.clone()).unwrap();
+        v.merge_sources = Some(crate::core::merge_session::Sources::capture(
+            paths.iter().map(|p| p.as_path()),
+        ));
+        v.opened_result = Some(v.data[1].as_ref().clone());
+        v.paths[1] = out.clone();
+        v.modified[1] = true;
+        v.merge_output = true;
+        v.output_pending = true;
+        v.save().unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), [0, 0]);
+        assert!(
+            !crate::core::merge_session::is_finalized(&out),
+            "saving the base unchanged must leave the merge unresolved"
+        );
+        v.copy_all(true);
+        v.save().unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), [1, 1]);
+        assert!(crate::core::merge_session::is_finalized(&out));
+    }
+
+    fn mergetool_binary() -> (
+        tempfile::TempDir,
+        BinaryView,
+        Vec<std::path::PathBuf>,
+        std::path::PathBuf,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = vec![
+            dir.path().join("left.bin"),
+            dir.path().join("base.bin"),
+            dir.path().join("right.bin"),
+        ];
+        std::fs::write(&paths[0], [1u8, 1]).unwrap();
+        std::fs::write(&paths[1], [0u8, 0]).unwrap();
+        std::fs::write(&paths[2], [2u8, 2]).unwrap();
+        let out = dir.path().join("merged.bin");
+        let mut v = BinaryView::load(paths.clone()).unwrap();
+        v.merge_sources = Some(crate::core::merge_session::Sources::capture(
+            paths.iter().map(|p| p.as_path()),
+        ));
+        v.opened_result = Some(v.data[1].as_ref().clone());
+        v.paths[1] = out.clone();
+        v.modified[1] = true;
+        v.merge_output = true;
+        v.output_pending = true;
+        (dir, v, paths, out)
+    }
+
+    #[test]
+    fn a_mergetool_save_after_an_edited_input_can_still_finalize() {
+        let (_dir, mut v, paths, out) = mergetool_binary();
+        v.data[0] = std::sync::Arc::new(vec![1, 9]);
+        v.modified[0] = true;
+        v.save().unwrap();
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), [1, 9]);
+        v.copy_all(true);
+        v.save().unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), [1, 9]);
+        assert!(
+            crate::core::merge_session::is_finalized(&out),
+            "saving an edited input must not block a later result save"
+        );
+
+        let (_dir, mut v, _paths, out) = mergetool_binary();
+        v.copy_all(true);
+        v.data[0] = std::sync::Arc::new(vec![1, 9]);
+        v.modified[0] = true;
+        v.save().unwrap();
+        assert!(
+            crate::core::merge_session::is_finalized(&out),
+            "saving an edited input together with the result must finalize"
+        );
+
+        let (_dir, mut v, paths, out) = mergetool_binary();
+        v.copy_all(true);
+        v.data[2] = std::sync::Arc::new(vec![2, 9]);
+        v.modified[2] = true;
+        v.save().unwrap();
+        assert_eq!(std::fs::read(&paths[2]).unwrap(), [2, 9]);
+        assert!(
+            crate::core::merge_session::is_finalized(&out),
+            "saving the right input together with the result must finalize"
+        );
+    }
+
+    #[test]
+    fn undoing_a_mergetool_edit_still_leaves_the_unwritten_output() {
+        let (_dir, mut v, _paths, out) = mergetool_binary();
+        v.output_pending = true;
+        v.copy_all(true);
+        v.undo();
+        assert!(v.is_modified(), "the output file has not been written yet");
+        v.save().unwrap();
+        assert!(out.is_file(), "save must still write the mergetool output");
+        assert!(!v.is_modified());
+    }
+
+    #[test]
+    fn a_mergetool_save_over_the_captured_base_can_finalize() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = vec![
+            dir.path().join("left.bin"),
+            dir.path().join("base.bin"),
+            dir.path().join("right.bin"),
+        ];
+        std::fs::write(&paths[0], [1u8, 1]).unwrap();
+        std::fs::write(&paths[1], [0u8, 0]).unwrap();
+        std::fs::write(&paths[2], [2u8, 2]).unwrap();
+        let mut v = BinaryView::load(paths.clone()).unwrap();
+        v.merge_sources = Some(crate::core::merge_session::Sources::capture(
+            paths.iter().map(|p| p.as_path()),
+        ));
+        v.merge_output = true;
+        v.opened_result = Some(v.data[1].as_ref().clone());
+        v.copy_all(true);
+        v.save().unwrap();
+        assert_eq!(std::fs::read(&paths[1]).unwrap(), [1, 1]);
+        assert!(
+            crate::core::merge_session::is_finalized(&paths[1]),
+            "writing the result over the captured base is the merge, not a foreign change"
+        );
+    }
+
+    #[test]
+    fn reverting_a_mergetool_result_to_the_base_is_not_finalized() {
+        let (_dir, mut v, paths, out) = mergetool_binary();
+        v.copy_all(true);
+        v.data[1] = std::sync::Arc::new(std::fs::read(&paths[1]).unwrap());
+        v.modified[1] = true;
+        v.save().unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), [0, 0]);
+        assert!(
+            !crate::core::merge_session::is_finalized(&out),
+            "saving the base bytes again must leave the merge unresolved"
+        );
+    }
+
+    #[test]
+    fn a_later_save_does_not_finalize_a_replaced_result() {
+        let (_dir, mut v, _paths, out) = mergetool_binary();
+        v.copy_all(true);
+        v.save().unwrap();
+        assert!(crate::core::merge_session::is_finalized(&out));
+        std::fs::write(&out, [9u8, 9]).unwrap();
+        assert!(!crate::core::merge_session::is_finalized(&out));
+        v.save().unwrap();
+        assert!(
+            !crate::core::merge_session::is_finalized(&out),
+            "a save that did not rewrite the result must not finalize replaced bytes"
+        );
+    }
+
+    #[test]
+    fn a_retry_save_after_an_input_write_fails_still_finalizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        let paths = vec![
+            dir.path().join("left.bin"),
+            dir.path().join("base.bin"),
+            blocked.join("right.bin"),
+        ];
+        std::fs::write(&paths[0], [1u8, 1]).unwrap();
+        std::fs::write(&paths[1], [0u8, 0]).unwrap();
+        std::fs::write(&paths[2], [2u8, 2]).unwrap();
+        let out = dir.path().join("merged.bin");
+        let mut v = BinaryView::load(paths.clone()).unwrap();
+        v.merge_sources = Some(crate::core::merge_session::Sources::capture(
+            paths.iter().map(|p| p.as_path()),
+        ));
+        v.opened_result = Some(v.data[1].as_ref().clone());
+        v.paths[1] = out.clone();
+        v.modified[1] = true;
+        v.merge_output = true;
+        v.output_pending = true;
+        v.copy_all(true);
+        v.data[2] = std::sync::Arc::new(vec![2, 9]);
+        v.modified[2] = true;
+        let mut frozen = std::fs::metadata(&blocked).unwrap().permissions();
+        frozen.set_readonly(true);
+        std::fs::set_permissions(&blocked, frozen).unwrap();
+        assert!(v.save().is_err(), "the right input could not be written");
+        assert_eq!(std::fs::read(&out).unwrap(), [1, 1]);
+        let mut thawed = std::fs::metadata(&blocked).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            thawed.set_mode(0o755);
+        }
+        #[cfg(not(unix))]
+        thawed.set_readonly(false);
+        std::fs::set_permissions(&blocked, thawed).unwrap();
+        v.save().unwrap();
+        assert_eq!(std::fs::read(&paths[2]).unwrap(), [2, 9]);
+        assert!(
+            crate::core::merge_session::is_finalized(&out),
+            "saving the remaining input must still finalize the result already written"
+        );
+    }
+
+    #[test]
+    fn a_mergetool_save_stays_a_draft_when_another_input_changed() {
+        let (_dir, mut v, paths, out) = mergetool_binary();
+        v.copy_all(true);
+        std::fs::write(&paths[2], [3u8, 3]).unwrap();
+        v.save().unwrap();
+        assert!(
+            !crate::core::merge_session::is_finalized(&out),
+            "an input changed outside the save must leave the merge unresolved"
+        );
     }
 
     #[test]

@@ -1863,19 +1863,15 @@ mod tests {
         let before = snapshot(&roots[1]);
         let items = scan(&roots);
         let plan = plan(&items, &roots);
-        let (done, errors) = apply_journaled(
-            plan,
-            &items,
-            &roots,
-            false,
-            false,
-            &|| false,
-            None,
-            &|_| false,
-        );
+        let (done, errors) =
+            apply_journaled(plan, &items, &roots, false, false, &|| false, None, &|_| {
+                false
+            });
         assert_eq!(done, 0);
         assert!(
-            errors.iter().any(|e| e.contains("settings") || e.contains("設定")),
+            errors
+                .iter()
+                .any(|e| e.contains("settings") || e.contains("設定")),
             "{errors:?}"
         );
         assert_eq!(snapshot(&roots[1]), before);

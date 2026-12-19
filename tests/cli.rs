@@ -1968,12 +1968,155 @@ fn subversion_working_copies_compare_with_their_revisions() {
     assert_eq!(run.code, 1, "{}", run.stderr);
     assert!(run.stdout.contains("Right only"), "{}", run.stdout);
 
+    // A file added later, and one deleted afterwards, still compare as two revisions.
+    let run = oxidemerge(
+        &wc,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "1",
+            "--rev-right",
+            "2",
+            "later.txt",
+        ],
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(run.stdout.contains("new"), "{}", run.stdout);
+    ok(&wc, "svn", &["delete", "-q", "later.txt"]);
+    ok(&wc, "svn", &["commit", "-q", "-m", "gone"]);
+    let run = oxidemerge(
+        &wc,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "1",
+            "--rev-right",
+            "2",
+            "later.txt",
+        ],
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(run.stdout.contains("new"), "{}", run.stdout);
+    ok(&wc, "svn", &["update", "-q"]);
+    let run = oxidemerge(
+        &wc,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "1",
+            "--rev-right",
+            "2",
+            "later.txt",
+        ],
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(run.stdout.contains("new"), "{}", run.stdout);
+
     let run = oxidemerge(&wc, &["--cli", "--rev", "99", "f.txt"]);
     assert_eq!(run.code, 2);
     assert!(run.stderr.contains("E160006"), "{}", run.stderr);
+    let run = oxidemerge(
+        &wc,
+        &["--cli", "--rev-left", "1", "--rev-right", "99", "f.txt"],
+    );
+    assert_eq!(run.code, 2, "{}", run.stderr);
     let run = oxidemerge(&wc, &["--cli", "--rev=-r1", "f.txt"]);
     assert_eq!(run.code, 2);
     assert!(run.stderr.contains("invalid revision"), "{}", run.stderr);
+
+    // Scheduled for deletion: BASE is still the working-copy revision, not a URL peg.
+    ok(&wc, "svn", &["delete", "-q", "f.txt"]);
+    let run = oxidemerge(
+        &wc,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "BASE",
+            "--rev-right",
+            "1",
+            "f.txt",
+        ],
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("three") && run.stdout.contains("one"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stderr.contains("E195002"), "{}", run.stderr);
+    ok(&wc, "svn", &["revert", "-q", "f.txt"]);
+
+    // Two folder revisions stay a folder compare after the working copy becomes a file.
+    std::fs::create_dir(wc.join("node")).unwrap();
+    std::fs::write(wc.join("node/x"), "one\n").unwrap();
+    ok(&wc, "svn", &["add", "-q", "node"]);
+    ok(&wc, "svn", &["commit", "-q", "-m", "folder"]);
+    ok(&wc, "svn", &["update", "-q"]);
+    std::fs::write(wc.join("node/x"), "two\n").unwrap();
+    ok(&wc, "svn", &["commit", "-q", "-m", "folder again"]);
+    ok(&wc, "svn", &["update", "-q"]);
+    ok(&wc, "svn", &["delete", "-q", "node"]);
+    ok(&wc, "svn", &["commit", "-q", "-m", "gone"]);
+    ok(&wc, "svn", &["update", "-q"]);
+    std::fs::write(wc.join("node"), "now-file\n").unwrap();
+    ok(&wc, "svn", &["add", "-q", "node"]);
+    ok(&wc, "svn", &["commit", "-q", "-m", "file"]);
+    ok(&wc, "svn", &["update", "-q"]);
+    let run = oxidemerge(
+        &wc,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "5",
+            "--rev-right",
+            "6",
+            "node",
+        ],
+    );
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(
+        run.stdout.contains("Text files are different"),
+        "{}",
+        run.stdout
+    );
+
+    // A file in one revision and a folder in the next is not compared as an empty folder.
+    ok(&wc, "svn", &["delete", "-q", "node"]);
+    ok(&wc, "svn", &["commit", "-q", "-m", "file gone"]);
+    ok(&wc, "svn", &["update", "-q"]);
+    std::fs::create_dir(wc.join("node")).unwrap();
+    std::fs::write(wc.join("node/x"), "in\n").unwrap();
+    ok(&wc, "svn", &["add", "-q", "node"]);
+    ok(&wc, "svn", &["commit", "-q", "-m", "folder again"]);
+    let run = oxidemerge(
+        &wc,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "8",
+            "--rev-right",
+            "10",
+            "node",
+        ],
+    );
+    assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
+    assert!(
+        run.stderr.contains("file") && run.stderr.contains("folder"),
+        "{}",
+        run.stderr
+    );
 }
 
 /// A letter Mercurial can store here. On Windows it has to survive the ANSI code page:
@@ -2154,6 +2297,78 @@ fn mercurial_repositories_compare_with_their_revisions() {
     let run = oxidemerge_with_env(&repo, &["--cli", "--rev", "nosuch", "f.txt"], &env);
     assert_eq!(run.code, 2);
     assert!(run.stderr.contains("unknown revision"), "{}", run.stderr);
+
+    let run = oxidemerge_with_env(
+        &repo,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "0",
+            "--rev-right",
+            "1",
+            "later.txt",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(run.stdout.contains("new"), "{}", run.stdout);
+    ok(&["rm", "later.txt"]);
+    ok(&["commit", "-m", "gone"]);
+    let run = oxidemerge_with_env(
+        &repo,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "1",
+            "--rev-right",
+            "2",
+            "later.txt",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("new") && run.stdout.contains("not there"),
+        "{}",
+        run.stdout
+    );
+
+    // Two folder revisions stay a folder compare after the working copy becomes a file.
+    std::fs::create_dir(repo.join("node")).unwrap();
+    std::fs::write(repo.join("node/x"), "one\n").unwrap();
+    ok(&["add", "node/x"]);
+    ok(&["commit", "-m", "folder"]);
+    std::fs::write(repo.join("node/x"), "two\n").unwrap();
+    ok(&["commit", "-m", "folder again"]);
+    ok(&["rm", "node/x"]);
+    let _ = std::fs::remove_dir(repo.join("node"));
+    std::fs::write(repo.join("node"), "now-file\n").unwrap();
+    ok(&["add", "node"]);
+    ok(&["commit", "-m", "file"]);
+    let run = oxidemerge_with_env(
+        &repo,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "3",
+            "--rev-right",
+            "4",
+            "node",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(
+        run.stdout.contains("Text files are different"),
+        "{}",
+        run.stdout
+    );
 }
 
 #[test]
@@ -2341,4 +2556,697 @@ fn an_encrypted_archive_is_compared_with_a_folder() {
     let env = [("OXIDEMERGE_ARCHIVE_PASSWORD", "sesame")];
     let ok = oxidemerge_with_env(d, &["--cli", "a.zip", "folder"], &env);
     assert_eq!(ok.code, 0, "{}{}", ok.stdout, ok.stderr);
+}
+
+#[test]
+fn two_revisions_compare_without_the_working_copy() {
+    let d = tmp();
+    let d = d.path();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(d)
+            .env("GIT_CONFIG_GLOBAL", d.join(".gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+    };
+    if git(&["init", "-q"]).is_err() {
+        eprintln!("git is not installed; skipped");
+        return;
+    }
+    std::fs::write(d.join(".gitignore"), ".config/\n").unwrap();
+    files(d, &[("f.txt", "one\n"), ("same.txt", "same\n")]);
+    assert!(git(&["add", "-A"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "first"]).unwrap().status.success());
+    assert!(git(&["tag", "v1"]).unwrap().status.success());
+    files(d, &[("f.txt", "two\n")]);
+    assert!(git(&["commit", "-qam", "second"]).unwrap().status.success());
+    // the working copy matches neither
+    files(d, &[("f.txt", "three\n")]);
+    let env = [
+        (
+            "GIT_CONFIG_GLOBAL",
+            d.join(".gitconfig").to_str().unwrap().to_string(),
+        ),
+        ("GIT_CONFIG_NOSYSTEM", "1".to_string()),
+    ];
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "v1",
+            "--rev-right",
+            "HEAD",
+            "f.txt",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(run.stdout.contains("one") && run.stdout.contains("two"));
+    assert!(!run.stdout.contains("three"), "{}", run.stdout);
+
+    // a commit with its parent: the same
+    let run = oxidemerge_with_env(d, &["--cli", "--commit", "HEAD", "f.txt"], &env);
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    // the same revision twice is identical, whatever the working copy holds
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--cli",
+            "--rev-left",
+            "HEAD",
+            "--rev-right",
+            "HEAD",
+            "f.txt",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+
+    // only the changed files, the unchanged ones counted
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "-r",
+            "--rev-left",
+            "v1",
+            "--rev-right",
+            "HEAD",
+            "--revision-scope",
+            "changed",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    // same.txt and .gitignore
+    assert!(run.stderr.contains("2 unchanged"), "{}", run.stderr);
+    assert!(!run.stdout.contains("same.txt"), "{}", run.stdout);
+
+    // a revision that is not there is an error, never identical
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--cli",
+            "--rev-left",
+            "nope",
+            "--rev-right",
+            "HEAD",
+            "f.txt",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 2);
+    let run = oxidemerge_with_env(d, &["--cli", "--revision-scope", "changed", "f.txt"], &env);
+    assert_eq!(run.code, 2);
+    // A file has no unchanged siblings to leave out: changed scope still compares it.
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--cli",
+            "--rev-left",
+            "v1",
+            "--rev-right",
+            "HEAD",
+            "--revision-scope",
+            "changed",
+            "f.txt",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("one") && run.stdout.contains("two"),
+        "{}",
+        run.stdout
+    );
+
+    // a relative name gone from the working copy still compares the two revisions
+    std::fs::remove_file(d.join("f.txt")).unwrap();
+    let run = oxidemerge_with_env(
+        d,
+        &["--cli", "--rev-left", "v1", "--rev-right", "HEAD", "f.txt"],
+        &env,
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("one") && run.stdout.contains("two"),
+        "{}",
+        run.stdout
+    );
+
+    // A conflicted index entry has no stage 0; INDEX compare still has to open it.
+    files(d, &[("f.txt", "ours\n")]);
+    assert!(git(&["add", "f.txt"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "ours"]).unwrap().status.success());
+    assert!(git(&["checkout", "-qb", "topic", "HEAD~1"])
+        .unwrap()
+        .status
+        .success());
+    files(d, &[("f.txt", "theirs\n")]);
+    assert!(git(&["commit", "-qam", "topic"]).unwrap().status.success());
+    assert!(git(&["checkout", "-q", "-"]).unwrap().status.success());
+    let _ = git(&["merge", "topic"]);
+    let unmerged = git(&["diff", "--name-only", "--diff-filter=U"]).unwrap();
+    assert!(
+        String::from_utf8_lossy(&unmerged.stdout).contains("f.txt"),
+        "{}",
+        String::from_utf8_lossy(&unmerged.stdout)
+    );
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--cli",
+            "--rev-left",
+            "INDEX",
+            "--rev-right",
+            "WORKTREE",
+            "f.txt",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(
+        !run.stderr.contains("No such file"),
+        "{}{}",
+        run.stdout,
+        run.stderr
+    );
+    assert!(
+        run.stdout.contains("ours") && run.stdout.contains("<<<<<<<"),
+        "{}",
+        run.stdout
+    );
+    files(d, &[("f.txt", "resolved-in-worktree\n")]);
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--cli",
+            "--rev-left",
+            "INDEX",
+            "--rev-right",
+            "HEAD",
+            "f.txt",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert!(
+        !run.stdout.contains("resolved-in-worktree"),
+        "{}",
+        run.stdout
+    );
+
+    // Two file revisions stay a file compare after the working copy becomes a folder.
+    let _ = git(&["merge", "--abort"]);
+    files(d, &[("node", "one\n")]);
+    assert!(git(&["add", "node"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "node one"])
+        .unwrap()
+        .status
+        .success());
+    files(d, &[("node", "two\n")]);
+    assert!(git(&["commit", "-qam", "node two"])
+        .unwrap()
+        .status
+        .success());
+    std::fs::remove_file(d.join("node")).unwrap();
+    std::fs::create_dir(d.join("node")).unwrap();
+    std::fs::write(d.join("node/x"), "wc\n").unwrap();
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "HEAD~1",
+            "--rev-right",
+            "HEAD",
+            "node",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(
+        run.stdout.contains("-one") && run.stdout.contains("+two"),
+        "{}",
+        run.stdout
+    );
+
+    // A file replaced by a folder is not compared as an empty folder.
+    std::fs::remove_dir_all(d.join("node")).unwrap();
+    files(d, &[("node", "file-content\n")]);
+    assert!(git(&["add", "node"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "node file"])
+        .unwrap()
+        .status
+        .success());
+    std::fs::remove_file(d.join("node")).unwrap();
+    std::fs::create_dir(d.join("node")).unwrap();
+    std::fs::write(d.join("node/x"), "in\n").unwrap();
+    assert!(git(&["add", "-A"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "node folder"])
+        .unwrap()
+        .status
+        .success());
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "--rev-left",
+            "HEAD~1",
+            "--rev-right",
+            "HEAD",
+            "node",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
+    assert!(
+        run.stderr.contains("file") && run.stderr.contains("folder"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn two_revision_changed_scope_compares_retargeted_symlinks() {
+    let d = tmp();
+    let d = d.path();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(d)
+            .env("GIT_CONFIG_GLOBAL", d.join(".gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+    };
+    if git(&["init", "-q"]).is_err() {
+        eprintln!("git is not installed; skipped");
+        return;
+    }
+    files(d, &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    std::os::unix::fs::symlink("a.txt", d.join("rel.txt")).unwrap();
+    assert!(git(&["add", "-A"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "first"]).unwrap().status.success());
+    std::fs::remove_file(d.join("rel.txt")).unwrap();
+    std::os::unix::fs::symlink("b.txt", d.join("rel.txt")).unwrap();
+    assert!(git(&["add", "rel.txt"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "retarget"])
+        .unwrap()
+        .status
+        .success());
+    let env = [
+        (
+            "GIT_CONFIG_GLOBAL",
+            d.join(".gitconfig").to_str().unwrap().to_string(),
+        ),
+        ("GIT_CONFIG_NOSYSTEM", "1".to_string()),
+    ];
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "-r",
+            "--rev-left",
+            "HEAD~1",
+            "--rev-right",
+            "HEAD",
+            "--revision-scope",
+            "changed",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(
+        !run.stdout.contains("not a regular file")
+            && !run.stdout.contains("Left only")
+            && !run.stdout.contains("Right only"),
+        "{}",
+        run.stdout
+    );
+
+    std::fs::create_dir(d.join("sub")).unwrap();
+    std::fs::remove_file(d.join("rel.txt")).unwrap();
+    std::os::unix::fs::symlink("../a.txt", d.join("sub/rel.txt")).unwrap();
+    assert!(git(&["add", "-A"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "nested"]).unwrap().status.success());
+    std::fs::remove_file(d.join("sub/rel.txt")).unwrap();
+    std::os::unix::fs::symlink("../b.txt", d.join("sub/rel.txt")).unwrap();
+    assert!(git(&["add", "sub/rel.txt"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "nested-retarget"])
+        .unwrap()
+        .status
+        .success());
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "-r",
+            "--rev-left",
+            "HEAD~1",
+            "--rev-right",
+            "HEAD",
+            "--revision-scope",
+            "changed",
+        ],
+        &env,
+    );
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(!run.stdout.contains("not a regular file"), "{}", run.stdout);
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_folder_compare_does_not_fail_on_a_dangling_symlink() {
+    let d = tmp();
+    let d = d.path();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(d)
+            .env("GIT_CONFIG_GLOBAL", d.join(".gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+    };
+    if git(&["init", "-q"]).is_err() {
+        eprintln!("git is not installed; skipped");
+        return;
+    }
+    files(d, &[("keep.txt", "same\n")]);
+    assert!(git(&["add", "-A"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "first"]).unwrap().status.success());
+    std::os::unix::fs::symlink("missing.txt", d.join("dangling.txt")).unwrap();
+    assert!(git(&["add", "dangling.txt"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "dangling"])
+        .unwrap()
+        .status
+        .success());
+    let env = [
+        (
+            "GIT_CONFIG_GLOBAL",
+            d.join(".gitconfig").to_str().unwrap().to_string(),
+        ),
+        ("GIT_CONFIG_NOSYSTEM", "1".to_string()),
+    ];
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "-r",
+            "--rev-left",
+            "HEAD~1",
+            "--rev-right",
+            "HEAD",
+            "--revision-scope",
+            "changed",
+        ],
+        &env,
+    );
+    assert_ne!(run.code, 2, "{}{}", run.stdout, run.stderr);
+    assert!(!run.stdout.contains("not a regular file"), "{}", run.stdout);
+}
+
+#[cfg(unix)]
+#[test]
+fn index_folder_compare_does_not_fail_on_a_dangling_symlink() {
+    let d = tmp();
+    let d = d.path();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(d)
+            .env("GIT_CONFIG_GLOBAL", d.join(".gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+    };
+    if git(&["init", "-q"]).is_err() {
+        eprintln!("git is not installed; skipped");
+        return;
+    }
+    files(d, &[("secret.txt", "secret\n")]);
+    std::os::unix::fs::symlink("missing.txt", d.join("dangling.txt")).unwrap();
+    assert!(git(&["add", "-A"]).unwrap().status.success());
+    assert!(git(&["commit", "-qm", "first"]).unwrap().status.success());
+    let env = [
+        (
+            "GIT_CONFIG_GLOBAL",
+            d.join(".gitconfig").to_str().unwrap().to_string(),
+        ),
+        ("GIT_CONFIG_NOSYSTEM", "1".to_string()),
+    ];
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let run = oxidemerge_with_env(
+        d,
+        &[
+            "--lang",
+            "en",
+            "--cli",
+            "-r",
+            "--rev-left",
+            "INDEX",
+            "--rev-right",
+            "HEAD",
+        ],
+        &env,
+    );
+    assert_ne!(run.code, 2, "{}{}", run.stdout, run.stderr);
+    assert!(!run.stdout.contains("not a regular file"), "{}", run.stdout);
+}
+
+#[test]
+fn merge_recovery_with_nothing_to_undo_succeeds() {
+    let d = tmp();
+    let run = oxidemerge(d.path(), &["--merge-recover"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("\"recovered\""), "{}", run.stdout);
+    let run = oxidemerge(d.path(), &["--merge-recover", "x"]);
+    assert_eq!(run.code, 2);
+}
+
+/// With the settings the user guide gives, each version-control tool takes a merge tool's exit
+/// code 1 (a draft, or closed without finishing) as unresolved, even when the merged file was
+/// written to; 0 resolves it. A stand-in for OxideMerge writes a draft or a finished result and
+/// exits as OxideMerge would.
+#[cfg(unix)]
+#[test]
+fn version_control_tools_keep_a_draft_unresolved_and_take_a_finished_merge() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    // $1 = the file to write, $2 = what to write, $3 = the exit code
+    let tool = d.join("tool.sh");
+    std::fs::write(
+        &tool,
+        "#!/bin/sh\nprintf '%s\\n' \"$2\" > \"$1\"\nexit \"$3\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tool = tool.display().to_string();
+    let run = |cwd: &Path, program: &str, args: &[&str], env: &[(&str, &str)]| {
+        Command::new(program)
+            .args(args)
+            .current_dir(cwd)
+            .envs(env.iter().copied())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", d.join("gitconfig"))
+            .env("HGRCPATH", d.join("hgrc"))
+            .env("HGUSER", "test")
+            .stdin(std::process::Stdio::null())
+            .output()
+    };
+    let ok = |cwd: &Path, program: &str, args: &[&str]| {
+        let out = run(cwd, program, args, &[]).unwrap();
+        assert!(
+            out.status.success(),
+            "{program} {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // Git: trustExitCode true
+    if run(d, "git", &["--version"], &[]).is_ok() {
+        for (code, resolved) in [("1", false), ("0", true)] {
+            let repo = d.join(format!("git{code}"));
+            std::fs::create_dir(&repo).unwrap();
+            ok(&repo, "git", &["init", "-q"]);
+            for (k, v) in [
+                ("user.name", "t"),
+                ("user.email", "t@example.invalid"),
+                ("commit.gpgsign", "false"),
+                ("mergetool.keepBackup", "false"),
+                ("mergetool.oxm.trustExitCode", "true"),
+            ] {
+                ok(&repo, "git", &["config", k, v]);
+            }
+            let cmd = format!("'{tool}' \"$MERGED\" merged {code}");
+            ok(&repo, "git", &["config", "mergetool.oxm.cmd", &cmd]);
+            std::fs::write(repo.join("f.txt"), "base\n").unwrap();
+            ok(&repo, "git", &["add", "."]);
+            ok(&repo, "git", &["commit", "-qm", "base"]);
+            ok(&repo, "git", &["checkout", "-qb", "other"]);
+            std::fs::write(repo.join("f.txt"), "theirs\n").unwrap();
+            ok(&repo, "git", &["commit", "-qam", "theirs"]);
+            ok(&repo, "git", &["checkout", "-q", "-"]);
+            std::fs::write(repo.join("f.txt"), "ours\n").unwrap();
+            ok(&repo, "git", &["commit", "-qam", "ours"]);
+            let _ = run(&repo, "git", &["merge", "-q", "other"], &[]);
+            let _ = run(
+                &repo,
+                "git",
+                &["mergetool", "--tool=oxm", "--no-prompt"],
+                &[],
+            );
+            let unmerged = ok(&repo, "git", &["diff", "--name-only", "--diff-filter=U"]);
+            assert_eq!(
+                unmerged.trim().is_empty(),
+                resolved,
+                "git, exit {code}: {unmerged}"
+            );
+        }
+    }
+
+    // Mercurial: the merge-tools settings of the guide
+    if run(d, "hg", &["--version"], &[]).is_ok() {
+        for (code, resolved) in [("1", false), ("0", true)] {
+            let repo = d.join(format!("hg{code}"));
+            std::fs::create_dir(&repo).unwrap();
+            std::fs::write(
+                d.join("hgrc"),
+                format!(
+                    "[ui]\nmerge = oxm\n[merge-tools]\noxm.executable = {tool}\n\
+                     oxm.args = $output merged {code}\noxm.checkchanged = true\n\
+                     oxm.premerge = False\n"
+                ),
+            )
+            .unwrap();
+            ok(&repo, "hg", &["init"]);
+            std::fs::write(repo.join("f.txt"), "base\n").unwrap();
+            ok(&repo, "hg", &["commit", "-q", "-A", "-m", "base"]);
+            std::fs::write(repo.join("f.txt"), "theirs\n").unwrap();
+            ok(&repo, "hg", &["commit", "-q", "-m", "theirs"]);
+            ok(&repo, "hg", &["update", "-q", "0"]);
+            std::fs::write(repo.join("f.txt"), "ours\n").unwrap();
+            ok(&repo, "hg", &["commit", "-q", "-m", "ours"]);
+            let _ = run(&repo, "hg", &["merge", "-q", "--noninteractive"], &[]);
+            let list = ok(&repo, "hg", &["resolve", "--list"]);
+            let unresolved = list.lines().any(|l| l.starts_with("U "));
+            assert_eq!(!unresolved, resolved, "hg, exit {code}: {list}");
+        }
+    }
+
+    // Subversion: merge-tool-cmd, with --accept launch
+    let svnadmin = run(d, "svnadmin", &["--version", "--quiet"], &[]);
+    if svnadmin.as_ref().is_ok_and(|o| o.status.success()) {
+        for (code, resolved) in [("1", false), ("0", true)] {
+            let root = d.join(format!("svn{code}"));
+            std::fs::create_dir(&root).unwrap();
+            let repo = root.join("repo");
+            ok(&root, "svnadmin", &["create", &repo.display().to_string()]);
+            let url = format!("file://{}", repo.display());
+            let conf = root.join("conf");
+            std::fs::create_dir(&conf).unwrap();
+            // svn passes: base theirs mine merged wcpath
+            let wrapper = root.join("merge.sh");
+            std::fs::write(
+                &wrapper,
+                format!("#!/bin/sh\nexec '{tool}' \"$4\" merged {code}\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(
+                conf.join("config"),
+                format!("[helpers]\nmerge-tool-cmd = {}\n", wrapper.display()),
+            )
+            .unwrap();
+            let c = conf.display().to_string();
+            let svn = |cwd: &Path, args: &[&str]| {
+                let mut all = vec!["--config-dir", c.as_str(), "--non-interactive"];
+                all.extend_from_slice(args);
+                ok(cwd, "svn", &all)
+            };
+            let (a, b) = (root.join("a"), root.join("b"));
+            svn(&root, &["checkout", "-q", &url, &a.display().to_string()]);
+            std::fs::write(a.join("f.txt"), "base\n").unwrap();
+            svn(&a, &["add", "-q", "f.txt"]);
+            svn(&a, &["commit", "-q", "-m", "base"]);
+            svn(&root, &["checkout", "-q", &url, &b.display().to_string()]);
+            std::fs::write(a.join("f.txt"), "theirs\n").unwrap();
+            svn(&a, &["commit", "-q", "-m", "theirs"]);
+            std::fs::write(b.join("f.txt"), "ours\n").unwrap();
+            // stdin is not a terminal here, which svn would take as --non-interactive. After
+            // the tool, svn asks whether to mark the file resolved, only when it exited 0:
+            // answered yes, as a person would.
+            let mut update = Command::new("svn")
+                .args(["--config-dir", c.as_str(), "update", "--force-interactive"])
+                .args(["--accept", "launch"])
+                .current_dir(&b)
+                .env("LC_ALL", "C")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            {
+                use std::io::Write;
+                let _ = update.stdin.take().unwrap().write_all(b"r\n");
+            }
+            let _ = update.wait();
+            let status = svn(&b, &["status"]);
+            let conflicted = status.lines().any(|l| l.starts_with('C'));
+            assert_eq!(!conflicted, resolved, "svn, exit {code}: {status}");
+        }
+    }
 }

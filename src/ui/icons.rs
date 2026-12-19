@@ -12,6 +12,8 @@ pub enum Icon {
     /// Disclosure of a collapsed tree row.
     ChevronRight,
     ChevronLeft,
+    /// Downward caret: Chrome-style tab pull-down (search open tabs).
+    ChevronDown,
     Last,
     PrevConflict,
     NextConflict,
@@ -88,8 +90,6 @@ pub enum Icon {
     Restore,
     /// A box with an arrow out of its corner: open in a tab of its own.
     OpenTab,
-    /// A house: the start page, in front of whatever tabs are open.
-    Home,
 }
 
 #[cfg(test)]
@@ -100,6 +100,7 @@ impl Icon {
         Icon::Next,
         Icon::ChevronRight,
         Icon::ChevronLeft,
+        Icon::ChevronDown,
         Icon::Last,
         Icon::PrevConflict,
         Icon::NextConflict,
@@ -162,7 +163,6 @@ impl Icon {
         Icon::Maximize,
         Icon::Restore,
         Icon::OpenTab,
-        Icon::Home,
     ];
 }
 
@@ -265,6 +265,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Next => g.line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]),
         Icon::ChevronRight => pen.line(&[(6.0, 4.0), (10.0, 8.0), (6.0, 12.0)]),
         Icon::ChevronLeft => pen.line(&[(10.0, 4.0), (6.0, 8.0), (10.0, 12.0)]),
+        Icon::ChevronDown => pen.line(&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]),
         Icon::Last => {
             pen.line(&[(4.0, 4.5), (8.0, 8.5), (12.0, 4.5)]);
             pen.line(&[(4.0, 12.0), (12.0, 12.0)]);
@@ -455,10 +456,6 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ]);
             g.line(&[(15.0, 4.0), (20.0, 4.0), (20.0, 9.0)]);
             g.line(&[(20.0, 4.0), (11.0, 13.0)]);
-        }
-        Icon::Home => {
-            g.line(&[(4.0, 11.0), (12.0, 4.0), (20.0, 11.0)]);
-            g.line(&[(6.5, 10.0), (6.5, 20.0), (17.5, 20.0), (17.5, 10.0)]);
         }
         Icon::Plus => {
             g.line(&[(12.0, 4.0), (12.0, 20.0)]);

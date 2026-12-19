@@ -422,7 +422,8 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
     icon_button_enabled(ui, true, icon, tip)
 }
 
-/// [`icon_button`] that stays raised while `on`, such as the start page shown over open tabs.
+/// [`icon_button`] that stays raised while `on`.
+#[allow(dead_code)]
 pub fn icon_button_toggle(ui: &mut Ui, on: bool, icon: Icon, tip: &str) -> Response {
     paint_button(
         ui,

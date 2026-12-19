@@ -52,6 +52,12 @@ pub struct OpenRequest {
     pub output: Option<PathBuf>,
     /// Not added to the recent comparisons (opened from a folder compare, or a restored session).
     pub skip_recent: bool,
+    /// Added to the recent comparisons as this instead of the paths, which are temporary
+    /// copies: two revisions, say, to capture again.
+    pub recent: Option<Vec<String>>,
+    /// With [`Self::recent`] of two revisions: the commits they resolved to, kept on the tab
+    /// so a project or workspace saved from it compares the very same again.
+    pub pins: [Option<String>; 2],
     /// Compare the single path with how it was in this Git revision.
     pub git_rev: Option<String>,
     /// Compare rules file to use instead of the one of the options ("" = none).
@@ -184,6 +190,12 @@ pub struct Tab {
     /// temporary copy (the first of `source`) is of. A project saved from the tab names these
     /// rather than the copy, which is gone with the tab.
     revision: Option<(PathBuf, String)>,
+    /// The recent comparison this tab shows when its sides are temporary copies (two
+    /// revisions), so that choosing it again comes back to this tab.
+    recent: Option<Vec<String>>,
+    /// With `recent` of two revisions: the commits they resolved to, kept by a project or a
+    /// workspace saved from this tab so it compares the very same again.
+    pins: [Option<String>; 2],
 }
 
 /// A tab's side backed by a file or folder fetched over SFTP or FTP: enough to write it back
@@ -384,8 +396,13 @@ struct Origin {
 }
 
 impl Tab {
+    /// The two revisions this tab compares, if it does.
+    fn revisions(&self) -> Option<crate::core::revisions::Request> {
+        crate::core::revisions::Request::from_recent(self.recent.as_deref()?)
+    }
+
     fn project(&self) -> Option<Project> {
-        if self.source.len() < 2 && self.revision.is_none() {
+        if self.source.len() < 2 && self.revision.is_none() && self.revisions().is_none() {
             return None;
         }
         let mut proj = Project {
@@ -449,6 +466,14 @@ impl Tab {
             proj.descriptions = Vec::new();
             proj.read_only = Vec::new();
             proj.rev = Some(rev.clone());
+        }
+        // Two revisions: the path and what to capture of it, not the copies.
+        if let Some(req) = self.revisions() {
+            proj.paths = vec![req.path.display().to_string()];
+            proj.descriptions = Vec::new();
+            proj.read_only = Vec::new();
+            proj.kind = None;
+            proj.revisions = Some(project::ProjectRevisions::of(&req, &self.pins));
         }
         Some(proj)
     }
@@ -527,7 +552,12 @@ impl Tab {
                 errors => anyhow::bail!("{}", errors.join("\n")),
             },
             Content::Web(_) | Content::RemoteFolder(_) => Ok(()),
-            Content::Text(v) => v.save_modified(),
+            // Same path as Ctrl+S: merge overwrite / draft confirms are not skipped.
+            Content::Text(v) => {
+                v.save_command()?;
+                anyhow::ensure!(!v.merge_confirm_pending(), "{}", tr("merge.confirm_needed"));
+                Ok(())
+            }
             Content::Binary(v) => v.save(),
             Content::Image(v) => v.save(),
             Content::Diffs(v) => v.save_modified(),
@@ -617,7 +647,7 @@ pub const SHELL_KEYS: [&str; 4] = if cfg!(windows) {
 };
 
 /// Menu labels without the trailing ellipsis or colon.
-fn plain(label: &str) -> String {
+pub(crate) fn plain(label: &str) -> String {
     label.trim_end_matches(['.', '…', ':', '：']).to_string()
 }
 
@@ -3704,6 +3734,8 @@ struct PendingOpen {
     /// The paths to add to the recent comparisons once the tab opens; not if it fails or is
     /// cancelled.
     recent: Option<Vec<String>>,
+    /// With `recent` of two revisions: commits to keep on the tab once it opens.
+    pins: [Option<String>; 2],
     /// The temporary copies the files are read from and, for each side, the server it was
     /// fetched from: claimed when the open starts, since the path fields that kept them are
     /// gone by then, and handed to the tab.
@@ -3737,6 +3769,34 @@ fn review_drawer_for(d: &crate::core::review_state::Decision) -> bool {
 /// Files together at least this large are compared on another thread, with a *Cancel*
 /// button, instead of holding the window still while they load.
 const BACKGROUND_OPEN_BYTES: u64 = 32 << 20;
+
+/// Two revisions being captured for *Compare Revisions…*.
+struct RevisionsLoad {
+    label: String,
+    rx: std::sync::mpsc::Receiver<anyhow::Result<crate::core::revisions::Capture>>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The form it was started from, shown again when capturing fails or is stopped.
+    dialog: super::revisions_dialog::RevisionsDialog,
+    /// Whether the new tab becomes the active one. A session restore keeps the saved tab.
+    activate: bool,
+    /// The request being captured, kept so a session saved meanwhile still lists this tab.
+    req: crate::core::revisions::Request,
+    /// The tab pin saved with a restored session or workspace.
+    pinned: bool,
+    /// Still part of the session while its tab is not open yet.
+    persist: bool,
+    /// Where a restored session wants this tab, so later file tabs do not jump ahead of it.
+    insert_at: Option<usize>,
+}
+
+/// A two-revision compare waiting its turn, from the form or from a restored session.
+struct PendingRevision {
+    req: crate::core::revisions::Request,
+    activate: bool,
+    pinned: bool,
+    persist: bool,
+    insert_at: Option<usize>,
+}
 
 struct RevLoad {
     path: PathBuf,
@@ -3930,6 +3990,11 @@ pub struct OxideMergeApp {
     save_job: Option<crate::ui::job_dialog::SaveJob>,
     run_job: Option<crate::ui::job_dialog::RunJob>,
     git_dlg: Option<GitDialog>,
+    /// *Compare Revisions…*, and the two revisions it is capturing.
+    revisions_dlg: Option<super::revisions_dialog::RevisionsDialog>,
+    revisions_load: Option<RevisionsLoad>,
+    /// Revision compares of a reopened workspace or session still to capture, one at a time.
+    pending_revisions: std::collections::VecDeque<PendingRevision>,
     rev_load: Option<RevLoad>,
     /// Text comparisons being opened on other threads, oldest first.
     opening: Vec<PendingOpen>,
@@ -3993,10 +4058,17 @@ pub struct OxideMergeApp {
     clipboard_read: Option<std::sync::mpsc::Receiver<ClipboardRead>>,
     about: bool,
     help: bool,
-    /// Searchable tab switcher overlay.
+    /// Tab search menu, hanging under the Switch tab button.
     switch_tabs: bool,
-    /// Focus to restore when the switcher closes without activating a tab.
+    /// Focus to restore when the menu closes without opening a tab.
     switcher_prior_focus: Option<egui::Id>,
+    /// Comparisons closed this session that can be opened again, newest first.
+    closed_tabs: Vec<ClosedTab>,
+    next_closed_id: u64,
+    /// When each open tab was last shown, for the menu's relative time.
+    tab_seen: std::collections::HashMap<u64, std::time::Instant>,
+    /// Instant the tab search menu opened; ages are frozen to this so they do not tick.
+    switcher_opened_at: Option<std::time::Instant>,
     /// Hide location pane and tighten chrome while comparing.
     focus_diff: bool,
     /// Location pane setting restored when leaving focus mode.
@@ -4375,6 +4447,15 @@ enum FolderOpen {
     Failed(String),
 }
 
+fn revision_session_tab(req: &crate::core::revisions::Request, pinned: bool) -> SessionTab {
+    SessionTab {
+        paths: req.pinned_entry(&req.pinned),
+        kind: Some(REVISIONS_KIND.into()),
+        pinned,
+        ..SessionTab::default()
+    }
+}
+
 /// How an open went.
 enum Opened {
     /// Done: its tab is open, or it needed none.
@@ -4384,6 +4465,10 @@ enum Opened {
     /// It failed, for this reason.
     Failed(String),
 }
+
+/// The kind of a saved tab of two revisions, whose paths are a recent entry of them (see
+/// [`crate::core::revisions::Request::pinned_entry`]).
+const REVISIONS_KIND: &str = "revisions";
 
 /// What opening the project file `path` compares.
 fn project_request(path: &Path) -> anyhow::Result<OpenRequest> {
@@ -4608,7 +4693,8 @@ impl Menus {
             (SaveJob, Folder) => !self.folder_busy,
             (RunJob, _) => true,
             (Refresh, _) if self.web => true,
-            (NextTab | PrevTab | SwitchTabs, _) => self.tabs > 1,
+            (NextTab | PrevTab, _) => self.tabs > 1,
+            (SwitchTabs, _) => true,
             (FocusDiff, Text | Binary | Image | Folder | Diffs) => true,
             // Already in focus mode: allow leaving it from a view that cannot enter it.
             (FocusDiff, _) => self.focus_diff,
@@ -4661,10 +4747,11 @@ impl Menus {
             ) => true,
             (
                 New | CompareClipboard | Open | OpenRemote | OpenConflict | OpenProject
-                | GitCompare | ApplyPatch | Options | CompareOptions | Filters | EditRules
-                | EditTheme | Help | Palette | Exit | ZoomIn | ZoomOut | ZoomReset | ToggleCollapse
-                | ToggleWrap | CloseTabAt(_) | CloseOtherTabs(_) | CloseTabsToRight(_)
-                | SaveWorkspace | OperationHistory | ExportSettings | ImportSettings,
+                | GitCompare | CompareRevisions | ApplyPatch | Options | CompareOptions | Filters
+                | EditRules | EditTheme | Help | Palette | Exit | ZoomIn | ZoomOut | ZoomReset
+                | ToggleCollapse | ToggleWrap | CloseTabAt(_) | CloseOtherTabs(_)
+                | CloseTabsToRight(_) | SaveWorkspace | OperationHistory | ExportSettings
+                | ImportSettings,
                 _,
             ) => true,
             (ManageWorkspaces | OpenWorkspace(_), _) => self.has_workspaces,
@@ -4823,6 +4910,9 @@ fn merge_menu(ui: &mut egui::Ui, m: &mut Menus) {
 
 /// File name of a compared path, or the whole URL.
 fn recent_name(s: &str) -> String {
+    if let Some(path) = s.strip_prefix(crate::core::revisions::RECENT_MARK) {
+        return recent_name(path);
+    }
     if web::is_url(s) || remote_scheme(s).is_some() {
         return s.to_string();
     }
@@ -4838,8 +4928,12 @@ fn recent_title(cfg: &Config, paths: &[String]) -> String {
         .map_or_else(|| recent_label(paths), str::to_owned)
 }
 
-/// One recent compare on a line: the names of its sides.
+/// One recent compare on a line: the names of its sides, or the folder or file and the two
+/// revisions it compares.
 fn recent_label(paths: &[String]) -> String {
+    if let Some(req) = crate::core::revisions::Request::from_recent(paths) {
+        return revisions_label(&req);
+    }
     paths
         .iter()
         .map(|p| recent_name(p))
@@ -5120,7 +5214,24 @@ fn start_check(paths: &[String; 3], slots: &[usize]) -> StartCheck {
 
 /// The kind of comparison the paths or addresses `paths` open, in a few words: folders, files,
 /// a 3-way merge, web pages or files on a server, or that a path leads nowhere now.
+/// A compare of two revisions on a line: `repo  v1 ↔ v2`.
+fn revisions_label(req: &crate::core::revisions::Request) -> String {
+    format!(
+        "{}  {} ↔ {}",
+        recent_name(&req.path.display().to_string()),
+        req.left,
+        req.right
+    )
+}
+
 fn compare_kind(paths: &[String]) -> &'static str {
+    if let Some(req) = crate::core::revisions::Request::from_recent(paths) {
+        return tr(match (req.scope, req.merge_base) {
+            (_, true) => "start.kind_revisions_branch",
+            (crate::core::revisions::Scope::Changed, _) => "start.kind_revisions_changed",
+            _ => "start.kind_revisions",
+        });
+    }
     if paths.iter().any(|p| web::is_url(p)) {
         return tr("start.kind_web");
     }
@@ -5224,7 +5335,11 @@ fn recent_card(
         open: resp.clicked(),
         pin: false,
     };
-    let names: Vec<String> = paths.iter().map(|p| recent_name(p)).collect();
+    let revisions = crate::core::revisions::Request::from_recent(paths);
+    let names: Vec<String> = match &revisions {
+        Some(req) => vec![revisions_label(req)],
+        None => paths.iter().map(|p| recent_name(p)).collect(),
+    };
     let title = name.map_or_else(|| names.join("  ↔  "), str::to_owned);
     let kind = compare_kind(paths);
     // Read out as its name, or its sides' names, and its kind.
@@ -5253,7 +5368,10 @@ fn recent_card(
         Stroke::new(1.0_f32, if hovered { p.accent } else { p.border }),
         egui::StrokeKind::Inside,
     );
-    let first = paths.first().map(String::as_str).unwrap_or_default();
+    let repo = revisions.as_ref().map(|r| r.path.display().to_string());
+    let first = repo
+        .as_deref()
+        .unwrap_or_else(|| paths.first().map(String::as_str).unwrap_or_default());
     let icon = match path_kind(first) {
         PathKind::Url => Icon::Globe,
         PathKind::Dir => Icon::Folder,
@@ -5280,7 +5398,11 @@ fn recent_card(
             .map(|d| d.display().to_string())
             .unwrap_or_default()
     };
-    let mut dirs: Vec<String> = paths.iter().map(dir).collect();
+    // Two revisions: the folder or file they are of, in full.
+    let mut dirs: Vec<String> = match &repo {
+        Some(repo) => vec![repo.clone()],
+        None => paths.iter().map(dir).collect(),
+    };
     dirs.dedup();
     // A named comparison tells its files apart below its name; others, the folders they are in.
     let source = if name.is_some() {
@@ -5633,7 +5755,8 @@ fn drop_overlay(ctx: &egui::Context, filling_dialog: bool) {
 struct TabOutcome {
     close: Option<usize>,
     activate: Option<usize>,
-    new_tab: bool,
+    /// Open the start page in front of the tabs (Chrome-style + → Home).
+    show_home: bool,
     tab_cmd: Option<Cmd>,
     recovery_toggle: Option<usize>,
     pin_toggle: Option<usize>,
@@ -5663,12 +5786,32 @@ struct TabFace {
     haystack: String,
 }
 
-/// Activate, pin or close from the searchable open-tabs overview.
+/// Activate, pin, close or reopen from the tab search menu.
 #[derive(Default)]
 struct OpenTabsAction {
     activate: Option<usize>,
     pin: Option<usize>,
     close: Option<usize>,
+    /// Index into [`OxideMergeApp::closed_tabs`].
+    reopen: Option<usize>,
+}
+
+/// A comparison closed during this session, enough to open it again.
+#[derive(Clone)]
+struct ClosedTab {
+    id: u64,
+    /// Brief name, as on the tab.
+    name: String,
+    /// Folder or kind, under the name.
+    place: String,
+    icon: Icon,
+    haystack: String,
+    closed_at: std::time::Instant,
+    /// Passed to [`OxideMergeApp::open_recent`] or opened as paths.
+    recent: Vec<String>,
+    read_only: Vec<bool>,
+    /// Mergetool result file, when the closed tab wrote somewhere other than the base.
+    output: Option<String>,
 }
 
 /// The layout the window should draw. While Options is open this is the draft,
@@ -5745,6 +5888,7 @@ fn clear_open_tabs_search(ctx: &egui::Context) {
         d.remove::<String>(egui::Id::unique("open_tabs_query"));
         d.remove::<usize>(egui::Id::unique("open_tabs_cursor"));
         d.remove::<bool>(egui::Id::unique("open_tabs_search_armed"));
+        d.remove::<bool>(egui::Id::unique("closed_tabs_expanded"));
     });
 }
 
@@ -5754,19 +5898,30 @@ struct CursorMove {
     moved: bool,
 }
 
-/// Up and Down move `cursor`; Enter activates it. Keys are consumed only while
-/// `focused`, so they do not fall through to the comparison.
-fn tab_search_keys(ui: &mut egui::Ui, focused: bool, cursor: usize, len: usize) -> CursorMove {
-    if !focused || len == 0 {
+/// Up and Down move `cursor`; Enter activates it. Arrow keys are taken only
+/// while the search field has focus. Enter is also accepted when the field
+/// just lost focus on Enter (TextEdit consumes that key first).
+fn tab_search_keys(
+    ui: &mut egui::Ui,
+    search: &egui::Response,
+    cursor: usize,
+    len: usize,
+) -> CursorMove {
+    let enter_blur = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    if len == 0 || (!search.has_focus() && !enter_blur) {
         return CursorMove {
             cursor,
             enter: false,
             moved: false,
         };
     }
-    let down = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown));
-    let up = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp));
-    let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+    let down = search.has_focus()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown));
+    let up =
+        search.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp));
+    let enter = enter_blur
+        || (search.has_focus()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)));
     let cursor = if down {
         (cursor + 1).min(len - 1)
     } else if up {
@@ -5779,6 +5934,485 @@ fn tab_search_keys(ui: &mut egui::Ui, focused: bool, cursor: usize, len: usize) 
         enter,
         moved: down || up,
     }
+}
+
+fn switcher_anchor_id() -> egui::Id {
+    egui::Id::unique("switcher_anchor")
+}
+
+/// Where the tab search menu hangs from: the Switch tab button last drawn.
+fn note_switcher_anchor(ui: &egui::Ui, rect: egui::Rect) {
+    ui.data_mut(|d| d.insert_temp(switcher_anchor_id(), rect));
+}
+
+fn switcher_anchor_rect(ctx: &egui::Context) -> Option<egui::Rect> {
+    ctx.data(|d| d.get_temp(switcher_anchor_id()))
+}
+
+/// "20 seconds ago" for a tab shown or closed at `at`, frozen at `now` (menu open time).
+fn tab_age_label(at: std::time::Instant, now: std::time::Instant) -> String {
+    let secs = now.saturating_duration_since(at).as_secs();
+    if secs < 5 {
+        return tr("tab.just_now").to_string();
+    }
+    if secs < 60 {
+        return trf("tab.ago_seconds", &[("n", secs.to_string())]);
+    }
+    if secs < 3600 {
+        let n = (secs / 60).max(1);
+        return trf("tab.ago_minutes", &[("n", n.to_string())]);
+    }
+    let n = (secs / 3600).max(1);
+    trf("tab.ago_hours", &[("n", n.to_string())])
+}
+
+/// The last folder of `path`, or the path itself when it has no parent.
+fn menu_parent(path: &str) -> String {
+    let path = Path::new(path);
+    match path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(dir) => dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| dir.display().to_string()),
+        None => path.display().to_string(),
+    }
+}
+
+/// Folder (or kind) shown under a tab's name in the search menu.
+fn tab_menu_place(face: &TabFace) -> String {
+    if let Some(rest) = face.row_label.strip_prefix(face.name.as_str()) {
+        let rest = rest.trim_start_matches([' ', '·']);
+        if !rest.is_empty() {
+            return rest.to_string();
+        }
+    }
+    if face.paths.is_empty() {
+        return face.kind.clone();
+    }
+    let parents: Vec<String> = face.paths.iter().map(|path| menu_parent(path)).collect();
+    if parents.iter().all(|parent| parent == &parents[0]) {
+        parents[0].clone()
+    } else {
+        parents.join(" ↔ ")
+    }
+}
+
+fn tab_menu_subtitle(place: &str, status: &str, age: &str) -> String {
+    let mut bits = Vec::new();
+    if !place.is_empty() {
+        bits.push(place);
+    }
+    if !status.is_empty() {
+        bits.push(status);
+    }
+    if !age.is_empty() {
+        bits.push(age);
+    }
+    bits.join(" · ")
+}
+
+fn paint_disclosure(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    expanded: bool,
+    color: egui::Color32,
+) {
+    let stroke = Stroke::new(1.5, color);
+    let s = 3.5;
+    if expanded {
+        painter.line_segment(
+            [center + vec2(-s, -1.5), center + vec2(0.0, s - 1.5)],
+            stroke,
+        );
+        painter.line_segment(
+            [center + vec2(s, -1.5), center + vec2(0.0, s - 1.5)],
+            stroke,
+        );
+    } else {
+        painter.line_segment(
+            [center + vec2(-1.5, -s), center + vec2(s - 1.5, 0.0)],
+            stroke,
+        );
+        painter.line_segment(
+            [center + vec2(-1.5, s), center + vec2(s - 1.5, 0.0)],
+            stroke,
+        );
+    }
+}
+
+fn paint_shortcut_badge(ui: &egui::Ui, rect: egui::Rect, text: &str) {
+    let p = pal(ui);
+    let badge = rect.shrink2(vec2(0.0, 2.0));
+    ui.painter()
+        .rect_filled(badge, theme::radius::SM, p.control);
+    let font = FontId::proportional(theme::size::caption());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, p.text_dim);
+    ui.painter().galley(
+        egui::pos2(
+            badge.center().x - galley.size().x / 2.0,
+            badge.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        p.text_dim,
+    );
+    // The badge is not a control; the search field beside it is.
+}
+
+/// What a row of the tab search menu was asked to do.
+struct MenuRowHit {
+    activate: bool,
+    pin: bool,
+    close: bool,
+}
+
+struct MenuRow<'a> {
+    salt: &'a str,
+    id: u64,
+    icon: Icon,
+    title: &'a str,
+    subtitle: &'a str,
+    accessible: &'a str,
+    tooltip: &'a str,
+    pinned: bool,
+    modified: bool,
+    selected: bool,
+    keyed: bool,
+    pin: bool,
+    close: bool,
+    scroll: bool,
+}
+
+/// One comparison in the tab search menu: icon tile, name, detail, close.
+fn switch_menu_row(ui: &mut egui::Ui, row: &MenuRow<'_>) -> MenuRowHit {
+    let p = pal(ui);
+    // Compact two-line row: title + caption, close to Chrome's tab search density.
+    let row_h = 42.0 + theme::grow() * 0.6;
+    let row_width = ui.available_width();
+    let (slot, _) = ui.allocate_exact_size(vec2(row_width, row_h), Sense::hover());
+    let pill = slot.shrink2(vec2(2.0, 1.0));
+    let action_w = theme::icon_px(18.0);
+    let mut right = pill.right() - 4.0;
+    let close_rect = if row.close {
+        right -= action_w;
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(right + action_w / 2.0, pill.center().y),
+            egui::Vec2::splat(action_w),
+        );
+        right -= 2.0;
+        Some(rect)
+    } else {
+        None
+    };
+    let pin_rect = if row.pin {
+        right -= action_w;
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(right + action_w / 2.0, pill.center().y),
+            egui::Vec2::splat(action_w),
+        );
+        right -= 2.0;
+        Some(rect)
+    } else {
+        None
+    };
+    let body =
+        egui::Rect::from_min_max(pill.min, egui::pos2(right.max(pill.left()), pill.bottom()));
+    let button = ui.interact(body, egui::Id::unique((row.salt, row.id)), Sense::click());
+    let mut pin_resp = pin_rect.map(|rect| {
+        ui.interact(
+            rect,
+            egui::Id::unique((row.salt, "pin", row.id)),
+            Sense::click(),
+        )
+    });
+    let mut close_resp = close_rect.map(|rect| {
+        ui.interact(
+            rect,
+            egui::Id::unique((row.salt, "close", row.id)),
+            if row.pinned {
+                Sense::hover()
+            } else {
+                Sense::click()
+            },
+        )
+    });
+    let hovered = button.hovered()
+        || pin_resp.as_ref().is_some_and(|r| r.hovered())
+        || close_resp.as_ref().is_some_and(|r| r.hovered());
+    paint_tab_surface(
+        ui.painter(),
+        pill,
+        &p,
+        TabSurface {
+            document: false,
+            active: row.selected,
+            hovered,
+            keyed: row.keyed,
+            dragged: false,
+            attached: false,
+        },
+    );
+    button.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, row.selected, row.accessible)
+    });
+    if let Some(resp) = &mut pin_resp {
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                if row.pinned {
+                    tr("tab.unpin")
+                } else {
+                    tr("tab.pin")
+                },
+            )
+        });
+    }
+    if let Some(resp) = &mut close_resp {
+        resp.widget_info(|| {
+            if row.pinned {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Label,
+                    true,
+                    format!("{} — {}", tr("tab.pinned_tip"), row.accessible),
+                )
+            } else {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    true,
+                    format!("{} — {}", tr(Cmd::CloseTab.label()), row.accessible),
+                )
+            }
+        });
+    }
+    let tile_s = 24.0 + theme::grow() * 0.25;
+    let tile = egui::Rect::from_center_size(
+        egui::pos2(pill.left() + 8.0 + tile_s / 2.0, pill.center().y),
+        egui::Vec2::splat(tile_s),
+    );
+    let tile_fill = if row.selected {
+        p.item_selected
+    } else if hovered || row.keyed {
+        p.background
+    } else {
+        p.control
+    };
+    ui.painter().rect_filled(tile, theme::radius::SM, tile_fill);
+    let icon_px = theme::icon_px(14.0);
+    crate::ui::icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(tile.center(), egui::Vec2::splat(icon_px)),
+        row.icon,
+        if row.selected { p.accent } else { p.text },
+    );
+    if row.modified {
+        ui.painter().circle_filled(
+            egui::pos2(tile.right() - 1.0, tile.bottom() - 1.0),
+            2.5,
+            p.accent,
+        );
+    }
+    let text_left = tile.right() + 8.0;
+    let text_w = (right - 4.0 - text_left).max(8.0);
+    // Title at body-adjacent dense size; subtitle one step smaller (caption).
+    let title_font = if row.selected || row.keyed {
+        theme::semibold(theme::size::dense())
+    } else {
+        FontId::proportional(theme::size::dense())
+    };
+    let sub_font = FontId::proportional(theme::size::caption());
+    let title = fit_tab_text(ui, row.title, &title_font, text_w);
+    let subtitle = fit_tab_text(ui, row.subtitle, &sub_font, text_w);
+    let title_galley = egui::WidgetText::from(egui::RichText::new(title).font(title_font))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            text_w,
+            egui::TextStyle::Body,
+        );
+    let sub_galley = egui::WidgetText::from(
+        egui::RichText::new(subtitle)
+            .font(sub_font)
+            .color(p.text_dim),
+    )
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        text_w,
+        egui::TextStyle::Body,
+    );
+    let title_h = title_galley.size().y;
+    let gap = 2.0;
+    let block = title_h + gap + sub_galley.size().y;
+    let y = pill.center().y - block / 2.0;
+    ui.painter()
+        .galley(egui::pos2(text_left, y), title_galley, p.text);
+    ui.painter().galley(
+        egui::pos2(text_left, y + title_h + gap),
+        sub_galley,
+        p.text_dim,
+    );
+    if let Some(resp) = &pin_resp {
+        let rect = pin_rect.unwrap();
+        let hot = resp.hovered()
+            || resp.has_focus()
+            || row.pinned
+            || hovered
+            || row.keyed
+            || row.selected;
+        if hot {
+            if resp.hovered() || resp.has_focus() {
+                ui.painter()
+                    .circle_filled(rect.center(), action_w * 0.46, p.control_pressed);
+            }
+            crate::ui::icons::paint(
+                ui.painter(),
+                egui::Rect::from_center_size(
+                    rect.center(),
+                    egui::Vec2::splat(theme::icon_px(12.0)),
+                ),
+                Icon::Pin,
+                if row.pinned { p.accent } else { p.text_dim },
+            );
+        }
+        let pin_label = if row.pinned {
+            tr("tab.unpin")
+        } else {
+            tr("tab.pin")
+        };
+        let _ = resp.clone().on_hover_text(if row.pinned {
+            format!("{} — {}", tr("tab.pinned_tip"), pin_label)
+        } else {
+            pin_label.to_string()
+        });
+        widgets::focus_ring(ui, resp, rect, theme::radius::LG);
+    }
+    if let Some(resp) = &close_resp {
+        if !row.pinned {
+            let rect = close_rect.unwrap();
+            if resp.hovered() || resp.has_focus() {
+                ui.painter()
+                    .circle_filled(rect.center(), action_w * 0.46, p.control_pressed);
+            }
+            crate::ui::icons::paint(
+                ui.painter(),
+                egui::Rect::from_center_size(
+                    rect.center(),
+                    egui::Vec2::splat(theme::icon_px(11.0)),
+                ),
+                Icon::Close,
+                if resp.hovered() { p.text } else { p.text_dim },
+            );
+            let _ = resp.clone().on_hover_text(Cmd::CloseTab.tip());
+            widgets::focus_ring(ui, resp, rect, theme::radius::LG);
+        }
+    }
+    widgets::focus_ring(ui, &button, body, theme::radius::LG);
+    if button.gained_focus() || row.scroll {
+        button.scroll_to_me(None);
+    }
+    let _ = button.clone().on_hover_text(row.tooltip);
+    MenuRowHit {
+        activate: button.clicked(),
+        pin: pin_resp.as_ref().is_some_and(|r| r.clicked()),
+        close: close_resp.as_ref().is_some_and(|r| r.clicked()) && !row.pinned,
+    }
+}
+
+fn closed_tabs_header(ui: &mut egui::Ui, expanded: bool) -> egui::Response {
+    let width = ui.available_width();
+    let height = 28.0 + theme::grow() * 0.2;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let resp = ui.interact(rect, egui::Id::unique("closed_tabs_header"), Sense::click());
+    let p = pal(ui);
+    let pill = rect.shrink2(vec2(2.0, 1.0));
+    if resp.hovered() || resp.has_focus() {
+        ui.painter()
+            .rect_filled(pill, theme::radius::MD, p.control_hover);
+    }
+    let font = FontId::proportional(theme::size::caption());
+    let galley =
+        ui.painter()
+            .layout_no_wrap(tr("tab.recently_closed").to_owned(), font, p.text_dim);
+    ui.painter().galley(
+        egui::pos2(pill.left() + 8.0, pill.center().y - galley.size().y / 2.0),
+        galley,
+        p.text_dim,
+    );
+    paint_disclosure(
+        ui.painter(),
+        egui::pos2(pill.right() - 14.0, pill.center().y),
+        expanded,
+        p.text_dim,
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, tr("tab.recently_closed"))
+    });
+    widgets::focus_ring(ui, &resp, pill, theme::radius::MD);
+    resp
+}
+
+/// Read-only flags to restore when a closed comparison is opened again.
+fn tab_read_only_flags(tab: &Tab) -> Vec<bool> {
+    match &tab.content {
+        Content::Folder(v) => v.read_only.clone(),
+        Content::Text(v) => v.panes.iter().map(|p| p.doc.read_only).collect(),
+        Content::Binary(v) => v.read_only.clone(),
+        Content::Image(v) => v.read_only.clone(),
+        Content::Web(v) => vec![true; v.urls.len()],
+        Content::Diffs(_) | Content::RemoteFolder(_) => Vec::new(),
+    }
+}
+
+/// The mergetool result path, when this tab writes somewhere other than the file it opened.
+fn merge_output_path(tab: &Tab) -> Option<PathBuf> {
+    let result = match tab.content.view() {
+        Content::Text(v) if v.merge_output && v.panes.len() == 3 => v.panes[1].doc.path.clone(),
+        Content::Binary(v) if v.merge_output => {
+            v.paths.get(1).cloned().or_else(|| v.paths.last().cloned())
+        }
+        Content::Image(v) if v.merge_output => {
+            v.paths.get(1).cloned().or_else(|| v.paths.last().cloned())
+        }
+        _ => None,
+    }?;
+    let opened = tab.source.get(if tab.source.len() == 3 {
+        1
+    } else {
+        tab.source.len().saturating_sub(1)
+    })?;
+    (result.as_path() != opened.as_path()).then_some(result)
+}
+
+/// Paths or a recent-comparison identity that can be opened after `tab` closes.
+fn reopen_key(tab: &Tab, staged: impl Fn(&Path) -> bool) -> Option<Vec<String>> {
+    if let Some(recent) = &tab.recent {
+        if !recent.is_empty() {
+            return Some(recent.clone());
+        }
+    }
+    let paths = if merge_output_path(tab).is_some() && (2..=3).contains(&tab.source.len()) {
+        tab.source.clone()
+    } else {
+        tab.paths()
+    };
+    if !(2..=3).contains(&paths.len()) {
+        return None;
+    }
+    let temps = tab.shown_temps();
+    if paths.iter().any(|path| {
+        !path.exists() || temps.iter().any(|temp| path.starts_with(temp.path())) || staged(path)
+    }) {
+        return None;
+    }
+    Some(
+        paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect(),
+    )
 }
 
 fn show_tab_menu(
@@ -6001,19 +6635,23 @@ fn tab_face_title_floor(ui: &egui::Ui, name: &str, font: &FontId) -> f32 {
     tab_text_width(ui, &fitted, font).min(budget)
 }
 
-/// Open-tabs button. `slot_w` is the trail reservation (stable while overflowing);
-/// paint still uses the live hidden count.
+/// Chrome-style tab pull-down hit target. `slot_w` is the leading reservation.
 fn switch_tabs_button(ui: &mut egui::Ui, slot_w: f32, height: f32) -> (egui::Response, egui::Rect) {
     let (rect, resp) = ui.allocate_exact_size(vec2(slot_w, height), Sense::click());
     let label = widgets::with_key(tr("tab.switcher"), Cmd::SwitchTabs.key());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
-    let pill = rect.shrink2(vec2(1.0, ((rect.height() - 26.0).max(2.0)) / 2.0));
-    if ui.is_rect_visible(pill) && (resp.hovered() || resp.has_focus()) {
-        ui.painter()
-            .rect_filled(pill, theme::radius::LG, pal(ui).item_hover);
-    }
-    widgets::focus_ring(ui, &resp, pill, theme::radius::LG);
+    // Ring the full hit target (not only the painted pill) so keyboard focus is visible.
+    widgets::focus_ring(ui, &resp, rect, theme::radius::MD);
     (resp, rect)
+}
+
+/// Square chip for the pull-down, centered in the tab-bar slot (Chrome Search tabs).
+fn switcher_pill_rect(slot: egui::Rect) -> egui::Rect {
+    let side = 26.0_f32
+        .min(slot.height() - 4.0)
+        .min(slot.width() - 2.0)
+        .max(18.0);
+    egui::Rect::from_center_size(slot.center(), vec2(side, side))
 }
 
 /// Soft fade on a clipped edge so overflow is readable without a scrollbar track.
@@ -6059,9 +6697,8 @@ fn paint_overflow_fade(
     }
 }
 
-/// Draws the Switch Tab control: search icon normally, or "N hidden" when tabs
-/// are fully outside the strip. Accent when the current tab is off-strip is a
-/// cue only — the click always opens the switcher.
+/// Draws the Switch Tab control: Chrome-style rounded square with a downward caret.
+/// Always filled like Chrome; accent when the current tab is off-strip is a cue only.
 fn paint_switch_tabs_chip(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -6071,55 +6708,41 @@ fn paint_switch_tabs_chip(
 ) {
     if ui.is_rect_visible(rect) {
         let p = pal(ui);
-        let pill = rect.shrink2(vec2(1.0, ((rect.height() - 26.0).max(2.0)) / 2.0));
+        let pill = switcher_pill_rect(rect);
         let hot = resp.hovered() || resp.has_focus();
-        if active_off || hidden > 0 || hot {
-            ui.painter().rect_filled(
-                pill,
-                theme::radius::LG,
-                if active_off {
-                    if hot {
-                        p.control_hover
-                    } else {
-                        p.item_selected
-                    }
-                } else if hot {
-                    p.control_hover
-                } else {
-                    p.control
-                },
-            );
-        }
-        let mark = if active_off { p.accent } else { p.text };
-        if hidden == 0 {
-            crate::ui::icons::paint(
-                ui.painter(),
-                egui::Rect::from_center_size(
-                    rect.center(),
-                    egui::Vec2::splat(theme::icon_px(16.0)),
-                ),
-                Icon::Search,
-                if active_off || hot { mark } else { p.text_dim },
-            );
+        let fill = if active_off {
+            if hot {
+                p.control_hover
+            } else {
+                p.item_selected
+            }
+        } else if hot {
+            p.control_hover
         } else {
-            let font = FontId::proportional(theme::size::caption());
-            let label = trf("tab.hidden_count", &[("n", hidden.to_string())]);
-            let galley = ui.painter().layout_no_wrap(label, font, mark);
-            ui.painter().galley(
-                egui::pos2(
-                    rect.center().x - galley.size().x / 2.0,
-                    rect.center().y - galley.size().y / 2.0,
-                ),
-                galley,
-                mark,
-            );
-        }
+            p.control
+        };
+        ui.painter().rect_filled(pill, theme::radius::MD, fill);
+        let mark = if active_off {
+            p.accent
+        } else if hot {
+            p.text
+        } else {
+            p.text_dim
+        };
+        crate::ui::icons::paint(
+            ui.painter(),
+            egui::Rect::from_center_size(pill.center(), egui::Vec2::splat(theme::icon_px(14.0))),
+            Icon::ChevronDown,
+            mark,
+        );
     }
-    let mut tip = if hidden == 0 {
-        tr("tab.switcher_tip").to_string()
-    } else {
-        trf("tab.overflow_tip", &[("n", hidden.to_string())])
-    };
+    let mut tip = tr("tab.switcher_tip").to_string();
+    if hidden > 0 {
+        tip = format!(
+            "{tip}\n{}",
+            trf("tab.overflow_tip", &[("n", hidden.to_string())])
+        );
+    }
     tip = widgets::with_key(&tip, Cmd::SwitchTabs.key());
     if active_off {
         // Status only — click still opens the switcher.
@@ -6215,7 +6838,16 @@ fn paint_tab_edge_ellipsis(
         );
         ui.painter().galley(text_pos, galley, p.text_dim);
     }
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    // Distinct from *Scroll tabs left/right* so a11y and layout tests do not treat
+    // the … chip as a second scroll control overlapping the stub.
+    let a11y = if jump {
+        tip
+    } else if at_start {
+        tr("tab.more_left")
+    } else {
+        tr("tab.more_right")
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, a11y));
     edge_overlay_clicked(ui, id, &resp, rect, None)
 }
 
@@ -6378,28 +7010,15 @@ fn tab_size_stable_debounced(ui: &mut egui::Ui, id: egui::Id, size: f32) -> bool
     }
 }
 
-/// Open-tabs label width for a given hidden count (or the 30px icon floor).
-fn switcher_slot_width(ui: &egui::Ui, hidden: usize) -> f32 {
-    if hidden == 0 {
-        return 30.0;
-    }
-    let font = FontId::proportional(theme::size::caption());
-    let sample = trf("tab.hidden_count", &[("n", hidden.to_string())]);
-    (tab_text_width(ui, &sample, &font) + 16.0).max(30.0)
+/// Uniform Switch tab slot: pull-down caret width (no hidden-count label).
+fn switcher_slot_width(_ui: &egui::Ui, _hidden: usize) -> f32 {
+    30.0
 }
 
-/// Trail reservation for Open-tabs. Idle uses the icon floor; while any tab is
-/// fully off-strip, reserve a stable label width so the strip does not jump as
-/// the live hidden count changes during scroll. The count is capped so a long
-/// strip does not keep shrinking the pageable viewport.
-fn switcher_trail_slot_width(ui: &egui::Ui, hidden: usize, n_tabs: usize) -> f32 {
-    if hidden == 0 {
-        return 30.0;
-    }
-    // Two digits cover typical overflow; beyond that the live label may shorten
-    // slightly inside the slot rather than steal more strip width.
-    let reserved = n_tabs.saturating_sub(1).clamp(1, 9);
-    switcher_slot_width(ui, reserved)
+/// Trail reservation for the Switch tab button: fixed icon slot so the strip
+/// does not jump when tabs scroll off-screen.
+fn switcher_trail_slot_width(ui: &egui::Ui, hidden: usize, _n_tabs: usize) -> f32 {
+    switcher_slot_width(ui, hidden)
 }
 
 /// Remember the last programmatic scroll target we applied (page / snap / reveal).
@@ -6565,6 +7184,9 @@ impl OxideMergeApp {
             save_job: None,
             run_job: None,
             git_dlg: None,
+            revisions_dlg: None,
+            revisions_load: None,
+            pending_revisions: Default::default(),
             remote_dlg: None,
             remote_load: None,
             host_prompt: None,
@@ -6602,6 +7224,10 @@ impl OxideMergeApp {
             help: false,
             switch_tabs: false,
             switcher_prior_focus: None,
+            closed_tabs: Vec::new(),
+            next_closed_id: 0,
+            tab_seen: std::collections::HashMap::new(),
+            switcher_opened_at: None,
             focus_diff: false,
             focus_diff_restore_location: None,
             named_filters: filter::load_all_filters(),
@@ -6717,7 +7343,26 @@ impl OxideMergeApp {
         let recent_paths = self.cfg.recent_paths.clone();
         let mut active = None;
         let mut failed = 0;
+        let restore_base = self.tabs.len();
+        let mut slot = 0usize;
         for (i, s) in tabs.iter().enumerate() {
+            if s.kind.as_deref() == Some(REVISIONS_KIND) {
+                // Captured on another thread, one after another, each into a tab of its own.
+                match crate::core::revisions::Request::from_recent(&s.paths) {
+                    Some(req) => {
+                        self.pending_revisions.push_back(PendingRevision {
+                            req,
+                            activate: i == focus,
+                            pinned: s.pinned,
+                            persist: true,
+                            insert_at: Some(restore_base + slot),
+                        });
+                        slot += 1;
+                    }
+                    None => failed += 1,
+                }
+                continue;
+            }
             let paths = s.paths();
             if s.paths
                 .iter()
@@ -6750,6 +7395,7 @@ impl OxideMergeApp {
                 if i <= focus {
                     active = Some(self.tabs.len() - 1);
                 }
+                slot += 1;
             } else {
                 failed += 1;
             }
@@ -6768,14 +7414,154 @@ impl OxideMergeApp {
     /// workspace): "All differences" and review tabs, and tabs of temporary copies, have
     /// nothing of their own to reopen from and are left out.
     fn session_tabs(&self) -> Vec<SessionTab> {
-        self.tabs
+        let mut tabs: Vec<SessionTab> = self
+            .tabs
             .iter()
             .filter_map(|t| self.session_tab(t))
-            .collect()
+            .collect();
+        // Captures queued by a restore are not tabs yet; keep them so a save meanwhile
+        // does not drop them from the session, and keep the saved order.
+        let mut pending: Vec<(Option<usize>, SessionTab)> = Vec::new();
+        if let Some(load) = &self.revisions_load {
+            if load.persist {
+                pending.push((load.insert_at, revision_session_tab(&load.req, load.pinned)));
+            }
+        }
+        for item in &self.pending_revisions {
+            if item.persist {
+                pending.push((item.insert_at, revision_session_tab(&item.req, item.pinned)));
+            }
+        }
+        pending.sort_by_key(|(at, _)| at.unwrap_or(usize::MAX));
+        let live: Vec<usize> = pending.iter().filter_map(|(at, _)| *at).collect();
+        for (at, tab) in pending {
+            match at {
+                Some(live_at) => {
+                    let i = self.session_index_of_pending(live_at, &live);
+                    if i <= tabs.len() {
+                        tabs.insert(i, tab);
+                    } else {
+                        tabs.push(tab);
+                    }
+                }
+                None => tabs.push(tab),
+            }
+        }
+        tabs
+    }
+
+    /// Where a revision tab queued at live index `live_at` sits in the session list.
+    /// `insert_at` counts every open tab, including ones the session leaves out.
+    fn session_index_of_pending(&self, live_at: usize, pending_live: &[usize]) -> usize {
+        let before = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| *i < live_at && self.session_tab(t).is_some())
+            .count();
+        let earlier = pending_live.iter().filter(|&&at| at < live_at).count();
+        before + earlier
+    }
+
+    /// Where the focused tab sits in [`Self::session_tabs`], including revision tabs that a
+    /// restore has queued and not opened yet.
+    fn session_active_index(&self) -> usize {
+        // The focused restored tab can still be capturing, so it is not `self.active` yet.
+        if let Some(i) = self.focused_pending_revision_index() {
+            return i;
+        }
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let mut ids: Vec<Option<u64>> = self
+            .tabs
+            .iter()
+            .filter(|t| self.session_tab(t).is_some())
+            .map(|t| Some(t.id))
+            .collect();
+        let mut pending: Vec<Option<usize>> = Vec::new();
+        if let Some(load) = &self.revisions_load {
+            if load.persist {
+                pending.push(load.insert_at);
+            }
+        }
+        for item in &self.pending_revisions {
+            if item.persist {
+                pending.push(item.insert_at);
+            }
+        }
+        pending.sort_by_key(|at| at.unwrap_or(usize::MAX));
+        let live: Vec<usize> = pending.iter().copied().flatten().collect();
+        for at in pending {
+            match at {
+                Some(live_at) => {
+                    let i = self.session_index_of_pending(live_at, &live);
+                    if i <= ids.len() {
+                        ids.insert(i, None);
+                    } else {
+                        ids.push(None);
+                    }
+                }
+                None => ids.push(None),
+            }
+        }
+        active_id
+            .and_then(|id| ids.iter().position(|slot| *slot == Some(id)))
+            .unwrap_or_else(|| {
+                self.tabs[..self.active.min(self.tabs.len())]
+                    .iter()
+                    .filter(|t| self.session_tab(t).is_some())
+                    .count()
+            })
+    }
+
+    /// Session index of a restored revision tab that should be focused and is still being
+    /// captured. `None` when the focused tab is already open.
+    fn focused_pending_revision_index(&self) -> Option<usize> {
+        let mut pending: Vec<(Option<usize>, bool)> = Vec::new();
+        if let Some(load) = &self.revisions_load {
+            if load.persist {
+                pending.push((load.insert_at, load.activate));
+            }
+        }
+        for item in &self.pending_revisions {
+            if item.persist {
+                pending.push((item.insert_at, item.activate));
+            }
+        }
+        if !pending.iter().any(|(_, activate)| *activate) {
+            return None;
+        }
+        pending.sort_by_key(|(at, _)| at.unwrap_or(usize::MAX));
+        let live: Vec<usize> = pending.iter().filter_map(|(at, _)| *at).collect();
+        let session_len = self
+            .tabs
+            .iter()
+            .filter(|t| self.session_tab(t).is_some())
+            .count()
+            + pending.len();
+        let mut focused = None;
+        for (at, activate) in pending {
+            if !activate {
+                continue;
+            }
+            focused = Some(match at {
+                Some(live_at) => self.session_index_of_pending(live_at, &live),
+                None => session_len.saturating_sub(1),
+            });
+        }
+        focused
     }
 
     /// Tab `t` as a tab to save, when it can be opened again from its files.
     fn session_tab(&self, t: &Tab) -> Option<SessionTab> {
+        // Two revisions: captured again, the same commits, when it is reopened.
+        if let Some(req) = t.revisions() {
+            return Some(SessionTab {
+                paths: req.pinned_entry(&t.pins),
+                kind: Some(REVISIONS_KIND.into()),
+                pinned: t.pinned,
+                ..SessionTab::default()
+            });
+        }
         let tab = |t: &Tab| -> Option<SessionTab> {
             if t.source.is_empty() {
                 return None;
@@ -6815,8 +7601,9 @@ impl OxideMergeApp {
         let mut tabs = Vec::new();
         let mut active = 0;
         for (i, t) in self.tabs.iter().enumerate() {
-            let tab = self
-                .session_tab(t)
+            // Two revisions are read-only copies, with nothing unsaved to recover.
+            let tab = (self.session_tab(t))
+                .filter(|s| s.kind.as_deref() != Some(REVISIONS_KIND))
                 .or_else(|| t.recovered.clone().filter(|_| t.is_modified()));
             let Some(tab) = tab.filter(|_| !t.no_recovery) else {
                 continue;
@@ -7456,10 +8243,7 @@ impl OxideMergeApp {
         } else {
             Vec::new()
         };
-        let active = self.tabs[..self.active.min(self.tabs.len())]
-            .iter()
-            .filter(|t| !t.source.is_empty())
-            .count();
+        let active = self.session_active_index();
         if session != self.cfg.session {
             self.cfg.session = session;
         }
@@ -7503,9 +8287,10 @@ impl OxideMergeApp {
         let Some(tabs) = self.cfg.workspaces.get(idx).map(|w| w.tabs.clone()) else {
             return;
         };
-        let (active, failed) = self.open_saved_tabs(&tabs, usize::MAX);
-        // Named after it only once some of it opened.
-        if active.is_some() {
+        let focus = tabs.len().saturating_sub(1);
+        let (active, failed) = self.open_saved_tabs(&tabs, focus);
+        // Named after it only once some of it opened, including revision tabs still capturing.
+        if failed < tabs.len() {
             self.workspace_name = self.cfg.workspaces.get(idx).map(|w| w.name.clone());
         }
         if let Some(a) = active {
@@ -7698,8 +8483,56 @@ impl OxideMergeApp {
         dialog
     }
 
+    /// The tab just opened shows the recent comparison `r`: kept on it when that is two
+    /// revisions, whose copies are not paths to find it by.
+    fn remember_tab_recent(&mut self, r: &[String]) {
+        if crate::core::revisions::Request::from_recent(r).is_some() {
+            if let Some(t) = self.tabs.last_mut() {
+                t.recent = Some(r.to_vec());
+            }
+        }
+    }
+
+    /// Keeps the commits a two-revision compare resolved to on the tab just opened.
+    fn remember_tab_pins(&mut self, pins: [Option<String>; 2]) {
+        if pins.iter().any(|p| p.is_some()) {
+            if let Some(t) = self.tabs.last_mut() {
+                t.pins = pins;
+            }
+        }
+    }
+
+    /// Drops a Recently closed entry once that comparison is open again.
+    fn forget_closed_matching(&mut self, recent: &[String]) {
+        self.closed_tabs.retain(|closed| closed.recent != recent);
+    }
+
+    /// The open tab that shows the recent comparison `paths`, if any.
+    fn tab_for_recent(&self, paths: &[String]) -> Option<usize> {
+        self.tabs.iter().position(|t| match &t.recent {
+            Some(recent) => recent == paths,
+            None => {
+                t.revision.is_none()
+                    && t.source.len() == paths.len()
+                    && t.source
+                        .iter()
+                        .zip(paths)
+                        .all(|(s, p)| s.display().to_string() == *p)
+            }
+        })
+    }
+
     fn open_recent(&mut self, paths: Vec<String>) {
-        if paths.iter().any(|p| remote_scheme(p).is_some()) {
+        // Already open: that tab, not a second one of the same.
+        if let Some(i) = self.tab_for_recent(&paths) {
+            self.activate_tab(i);
+            return;
+        }
+        if let Some(req) = crate::core::revisions::Request::from_recent(&paths) {
+            // The copies are gone: the revisions are captured again.
+            let d = super::revisions_dialog::RevisionsDialog::from_request(&req);
+            self.start_revisions(req, d);
+        } else if paths.iter().any(|p| remote_scheme(p).is_some()) {
             self.submit_open(self.recent_open_dialog(paths));
         } else {
             self.open(OpenRequest {
@@ -7746,10 +8579,11 @@ impl OxideMergeApp {
     /// Opens `req` as [`Self::open`] does, saying how it went instead of showing an error.
     fn open_quietly(&mut self, req: OpenRequest, recent: Option<Vec<String>>) -> Opened {
         let staged = req.paths.iter().any(|p| self.is_staged(p));
-        let recent = recent.or_else(|| {
+        let recent = recent.or_else(|| req.recent.clone()).or_else(|| {
             (!req.skip_recent && !staged && req.paths.len() >= 2)
                 .then(|| req.paths.iter().map(|p| p.display().to_string()).collect())
         });
+        let pins = req.pins.clone();
         let retry = req.clone();
         let opening = self.opening.len();
         let result = self.try_open(req);
@@ -7774,13 +8608,17 @@ impl OxideMergeApp {
             Ok(()) if self.opening.len() > opening => {
                 if let Some(o) = self.opening.last_mut() {
                     o.recent = recent;
+                    o.pins = pins;
                 }
                 Opened::Pending
             }
             Ok(()) => {
                 if let Some(r) = recent {
+                    self.remember_tab_recent(&r);
                     self.cfg.add_recent_compare(&r);
+                    self.forget_closed_matching(&r);
                 }
+                self.remember_tab_pins(pins);
                 Opened::Done
             }
             Err(e) => Opened::Failed(format!("{e:#}")),
@@ -7902,6 +8740,15 @@ impl OxideMergeApp {
             }
         }
         if paths.len() == 1 && project::is_project(&paths[0]) {
+            let p = Project::load(&paths[0])?;
+            if let Some(revs) = &p.revisions {
+                let abs = std::path::absolute(&paths[0]).unwrap_or_else(|_| paths[0].clone());
+                let path = p.resolved_paths(&abs).remove(0);
+                let req = revs.request(path);
+                let d = super::revisions_dialog::RevisionsDialog::from_request(&req);
+                self.start_revisions(req, d);
+                return Ok(());
+            }
             let mut opened = project_request(&paths[0])?;
             opened.skip_recent = req.skip_recent;
             if !req.skip_recent {
@@ -7956,9 +8803,13 @@ impl OxideMergeApp {
             self.open_dlg = Some(self.new_open_dialog(Some(p.display().to_string())));
             return Ok(());
         }
-        for p in &paths {
-            if !self.is_staged(p) {
-                self.cfg.add_recent_path(&p.display().to_string());
+        // Two-revision captures are temporary copies, gone by the next start: remember the
+        // revisions (`req.recent`), not these paths.
+        if req.recent.is_none() {
+            for p in &paths {
+                if !self.is_staged(p) {
+                    self.cfg.add_recent_path(&p.display().to_string());
+                }
             }
         }
         let html = req.kind.is_none()
@@ -8127,6 +8978,13 @@ impl OxideMergeApp {
                     crate::ui::text_view::redirect_output(&mut docs, out);
                 }
                 let mut v = TextView::new(docs, &self.cfg);
+                if paths.len() == 3 {
+                    // The files merged from, the base too when the result goes elsewhere.
+                    v.set_merge_sources(&paths);
+                }
+                if req.output.is_some() {
+                    v.merge_output = true;
+                }
                 if let Some(m) = &req.table {
                     v.set_table_match(m.clone());
                 }
@@ -8143,6 +9001,27 @@ impl OxideMergeApp {
             }
             FileKind::Binary => {
                 let mut v = BinaryView::load(paths)?;
+                if let Some(out) = &req.output {
+                    let target = if v.paths.len() == 3 {
+                        1
+                    } else {
+                        v.paths.len().saturating_sub(1)
+                    };
+                    v.merge_sources = Some(crate::core::merge_session::Sources::capture(
+                        v.paths.iter().map(|p| p.as_path()),
+                    ));
+                    v.opened_result = v.data.get(target).map(|d| d.as_ref().clone());
+                    if let Some(p) = v.paths.get_mut(target) {
+                        if p.as_path() != out.as_path() {
+                            if let Some(m) = v.modified.get_mut(target) {
+                                *m = true;
+                            }
+                            v.output_pending = true;
+                        }
+                        *p = out.clone();
+                    }
+                    v.merge_output = true;
+                }
                 for (i, ro) in req.read_only.iter().enumerate() {
                     if i < v.read_only.len() {
                         v.read_only[i] = *ro;
@@ -8155,6 +9034,9 @@ impl OxideMergeApp {
                     anyhow::bail!("{}", tr("msg.image_missing"));
                 }
                 let mut v = ImageView::load(paths, &self.cfg)?;
+                if let Some(out) = &req.output {
+                    v.redirect_output(out);
+                }
                 for (i, desc) in req
                     .descriptions
                     .iter()
@@ -9416,6 +10298,7 @@ impl OxideMergeApp {
             source,
             descriptions,
             recent: None,
+            pins: [None, None],
             archives: None,
             temps,
             remote,
@@ -9467,6 +10350,7 @@ impl OxideMergeApp {
             source: Vec::new(),
             descriptions: req.descriptions.clone(),
             recent: None,
+            pins: [None, None],
             archives: Some(retry),
             temps: Vec::new(),
             remote: Vec::new(),
@@ -9586,8 +10470,11 @@ impl OxideMergeApp {
                         t.temps.extend(from.temps);
                     }
                     if let Some(r) = o.recent {
+                        self.remember_tab_recent(&r);
                         self.cfg.add_recent_compare(&r);
+                        self.forget_closed_matching(&r);
                     }
+                    self.remember_tab_pins(o.pins);
                 }
                 Some(Err(e)) => self.error(format!("{e:#}")),
                 Some(Ok(Made::Archives(_))) | None => {}
@@ -9989,11 +10876,13 @@ impl OxideMergeApp {
             // same views, whatever the file is (text, a document read as text with its other
             // views, a table, an image, a web page, or bytes). Only the left side differs:
             // it cannot be changed, and is named by its revision, not by where its copy is.
+            let (work_temp, work) = crate::core::vcs::working_side_of_revision(path)?;
+            let work_read_only = settings.work_read_only || work_temp.is_some();
             let tabs = self.tabs.len();
             self.try_open(OpenRequest {
-                paths: vec![copy.clone(), path.to_path_buf()],
+                paths: vec![copy.clone(), work],
                 descriptions: vec![Some(label), right],
-                read_only: vec![true, settings.work_read_only],
+                read_only: vec![true, work_read_only],
                 skip_recent: true,
                 rules: settings.rules.clone(),
                 kind: settings.kind,
@@ -10003,9 +10892,18 @@ impl OxideMergeApp {
                 ..Default::default()
             })?;
             // The copy is gone with its tab: not a path to offer again.
-            let copy = copy.display().to_string();
-            self.cfg.recent_paths.retain(|p| *p != copy);
+            let copy_name = copy.display().to_string();
+            self.cfg.recent_paths.retain(|p| *p != copy_name);
             anyhow::ensure!(self.tabs.len() > tabs, "{}", tr("status.error"));
+            self.cfg.add_recent_path(&path.display().to_string());
+            if let Some(t) = self.tabs.last_mut() {
+                t.temps = vec![std::sync::Arc::new(temp)];
+                if let Some(work_temp) = work_temp {
+                    t.temps.push(std::sync::Arc::new(work_temp));
+                }
+                t.revision = Some((path.to_path_buf(), rev.to_string()));
+            }
+            return Ok(());
         }
         self.cfg.add_recent_path(&path.display().to_string());
         if let Some(t) = self.tabs.last_mut() {
@@ -10195,6 +11093,8 @@ impl OxideMergeApp {
             pinned: false,
             recovered: None,
             revision: None,
+            recent: None,
+            pins: [None, None],
         });
         self.activate_tab(self.tabs.len() - 1);
     }
@@ -10451,6 +11351,7 @@ impl OxideMergeApp {
         self.refresh_saved_folders();
         let closed = self.tabs.remove(i);
         self.hand_down_remote(&closed);
+        self.remember_closed_tab(&closed);
         drop(closed);
         archive::forget_removed();
         self.invalidate_tab_reveal();
@@ -10577,6 +11478,9 @@ impl OxideMergeApp {
         self.tabs = kept;
         for t in &closed {
             self.hand_down_remote(t);
+        }
+        for t in &closed {
+            self.remember_closed_tab(t);
         }
         drop(closed);
         archive::forget_removed();
@@ -11373,7 +12277,7 @@ impl OxideMergeApp {
                 }
             }
             Cmd::SwitchTabs => {
-                if self.tabs.len() > 1 {
+                if self.switcher_available() {
                     self.open_switch_tabs(ctx);
                 }
             }
@@ -11398,6 +12302,7 @@ impl OxideMergeApp {
                     }
                     if let Err(e) = self.tabs[i].save() {
                         errors.push(e.to_string());
+                        self.active = i;
                     }
                     // What was written is uploaded even when another side failed to save.
                     saved.push(self.tabs[i].id);
@@ -11476,6 +12381,17 @@ impl OxideMergeApp {
                     hint_job: None,
                 });
             }
+            Cmd::CompareRevisions => {
+                // The file or folder in front, if it is one on disk rather than a copy.
+                let path = self
+                    .tabs
+                    .get(self.active)
+                    .filter(|t| t.temps.is_empty())
+                    .and_then(|t| t.source.last())
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                self.revisions_dlg = Some(super::revisions_dialog::RevisionsDialog::new(path));
+            }
             Cmd::CompareAs(kind) => {
                 if let Some(tab) = self.tabs.get(self.active) {
                     if !matches!(tab.content, Content::Folder(_)) && tab.source.len() >= 2 {
@@ -11517,7 +12433,7 @@ impl OxideMergeApp {
                 match tab.content.view_mut() {
                     Content::Text(v) => match cmd {
                         Cmd::Save => {
-                            if let Err(e) = v.save_modified() {
+                            if let Err(e) = v.save_command() {
                                 err = Some(e.to_string());
                             }
                         }
@@ -13797,12 +14713,223 @@ impl OxideMergeApp {
         }
     }
 
+    /// *Compare Revisions…*: the form, and starting the capture it asks for.
+    fn revisions_dialog(&mut self, ctx: &egui::Context) {
+        use super::revisions_dialog::Action;
+        let Some(mut d) = self.revisions_dlg.take() else {
+            return;
+        };
+        match d.ui(ctx) {
+            Action::Keep => self.revisions_dlg = Some(d),
+            Action::Close => {}
+            Action::Compare(req) => self.start_revisions(req, d),
+        }
+    }
+
+    /// Captures the two revisions `req` names on another thread; `d` is the form to show
+    /// again should that fail.
+    fn start_revisions(
+        &mut self,
+        req: crate::core::revisions::Request,
+        d: super::revisions_dialog::RevisionsDialog,
+    ) {
+        // One capture at a time: another started meanwhile waits its turn, not replacing it.
+        if self.revisions_load.is_some() {
+            self.pending_revisions.push_back(PendingRevision {
+                req,
+                activate: true,
+                pinned: false,
+                persist: false,
+                insert_at: None,
+            });
+            return;
+        }
+        let label = format!(
+            "{} @ {} … {}",
+            req.path.display(),
+            req.left.trim(),
+            req.right.trim()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancel.clone();
+        let captured = req.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::core::revisions::capture(&captured, &stop));
+        });
+        self.revisions_load = Some(RevisionsLoad {
+            label,
+            rx,
+            cancel,
+            dialog: d,
+            activate: true,
+            req,
+            pinned: false,
+            persist: false,
+            insert_at: None,
+        });
+    }
+
+    fn start_revisions_with(
+        &mut self,
+        pending: PendingRevision,
+        d: super::revisions_dialog::RevisionsDialog,
+    ) {
+        self.start_revisions(pending.req, d);
+        if let Some(load) = self.revisions_load.as_mut() {
+            load.activate = pending.activate;
+            load.pinned = pending.pinned;
+            load.persist = pending.persist;
+            load.insert_at = pending.insert_at;
+        }
+    }
+
+    /// Shows that two revisions are being captured, with a button to stop, and opens their
+    /// compare once both are.
+    fn revisions_load_dialog(&mut self, ctx: &egui::Context) {
+        if self.revisions_load.is_none() && self.revisions_dlg.is_none() {
+            if let Some(pending) = self.pending_revisions.pop_front() {
+                let d = super::revisions_dialog::RevisionsDialog::from_request(&pending.req);
+                self.start_revisions_with(pending, d);
+            }
+        }
+        let Some(load) = self.revisions_load.take() else {
+            return;
+        };
+        let result = match load.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err(anyhow::anyhow!("{}", tr("status.error")))
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if widgets::progress_modal(
+                    ctx,
+                    egui::Id::unique("revisions_load_dialog"),
+                    &plain(tr("menu.compare_revisions")),
+                    &trf("msg.reading_revision", &[("name", load.label.clone())]),
+                    true,
+                ) {
+                    load.cancel
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                self.revisions_load = Some(load);
+                return;
+            }
+        };
+        let stopped = load.cancel.load(std::sync::atomic::Ordering::Relaxed);
+        let mut dialog = load.dialog;
+        let activate = load.activate;
+        let pinned = load.pinned;
+        let insert_at = load.insert_at;
+        let prev = self.tabs.get(self.active).map(|t| t.id);
+        if let Err(e) = result.and_then(|capture| self.show_revisions(capture)) {
+            // Back to the form, which says what went wrong: never an empty compare.
+            dialog.error = (!stopped).then(|| format!("{e:#}"));
+            self.revisions_dlg = Some(dialog);
+        } else {
+            let id = self.tabs.last().map(|t| t.id);
+            if let Some(at) = insert_at {
+                self.place_last_tab(at);
+            }
+            if pinned {
+                if let Some(id) = id {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        t.pinned = true;
+                    }
+                }
+                self.keep_pinned_first();
+            }
+            if activate {
+                if let Some(id) = id {
+                    if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                        self.active = i;
+                    }
+                }
+            } else if let Some(id) = prev {
+                if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                    self.active = i;
+                }
+            }
+        }
+    }
+
+    /// Moves the tab just opened to `at`, so a restored session keeps its saved order.
+    fn place_last_tab(&mut self, at: usize) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let tab = self.tabs.pop().unwrap();
+        let at = at.min(self.tabs.len());
+        self.tabs.insert(at, tab);
+    }
+
+    /// Opens the compare of two captured revisions: both sides read-only, labeled with the
+    /// revisions, their copies kept as long as the tab is open.
+    fn show_revisions(&mut self, capture: crate::core::revisions::Capture) -> anyhow::Result<()> {
+        let labels = capture.labels();
+        let pins = capture.pins.clone();
+        let recent = capture.request.recent_entry();
+        let paths = capture.paths.to_vec();
+        if !capture.skipped.is_empty() {
+            self.notify(trf(
+                "revisions.skipped",
+                &[
+                    ("n", capture.skipped.len().to_string()),
+                    ("paths", capture.skipped.join(", ")),
+                ],
+            ));
+        }
+        let temps = capture.into_temps();
+        if paths.iter().all(|p| p.is_dir()) {
+            let filter = self.cfg.filter.clone();
+            let mut v = FolderView::new(
+                paths,
+                labels.to_vec(),
+                temps,
+                &filter,
+                &self.named_filters,
+                &self.cfg,
+            );
+            v.read_only.fill(true);
+            self.push_tab(Content::Folder(v), Vec::new());
+            if let Some(t) = self.tabs.last_mut() {
+                t.recent = Some(recent.clone());
+                t.pins = pins;
+            }
+            self.cfg.add_recent_compare(&recent);
+            return Ok(());
+        }
+        let tabs = self.tabs.len();
+        self.try_open(OpenRequest {
+            paths: paths.clone(),
+            descriptions: labels.iter().cloned().map(Some).collect(),
+            read_only: vec![true, true],
+            skip_recent: true,
+            wait: true,
+            ..Default::default()
+        })?;
+        // The copies are gone with their tab: not paths to offer again.
+        for p in &paths {
+            let p = p.display().to_string();
+            self.cfg.recent_paths.retain(|r| *r != p);
+        }
+        anyhow::ensure!(self.tabs.len() > tabs, "{}", tr("status.error"));
+        if let Some(t) = self.tabs.last_mut() {
+            t.temps = temps.into_iter().map(std::sync::Arc::new).collect();
+            t.recent = Some(recent.clone());
+            t.pins = pins;
+        }
+        self.cfg.add_recent_compare(&recent);
+        Ok(())
+    }
+
     /// Saves what the active tab compares as a project file.
     fn save_project(&mut self) {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        if tab.source.len() < 2 && tab.revision.is_none() {
+        if tab.source.len() < 2 && tab.revision.is_none() && tab.revisions().is_none() {
             self.error(tr("msg.project_needs_files"));
             return;
         }
@@ -14435,6 +15562,7 @@ impl OxideMergeApp {
         submenu(ui, tr("menu.more_compares"), |ui| {
             m.item(ui, Cmd::CompareClipboard);
             m.item(ui, Cmd::GitCompare);
+            m.item(ui, Cmd::CompareRevisions);
             m.item(ui, Cmd::OpenConflict);
             m.item(ui, Cmd::ApplyPatch);
         });
@@ -14816,6 +15944,9 @@ impl OxideMergeApp {
             }
             self.active = index;
         }
+        if let Some(id) = self.tabs.get(index).map(|t| t.id) {
+            self.tab_seen.insert(id, std::time::Instant::now());
+        }
         self.invalidate_tab_reveal();
     }
 
@@ -15062,8 +16193,8 @@ impl OxideMergeApp {
             }
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique("tab_drag_needs_reveal"), true));
         }
-        if outcome.new_tab {
-            self.open_dlg = Some(self.new_open_dialog(None));
+        if outcome.show_home {
+            self.showing_start = true;
         }
         if let Some(i) = outcome.close {
             self.close_tab(i, false);
@@ -15206,20 +16337,40 @@ impl OxideMergeApp {
         (read_only, rules, conflicts, review)
     }
 
-    /// Searchable list of open comparisons (workspace overview).
-    ///
-    /// Sized itself (not via [`widgets::menu_setup`]): the menu-bar width would
-    /// leave a narrow list with its scrollbar floating over empty space on the right.
+    /// Tab search menu: open comparisons with a close icon, and comparisons closed
+    /// this session. Sized itself so a narrow menu bar cannot squash the list.
     fn open_tabs_popup(&self, ui: &mut egui::Ui) -> OpenTabsAction {
         ui.spacing_mut().button_padding = widgets::MENU_ITEM_PADDING;
-        let list_h = (ui.ctx().content_rect().height() - 200.0).clamp(120.0, 400.0);
-        // Fill the fixed dialog width from `switch_tabs_ui`.
+        ui.spacing_mut().item_spacing.y = 2.0;
         ui.set_width(ui.available_width());
+        // Ages freeze at the moment the menu opened, so they do not tick each second.
+        let age_now = self
+            .switcher_opened_at
+            .unwrap_or_else(std::time::Instant::now);
         let query_id = egui::Id::unique("open_tabs_query");
         let cursor_id = egui::Id::unique("open_tabs_cursor");
         let armed_id = egui::Id::unique("open_tabs_search_armed");
+        let expand_id = egui::Id::unique("closed_tabs_expanded");
         let mut query: String = ui.data(|d| d.get_temp(query_id)).unwrap_or_default();
-        let search = widgets::search_edit(ui, &mut query, tr("tab.search"), ui.available_width());
+        let shortcut = Cmd::SwitchTabs.shown_key();
+        let shortcut_font = FontId::proportional(theme::size::caption());
+        let shortcut_w = (tab_text_width(ui, &shortcut, &shortcut_font) + 12.0).max(26.0);
+        let search = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let field_w = (ui.available_width() - shortcut_w - 6.0).max(40.0);
+                let search = widgets::search_edit(ui, &mut query, tr("tab.search"), field_w);
+                let (badge_rect, badge) = ui.allocate_exact_size(
+                    vec2(shortcut_w, search.rect.height().max(24.0)),
+                    Sense::hover(),
+                );
+                paint_shortcut_badge(ui, badge_rect, &shortcut);
+                badge.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, shortcut.clone())
+                });
+                search
+            })
+            .inner;
         name_tab_search(ui, &search, &query);
         if !ui.data(|d| d.get_temp(armed_id)).unwrap_or(false) {
             search.request_focus();
@@ -15228,307 +16379,215 @@ impl OxideMergeApp {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             ui.close();
         }
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
         let faces = self.build_tab_faces(true);
         let matched: Vec<&TabFace> = faces
             .iter()
             .filter(|face| tabs::tab_matches(&query, &face.haystack))
             .collect();
-        let mut cursor: usize = ui.data(|d| d.get_temp(cursor_id)).unwrap_or(0);
-        if !matched.is_empty() {
-            cursor = cursor.min(matched.len() - 1);
+        let filtering = !query.trim().is_empty();
+        let closed_matched: Vec<usize> = self
+            .closed_tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tabs::tab_matches(&query, &tab.haystack))
+            .map(|(index, _)| index)
+            .collect();
+        let mut expanded: bool = ui.data(|d| d.get_temp(expand_id)).unwrap_or(false);
+        let show_closed_header =
+            !self.closed_tabs.is_empty() && (!filtering || !closed_matched.is_empty());
+        enum Pick {
+            Open(usize),
+            Closed(usize),
         }
-        let keys = tab_search_keys(ui, search.has_focus(), cursor, matched.len());
+        // Closed comparisons stay in the Up/Down list even while the section is
+        // collapsed, so the keyboard can reach them; moving onto one expands it.
+        let mut picks = Vec::new();
+        for face in &matched {
+            picks.push(Pick::Open(face.index));
+        }
+        if show_closed_header {
+            for index in &closed_matched {
+                picks.push(Pick::Closed(*index));
+            }
+        }
+        // After dismiss the cursor is cleared; open on the current tab, not the first row.
+        let cursor_missing = ui.data(|d| d.get_temp::<usize>(cursor_id)).is_none();
+        let mut cursor: usize = if cursor_missing {
+            picks
+                .iter()
+                .position(|p| match p {
+                    Pick::Open(i) => *i == self.active && !self.showing_start,
+                    Pick::Closed(_) => false,
+                })
+                .unwrap_or(0)
+        } else {
+            ui.data(|d| d.get_temp(cursor_id)).unwrap_or(0)
+        };
+        if !picks.is_empty() {
+            cursor = cursor.min(picks.len() - 1);
+        }
+        let keys = tab_search_keys(ui, &search, cursor, picks.len());
         cursor = keys.cursor;
+        // Expand when the cursor is already on a closed row (including the
+        // common case of no open tabs left), not only after an arrow move.
+        if matches!(picks.get(cursor), Some(Pick::Closed(_))) {
+            expanded = true;
+            ui.data_mut(|d| d.insert_temp(expand_id, true));
+        }
+        let show_closed_rows = show_closed_header && (expanded || filtering);
         ui.data_mut(|d| {
             d.insert_temp(query_id, query);
             d.insert_temp(cursor_id, cursor);
         });
-        ui.label(
-            egui::RichText::new(trf(
-                "tab.match_count",
-                &[
-                    ("n", matched.len().to_string()),
-                    ("total", faces.len().to_string()),
-                ],
-            ))
-            .size(theme::size::small())
-            .color(pal(ui).text_dim),
-        );
         let mut action = OpenTabsAction::default();
         if keys.enter {
-            if let Some(face) = matched.get(cursor) {
-                action.activate = Some(face.index);
-                ui.close();
+            match picks.get(cursor) {
+                Some(Pick::Open(index)) => {
+                    action.activate = Some(*index);
+                    ui.close();
+                }
+                Some(Pick::Closed(index)) => {
+                    action.reopen = Some(*index);
+                    ui.close();
+                }
+                None => {}
             }
         }
-        if matched.is_empty() {
-            ui.label(tr("tab.no_match"));
-            return action;
+        // Enter blurs the field; keep the keyed highlight for that frame.
+        let search_focused = search.has_focus() || keys.enter;
+        // Scroll the keyed row into view on first open, not only after Up/Down.
+        let scroll_keyed = keys.moved || cursor_missing;
+        ui.label(
+            egui::RichText::new(tr("tab.open_tabs"))
+                .size(theme::size::caption())
+                .color(pal(ui).text_dim),
+        );
+        ui.add_space(2.0);
+        let row_h = 42.0 + theme::grow() * 0.6;
+        if matched.is_empty() && (filtering || !show_closed_header) {
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(tr("tab.no_match"))
+                    .size(theme::size::dense())
+                    .color(pal(ui).text_dim),
+            );
+        } else if !matched.is_empty() {
+            let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 12.0).max(140.0);
+            let closed_budget = if show_closed_rows {
+                (closed_matched.len() as f32 * (row_h + 2.0) + 8.0).min(200.0) + 32.0
+            } else if show_closed_header {
+                36.0
+            } else {
+                0.0
+            };
+            let list_h = (room - closed_budget).clamp(96.0, 380.0);
+            egui::ScrollArea::vertical()
+                .id_salt("open_tabs_list")
+                .max_height(list_h)
+                .auto_shrink([false, true])
+                .animated(false)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for face in &matched {
+                        let seen = self.tab_seen.get(&face.id).copied();
+                        let age = seen
+                            .map(|at| tab_age_label(at, age_now))
+                            .unwrap_or_else(|| tr("tab.just_now").to_string());
+                        let subtitle = tab_menu_subtitle(&tab_menu_place(face), &face.status, &age);
+                        let keyed = search_focused
+                            && matches!(picks.get(cursor), Some(Pick::Open(index)) if *index == face.index);
+                        let hit = switch_menu_row(
+                            ui,
+                            &MenuRow {
+                                salt: "open_tab_row",
+                                id: face.id,
+                                icon: face.icon,
+                                title: &face.name,
+                                subtitle: &subtitle,
+                                accessible: &face.accessible,
+                                tooltip: &face.tooltip,
+                                pinned: face.pinned,
+                                modified: face.modified,
+                                selected: face.index == self.active && !self.showing_start,
+                                keyed,
+                                pin: true,
+                                close: !face.pinned,
+                                scroll: keyed && scroll_keyed,
+                            },
+                        );
+                        if hit.pin {
+                            action.pin = Some(face.index);
+                        } else if hit.close {
+                            action.close = Some(face.index);
+                        } else if hit.activate {
+                            action.activate = Some(face.index);
+                            ui.close();
+                        }
+                    }
+                });
         }
-        let search_focused = search.has_focus();
-        let moved = keys.moved;
-        let p = pal(ui);
-        let active_index = self.active;
-        egui::ScrollArea::vertical()
-            .id_salt("open_tabs_list")
-            .max_height(list_h)
-            .auto_shrink([false, true])
-            .animated(false)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let row_width = ui.available_width();
-                let font = FontId::proportional(theme::size::dense());
-                let row_h = 32.0 + theme::grow();
-                let icon_w = theme::icon_px(14.0);
-                let action_w = theme::icon_px(20.0);
-                for (row, face) in matched.iter().enumerate() {
-                    let (slot, _) = ui.allocate_exact_size(vec2(row_width, row_h), Sense::hover());
-                    let pill = slot.shrink2(vec2(2.0, 1.0));
-                    let close_rect = egui::Rect::from_center_size(
-                        egui::pos2(pill.right() - 8.0 - action_w / 2.0, pill.center().y),
-                        egui::Vec2::splat(action_w),
-                    );
-                    let pin_rect = egui::Rect::from_center_size(
-                        egui::pos2(close_rect.left() - 2.0 - action_w / 2.0, pill.center().y),
-                        egui::Vec2::splat(action_w),
-                    );
-                    let body = egui::Rect::from_min_max(
-                        pill.min,
-                        egui::pos2(pin_rect.left(), pill.bottom()),
-                    );
-                    let button = ui.interact(
-                        body,
-                        egui::Id::unique(("open_tab_row", face.id)),
-                        Sense::click(),
-                    );
-                    let pin_resp = ui.interact(
-                        pin_rect,
-                        egui::Id::unique(("open_tab_pin", face.id)),
-                        Sense::click(),
-                    );
-                    let close_resp = ui.interact(
-                        close_rect,
-                        egui::Id::unique(("open_tab_close", face.id)),
-                        if face.pinned {
-                            Sense::hover()
-                        } else {
-                            Sense::click()
-                        },
-                    );
-                    let selected = face.index == active_index;
-                    let keyed = search_focused && row == cursor;
-                    let hovered = button.hovered() || pin_resp.hovered() || close_resp.hovered();
-                    paint_tab_surface(
-                        ui.painter(),
-                        pill,
-                        &p,
-                        TabSurface {
-                            document: false,
-                            active: selected,
-                            hovered,
-                            keyed,
-                            dragged: false,
-                            attached: false,
-                        },
-                    );
-                    button.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::Role::Button,
-                            true,
-                            selected,
-                            &face.accessible,
-                        )
-                    });
-                    pin_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            true,
-                            if face.pinned {
-                                tr("tab.unpin")
-                            } else {
-                                tr("tab.pin")
-                            },
-                        )
-                    });
-                    close_resp.widget_info(|| tab_end_info(face));
-                    let text_left = pill.left() + 10.0 + icon_w;
-                    let kind_font = FontId::proportional(theme::size::caption());
-                    let kind_w = tab_text_width(ui, &face.kind, &kind_font);
-                    let status_w = if face.status.is_empty() {
-                        0.0
-                    } else {
-                        tab_text_width(ui, &face.status, &kind_font) + 8.0
-                    };
-                    let end_actions = action_w * 2.0 + 12.0;
-                    let dot = if face.modified { 14.0 } else { 0.0 };
-                    let show_kind =
-                        pill.width() > 36.0 + icon_w + kind_w + end_actions + status_w + 48.0;
-                    let show_status = !face.status.is_empty()
-                        && pill.width()
-                            > 36.0
-                                + icon_w
-                                + status_w
-                                + end_actions
-                                + if show_kind { kind_w } else { 0.0 }
-                                + 40.0;
-                    let kind_slot = if show_kind { kind_w + 10.0 } else { 0.0 };
-                    let status_slot = if show_status { status_w } else { 0.0 };
-                    let text_w =
-                        (pin_rect.left() - 4.0 - dot - kind_slot - status_slot - text_left)
-                            .max(8.0);
-                    let visible = fit_tab_text(ui, &face.row_label, &font, text_w);
-                    let galley =
-                        egui::WidgetText::from(egui::RichText::new(visible).font(font.clone()))
-                            .into_galley(
-                                ui,
-                                Some(egui::TextWrapMode::Truncate),
-                                text_w,
-                                egui::TextStyle::Body,
-                            );
-                    let emphasized = selected || hovered || keyed;
-                    crate::ui::icons::paint(
-                        ui.painter(),
-                        egui::Rect::from_center_size(
-                            egui::pos2(pill.left() + 8.0 + icon_w / 2.0, pill.center().y),
-                            egui::Vec2::splat(icon_w),
-                        ),
-                        face.icon,
-                        if selected {
-                            p.accent
-                        } else if emphasized {
-                            p.text
-                        } else {
-                            p.text_dim
-                        },
-                    );
-                    ui.painter().galley(
-                        egui::pos2(text_left, pill.center().y - galley.size().y / 2.0),
-                        galley,
-                        if emphasized { p.text } else { p.text_dim },
-                    );
-                    let mut right = pin_rect.left() - 4.0 - dot;
-                    if show_kind {
-                        let kind = ui.painter().layout_no_wrap(
-                            face.kind.clone(),
-                            kind_font.clone(),
-                            p.text_dim,
-                        );
-                        right -= kind.size().x;
-                        ui.painter().galley(
-                            egui::pos2(right, pill.center().y - kind.size().y / 2.0),
-                            kind,
-                            p.text_dim,
-                        );
-                        right -= 8.0;
-                    }
-                    if show_status {
-                        let status =
-                            ui.painter()
-                                .layout_no_wrap(face.status.clone(), kind_font, p.text_dim);
-                        right -= status.size().x;
-                        ui.painter().galley(
-                            egui::pos2(right, pill.center().y - status.size().y / 2.0),
-                            status,
-                            p.text_dim,
-                        );
-                    }
-                    if face.modified {
-                        ui.painter().circle_filled(
-                            egui::pos2(pin_rect.left() - 8.0, pill.center().y),
-                            3.0,
-                            p.accent,
-                        );
-                    }
-                    let pin_label = if face.pinned {
-                        tr("tab.unpin")
-                    } else {
-                        tr("tab.pin")
-                    };
-                    if pin_resp.hovered() || pin_resp.has_focus() || face.pinned {
-                        if pin_resp.hovered() || pin_resp.has_focus() {
-                            ui.painter().circle_filled(
-                                pin_rect.center(),
-                                action_w * 0.46,
-                                p.control_pressed,
-                            );
-                        }
-                        crate::ui::icons::paint(
-                            ui.painter(),
-                            egui::Rect::from_center_size(
-                                pin_rect.center(),
-                                egui::Vec2::splat(theme::icon_px(12.0)),
-                            ),
-                            Icon::Pin,
-                            if face.pinned || pin_resp.hovered() {
-                                if face.pinned {
-                                    p.accent
-                                } else {
-                                    p.text
-                                }
-                            } else {
-                                p.text_dim
-                            },
-                        );
-                    } else if hovered || keyed || selected {
-                        crate::ui::icons::paint(
-                            ui.painter(),
-                            egui::Rect::from_center_size(
-                                pin_rect.center(),
-                                egui::Vec2::splat(theme::icon_px(12.0)),
-                            ),
-                            Icon::Pin,
-                            p.text_dim,
-                        );
-                    }
-                    let _ = pin_resp.clone().on_hover_text(if face.pinned {
-                        format!("{} — {}", tr("tab.pinned_tip"), pin_label)
-                    } else {
-                        pin_label.to_string()
-                    });
-                    if !face.pinned && (hovered || keyed || selected || close_resp.hovered()) {
-                        if close_resp.hovered() || close_resp.has_focus() {
-                            ui.painter().circle_filled(
-                                close_rect.center(),
-                                action_w * 0.46,
-                                p.control_pressed,
-                            );
-                        }
-                        crate::ui::icons::paint(
-                            ui.painter(),
-                            egui::Rect::from_center_size(
-                                close_rect.center(),
-                                egui::Vec2::splat(theme::icon_px(11.0)),
-                            ),
-                            Icon::Close,
-                            if close_resp.hovered() {
-                                p.text
-                            } else {
-                                p.text_dim
-                            },
-                        );
-                    }
-                    if !face.pinned {
-                        let _ = close_resp.clone().on_hover_text(Cmd::CloseTab.tip());
-                    }
-                    widgets::focus_ring(ui, &button, body, theme::radius::LG);
-                    widgets::focus_ring(ui, &pin_resp, pin_rect, theme::radius::LG);
-                    widgets::focus_ring(ui, &close_resp, close_rect, theme::radius::LG);
-                    if button.gained_focus() || (row == cursor && moved) {
-                        button.scroll_to_me(None);
-                    }
-                    let _ = button.clone().on_hover_text(&face.tooltip);
-                    if pin_resp.clicked() {
-                        action.pin = Some(face.index);
-                    } else if !face.pinned && close_resp.clicked() {
-                        action.close = Some(face.index);
-                        ui.close();
-                    } else if button.clicked() {
-                        action.activate = Some(face.index);
-                        ui.close();
-                    }
+        if show_closed_header {
+            ui.add_space(4.0);
+            ui.separator();
+            let header = closed_tabs_header(ui, show_closed_rows);
+            if header.clicked() && !matched.is_empty() {
+                expanded = !expanded;
+                ui.data_mut(|d| d.insert_temp(expand_id, expanded));
+                if !expanded {
+                    // Collapse leaves the cursor on an open tab so it does not
+                    // auto-expand again on the next frame.
+                    cursor = cursor.min(matched.len() - 1);
+                    ui.data_mut(|d| d.insert_temp(cursor_id, cursor));
                 }
-            });
+            }
+            let show_closed_rows = show_closed_header && (expanded || filtering);
+            if show_closed_rows {
+                let closed_h = (closed_matched.len() as f32 * (row_h + 2.0) + 8.0).min(200.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("closed_tabs_list")
+                    .max_height(closed_h)
+                    .auto_shrink([false, true])
+                    .animated(false)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        for index in &closed_matched {
+                            let tab = &self.closed_tabs[*index];
+                            let age = tab_age_label(tab.closed_at, age_now);
+                            let subtitle = tab_menu_subtitle(&tab.place, "", &age);
+                            let keyed = search_focused
+                                && matches!(picks.get(cursor), Some(Pick::Closed(i)) if i == index);
+                            let hit = switch_menu_row(
+                                ui,
+                                &MenuRow {
+                                    salt: "closed_tab_row",
+                                    id: tab.id,
+                                    icon: tab.icon,
+                                    title: &tab.name,
+                                    subtitle: &subtitle,
+                                    accessible: &tab.name,
+                                    tooltip: &tab.place,
+                                    pinned: false,
+                                    modified: false,
+                                    selected: false,
+                                    keyed,
+                                    pin: false,
+                                    close: false,
+                                    scroll: keyed && scroll_keyed,
+                                },
+                            );
+                            if hit.activate {
+                                action.reopen = Some(*index);
+                                ui.close();
+                            }
+                        }
+                    });
+            }
+        }
         action
     }
 
@@ -15591,15 +16650,6 @@ impl OxideMergeApp {
         }
     }
 
-    /// House control: show the start page and leave every open tab where it is.
-    fn start_page_button(&mut self, ui: &mut egui::Ui) {
-        if widgets::icon_button_toggle(ui, self.showing_start, Icon::Home, tr("tab.start"))
-            .clicked()
-        {
-            self.showing_start = true;
-        }
-    }
-
     fn vertical_tabs(&mut self, ui: &mut egui::Ui, rail: bool, can_expand: bool) -> TabOutcome {
         self.finish_tab_drag_reveal(ui);
         let mut outcome = TabOutcome::default();
@@ -15617,7 +16667,6 @@ impl OxideMergeApp {
         ui.set_width(ui.available_width());
         let n_tabs = self.tabs.len();
         let pins: Vec<bool> = self.tabs.iter().map(|t| t.pinned).collect();
-        let open = tr("menu.open").trim_end_matches(['.', '…']);
         if rail {
             ui.vertical_centered(|ui| {
                 let expand = widgets::icon_button_enabled(
@@ -15639,16 +16688,15 @@ impl OxideMergeApp {
                 {
                     self.edit_tab_presentation(|cfg| cfg.tab_layout = TabLayoutMode::Horizontal);
                 }
-                if n_tabs > 1
-                    && widgets::icon_button(
-                        ui,
-                        Icon::Search,
-                        &widgets::with_key(tr("tab.switcher"), Cmd::SwitchTabs.key()),
-                    )
-                    .on_hover_text(tr("tab.switcher_tip"))
-                    .clicked()
-                {
-                    self.open_switch_tabs(ui.ctx());
+                let search = widgets::icon_button(
+                    ui,
+                    Icon::ChevronDown,
+                    &widgets::with_key(tr("tab.switcher"), Cmd::SwitchTabs.key()),
+                )
+                .on_hover_text(tr("tab.switcher_tip"));
+                note_switcher_anchor(ui, search.interact_rect);
+                if search.clicked() {
+                    self.toggle_switcher(ui.ctx());
                 }
                 if !self.showing_start {
                     if let Some(tab) = self.tabs.get(self.active) {
@@ -15666,11 +16714,8 @@ impl OxideMergeApp {
                         );
                     }
                 }
-                self.start_page_button(ui);
-                if widgets::icon_button(ui, Icon::Plus, &widgets::with_key(open, Cmd::Open.key()))
-                    .clicked()
-                {
-                    outcome.new_tab = true;
+                if widgets::icon_button(ui, Icon::Plus, tr("tab.home")).clicked() {
+                    outcome.show_home = true;
                 }
             });
             return outcome;
@@ -15693,6 +16738,14 @@ impl OxideMergeApp {
                 row.bottom(),
             ),
         );
+        // The keyboard shortcut opens the same menu when the strip button is not on screen.
+        note_switcher_anchor(
+            ui,
+            egui::Rect::from_min_size(
+                header.left_top(),
+                egui::vec2(header.height(), header.height()),
+            ),
+        );
         let mut buttons = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(header)
@@ -15712,16 +16765,9 @@ impl OxideMergeApp {
         {
             self.edit_tab_presentation(|cfg| cfg.tab_layout = TabLayoutMode::Horizontal);
         }
-        if widgets::icon_button(
-            &mut buttons,
-            Icon::Plus,
-            &widgets::with_key(open, Cmd::Open.key()),
-        )
-        .clicked()
-        {
-            outcome.new_tab = true;
+        if widgets::icon_button(&mut buttons, Icon::Plus, tr("tab.home")).clicked() {
+            outcome.show_home = true;
         }
-        self.start_page_button(&mut buttons);
         let title = egui::Rect::from_min_max(
             header.min,
             egui::pos2(
@@ -15791,11 +16837,18 @@ impl OxideMergeApp {
             });
         }
         ui.data_mut(|d| d.insert_temp(query_id, query.clone()));
-        let mut cursor: usize = ui.data(|d| d.get_temp(cursor_id)).unwrap_or(0);
+        // Prefer the current tab when the list has no saved cursor yet.
+        let mut cursor: usize = match ui.data(|d| d.get_temp::<usize>(cursor_id)) {
+            Some(c) => c,
+            None => matched
+                .iter()
+                .position(|face| face.index == self.active && !self.showing_start)
+                .unwrap_or(0),
+        };
         if !matched.is_empty() {
             cursor = cursor.min(matched.len() - 1);
         }
-        let keys = tab_search_keys(ui, search.has_focus(), cursor, matched.len());
+        let keys = tab_search_keys(ui, &search, cursor, matched.len());
         cursor = keys.cursor;
         ui.data_mut(|d| d.insert_temp(cursor_id, cursor));
         if keys.enter {
@@ -16231,7 +17284,7 @@ impl OxideMergeApp {
         let p = pal(ui);
         let mut close: Option<usize> = None;
         let mut activate: Option<usize> = None;
-        let mut new_tab = false;
+        let mut show_home = false;
         let mut tab_cmd: Option<Cmd> = None;
         let mut recovery_toggle: Option<usize> = None;
         let mut pin_toggle: Option<usize> = None;
@@ -16247,14 +17300,13 @@ impl OxideMergeApp {
         // One brief basename line; folder / path detail is on hover.
         let tab_height = theme::density::tab();
         let mut active_span: Option<egui::Rect> = None;
-        // Tabs start on the left; open / layout controls stay on the right.
+        // Chrome-style: pull-down on the left; tabs; + opens Home (start page); layout.
         let row = ui.allocate_ui_with_layout(
             vec2(ui.available_width(), tab_height),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let spacing_x = ui.spacing().item_spacing.x;
-                let open = tr("menu.open").trim_end_matches(['.', '…']);
                 let state_id = egui::Id::unique("tab_strip_scroll_metrics");
                 let (offset, _width, max): (f32, f32, f32) =
                     ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
@@ -16291,22 +17343,15 @@ impl OxideMergeApp {
                 // Last frame's hidden count: idle icon vs stable overflowing reservation.
                 let hidden_id = egui::Id::unique("tab_strip_hidden_count");
                 let hidden_prev: usize = ui.data(|d| d.get_temp(hidden_id)).unwrap_or(0);
-                let switcher_w = if n_tabs > 1 {
-                    switcher_trail_slot_width(ui, hidden_prev, n_tabs)
-                } else {
-                    0.0
-                };
-                // Room kept for the start page, Open, and vertical layout on the right,
-                // plus Open tabs when more than one comparison is open.
-                let trail = if n_tabs > 1 {
-                    switcher_w + 3.0 * icon_btn + 4.0 * spacing_x
-                } else {
-                    3.0 * icon_btn + 3.0 * spacing_x
-                };
+                let switcher_w = switcher_trail_slot_width(ui, hidden_prev, n_tabs);
+                // Chrome: [▼] [tabs…] [+] …… [layout]. + follows the tabs; layout stays right.
+                // Leading includes the XS gap after the pull-down (plus item spacing on both sides).
+                let leading = switcher_w + spacing_x + theme::space::XS as f32 + spacing_x;
+                let trail = 2.0 * icon_btn + 2.0 * spacing_x;
                 // Debounce the row's outer width, not strip avail: Open-tabs
                 // collapsing must not re-reveal and yank the strip.
                 let row_w = ui.available_width();
-                let avail = (row_w - trail).max(1.0);
+                let max_avail = (row_w - leading - trail).max(1.0);
                 // Reveal again after the window width settles (not every resize frame).
                 // An arrow appearing must not do it: that follows a page scroll
                 // and would pull the current tab back over the page.
@@ -16315,7 +17360,7 @@ impl OxideMergeApp {
                     self.invalidate_tab_reveal();
                 }
                 let slot_w = scroll_btn + spacing_x;
-                let strip_both = (avail - 2.0 * slot_w).max(1.0);
+                let strip_both = (max_avail - 2.0 * slot_w).max(1.0);
                 let laid_both = tabs::layout_strip(
                     &preferred,
                     strip_both,
@@ -16325,6 +17370,21 @@ impl OxideMergeApp {
                 );
                 let content_both = tabs::strip_content_width(&laid_both.widths, tabs::TAB_GAP);
                 let overflows = laid_both.scrolls && content_both > strip_both + 0.5;
+                // When tabs fit, shrink the strip to their width so + sits next to the last tab.
+                let avail = if overflows {
+                    max_avail
+                } else {
+                    let laid_fit = tabs::layout_strip(
+                        &preferred,
+                        max_avail,
+                        tabs::TAB_GAP,
+                        &mins,
+                        Some(self.active),
+                    );
+                    tabs::strip_content_width(&laid_fit.widths, tabs::TAB_GAP)
+                        .min(max_avail)
+                        .max(1.0)
+                };
                 // Use the scroll area's last metrics so a guessed strip width cannot
                 // leave the forward arrow enabled after the strip has hit the end.
                 // A sliced left stub is the *…* mark's job, not a lit chevron — that
@@ -16345,8 +17405,18 @@ impl OxideMergeApp {
                 let mut active_fully_right = false;
                 let mut dragging_tab = false;
                 let mut strip_vel_x = 0.0_f32;
-                // Exact width so the strip region stays on the left instead of
-                // shrink-wrapping against the trailing controls.
+                // Chrome-style pull-down on the left, then a small gap before the tabs.
+                let (switch_resp, switch_rect) = {
+                    let (resp, rect) = switch_tabs_button(ui, switcher_w, tab_height);
+                    note_switcher_anchor(ui, resp.interact_rect);
+                    if resp.clicked() {
+                        self.toggle_switcher(ui.ctx());
+                    }
+                    (resp, rect)
+                };
+                ui.add_space(theme::space::XS as f32);
+                // Strip only as wide as the tabs (or the scroll viewport when overflowing),
+                // so + sits next to the last tab like Chrome.
                 let (region_rect, _) =
                     ui.allocate_exact_size(vec2(avail, tab_height), Sense::hover());
                 let mut region = ui.new_child(
@@ -16589,8 +17659,24 @@ impl OxideMergeApp {
                                     } else {
                                         rect
                                     };
-                                    let resp =
-                                        ui.interact(tab_target, tab_id, Sense::click_and_drag());
+                                    // Clickable hits stay inside the strip and clear of edge
+                                    // … chrome. Off-band tabs keep their layout rect for a11y
+                                    // lists only (not clickable, so they cannot cover arrows).
+                                    let edge_pad = if overflows {
+                                        TAB_EDGE_STUB_MAX.min(slot.width() * 0.25)
+                                    } else {
+                                        0.0
+                                    };
+                                    let hit_slot = egui::Rect::from_min_max(
+                                        egui::pos2(slot.left() + edge_pad, slot.top()),
+                                        egui::pos2(slot.right() - edge_pad, slot.bottom()),
+                                    );
+                                    let tab_hit = tab_target.intersect(hit_slot);
+                                    let resp = if tab_hit.width() > 1.0 {
+                                        ui.interact(tab_hit, tab_id, Sense::click_and_drag())
+                                    } else {
+                                        ui.interact(rect, tab_id, Sense::focusable_noninteractive())
+                                    };
                                     // Visible label is the filename; a11y keeps path / pin /
                                     // unsaved / status (same as Open tabs).
                                     resp.widget_info(|| {
@@ -16616,15 +17702,23 @@ impl OxideMergeApp {
                                         dragging_tab = true;
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                                     }
-                                    let close_resp = ui.interact(
-                                        close_rect,
-                                        close_id,
-                                        if close_ok && !face.pinned {
-                                            Sense::click()
+                                    let close_hit = close_rect.intersect(hit_slot);
+                                    let close_resp =
+                                        if close_ok && !face.pinned && close_hit.width() > 0.5 {
+                                            ui.interact(close_hit, close_id, Sense::click())
+                                        } else if close_hit.width() > 0.5 {
+                                            ui.interact(
+                                                close_hit,
+                                                close_id,
+                                                Sense::focusable_noninteractive(),
+                                            )
                                         } else {
-                                            Sense::hover()
-                                        },
-                                    );
+                                            ui.interact(
+                                                egui::Rect::NOTHING,
+                                                close_id,
+                                                Sense::focusable_noninteractive(),
+                                            )
+                                        };
                                     close_resp.widget_info(|| tab_end_info(face));
                                     let painter = ui.painter();
                                     let hovered = resp.hovered() || close_resp.hovered();
@@ -17096,32 +18190,20 @@ impl OxideMergeApp {
                 if take_tab_edge_click(ui) {
                     activate = None;
                 }
-                // Trailing controls stay on the right of the row.
-                let mut switch_resp = None;
-                let mut switch_rect = egui::Rect::NOTHING;
-                if n_tabs > 1 {
-                    let (resp, rect) = switch_tabs_button(ui, switcher_w, tab_height);
-                    if resp.clicked() {
-                        // Accent when the current tab is off-strip is a cue only;
-                        // the click always opens the switcher.
-                        self.open_switch_tabs(ui.ctx());
-                    }
-                    switch_rect = rect;
-                    switch_resp = Some(resp);
+                // + immediately after the last tab (Chrome new-tab).
+                if widgets::icon_button(ui, Icon::Plus, tr("tab.home")).clicked() {
+                    show_home = true;
                 }
-                self.start_page_button(ui);
-                if widgets::icon_button(ui, Icon::Plus, &widgets::with_key(open, Cmd::Open.key()))
-                    .clicked()
-                {
-                    new_tab = true;
+                // Remaining room, then vertical-layout at the far right.
+                let rest = (ui.available_width() - icon_btn - spacing_x).max(0.0);
+                if rest > 0.5 {
+                    ui.allocate_exact_size(vec2(rest, tab_height), Sense::hover());
                 }
                 if widgets::icon_button(ui, Icon::TabsVertical, tr("tab.layout_vertical")).clicked()
                 {
                     self.edit_tab_presentation(|cfg| cfg.tab_layout = TabLayoutMode::Vertical);
                 }
-                if let Some(resp) = switch_resp.as_ref() {
-                    paint_switch_tabs_chip(ui, switch_rect, resp, hidden_now, active_off);
-                }
+                paint_switch_tabs_chip(ui, switch_rect, &switch_resp, hidden_now, active_off);
                 ui.data_mut(|d| d.insert_temp(hidden_id, hidden_now));
             },
         );
@@ -17153,7 +18235,7 @@ impl OxideMergeApp {
             TabOutcome {
                 close,
                 activate,
-                new_tab,
+                show_home,
                 tab_cmd,
                 recovery_toggle,
                 pin_toggle,
@@ -17260,11 +18342,11 @@ impl OxideMergeApp {
                 crate::ui::icons::paint(ui.painter(), r, Icon::Globe, p.text_dim);
                 // Focus mode hides the tab bar, so the way out and the tab switcher live here.
                 if self.focus_diff {
-                    if self.tabs.len() > 1 {
-                        let tip = widgets::with_key(tr("tab.switcher_tip"), Cmd::SwitchTabs.key());
-                        if widgets::icon_button(ui, Icon::TabsVertical, &tip).clicked() {
-                            open_switch = true;
-                        }
+                    let tip = widgets::with_key(tr("tab.switcher_tip"), Cmd::SwitchTabs.key());
+                    let button = widgets::icon_button(ui, Icon::ChevronDown, &tip);
+                    note_switcher_anchor(ui, button.interact_rect);
+                    if button.clicked() {
+                        open_switch = true;
                     }
                     let tip = widgets::with_key(tr("cmd.focus_diff_tip"), Cmd::FocusDiff.key());
                     if widgets::icon_button(ui, Icon::Fold, &tip).clicked() {
@@ -17352,6 +18434,24 @@ impl OxideMergeApp {
                             .clicked()
                             {
                                 conflict = true;
+                            }
+                            if widgets::ghost_icon_button(
+                                ui,
+                                Icon::Compare,
+                                tr("start.task_revisions"),
+                            )
+                            .on_hover_text(tr("hint.compare_revisions"))
+                            .clicked()
+                            {
+                                // The current folder when it is in a working copy; not `/`, as
+                                // when started from a desktop.
+                                let here = std::env::current_dir()
+                                    .ok()
+                                    .filter(|d| vcs::Vcs::detect(d).is_some())
+                                    .map(|d| d.display().to_string())
+                                    .unwrap_or_default();
+                                self.revisions_dlg =
+                                    Some(super::revisions_dialog::RevisionsDialog::new(here));
                             }
                             if widgets::ghost_icon_button(ui, Icon::Globe, tr("start.task_remote"))
                                 .on_hover_text(tr("menu.open_remote").trim_end_matches(['.', '…']))
@@ -17531,7 +18631,13 @@ impl OxideMergeApp {
             self.open_recent(paths);
         }
         if let Some(paths) = edit {
-            self.open_dlg = Some(self.recent_open_dialog(paths));
+            match crate::core::revisions::Request::from_recent(&paths) {
+                Some(req) => {
+                    self.revisions_dlg =
+                        Some(super::revisions_dialog::RevisionsDialog::from_request(&req));
+                }
+                None => self.open_dlg = Some(self.recent_open_dialog(paths)),
+            }
         }
         if let Some(paths) = remove {
             self.cfg.remove_recent_compare(&paths);
@@ -17578,50 +18684,182 @@ impl OxideMergeApp {
         }
     }
 
-    /// Centered searchable open-tab overview (Switch tab).
+    /// The tab search menu is always available (uniform pull-down).
+    fn switcher_available(&self) -> bool {
+        true
+    }
+
+    /// Opens the tab search menu. A second call while it is open leaves it open;
+    /// the button uses [`Self::toggle_switcher`].
     fn open_switch_tabs(&mut self, ctx: &egui::Context) {
-        if self.tabs.len() < 2 {
-            return;
+        if !self.switch_tabs {
+            self.switcher_prior_focus = ctx.memory(|m| m.focused());
+            // Freeze relative times for the life of this open.
+            self.switcher_opened_at = Some(std::time::Instant::now());
         }
-        self.switcher_prior_focus = ctx.memory(|m| m.focused());
         self.switch_tabs = true;
     }
 
+    fn toggle_switcher(&mut self, ctx: &egui::Context) {
+        if self.switch_tabs {
+            self.dismiss_switcher(ctx, true);
+        } else {
+            self.open_switch_tabs(ctx);
+        }
+    }
+
+    fn dismiss_switcher(&mut self, ctx: &egui::Context, restore_focus: bool) {
+        self.switch_tabs = false;
+        self.switcher_opened_at = None;
+        clear_open_tabs_search(ctx);
+        if restore_focus {
+            if let Some(id) = self.switcher_prior_focus.take() {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        } else {
+            self.switcher_prior_focus = None;
+        }
+    }
+
+    /// Remembers `tab` so the search menu can open it again, when its files
+    /// (or its revision identity) will still be there after it is dropped.
+    fn remember_closed_tab(&mut self, tab: &Tab) {
+        let id = tab.id;
+        let Some(recent) = reopen_key(tab, |path| self.is_staged(path)) else {
+            self.tab_seen.remove(&id);
+            return;
+        };
+        let title = tab.title();
+        let paths = tab.paths();
+        let (name, _) = tab_label(&title, &paths);
+        let kind = tab_kind_label(&tab.content);
+        let place = if paths.is_empty() {
+            kind.clone()
+        } else {
+            let parents: Vec<String> = paths
+                .iter()
+                .map(|path| menu_parent(&path.display().to_string()))
+                .collect();
+            if parents.iter().all(|parent| parent == &parents[0]) {
+                parents.into_iter().next().unwrap_or(kind)
+            } else {
+                parents.join(" ↔ ")
+            }
+        };
+        let haystack = format!("{title}\n{name}\n{place}\n{}", recent.join("\n"));
+        self.closed_tabs.retain(|closed| closed.recent != recent);
+        self.next_closed_id = self.next_closed_id.wrapping_add(1);
+        self.closed_tabs.insert(
+            0,
+            ClosedTab {
+                id: self.next_closed_id,
+                name,
+                place,
+                icon: tab.icon(),
+                haystack,
+                closed_at: std::time::Instant::now(),
+                recent,
+                read_only: tab_read_only_flags(tab),
+                output: merge_output_path(tab).map(|p| p.display().to_string()),
+            },
+        );
+        self.closed_tabs.truncate(12);
+        self.tab_seen.remove(&id);
+    }
+
+    /// Opens `entry` again. Returns whether it left the closed list (opened,
+    /// activated, or a revision/remote flow started). A failed path open leaves
+    /// the entry so the user can try again from Recently closed.
+    fn reopen_closed(&mut self, entry: &ClosedTab) -> bool {
+        if let Some(i) = self.tab_for_recent(&entry.recent) {
+            self.activate_tab(i);
+            return true;
+        }
+        if crate::core::revisions::Request::from_recent(&entry.recent).is_some()
+            || entry
+                .recent
+                .iter()
+                .any(|path| remote_scheme(path).is_some())
+        {
+            self.open_recent(entry.recent.clone());
+            return true;
+        }
+        match self.open_quietly(
+            OpenRequest {
+                paths: entry.recent.iter().map(PathBuf::from).collect(),
+                read_only: entry.read_only.clone(),
+                output: entry.output.as_ref().map(PathBuf::from),
+                ..Default::default()
+            },
+            Some(entry.recent.clone()),
+        ) {
+            Opened::Failed(e) => {
+                self.error(e);
+                false
+            }
+            // Background open or archive password: keep the entry until the
+            // comparison actually opens (`forget_closed_matching`) or fails.
+            Opened::Pending => false,
+            Opened::Done => true,
+        }
+    }
+
+    /// Pull-down tab search, under the Switch tab button.
     fn switch_tabs_ui(&mut self, ctx: &egui::Context) {
+        if !self.switcher_available() {
+            if self.switch_tabs {
+                self.dismiss_switcher(ctx, true);
+            }
+            return;
+        }
         if !self.switch_tabs {
             return;
         }
-        if self.tabs.len() < 2 {
-            self.switch_tabs = false;
-            self.switcher_prior_focus = None;
-            return;
-        }
-        let mut close = false;
-        let mut action = OpenTabsAction::default();
-        let response = widgets::modal(ctx, egui::Id::unique("switch_tabs")).show(ctx, |ui| {
-            // Wider than SMALL so status chips and pin/close controls fit.
-            widgets::fixed_dialog(ui, widgets::dialog_size::FORM);
-            if widgets::dialog_title_info(ui, tr("tab.switcher")) {
-                close = true;
-            }
-            // List fills the fixed dialog width edge-to-edge.
-            let next = self.open_tabs_popup(ui);
-            if next.activate.is_some() || next.close.is_some() {
-                close = true;
-            }
-            action = next;
+        let anchor = switcher_anchor_rect(ctx).unwrap_or_else(|| {
+            let bounds = ctx.content_rect();
+            egui::Rect::from_min_size(
+                egui::pos2(
+                    (bounds.right() - 40.0).max(bounds.left()),
+                    bounds.top() + 28.0,
+                ),
+                egui::vec2(32.0, 28.0),
+            )
         });
-        if close || response.should_close() {
-            self.switch_tabs = false;
-            clear_open_tabs_search(ctx);
-            // Activating a tab moves focus into that comparison; otherwise put it back.
-            if action.activate.is_none() {
-                if let Some(id) = self.switcher_prior_focus.take() {
-                    ctx.memory_mut(|m| m.request_focus(id));
-                }
-            } else {
-                self.switcher_prior_focus = None;
-            }
+        let width = (ctx.content_rect().width() - 24.0).clamp(320.0, 420.0);
+        let colors = theme::palette(self.cfg.dark_mode);
+        let style = ctx.global_style();
+        let frame = egui::Frame::popup(&style)
+            .fill(colors.menu_background)
+            .stroke(Stroke::new(1.0, colors.border))
+            .corner_radius(theme::radius::LG)
+            .inner_margin(Margin::symmetric(8, 6));
+        let mut action = OpenTabsAction::default();
+        let id = egui::Id::unique("switch_tabs_popup");
+        // A local flag: `open_bool` borrows for the whole popup, and the menu
+        // reads the open tabs while it is shown.
+        let mut open = true;
+        egui::Popup::new(
+            id,
+            ctx.clone(),
+            anchor,
+            egui::LayerId::new(egui::Order::Foreground, id),
+        )
+        .open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(4.0)
+        .width(width)
+        .frame(frame)
+        .layout(Layout::top_down(Align::Min))
+        .show(|ui| {
+            ui.set_min_width((width - 16.0).max(280.0));
+            action = self.open_tabs_popup(ui);
+        });
+        self.switch_tabs = open;
+        let reopen = action.reopen;
+        let restore = action.activate.is_none() && reopen.is_none();
+        if !self.switch_tabs {
+            self.dismiss_switcher(ctx, restore);
         }
         if let Some(i) = action.pin {
             self.toggle_pin(i);
@@ -17631,6 +18869,17 @@ impl OxideMergeApp {
         }
         if let Some(i) = action.activate {
             self.activate_tab(i);
+        }
+        if let Some(i) = reopen {
+            if i < self.closed_tabs.len() {
+                let entry = self.closed_tabs[i].clone();
+                if self.reopen_closed(&entry) {
+                    // Done may already have dropped it via forget_closed_matching.
+                    if let Some(at) = self.closed_tabs.iter().position(|c| c.id == entry.id) {
+                        self.closed_tabs.remove(at);
+                    }
+                }
+            }
         }
     }
 
@@ -19779,8 +21028,15 @@ impl OxideMergeApp {
                         let mut err = None;
                         let mut saved = Vec::new();
                         for i in 0..self.tabs.len() {
+                            // An unmodified tab has nothing to save. A 3-way result that was
+                            // never edited can still be finalized, and that save asks before
+                            // it replaces an input: quitting must not start that question.
+                            if !self.tabs[i].is_modified() {
+                                continue;
+                            }
                             if let Err(e) = self.tabs[i].save() {
                                 err = Some(e.to_string());
+                                self.active = i;
                             }
                             // What was written is uploaded even when another side failed.
                             saved.push(self.tabs[i].id);
@@ -19973,6 +21229,8 @@ impl OxideMergeApp {
             || self.stats_dlg.is_some()
             || self.diagnostics_dlg.is_some()
             || self.git_dlg.is_some()
+            || self.revisions_dlg.is_some()
+            || self.revisions_load.is_some()
             || self.rule_dlg.is_some()
             || self.palette.is_some()
             || self.help
@@ -20486,6 +21744,8 @@ impl eframe::App for OxideMergeApp {
             || self.stats_dlg.is_some()
             || self.diagnostics_dlg.is_some()
             || self.git_dlg.is_some()
+            || self.revisions_dlg.is_some()
+            || self.revisions_load.is_some()
             || self.rule_dlg.is_some()
             || self.save_job.is_some()
             || self.run_job.is_some()
@@ -20596,7 +21856,7 @@ impl eframe::App for OxideMergeApp {
             self.toggle_focus_diff();
         }
         if open_switch {
-            self.open_switch_tabs(ctx);
+            self.toggle_switcher(ctx);
         }
 
         let colors = theme::colors(self.cfg.dark_mode);
@@ -20814,6 +22074,8 @@ impl eframe::App for OxideMergeApp {
         self.manage_workspaces_dialog(ctx);
         self.poll_clipboard(ctx);
         self.git_dialog(ctx);
+        self.revisions_dialog(ctx);
+        self.revisions_load_dialog(ctx);
         if let Some(r) = &mut self.sync_recovery {
             if !r.show(ctx) {
                 let changed = r.changed;

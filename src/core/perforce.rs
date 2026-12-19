@@ -8,9 +8,11 @@
 
 use super::git;
 use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The most a captured revision may hold, as for the other systems.
 const MAX_BYTES: u64 = 8 << 30;
@@ -36,9 +38,75 @@ fn command(dir: &Path, args: &[&str]) -> std::process::Command {
     cmd
 }
 
-/// What `p4` printed, or why it failed, said plainly when that is a sign-in or a server.
+/// What `p4` printed on stdout, or why it failed. Many p4 errors (access denied, a cutoff
+/// at `maxResults`, a path not in the client view) still exit 0 and only write stderr.
 fn run(dir: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>> {
-    git::run_cancellable(command(dir, args), cancel).map_err(explain)
+    let (stdout, stderr) = output(command(dir, args), cancel).map_err(explain)?;
+    if !stderr_ok(&stderr) {
+        bail!("{}", first_line(&stderr));
+    }
+    Ok(stdout)
+}
+
+fn output(mut cmd: Command, cancel: &AtomicBool) -> Result<(Vec<u8>, String)> {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("{program} could not be started"))?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("{program} was stopped");
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+    if !status.success() {
+        let msg = first_line(&stderr);
+        bail!(
+            "{}",
+            if msg.is_empty() {
+                format!("{program} failed")
+            } else {
+                msg
+            }
+        );
+    }
+    Ok((stdout, stderr))
+}
+
+fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+fn first_line(text: &str) -> String {
+    text.lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or(text)
+        .trim()
+        .to_string()
+}
+
+/// Empty stderr, or a listing that simply found nothing.
+fn stderr_ok(stderr: &str) -> bool {
+    let t = stderr.trim();
+    t.is_empty() || t.contains("no such file") || t.contains("not in label")
 }
 
 fn explain(e: anyhow::Error) -> anyhow::Error {
@@ -120,39 +188,161 @@ fn records(out: &[u8]) -> Vec<HashMap<String, String>> {
     all
 }
 
-/// Whether `path` names a place in the depot (`//depot/…`) rather than a local file: a
-/// `//server/share` path that exists here (Windows) is local.
+/// Whether `path` names a place in the depot (`//depot/…`) rather than a local file.
+/// On Unix `//depot` is the same path as `/depot`, so a `//` spelling is always a depot
+/// path. On Windows a `//server/share` that exists here is a UNC path, not the depot.
 pub fn is_depot_path(path: &Path) -> bool {
-    path.to_string_lossy().starts_with("//") && std::fs::symlink_metadata(path).is_err()
+    let s = path.to_string_lossy();
+    let depot = s.starts_with("//") && !s.starts_with("///");
+    #[cfg(windows)]
+    {
+        depot && std::fs::symlink_metadata(path).is_err()
+    }
+    #[cfg(not(windows))]
+    {
+        depot
+    }
+}
+
+/// A depot filespec: each name escaped, and `/...` on a folder.
+fn depot_spec(path: &Path, folder: bool) -> String {
+    let raw = path.display().to_string().replace('\\', "/");
+    // A path copied from `p4 files` already has `@ # * %` escaped. Unescape first so
+    // that form and the plain name both become the filespec Perforce reads.
+    let raw = unescape(raw.trim_end_matches('/'));
+    let mut spec = escape(&raw);
+    if folder {
+        spec.push_str("/...");
+    }
+    spec
 }
 
 /// The depot path of local `path` (with `/...` for a folder), from the workspace mapping.
 fn depot_of(path: &Path, folder: bool, cancel: &AtomicBool) -> Result<String> {
-    let dir = if folder {
-        path
-    } else {
-        path.parent().unwrap_or(path)
-    };
-    let mut spec = escape(&path.display().to_string());
-    if folder {
-        spec.push_str("/...");
+    let dir = work_dir(path);
+    // Query the path itself, not `path/...`: a wildcard `where` lists every mapped file,
+    // and the last of those is one file, not the folder.
+    let spec = escape(&path.display().to_string());
+    let out = run(&dir, &["-ztag", "where", &spec], cancel)?;
+    // Later client-view lines override earlier ones: a trailing unmap means the path
+    // is not in the workspace, even if an earlier line mapped it.
+    let last = records(&out).into_iter().next_back();
+    let depot = match last {
+        Some(r) if r.contains_key("unmap") => None,
+        Some(r) => r.get("depotFile").cloned(),
+        None => None,
     }
-    let out = run(dir, &["-ztag", "where", &spec], cancel)?;
-    records(&out)
-        .into_iter()
-        .rev()
-        // a line starting `-` maps the path out of the workspace
-        .find(|r| !r.contains_key("unmap"))
-        .and_then(|r| r.get("depotFile").cloned())
-        .with_context(|| format!("{} is not mapped in the Perforce workspace", path.display()))
+    .with_context(|| format!("{} is not mapped in the Perforce workspace", path.display()))?;
+    if folder {
+        let root = depot.trim_end_matches('/');
+        if root.ends_with("/...") || root.ends_with("...") {
+            Ok(root.to_string())
+        } else {
+            Ok(format!("{root}/..."))
+        }
+    } else {
+        Ok(depot)
+    }
+}
+
+/// Indices of paths that cannot sit together on a volume that folds names: two files
+/// whose names fold to one, or a file and a folder (`Readme` and `readme/notes.txt`).
+fn folded_out<'a>(
+    rels: impl IntoIterator<Item = &'a str>,
+    fold: super::folder::NameFold,
+) -> HashSet<usize> {
+    let mut claims: HashMap<String, HashMap<String, HashSet<usize>>> = HashMap::new();
+    for (i, rel) in rels.into_iter().enumerate() {
+        let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+        for len in 1..=parts.len() {
+            let spelling = parts[..len].join("/");
+            claims
+                .entry(fold.key(&spelling))
+                .or_default()
+                .entry(spelling)
+                .or_default()
+                .insert(i);
+        }
+    }
+    let mut collided = HashSet::new();
+    for spellings in claims.values() {
+        if spellings.len() > 1 {
+            for entries in spellings.values() {
+                collided.extend(entries.iter().copied());
+            }
+        }
+    }
+    collided
 }
 
 /// Whether one name of a depot path is safe to write under the copy.
 fn safe_name(rel: &str) -> bool {
-    !rel.is_empty()
-        && rel
-            .split('/')
-            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(['\\', ':', '\0']))
+    // `\` and `:` are legal in a Unix temp name and still wrong for a depot
+    // relative path: they are path syntax on Windows, and the export must be
+    // writable on either.
+    !rel.contains(['\\', ':']) && git::export_path_bytes_ok(rel.as_bytes())
+}
+
+/// Local paths for many depot files, in as few `p4 where` calls as the command line allows.
+fn where_locals(
+    dir: &Path,
+    depot_files: &[String],
+    cancel: &AtomicBool,
+) -> Result<Vec<(String, Option<PathBuf>)>> {
+    let mut out = Vec::with_capacity(depot_files.len());
+    // Stay well under a Windows command-line limit; each filespec is escaped.
+    for chunk in depot_files.chunks(40) {
+        let specs: Vec<String> = chunk.iter().map(|f| escape(&unescape(f))).collect();
+        let mut args = vec!["-ztag".to_string(), "where".to_string()];
+        args.extend(specs);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let printed = run(dir, &arg_refs, cancel)?;
+        let recs = records(&printed);
+        // One filespec can print several mapping lines; the last one wins, as for a single query.
+        let mut by_depot: HashMap<String, Option<PathBuf>> = HashMap::new();
+        for r in recs {
+            let Some(depot) = r.get("depotFile").cloned() else {
+                continue;
+            };
+            let mapped = if r.contains_key("unmap") {
+                None
+            } else {
+                r.get("path").map(PathBuf::from)
+            };
+            by_depot.insert(depot.clone(), mapped.clone());
+            by_depot.insert(unescape(&depot), mapped);
+        }
+        for file in chunk {
+            let local = by_depot
+                .get(file)
+                .cloned()
+                .or_else(|| by_depot.get(&unescape(file)).cloned())
+                .flatten();
+            out.push((file.clone(), local));
+        }
+    }
+    Ok(out)
+}
+
+/// `file` relative to workspace folder `root`, as a `/` path.
+fn rel_under_path(file: &Path, root: &Path) -> Option<String> {
+    let root = super::git::canonical_path(root).unwrap_or_else(|_| root.to_path_buf());
+    let file = super::git::canonical_path(file).unwrap_or_else(|_| file.to_path_buf());
+    let file = file.to_string_lossy().replace('\\', "/");
+    let root = root.to_string_lossy().replace('\\', "/");
+    let root = root.trim_end_matches('/');
+    let prefix = format!("{root}/");
+    rel_under(&file, &prefix)
+}
+
+/// `file` relative to `prefix`, ignoring ASCII case so a case-insensitive server's
+/// stored spelling still matches the path the user asked for.
+fn rel_under(file: &str, prefix: &str) -> Option<String> {
+    if prefix.len() > file.len() || !file.is_char_boundary(prefix.len()) {
+        return None;
+    }
+    let (head, tail) = file.split_at(prefix.len());
+    head.eq_ignore_ascii_case(prefix).then(|| tail.to_string())
 }
 
 /// The folder a command runs in: the file's folder, or the current folder for a depot path.
@@ -162,7 +352,7 @@ fn work_dir(path: &Path) -> PathBuf {
     } else if path.is_dir() {
         path.to_path_buf()
     } else {
-        path.parent().map(Path::to_path_buf).unwrap_or_default()
+        super::git::existing_dir(path.parent().unwrap_or(path))
     }
 }
 
@@ -176,21 +366,44 @@ pub struct Copy {
     pub skipped: Vec<String>,
 }
 
-/// Whether `path` is a folder: one here, or in the depot one with files under it at any of
-/// `revs`, so that a folder not there yet at one of them is an empty folder on that side, not a
-/// file.
+/// Whether two-revision capture of `path` is a folder: one any of `revs` has as a folder.
+/// The working copy is not one of those revisions, so a file or folder there does not decide.
+/// A file in one revision and a folder in another is an error.
 pub fn is_folder(path: &Path, revs: &[&str], cancel: &AtomicBool) -> Result<bool> {
-    if !is_depot_path(path) {
-        return Ok(path.is_dir());
-    }
-    let dir = work_dir(path);
+    let mut sides = Vec::new();
     for rev in revs {
-        let spec = format!("{}/...{}", path.display(), rev_suffix(rev)?);
-        if !files(&dir, &spec, cancel)?.is_empty() {
-            return Ok(true);
-        }
+        sides.push((*rev, node_at_rev(path, rev, cancel)?));
     }
-    Ok(false)
+    super::vcs::same_node_shape(path, &sides)
+}
+
+/// `Some(true)` if the depot has `path` as a folder at `rev`, `Some(false)` as a file, `None`
+/// if that revision has neither.
+fn node_at_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<Option<bool>> {
+    let dir = work_dir(path);
+    let suffix = rev_suffix(rev)?;
+    let folder = if is_depot_path(path) {
+        format!("{}{}", depot_spec(path, true), suffix)
+    } else {
+        format!(
+            "{}/...{}",
+            escape(&path.display().to_string().replace('\\', "/")),
+            suffix
+        )
+    };
+    if !files(&dir, &folder, cancel)?.is_empty() {
+        return Ok(Some(true));
+    }
+    let file = if is_depot_path(path) {
+        format!("{}{}", depot_spec(path, false), suffix)
+    } else {
+        format!("{}{}", depot_of(path, false, cancel)?, suffix)
+    };
+    if !files(&dir, &file, cancel)?.is_empty() {
+        Ok(Some(false))
+    } else {
+        Ok(None)
+    }
 }
 
 /// File or folder `path` (local in a workspace, or `//depot/…`) as it was at `rev`; `folder`
@@ -210,7 +423,7 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
     let mut skipped = Vec::new();
     if !folder {
         let file = if depot {
-            path.display().to_string()
+            depot_spec(path, false)
         } else {
             depot_of(path, false, cancel)?
         };
@@ -226,7 +439,14 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
                 skipped,
             });
         };
-        print(&dir, &format!("{listed}#{file_rev}"), &copy, cancel)?;
+        print(
+            &dir,
+            &print_spec(&listed, &file_rev, &suffix),
+            &copy,
+            cancel,
+        )?;
+        // A file compare shows a symlink as its target text, as Git's single-file save does.
+        as_file_text(&copy)?;
         return Ok(Copy {
             temp,
             copy,
@@ -235,33 +455,86 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
         });
     }
     std::fs::create_dir_all(&copy)?;
-    let root = if depot {
-        format!("{}/...", path.display().to_string().trim_end_matches('/'))
-    } else {
-        depot_of(path, true, cancel)?
-    };
-    let prefix = root.trim_end_matches("...").to_string();
-    let (mut count, mut bytes) = (0u64, 0u64);
-    for (file, file_rev) in files(&dir, &format!("{root}{suffix}"), cancel)? {
-        let Some(rel) = file.strip_prefix(&prefix) else {
-            continue;
-        };
-        let rel = unescape(rel);
-        if !safe_name(&rel) {
-            skipped.push(rel);
-            continue;
+    let mut planned: Vec<(String, String, String)> = Vec::new();
+    if depot {
+        let root = depot_spec(path, true);
+        let prefix = root.trim_end_matches("...").to_string();
+        let listed = files(&dir, &format!("{root}{suffix}"), cancel)?;
+        for (file, file_rev) in listed {
+            let Some(rel) = rel_under(&file, &prefix) else {
+                skipped.push(unescape(&file));
+                continue;
+            };
+            let rel = unescape(&rel);
+            if !safe_name(&rel) {
+                skipped.push(rel);
+                continue;
+            }
+            planned.push((file, file_rev, rel));
         }
+    } else {
+        // Local syntax is limited to the client view. Depot syntax lists every file
+        // under the mapped depot path, including ones the view excludes, and misses
+        // files an overlay brings in from elsewhere.
+        let spec = format!(
+            "{}/...{}",
+            escape(&path.display().to_string().replace('\\', "/")),
+            suffix
+        );
+        let listed = files(&dir, &spec, cancel)?;
+        let depot_files: Vec<String> = listed.iter().map(|(file, _)| file.clone()).collect();
+        let mapped = where_locals(&dir, &depot_files, cancel)?;
+        for ((file, file_rev), (_, local)) in listed.into_iter().zip(mapped) {
+            let Some(local) = local else {
+                skipped.push(unescape(&file));
+                continue;
+            };
+            let Some(rel) = rel_under_path(&local, path) else {
+                skipped.push(unescape(&file));
+                continue;
+            };
+            if !safe_name(&rel) {
+                skipped.push(rel);
+                continue;
+            }
+            planned.push((file, file_rev, rel));
+        }
+    }
+    let fold = super::folder::NameFold {
+        case: super::fsutil::ignores_case(&copy),
+        unicode: super::fsutil::ignores_normalization(&copy),
+    };
+    if fold.folds() {
+        let collided = folded_out(planned.iter().map(|p| p.2.as_str()), fold);
+        let mut keep = Vec::new();
+        for (i, item) in planned.into_iter().enumerate() {
+            if collided.contains(&i) {
+                skipped.push(item.2);
+            } else {
+                keep.push(item);
+            }
+        }
+        planned = keep;
+    }
+    let (mut count, mut bytes) = (0u64, 0u64);
+    for (file, file_rev, rel) in planned {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             bail!("stopped");
         }
         let dest = copy.join(&rel);
+        // A depot symlink is printed as a real link. A later file under that name
+        // must not be written through it, or `p4 print -o` would land outside `copy`.
+        if super::git::through_link(&copy, &rel) {
+            skipped.push(rel);
+            continue;
+        }
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
         // The very revision listed, so a change submitted meanwhile is not mixed in.
-        print(&dir, &format!("{file}#{file_rev}"), &dest, cancel)?;
+        print(&dir, &print_spec(&file, &file_rev, &suffix), &dest, cancel)?;
         count += 1;
-        bytes += std::fs::metadata(&dest).map_or(0, |m| m.len());
+        bytes += std::fs::symlink_metadata(&dest).map_or(0, |m| m.len());
         if count > MAX_FILES || bytes > MAX_BYTES {
             bail!(
                 "stopped after {} GB or {} files; export a smaller revision or folder",
@@ -270,12 +543,27 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
             );
         }
     }
+    // A link crafted to point outside `copy` could otherwise be opened as if it were
+    // part of the revision, the same guard Git, Subversion and Mercurial exports use.
+    for gone in super::archive::remove_links_outside(&copy)? {
+        skipped.push(gone.to_string_lossy().replace('\\', "/"));
+    }
     Ok(Copy {
         temp,
         copy,
         missing: false,
         skipped,
     })
+}
+
+/// A shelved revision (`@=change`) is printed as that shelf, not as the submitted `#rev`
+/// `p4 files` reports for the opened base.
+fn print_spec(file: &str, file_rev: &str, suffix: &str) -> String {
+    if suffix.starts_with("@=") {
+        format!("{file}{suffix}")
+    } else {
+        format!("{file}#{file_rev}")
+    }
 }
 
 /// The files of `spec` there at its revision, each with its revision number: deleted ones
@@ -301,16 +589,87 @@ fn files(dir: &Path, spec: &str, cancel: &AtomicBool) -> Result<Vec<(String, Str
         .collect())
 }
 
-/// Writes the file of `spec` to `dest`, bounded like the other systems' exports.
+/// Writes the file of `spec` to `dest` with `p4 print -o`, which keeps the depot type:
+/// a symlink is a real link, a `utf16` file stays UTF-16, and `+x` is kept. Stdout would
+/// turn those into UTF-8 text. Bounded like the other systems' exports.
 fn print(dir: &Path, spec: &str, dest: &Path, cancel: &AtomicBool) -> Result<()> {
-    git::run_to_file(
-        command(dir, &["print", "-q", spec]),
-        dest,
-        MAX_BYTES,
-        cancel,
-    )
-    .map_err(explain)
-    .with_context(|| spec.to_string())
+    // `-o` is a filespec: `@ # * %` in the destination must be escaped or p4 reads
+    // them as a revision, a wildcard, or an escape.
+    let dest_arg = escape(&dest.display().to_string());
+    let mut cmd = command(dir, &["print", "-q", "-o", &dest_arg, spec]);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| explain(e.into()))
+        .with_context(|| spec.to_string())?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = remove_written(dest);
+            bail!("p4 was stopped");
+        }
+        if std::fs::symlink_metadata(dest).is_ok_and(|m| m.len() > MAX_BYTES) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = remove_written(dest);
+            bail!(
+                "stopped after {} GB; export a smaller revision or folder",
+                MAX_BYTES >> 30
+            );
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let _ = stdout.join();
+    let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+    if !status.success() || !stderr.trim().is_empty() {
+        let _ = remove_written(dest);
+    }
+    if !status.success() {
+        bail!("{}: {}", spec, first_line(&stderr));
+    }
+    if !stderr.trim().is_empty() {
+        bail!("{}: {}", spec, first_line(&stderr));
+    }
+    let written = std::fs::symlink_metadata(dest)
+        .with_context(|| dest.display().to_string())?
+        .len();
+    if written > MAX_BYTES {
+        let _ = remove_written(dest);
+        bail!(
+            "stopped after {} GB; export a smaller revision or folder",
+            MAX_BYTES >> 30
+        );
+    }
+    Ok(())
+}
+
+fn remove_written(dest: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(dest) {
+        Ok(m) if m.file_type().is_dir() => std::fs::remove_dir_all(dest),
+        Ok(_) => std::fs::remove_file(dest),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Replaces a captured symlink with a regular file holding its target text.
+fn as_file_text(path: &Path) -> Result<()> {
+    let md = std::fs::symlink_metadata(path)?;
+    if !md.file_type().is_symlink() {
+        return Ok(());
+    }
+    let target = std::fs::read_link(path)?;
+    std::fs::remove_file(path)?;
+    std::fs::write(path, target.to_string_lossy().as_bytes())?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -329,6 +688,14 @@ mod tests {
         }
         assert_eq!(escape("a@b#c%d*e"), "a%40b%23c%25d%2Ae");
         assert_eq!(unescape("a%40b%23c%25d%2Ae"), "a@b#c%d*e");
+        assert_eq!(
+            depot_spec(Path::new("//depot/proj/x@y.txt"), false),
+            "//depot/proj/x%40y.txt"
+        );
+        assert_eq!(
+            depot_spec(Path::new("//depot/proj/x%40y.txt"), false),
+            "//depot/proj/x%40y.txt"
+        );
     }
 
     #[test]
@@ -342,5 +709,21 @@ mod tests {
         for bad in ["", "../x", "a//b", "a/./b", "c:x", "a\\b"] {
             assert!(!safe_name(bad), "{bad}");
         }
+        assert_eq!(
+            rel_under("//depot/Proj/a.txt", "//depot/proj/").as_deref(),
+            Some("a.txt")
+        );
+        assert_eq!(rel_under("//other/a.txt", "//depot/proj/"), None);
+        assert_eq!(
+            rel_under("//depot/proj/é.txt", "//depot/proj/"),
+            Some("é.txt".into())
+        );
+        let fold = crate::core::folder::NameFold {
+            case: true,
+            unicode: false,
+        };
+        let collided = folded_out(["Readme", "readme/notes.txt", "other.txt"], fold);
+        assert!(collided.contains(&0) && collided.contains(&1));
+        assert!(!collided.contains(&2));
     }
 }

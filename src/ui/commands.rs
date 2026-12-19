@@ -105,6 +105,7 @@ pub enum Cmd {
     BookmarkComment,
     SaveComparison,
     GitCompare,
+    CompareRevisions,
     SelectPattern,
     HtmlReport,
     CompareOptions,
@@ -213,6 +214,7 @@ impl Cmd {
             BookmarkComment => "cmd.bookmark_comment",
             SaveComparison => "menu.save_comparison",
             GitCompare => "menu.git_compare",
+            CompareRevisions => "menu.compare_revisions",
             SelectPattern => "cmd.select_pattern",
             HtmlReport => "menu.export_html",
             CompareOptions => "view.more_compare",
@@ -252,7 +254,7 @@ impl Cmd {
             ShowView(ViewMode::Tree) => Icon::ExpandAll,
             HtmlReport | ExportSettings => Icon::Export,
             ImportSettings => Icon::Folder,
-            GitCompare | TakeBoth(_) | AllDiffs | SyncPoint => Icon::Compare,
+            GitCompare | CompareRevisions | TakeBoth(_) | AllDiffs | SyncPoint => Icon::Compare,
             Statistics
             | ComparisonDiagnostics
             | OperationHistory
@@ -551,6 +553,7 @@ pub const PALETTE: &[Cmd] = {
         AllDiffs,
         SaveComparison,
         GitCompare,
+        CompareRevisions,
         Statistics,
         ComparisonDiagnostics,
         OperationHistory,

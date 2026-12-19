@@ -486,7 +486,7 @@ git config --global difftool.oxidemerge.cmd 'oxidemerge "$LOCAL" "$REMOTE"'
 git config --global merge.tool oxidemerge
 git config --global mergetool.oxidemerge.cmd \
   'oxidemerge "$LOCAL" "$BASE" "$REMOTE" -o "$MERGED" --dl Local --dr Remote --wl --wr'
-git config --global mergetool.oxidemerge.trustExitCode false
+git config --global mergetool.oxidemerge.trustExitCode true
 ```
 
 - `git difftool` compares single files. `git difftool --dir-diff` opens a folder comparison.

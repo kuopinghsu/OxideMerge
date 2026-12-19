@@ -4,6 +4,7 @@ use crate::config::{Config, TextLayout};
 use crate::core::comments;
 use crate::core::diff::{self, BlockKind, DiffOptions, DiffResult, InlineMode, SyncPoint};
 use crate::core::edit;
+use crate::core::merge_session::{self, Blocker};
 use crate::core::patch::{self, PatchStyle};
 use crate::core::prettify;
 use crate::core::report::side_name;
@@ -1346,6 +1347,183 @@ pub fn redirect_output(docs: &mut [TextDoc], out: &std::path::Path) {
     }
     d.path = Some(out.to_path_buf());
     d.read_only = d.compare_only;
+}
+
+/// A question the merge bar asks before saving the result.
+#[derive(Clone, Debug)]
+pub enum MergeNotice {
+    /// Saving would write over this input.
+    ConfirmOverwrite(std::path::PathBuf),
+    /// The result cannot be finalized for these reasons; saving it makes a draft.
+    ConfirmDraft(Vec<Blocker>),
+    /// Saving this pane (left or right) would write over an input the merge reads.
+    ConfirmInputSave(usize),
+    /// What *Verify result* found.
+    Verified(merge_session::Verification),
+}
+
+/// The safe-merge state of a 3-way compare.
+#[derive(Clone, Debug)]
+pub struct MergeSession {
+    pub sources: merge_session::Sources,
+    /// What the last save of the result made of it.
+    pub state: merge_session::State,
+    /// Writing the result over an input was confirmed for this compare.
+    pub overwrite_ok: bool,
+    /// Saving an edited left or right input was confirmed for this compare.
+    pub inputs_ok: bool,
+    pub notice: Option<MergeNotice>,
+    /// The conflicts found when the merge opened.
+    pub opened: usize,
+    /// Changes applied by *Auto-merge*.
+    pub automatic: usize,
+    /// The last verification, and the layout generation of the result it verified.
+    pub verified: Option<(u64, merge_session::Verification)>,
+    /// The evidence report gives file names only.
+    pub redact: bool,
+    /// Whether an input changed, and when that was last looked at: reading the inputs again
+    /// every frame would be slow.
+    stale: (Option<std::time::Instant>, bool),
+    /// Path the result had before *Save As* / *Save result as…* chose another; restored if the
+    /// confirm that follows is cancelled.
+    save_as_revert: Option<Option<std::path::PathBuf>>,
+    /// Whether the result was already unsaved when that Save As started.
+    save_as_was_modified: Option<bool>,
+    /// The result lines when the merge opened, so an untouched result is not finalized.
+    opened_lines: Vec<String>,
+}
+
+impl MergeSession {
+    fn new(sources: merge_session::Sources) -> MergeSession {
+        MergeSession {
+            sources,
+            state: merge_session::State::Pristine,
+            overwrite_ok: false,
+            inputs_ok: false,
+            notice: None,
+            opened: 0,
+            automatic: 0,
+            verified: None,
+            redact: false,
+            stale: (None, false),
+            save_as_revert: None,
+            save_as_was_modified: None,
+            opened_lines: Vec::new(),
+        }
+    }
+
+    /// The result was saved to `path`: an input there is now this merge's own writing.
+    fn saved(&mut self, path: &std::path::Path, finalized: bool) {
+        self.state = if finalized {
+            merge_session::State::Finalized
+        } else {
+            merge_session::State::DraftSaved
+        };
+        self.refresh_input(path);
+        self.save_as_revert = None;
+        self.save_as_was_modified = None;
+    }
+
+    /// An intentional write to `path` (result or edited input) is not a foreign change.
+    fn refresh_input(&mut self, path: &std::path::Path) {
+        for f in &mut self.sources.inputs {
+            if merge_session::same_file(&f.path, path) {
+                *f = f.again();
+            }
+        }
+        // Fingerprints changed: do not keep a two-second stale phase from before.
+        self.stale = (None, false);
+    }
+}
+
+impl merge_session::Sources {
+    /// The inputs other than the file at `path`, which the result is about to be written to.
+    fn without(&self, path: &std::path::Path) -> merge_session::Sources {
+        merge_session::Sources {
+            inputs: self
+                .inputs
+                .iter()
+                .filter(|f| !merge_session::same_file(&f.path, path))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// The same inputs as they are now.
+    fn recaptured(&self) -> merge_session::Sources {
+        merge_session::Sources {
+            inputs: self
+                .inputs
+                .iter()
+                .map(merge_session::Fingerprint::again)
+                .collect(),
+        }
+    }
+}
+
+/// The name offered for a merge result kept apart from its inputs: `name.merged.ext`.
+fn merged_name(path: &std::path::Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "result".into());
+    match path.extension() {
+        Some(ext) => format!("{stem}.merged.{}", ext.to_string_lossy()),
+        None => format!("{stem}.merged"),
+    }
+}
+
+/// What a verification found, in a sentence for the merge bar.
+fn verification_text(v: &merge_session::Verification) -> String {
+    use merge_session::Syntax;
+    let syntax = match &v.syntax {
+        Syntax::NotChecked => tr("merge.syntax_not_checked").to_string(),
+        Syntax::Valid { format } => trf("merge.syntax_valid", &[("format", format.to_uppercase())]),
+        Syntax::Invalid { format, error } => trf(
+            "merge.syntax_invalid",
+            &[("format", format.to_uppercase()), ("error", error.clone())],
+        ),
+    };
+    let ready = if v.blockers.is_empty() {
+        tr("merge.verify_ready").to_string()
+    } else {
+        trf(
+            "merge.verify_blocked",
+            &[("reasons", blocker_text(&v.blockers))],
+        )
+    };
+    format!("{ready} · {syntax}")
+}
+
+/// Why a result is a draft, for the merge bar and the status line.
+fn blocker_text(blockers: &[Blocker]) -> String {
+    blockers
+        .iter()
+        .map(|b| match b {
+            Blocker::Unresolved(n) => trf("merge.blocker_unresolved", &[("n", n.to_string())]),
+            Blocker::Markers => tr("merge.blocker_markers").to_string(),
+            Blocker::InvalidSyntax { format, error } => trf(
+                "merge.blocker_syntax",
+                &[("format", format.to_uppercase()), ("error", error.clone())],
+            ),
+            Blocker::StaleInputs(paths) => trf(
+                "merge.blocker_stale",
+                &[(
+                    "files",
+                    paths
+                        .iter()
+                        .map(|p| {
+                            p.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| p.display().to_string())
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )],
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Unchanged lines kept visible around each difference when folding.
@@ -2757,6 +2935,10 @@ pub struct TextView {
     page_rows: usize,
     /// Modified panes whose file was changed by another program.
     disk_changed: Vec<usize>,
+    /// 3-way: the inputs of the merge and whether its result is a draft or finalized.
+    pub merge_session: Option<Box<MergeSession>>,
+    /// The result is written to a merge-tool output, not merely saved under another name.
+    pub merge_output: bool,
     layout: Layout,
     /// Bumped whenever rows or folds change so the layout is rebuilt.
     layout_gen: u64,
@@ -2919,6 +3101,8 @@ impl TextView {
             ctx_target: None,
             page_rows: 30,
             disk_changed: Vec::new(),
+            merge_session: None,
+            merge_output: false,
             layout: Layout::default(),
             layout_gen: 0,
             text_layout: cfg.text_layout,
@@ -2968,8 +3152,332 @@ impl TextView {
                 Some(FormattedKind::Document | FormattedKind::Pdf | FormattedKind::Presentation)
             )
         });
+        if v.n() == 3 {
+            // Left and right, and the middle when it is the base itself rather than a result
+            // written elsewhere (which [`Self::set_merge_sources`] then names).
+            let inputs: Vec<(&'static str, std::path::PathBuf)> = [0, 1, 2]
+                .into_iter()
+                .filter(|&p| p != 1 || !v.panes[1].doc.modified)
+                .filter_map(|p| {
+                    let role = ["left", "base", "right"][p];
+                    v.panes[p].doc.path.clone().map(|path| (role, path))
+                })
+                .collect();
+            let mut session = MergeSession::new(merge_session::Sources::capture_roles(
+                inputs.iter().map(|(r, p)| (*r, p.as_path())),
+            ));
+            // After rediff above, so conflict opens (no set_merge_sources) still get a total.
+            session.opened = v.conflicts_left();
+            session.opened_lines = v.panes[1].doc.lines.clone();
+            v.merge_session = Some(Box::new(session));
+        }
         perf.set("rows", v.diff.rows.len());
         v
+    }
+
+    /// Names the files a 3-way merge was opened from (left, base, right), so its result is
+    /// checked against them and writing over one of them asks first.
+    pub fn set_merge_sources(&mut self, paths: &[std::path::PathBuf]) {
+        if self.n() == 3 {
+            let mut session = MergeSession::new(merge_session::Sources::capture(
+                paths.iter().map(|p| p.as_path()),
+            ));
+            session.opened = self.conflicts_left();
+            session.opened_lines = self.panes[1].doc.lines.clone();
+            self.merge_session = Some(Box::new(session));
+        }
+    }
+
+    /// How the conflicts of the merge were dealt with so far.
+    pub fn merge_progress(&self) -> merge_session::Progress {
+        let (opened, automatic) = self
+            .merge_session
+            .as_ref()
+            .map_or((0, 0), |s| (s.opened, s.automatic));
+        merge_session::Progress::of(opened, self.conflicts_left(), automatic)
+    }
+
+    /// Where the merge stands. Whether an input changed is looked at every two seconds.
+    pub fn merge_phase(&mut self) -> merge_session::Phase {
+        let progress = self.merge_progress();
+        let modified = self.panes[1].doc.modified || self.edit.is_some();
+        let generation = self.layout_gen;
+        let Some(s) = &mut self.merge_session else {
+            return merge_session::Phase::of(
+                merge_session::State::Pristine,
+                modified,
+                progress,
+                false,
+                false,
+            );
+        };
+        if s.stale
+            .0
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2))
+        {
+            s.stale = (
+                Some(std::time::Instant::now()),
+                !s.sources.stale().is_empty(),
+            );
+        }
+        let failed = s
+            .verified
+            .as_ref()
+            .is_some_and(|(g, v)| *g == generation && v.failed());
+        merge_session::Phase::of(s.state, modified, progress, s.stale.1, failed)
+    }
+
+    /// The result as it would be saved.
+    fn result_bytes(&self) -> Vec<u8> {
+        let d = &self.panes[1].doc;
+        text::encode(&d.text(), d.encoding, d.bom)
+    }
+
+    /// *Verify result*: checks the result as it is, unsaved edits included, and shows what
+    /// was found in the merge bar.
+    pub fn verify_merge(&mut self) -> Option<merge_session::Verification> {
+        self.commit_pending_edit();
+        self.settle_diff();
+        let conflicts = self.conflicts_left();
+        let bytes = self.result_bytes();
+        let doc = &self.panes[1].doc;
+        let text = doc.text();
+        let session = self.merge_session.as_mut()?;
+        let dest = doc.path.as_deref();
+        // The input the result replaces is not one it can be stale against.
+        let sources = dest.map_or_else(|| session.sources.clone(), |d| session.sources.without(d));
+        let v = merge_session::verify(conflicts, &doc.lines, &bytes, &text, dest, &sources);
+        session.stale = (None, false);
+        session.verified = Some((self.layout_gen, v.clone()));
+        session.notice = Some(MergeNotice::Verified(v.clone()));
+        Some(v)
+    }
+
+    /// The evidence report of the merge as it is now.
+    pub fn merge_evidence(&mut self) -> Option<merge_session::Evidence> {
+        let v = self.verify_merge()?;
+        let phase = self.merge_phase();
+        let progress = self.merge_progress();
+        let s = self.merge_session.as_ref()?;
+        Some(merge_session::evidence(merge_session::EvidenceOf {
+            phase,
+            sources: &s.sources,
+            destination: self.panes[1].doc.path.as_deref(),
+            progress,
+            verification: v,
+            redact: s.redact,
+        }))
+    }
+
+    /// Writes the evidence report of the merge to `path` as JSON.
+    pub fn export_merge_evidence_to(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
+        let e = self
+            .merge_evidence()
+            .ok_or_else(|| anyhow::anyhow!("{}", tr("status.error")))?;
+        let mut json = serde_json::to_vec_pretty(&e)?;
+        json.push(b'\n');
+        crate::core::fsutil::write_atomic_report(path, &json)?;
+        self.status = trf(
+            "merge.evidence_saved",
+            &[("file", path.display().to_string())],
+        );
+        Ok(())
+    }
+
+    /// Asks where the result goes instead of over an input, then saves it there.
+    fn save_result_elsewhere(&mut self) -> anyhow::Result<()> {
+        let mut dlg = rfd::FileDialog::new().set_title(tr("merge.save_result_as"));
+        if let Some(path) = &self.panes[1].doc.path {
+            if let Some(dir) = path.parent() {
+                dlg = dlg.set_directory(dir);
+            }
+            dlg = dlg.set_file_name(merged_name(path));
+        }
+        let Some(path) = dlg.ask_save() else {
+            return Ok(());
+        };
+        if self.merge_still_unapplied() {
+            return Ok(());
+        }
+        self.begin_merge_save_as(path);
+        self.request_merge_save()
+    }
+
+    /// Points the merge result at `path` for a save that may still ask to confirm; cancel
+    /// restores the previous path via [`MergeSession::save_as_revert`].
+    fn begin_merge_save_as(&mut self, path: std::path::PathBuf) {
+        let previous = self.panes[1].doc.path.clone();
+        let was_modified = self.panes[1].doc.modified;
+        self.panes[1].doc.path = Some(path);
+        self.panes[1].doc.modified = true;
+        if let Some(session) = &mut self.merge_session {
+            session.save_as_revert.get_or_insert(previous);
+            session.save_as_was_modified.get_or_insert(was_modified);
+        }
+    }
+
+    /// Drops a merge confirmation. A Save As that asked first puts the previous path back,
+    /// and a result that was already saved stays saved.
+    pub fn cancel_merge_notice(&mut self) {
+        if let Some(session) = &mut self.merge_session {
+            session.notice = None;
+        }
+        self.revert_merge_save_as();
+    }
+
+    /// Puts back the path and saved state a Save As changed, when that save did not happen.
+    fn revert_merge_save_as(&mut self) {
+        let Some(session) = &mut self.merge_session else {
+            return;
+        };
+        if let Some(prev) = session.save_as_revert.take() {
+            self.panes[1].doc.path = prev;
+            if session.save_as_was_modified.take() == Some(false) {
+                self.panes[1].doc.modified = false;
+            }
+        } else {
+            session.save_as_was_modified = None;
+        }
+    }
+
+    /// What Save does: in a 3-way merge with an unsaved result, the result is saved through
+    /// [`Self::request_merge_save`], which may ask first; everything else as
+    /// [`Self::save_modified`].
+    pub fn save_command(&mut self) -> anyhow::Result<()> {
+        self.commit_pending_edit();
+        if self.n() != 3 || self.merge_session.is_none() {
+            return self.save_modified();
+        }
+        // The left and right files are what is merged from: edited, they are written back
+        // only once that is confirmed.
+        for p in [0, 2] {
+            if self.panes[p].doc.modified {
+                let session = self.merge_session.as_mut().expect("checked above");
+                if !session.inputs_ok {
+                    session.notice = Some(MergeNotice::ConfirmInputSave(p));
+                    return Ok(());
+                }
+                self.save_pane(p)?;
+            }
+        }
+        if self.merge_still_unapplied()
+            || (!self.panes[1].doc.modified && !self.may_finalize_unchanged())
+        {
+            return Ok(());
+        }
+        self.request_merge_save()
+    }
+
+    /// Save asked for a confirmation and did not write the merge result. *Verify result*
+    /// also leaves a notice, and that one does not hold the save.
+    pub fn merge_confirm_pending(&self) -> bool {
+        self.merge_session.as_ref().is_some_and(|s| {
+            matches!(
+                s.notice,
+                Some(
+                    MergeNotice::ConfirmOverwrite(_)
+                        | MergeNotice::ConfirmDraft(_)
+                        | MergeNotice::ConfirmInputSave(_)
+                )
+            )
+        })
+    }
+
+    /// Whether a result not edited since it was opened or saved may still be saved to
+    /// finalize the merge: every conflict was resolved (as the base has it, say) and it is
+    /// not finalized yet. Saving writes it to the destination, which may still hold markers.
+    fn may_finalize_unchanged(&self) -> bool {
+        self.merge_session
+            .as_ref()
+            .is_some_and(|s| s.state != merge_session::State::Finalized)
+            && self.conflicts_left() == 0
+            && !self.panes[1].doc.read_only
+            && !self.auto_merge_pending()
+    }
+
+    /// A one-sided or identical change that *Auto-merge* would still copy into the result.
+    fn auto_merge_pending(&self) -> bool {
+        if self.n() != 3 {
+            return false;
+        }
+        for b in self.significant() {
+            let from = match self.diff.blocks[b].kind {
+                BlockKind::LeftOnly | BlockKind::BothSame => 0,
+                BlockKind::RightOnly => 2,
+                _ => continue,
+            };
+            let block = &self.diff.blocks[b];
+            let mid = &self.panes[1].doc;
+            let src = &self.panes[from].doc;
+            if mid.lines[block.ranges[1].clone()] != src.lines[block.ranges[from].clone()] {
+                return true;
+            }
+            if block.ranges[1].len() == block.ranges[from].len()
+                && block.ranges[1]
+                    .clone()
+                    .zip(block.ranges[from].clone())
+                    .any(|(i, j)| mid.line_eol(i) != src.line_eol(j))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The result is still what was opened, and *Auto-merge* would still change it.
+    /// A merge-tool open marks the result modified before anything is merged.
+    fn merge_still_unapplied(&self) -> bool {
+        self.auto_merge_pending()
+            && self
+                .merge_session
+                .as_ref()
+                .is_some_and(|s| s.opened_lines == self.panes[1].doc.lines)
+    }
+
+    /// Saves the merge result, first asking before it replaces one of the inputs, and before
+    /// it saves a draft that cannot count as a finished merge.
+    pub fn request_merge_save(&mut self) -> anyhow::Result<()> {
+        self.commit_pending_edit();
+        self.settle_diff();
+        if self.merge_still_unapplied() {
+            // A Save As that already moved the result must not keep the new name.
+            self.revert_merge_save_as();
+            return Ok(());
+        }
+        let conflicts = self.conflicts_left();
+        let dest = self.panes[1].doc.path.clone();
+        let Some(session) = &mut self.merge_session else {
+            self.save_pane(1)?;
+            return Ok(());
+        };
+        if let Some(input) = dest
+            .as_deref()
+            .and_then(|d| session.sources.overwritten_by(d))
+            .filter(|_| !session.overwrite_ok)
+        {
+            session.notice = Some(MergeNotice::ConfirmOverwrite(input.to_path_buf()));
+            return Ok(());
+        }
+        let doc = &self.panes[1].doc;
+        // Same rule as [`Self::save_pane_with`] and [`Self::verify_merge`]: the input the
+        // result replaces is not one it can be stale against.
+        let sources = dest
+            .as_deref()
+            .map_or_else(|| session.sources.clone(), |d| session.sources.without(d));
+        let blockers = merge_session::blockers_for(
+            conflicts,
+            &doc.lines,
+            &doc.text(),
+            dest.as_deref(),
+            &sources,
+        );
+        if !blockers.is_empty() {
+            session.notice = Some(MergeNotice::ConfirmDraft(blockers));
+            return Ok(());
+        }
+        session.notice = None;
+        self.save_pane(1)?;
+        Ok(())
     }
 
     pub fn n(&self) -> usize {
@@ -4924,6 +5432,9 @@ impl TextView {
         }
         self.mark_changed(&[1]);
         self.cur_block = None;
+        if let Some(s) = &mut self.merge_session {
+            s.automatic += merged;
+        }
         let conflicts = self.conflicts_left();
         perf.set("merged", merged);
         perf.set("conflicts", conflicts);
@@ -6289,6 +6800,13 @@ impl TextView {
     // ---------- files ----------
 
     pub fn save_pane(&mut self, p: usize) -> anyhow::Result<bool> {
+        self.save_pane_with(p, false)
+    }
+
+    /// Saves pane `p`. When `as_draft` is set for a 3-way merge result, the save is always
+    /// recorded as a draft (as after *Save draft*), even if the only blockers were about the
+    /// destination input that [`Self::save_pane`] would otherwise exclude.
+    fn save_pane_with(&mut self, p: usize, as_draft: bool) -> anyhow::Result<bool> {
         self.commit_pending_edit();
         if self.panes[p].doc.compare_only {
             anyhow::bail!("{}", self.read_only_message(p));
@@ -6311,9 +6829,50 @@ impl TextView {
         };
         // A file read-only on disk is refused before the pane takes its name.
         text::refuse_read_only(&path)?;
-        doc.path = Some(path);
+        // Whether this result may count as a finished merge, judged before it is written:
+        // writing it may change one of the inputs, the base above all. A confirmed draft
+        // save skips that and stays a draft.
+        let merge_result = p == 1 && self.n() == 3 && self.merge_session.is_some();
+        let blockers = merge_result.then(|| {
+            let session = self.merge_session.as_ref().unwrap();
+            let sources = if as_draft {
+                session.sources.clone()
+            } else {
+                session.sources.without(&path)
+            };
+            let doc = &self.panes[1].doc;
+            merge_session::blockers_for(
+                self.conflicts_left(),
+                &doc.lines,
+                &doc.text(),
+                Some(&path),
+                &sources,
+            )
+        });
+        let doc = &mut self.panes[p].doc;
+        doc.path = Some(path.clone());
         let warning = doc.save()?;
         self.status = crate::core::fsutil::saved_status(doc.title(), warning);
+        if let Some(blockers) = blockers {
+            let finalized = !as_draft && blockers.is_empty();
+            merge_session::record_save(&path, finalized);
+            if let Some(session) = &mut self.merge_session {
+                session.saved(&path, finalized);
+            }
+            let note = if finalized {
+                tr("merge.finalized_status").to_string()
+            } else {
+                trf(
+                    "merge.draft_status",
+                    &[("reasons", blocker_text(&blockers))],
+                )
+            };
+            self.status = format!("{} · {note}", self.status);
+        } else if let Some(session) = &mut self.merge_session {
+            // Saving an edited left or right input is intentional: refresh its fingerprint
+            // so finalize does not treat that write as a foreign change.
+            session.refresh_input(&path);
+        }
         self.mark_saved(p);
         self.saved = true;
         self.rediff();
@@ -6444,6 +7003,29 @@ impl TextView {
         let Some(path) = dlg.ask_save() else {
             return Ok(false);
         };
+        // A 3-way merge result uses the same finalize / draft recording as the merge bar's
+        // *Save result as…*, so a VCS merge tool still sees a finalized exit code.
+        if p == 1 && self.n() == 3 && self.merge_session.is_some() {
+            if self.merge_still_unapplied() {
+                return Ok(false);
+            }
+            self.begin_merge_save_as(path);
+            self.request_merge_save()?;
+            if self.merge_still_unapplied() {
+                return Ok(false);
+            }
+            // Confirm pending: not finished; Cancel restores the previous path.
+            let pending = self
+                .merge_session
+                .as_ref()
+                .is_some_and(|s| s.notice.is_some());
+            if !pending {
+                if let Some(s) = &mut self.merge_session {
+                    s.save_as_revert = None;
+                }
+            }
+            return Ok(!pending);
+        }
         self.save_pane_to(p, &path)?;
         Ok(true)
     }
@@ -8707,8 +9289,21 @@ impl TextView {
         let editable = !self.panes[1].doc.read_only;
         let modified = self.panes[1].doc.modified || self.edit.is_some();
         let keys = self.keys_enabled;
+        let state = self
+            .merge_session
+            .as_ref()
+            .map_or(merge_session::State::Pristine, |s| s.state);
+        let phase = self.merge_phase();
+        let progress = self.merge_progress();
+        let has_session = self.merge_session.is_some();
+        let can_save = (modified || self.may_finalize_unchanged()) && !self.merge_still_unapplied();
+        let mut verify = false;
         widgets::toolbar(ui, |ui| {
-            let save = tr("merge.save_result");
+            let save = if left > 0 {
+                tr("merge.save_draft")
+            } else {
+                tr("merge.finalize")
+            };
             let font = FontId::proportional(theme::size::dense());
             let text_w = |ui: &Ui, text: &str| {
                 ui.painter()
@@ -8751,6 +9346,48 @@ impl TextView {
                     .color(color),
             );
             widgets::announce(ui, &said, false);
+            // How the conflicts went, and a phase the conflicts left do not tell.
+            let mut detail = Vec::new();
+            if progress.conflicts > 0 {
+                detail.push(trf(
+                    "merge.progress_manual",
+                    &[
+                        ("n", progress.manual.to_string()),
+                        ("total", progress.conflicts.to_string()),
+                    ],
+                ));
+            }
+            if progress.automatic > 0 {
+                detail.push(trf(
+                    "merge.progress_automatic",
+                    &[("n", progress.automatic.to_string())],
+                ));
+            }
+            let alarm = matches!(
+                phase,
+                merge_session::Phase::StaleInputs | merge_session::Phase::ValidationFailed
+            );
+            if alarm {
+                detail.push(tr(phase.key()).to_string());
+            }
+            if !detail.is_empty() {
+                widgets::tool_extra(ui, |ui| {
+                    let color = if alarm { pal.warning } else { pal.text_dim };
+                    ui.label(
+                        RichText::new(detail.join(" · "))
+                            .font(FontId::proportional(theme::size::dense()))
+                            .color(color),
+                    )
+                    .on_hover_text(tr(phase.key()));
+                });
+            }
+            if has_session {
+                verify = widgets::tool_extra(ui, |ui| {
+                    widgets::bar_button(ui, true, None, tr("merge.verify"), false)
+                        .on_hover_text(tr("merge.verify_tip"))
+                        .clicked()
+                });
+            }
             let next = left > 0
                 && widgets::tool_extra(ui, |ui| {
                     widgets::bar_button(
@@ -8830,10 +9467,16 @@ impl TextView {
                 .as_deref()
                 .and_then(std::path::Path::file_name)
                 .map(|f| f.to_string_lossy().into_owned());
-            let destination = match (&file, modified) {
-                (Some(f), true) => trf("merge.unsaved_to", &[("file", f.clone())]),
-                (Some(f), false) => trf("merge.saved_to", &[("file", f.clone())]),
-                (None, _) => tr("merge.save_asks").to_string(),
+            let destination = match (&file, modified, state) {
+                (Some(f), true, _) => trf("merge.unsaved_to", &[("file", f.clone())]),
+                (Some(f), false, merge_session::State::Finalized) => {
+                    trf("merge.finalized_to", &[("file", f.clone())])
+                }
+                (Some(f), false, merge_session::State::DraftSaved) => {
+                    trf("merge.draft_to", &[("file", f.clone())])
+                }
+                (Some(f), false, _) => trf("merge.saved_to", &[("file", f.clone())]),
+                (None, _, _) => tr("merge.save_asks").to_string(),
             };
             let on_row = ui.max_rect().right() - ui.cursor().min.x >= save_width;
             let row_left = if on_row {
@@ -8843,12 +9486,15 @@ impl TextView {
             };
             widgets::toolbar_end(ui, save_width, |ui| {
                 ui.add_space(SAVE_INSET);
-                let r = widgets::bar_button(ui, modified, None, save, left == 0);
+                let r = widgets::bar_button(ui, can_save, None, save, left == 0);
                 let room = ui.cursor().max.x - row_left - ui.spacing().item_spacing.x;
                 let tip = Cmd::Save.tip_if(keys);
                 if room >= text_w(ui, &destination).min(36.0) {
                     r.clone().on_hover_text(tip);
-                    let color = if modified || file.is_none() {
+                    let color = if modified
+                        || file.is_none()
+                        || state == merge_session::State::DraftSaved
+                    {
                         pal.warning
                     } else {
                         pal.text_dim
@@ -8871,13 +9517,176 @@ impl TextView {
                     r.clone().on_hover_text(format!("{tip}\n{destination}"));
                 }
                 if r.clicked() {
-                    self.commit_pending_edit();
-                    if let Err(e) = self.save_pane(1) {
+                    if let Err(e) = self.request_merge_save() {
                         self.status = e.to_string();
                     }
                 }
             });
         });
+        if verify {
+            self.verify_merge();
+        }
+    }
+
+    /// 3-way: asks before the result replaces an input or is saved as a draft.
+    fn merge_notice_bar(&mut self, ui: &mut Ui) {
+        let Some(notice) = self.merge_session.as_ref().and_then(|s| s.notice.clone()) else {
+            return;
+        };
+        if let MergeNotice::Verified(v) = &notice {
+            return self.verified_bar(ui, v);
+        }
+        let stale = matches!(&notice, MergeNotice::ConfirmDraft(b)
+            if b.iter().any(|b| matches!(b, Blocker::StaleInputs(_))));
+        let (message, go) = match &notice {
+            MergeNotice::ConfirmOverwrite(input) => (
+                trf(
+                    "merge.confirm_overwrite",
+                    &[("file", input.display().to_string())],
+                ),
+                tr("merge.overwrite_input"),
+            ),
+            MergeNotice::ConfirmDraft(blockers) => (
+                trf(
+                    "merge.confirm_draft",
+                    &[("reasons", blocker_text(blockers))],
+                ),
+                tr("merge.save_draft"),
+            ),
+            MergeNotice::ConfirmInputSave(p) => (
+                trf(
+                    "merge.confirm_input_save",
+                    &[("file", self.panes[*p].doc.title())],
+                ),
+                tr("merge.save_input"),
+            ),
+            MergeNotice::Verified(_) => return,
+        };
+        let elsewhere = matches!(notice, MergeNotice::ConfirmOverwrite(_));
+        let (mut proceed, mut cancel, mut accept, mut save_as) = (false, false, false, false);
+        widgets::toolbar(ui, |ui| {
+            let pal = widgets::pal(ui);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                cancel = widgets::ghost_button(ui, tr("btn.cancel")).clicked();
+                if stale {
+                    accept = widgets::ghost_button(ui, tr("merge.use_changed_inputs"))
+                        .on_hover_text(tr("merge.use_changed_inputs_tip"))
+                        .clicked();
+                }
+                proceed = widgets::ghost_button(ui, go).clicked();
+                // Kept apart from the inputs, the result is the safe choice: offered first.
+                if elsewhere {
+                    save_as = widgets::ghost_button(ui, tr("merge.save_result_as"))
+                        .on_hover_text(tr("merge.save_result_as_tip"))
+                        .clicked();
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    widgets::inline_icon(ui, Icon::Warning, pal.warning);
+                    ui.add_space(f32::from(theme::space::XS));
+                    let said = ui.add(
+                        egui::Label::new(egui::RichText::new(message).color(pal.warning)).wrap(),
+                    );
+                    widgets::announce(ui, &said, false);
+                });
+            });
+        });
+        if self.merge_session.is_none() {
+            return;
+        }
+        if cancel {
+            self.cancel_merge_notice();
+        } else if save_as {
+            if let Some(session) = &mut self.merge_session {
+                session.notice = None;
+            }
+            if let Err(e) = self.save_result_elsewhere() {
+                self.status = e.to_string();
+            }
+        } else if accept {
+            // The inputs as they are now are the ones merged from.
+            if let Some(session) = &mut self.merge_session {
+                session.sources = session.sources.recaptured();
+                session.stale = (None, false);
+                session.notice = None;
+            }
+            self.status = tr("merge.inputs_accepted").to_string();
+        } else if proceed {
+            if let Some(session) = &mut self.merge_session {
+                session.notice = None;
+                if matches!(notice, MergeNotice::ConfirmOverwrite(_)) {
+                    session.overwrite_ok = true;
+                }
+                if matches!(notice, MergeNotice::ConfirmInputSave(_)) {
+                    session.inputs_ok = true;
+                }
+            }
+            let result = match notice {
+                MergeNotice::ConfirmOverwrite(_) => self.request_merge_save(),
+                MergeNotice::ConfirmDraft(_) => self.save_pane_with(1, true).map(|_| ()),
+                MergeNotice::ConfirmInputSave(_) => self.save_command(),
+                MergeNotice::Verified(_) => Ok(()),
+            };
+            if let Err(e) = result {
+                self.status = e.to_string();
+            } else if self
+                .merge_session
+                .as_ref()
+                .is_some_and(|s| s.notice.is_none())
+            {
+                // Save finished (or draft written): keep the Save As path.
+                if let Some(s) = &mut self.merge_session {
+                    s.save_as_revert = None;
+                    s.save_as_was_modified = None;
+                }
+            }
+        }
+    }
+
+    /// What *Verify result* found, with the evidence report to export.
+    fn verified_bar(&mut self, ui: &mut Ui, v: &merge_session::Verification) {
+        let message = verification_text(v);
+        let (mut close, mut export) = (false, false);
+        let mut redact = self.merge_session.as_ref().is_some_and(|s| s.redact);
+        widgets::toolbar(ui, |ui| {
+            let pal = widgets::pal(ui);
+            let (icon, color) = if v.passed() {
+                (Icon::Check, pal.success)
+            } else {
+                (Icon::Warning, pal.warning)
+            };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = widgets::ghost_button(ui, tr("btn.close")).clicked();
+                export = widgets::ghost_button(ui, tr("merge.export_evidence"))
+                    .on_hover_text(tr("merge.export_evidence_tip"))
+                    .clicked();
+                widgets::checkbox(ui, &mut redact, tr("merge.hide_paths"));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    widgets::inline_icon(ui, icon, color);
+                    ui.add_space(f32::from(theme::space::XS));
+                    let said = ui
+                        .add(egui::Label::new(egui::RichText::new(&message).color(color)).wrap())
+                        .on_hover_text(tr("merge.syntax_only_tip"));
+                    widgets::announce(ui, &said, false);
+                });
+            });
+        });
+        if let Some(s) = &mut self.merge_session {
+            s.redact = redact;
+            if close {
+                s.notice = None;
+            }
+        }
+        if export {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title(tr("merge.export_evidence"))
+                .set_file_name("merge-evidence.json")
+                .ask_save()
+            {
+                if let Err(e) = self.export_merge_evidence_to(&path) {
+                    self.status = e.to_string();
+                }
+            }
+        }
     }
 
     /// The lines of the inline view: unchanged rows once, and each difference as its removed
@@ -14951,6 +15760,9 @@ impl TextView {
             && (self.significant().next().is_some() || self.panes[1].doc.modified)
         {
             self.merge_bar(ui);
+        }
+        if self.n() == 3 && !self.preview {
+            self.merge_notice_bar(ui);
         }
         if !self.disk_changed.is_empty() {
             self.disk_changed_bar(ui);
@@ -22551,6 +23363,639 @@ beta
         v.find.query = "TWO".into();
         v.replace_everywhere();
         assert_eq!(lines(&v, 0)[1], "TWO");
+    }
+
+    fn merge_files(
+        dir: &std::path::Path,
+        left: &str,
+        base: &str,
+        right: &str,
+    ) -> [std::path::PathBuf; 3] {
+        ["left", "base", "right"]
+            .into_iter()
+            .zip([left, base, right])
+            .map(|(name, text)| {
+                let p = dir.join(name);
+                std::fs::write(&p, text).unwrap();
+                p
+            })
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap()
+    }
+
+    fn merge_view(paths: &[std::path::PathBuf; 3], out: Option<&std::path::Path>) -> TextView {
+        let mut docs: Vec<TextDoc> = paths
+            .iter()
+            .map(|p| text::load_doc(p, None).unwrap())
+            .collect();
+        if let Some(out) = out {
+            redirect_output(&mut docs, out);
+        }
+        let mut v = TextView::new(docs, &Config::default());
+        v.set_merge_sources(paths);
+        if out.is_some() {
+            v.merge_output = true;
+        }
+        v
+    }
+
+    #[test]
+    fn an_untouched_merge_is_not_finalized_before_its_changes_are_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let mut v = merge_view(&paths, None);
+        assert_eq!(v.conflicts_left(), 0);
+        assert!(!v.may_finalize_unchanged());
+        v.save_command().unwrap();
+        v.request_merge_save().unwrap();
+        assert!(v.merge_session.as_ref().unwrap().notice.is_none());
+        assert_eq!(
+            v.merge_session.as_ref().unwrap().state,
+            merge_session::State::Pristine
+        );
+        assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "a\nb\nc\nd\n");
+        v.auto_merge();
+        v.request_merge_save().unwrap();
+        assert!(matches!(
+            v.merge_session.as_ref().unwrap().notice,
+            Some(MergeNotice::ConfirmOverwrite(_))
+        ));
+
+        let out = dir.path().join("merged.txt");
+        let mut tool = merge_view(&paths, Some(&out));
+        assert!(tool.panes[1].doc.modified);
+        tool.save_command().unwrap();
+        assert!(!out.exists(), "untouched merge-tool result was written");
+        assert_eq!(
+            tool.merge_session.as_ref().unwrap().state,
+            merge_session::State::Pristine
+        );
+    }
+
+    #[test]
+    fn a_merge_without_conflicts_is_finalized_and_one_with_conflicts_is_a_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let out = dir.path().join("merged");
+        let mut v = merge_view(&paths, Some(&out));
+        v.auto_merge();
+        v.request_merge_save().unwrap();
+        assert!(v.merge_session.as_ref().unwrap().notice.is_none());
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "a\nL\nc\nR\n");
+        assert_eq!(
+            v.merge_session.as_ref().unwrap().state,
+            merge_session::State::Finalized
+        );
+        assert_eq!(merge_session::external_exit_code(&out), 0);
+
+        // both sides change the same line
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\n", "a\nb\n", "a\nR\n");
+        let out = dir.path().join("merged");
+        let mut v = merge_view(&paths, Some(&out));
+        v.auto_merge();
+        assert!(v.conflicts_left() > 0);
+        v.request_merge_save().unwrap();
+        // asked first: nothing written yet
+        assert!(matches!(
+            v.merge_session.as_ref().unwrap().notice,
+            Some(MergeNotice::ConfirmDraft(ref b)) if matches!(b[0], Blocker::Unresolved(1))
+        ));
+        assert!(!out.exists());
+        // saved as a draft on purpose: never a resolved merge
+        v.save_pane(1).unwrap();
+        assert!(out.exists());
+        assert_eq!(
+            v.merge_session.as_ref().unwrap().state,
+            merge_session::State::DraftSaved
+        );
+        assert_eq!(merge_session::external_exit_code(&out), 1);
+        // resolving the conflict and saving again finalizes it
+        let b = (0..v.diff.blocks.len())
+            .find(|&b| v.is_open_conflict(b))
+            .unwrap();
+        v.copy_block(b, 0, 1);
+        v.mark_resolved(b);
+        v.request_merge_save().unwrap();
+        assert_eq!(
+            v.merge_session.as_ref().unwrap().state,
+            merge_session::State::Finalized
+        );
+        assert_eq!(merge_session::external_exit_code(&out), 0);
+    }
+
+    /// The first conflict still open.
+    fn open_conflict(v: &TextView) -> usize {
+        (0..v.diff.blocks.len())
+            .find(|&b| v.is_open_conflict(b))
+            .expect("an open conflict")
+    }
+
+    #[test]
+    fn undoing_a_resolution_reopens_the_conflict_and_redoing_it_closes_it_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nR\nc\nD\n");
+        let out = dir.path().join("merged");
+        let mut v = merge_view(&paths, Some(&out));
+        v.auto_merge();
+        let p = v.merge_progress();
+        assert_eq!(
+            (p.conflicts, p.unresolved, p.manual, p.automatic),
+            (1, 1, 0, 1)
+        );
+        assert_eq!(v.merge_phase(), merge_session::Phase::Unresolved);
+        let b = open_conflict(&v);
+        v.copy_block(b, 0, 1);
+        assert_eq!(v.merge_progress().manual, 1);
+        assert_eq!(v.merge_phase(), merge_session::Phase::Resolved);
+        v.undo();
+        assert_eq!(v.conflicts_left(), 1, "undo reopens the conflict");
+        assert_eq!(v.merge_progress().manual, 0);
+        v.request_merge_save().unwrap();
+        assert!(
+            matches!(
+                v.merge_session.as_ref().unwrap().notice,
+                Some(MergeNotice::ConfirmDraft(_))
+            ),
+            "a reopened conflict blocks finalizing"
+        );
+        v.merge_session.as_mut().unwrap().notice = None;
+        v.redo();
+        assert_eq!(v.conflicts_left(), 0);
+        v.request_merge_save().unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "a\nL\nc\nD\n");
+        assert_eq!(v.merge_phase(), merge_session::Phase::Finalized);
+        assert_eq!(merge_session::external_exit_code(&out), 0);
+    }
+
+    #[test]
+    fn each_way_a_merge_can_end_maps_to_what_the_version_control_tool_is_told() {
+        // closed without saving: unresolved
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\n", "a\nb\n", "a\nR\n");
+        let out = dir.path().join("merged");
+        std::fs::write(&out, "<<<<<<< ours\nL\n=======\nR\n>>>>>>> theirs\n").unwrap();
+        let mut v = merge_view(&paths, Some(&out));
+        assert_eq!(merge_session::external_exit_code(&out), 1);
+
+        // saved as a draft: unresolved, though the file changed
+        v.save_pane(1).unwrap();
+        assert_ne!(std::fs::read_to_string(&out).unwrap(), "");
+        assert_eq!(merge_session::external_exit_code(&out), 1);
+
+        // unchanged, but every conflict deliberately resolved as the base has it: that can be
+        // finalized without editing anything
+        let mut v = merge_view(&paths, Some(&out));
+        let b = open_conflict(&v);
+        v.mark_resolved(b);
+        // nothing edited since it was opened (a result to write elsewhere counts as unsaved)
+        v.panes[1].doc.modified = false;
+        v.save_command().unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "a\nb\n");
+        assert_eq!(merge_session::external_exit_code(&out), 0);
+
+        // a result that does not parse: a draft, never a resolved merge
+        let json = |name: &str, text: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, text).unwrap();
+            p
+        };
+        let paths = [
+            json("l.json", "{\"a\": 1, \"b\": 2}\n"),
+            json("b.json", "{\"a\": 1}\n"),
+            json("r.json", "{\"a\": 1}\n"),
+        ];
+        let out = dir.path().join("merged.json");
+        let mut v = merge_view(&paths, Some(&out));
+        v.auto_merge();
+        v.panes[1].doc.lines[0] = "{\"a\": 1, \"b\": }".into();
+        v.panes[1].doc.modified = true;
+        v.rediff();
+        v.request_merge_save().unwrap();
+        assert!(
+            matches!(
+                v.merge_session.as_ref().unwrap().notice,
+                Some(MergeNotice::ConfirmDraft(ref b))
+                    if b.iter().any(|b| matches!(b, Blocker::InvalidSyntax { format: "json", .. }))
+            ),
+            "{:?} {:?}",
+            v.merge_session.as_ref().unwrap().notice,
+            v.panes[1].doc.lines
+        );
+        v.save_pane(1).unwrap();
+        assert_eq!(merge_session::external_exit_code(&out), 1);
+        // fixed and saved again: resolved
+        v.panes[1].doc.lines[0] = "{\"a\": 1, \"b\": 2}".into();
+        v.panes[1].doc.modified = true;
+        v.rediff();
+        v.request_merge_save().unwrap();
+        assert_eq!(merge_session::external_exit_code(&out), 0);
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_result_in_the_window_and_the_destination_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        // the rename that puts the result in place fails: a folder is in the way
+        let out = dir.path().join("merged");
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(out.join("keep"), "kept").unwrap();
+        let mut v = merge_view(&paths, Some(&out));
+        v.auto_merge();
+        let before = v.panes[1].doc.text();
+        assert!(v.request_merge_save().is_err() || v.status.contains("rror"));
+        assert_eq!(
+            v.panes[1].doc.text(),
+            before,
+            "the result stays in the window"
+        );
+        assert!(v.panes[1].doc.modified, "and still unsaved");
+        assert_eq!(std::fs::read_to_string(out.join("keep")).unwrap(), "kept");
+        assert_ne!(
+            v.merge_session.as_ref().unwrap().state,
+            merge_session::State::Finalized
+        );
+        assert_eq!(merge_session::external_exit_code(&out), 1);
+        // no temporary file is left beside it
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            left.iter()
+                .all(|n| ["left", "base", "right", "merged"].contains(&n.as_str())),
+            "{left:?}"
+        );
+
+        // a destination read-only on disk is refused, the result kept
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let out = dir.path().join("locked");
+            std::fs::write(&out, "old\n").unwrap();
+            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o444)).unwrap();
+            let mut v = merge_view(&paths, Some(&out));
+            v.auto_merge();
+            assert!(v.request_merge_save().is_err());
+            assert!(v.panes[1].doc.modified);
+            assert_eq!(std::fs::read_to_string(&out).unwrap(), "old\n");
+            // a folder that cannot be written to
+            let ro = dir.path().join("ro");
+            std::fs::create_dir(&ro).unwrap();
+            let out = ro.join("merged");
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let mut v = merge_view(&paths, Some(&out));
+            v.auto_merge();
+            let failed = v.request_merge_save().is_err();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // root may write anyway; then the save succeeded and nothing is lost either
+            if failed {
+                assert!(v.panes[1].doc.modified);
+                assert!(!out.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn an_edited_input_is_written_back_only_once_that_is_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let out = dir.path().join("merged");
+        let mut v = merge_view(&paths, Some(&out));
+        v.panes[0].doc.lines[0] = "edited".into();
+        v.panes[0].doc.modified = true;
+        v.save_command().unwrap();
+        assert!(matches!(
+            v.merge_session.as_ref().unwrap().notice,
+            Some(MergeNotice::ConfirmInputSave(0))
+        ));
+        assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "a\nL\nc\nd\n");
+        v.merge_session.as_mut().unwrap().inputs_ok = true;
+        v.save_command().unwrap();
+        assert!(std::fs::read_to_string(&paths[0])
+            .unwrap()
+            .starts_with("edited"));
+        // The intentional input save must not leave sources stale against finalize.
+        assert!(v.merge_session.as_ref().unwrap().sources.stale().is_empty());
+    }
+
+    #[test]
+    fn saving_an_edited_input_still_allows_finalize() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let out = dir.path().join("merged");
+        let mut v = merge_view(&paths, Some(&out));
+        v.auto_merge();
+        // A small edit of the left input that does not change the merge outcome.
+        v.panes[0].doc.lines.push("note\n".into());
+        v.panes[0].doc.modified = true;
+        v.merge_session.as_mut().unwrap().inputs_ok = true;
+        v.save_pane(0).unwrap();
+        assert!(v.merge_session.as_ref().unwrap().sources.stale().is_empty());
+        v.request_merge_save().unwrap();
+        assert_eq!(
+            v.merge_session.as_ref().unwrap().state,
+            merge_session::State::Finalized,
+            "notice: {:?}",
+            v.merge_session.as_ref().unwrap().notice
+        );
+        assert_eq!(merge_session::external_exit_code(&out), 0);
+    }
+
+    #[test]
+    fn writing_over_an_input_is_caught_through_a_link_or_another_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link-to-base");
+            std::os::unix::fs::symlink(&paths[1], &link).unwrap();
+            let mut v = merge_view(&paths, Some(&link));
+            v.auto_merge();
+            v.request_merge_save().unwrap();
+            assert!(matches!(
+                v.merge_session.as_ref().unwrap().notice,
+                Some(MergeNotice::ConfirmOverwrite(_))
+            ));
+            assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "a\nb\nc\nd\n");
+        }
+        // on a file system that ignores case, BASE is the base
+        let alias = dir.path().join("BASE");
+        if alias.exists() {
+            let mut v = merge_view(&paths, Some(&alias));
+            v.auto_merge();
+            v.request_merge_save().unwrap();
+            assert!(matches!(
+                v.merge_session.as_ref().unwrap().notice,
+                Some(MergeNotice::ConfirmOverwrite(_))
+            ));
+            // confirmed: written through that spelling, it is finalized and not a changed input
+            v.merge_session.as_mut().unwrap().overwrite_ok = true;
+            v.request_merge_save().unwrap();
+            assert_eq!(
+                v.merge_session.as_ref().unwrap().state,
+                merge_session::State::Finalized
+            );
+            assert_ne!(v.merge_phase(), merge_session::Phase::StaleInputs);
+        }
+    }
+
+    #[test]
+    fn verify_checks_the_unsaved_result_and_the_evidence_hides_paths_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(
+            dir.path(),
+            "<r>\n<l/>\n<c/>\n<d/>\n</r>\n",
+            "<r>\n<b/>\n<c/>\n<d/>\n</r>\n",
+            "<r>\n<b/>\n<c/>\n<x/>\n</r>\n",
+        );
+        let out = dir.path().join("merged.xml");
+        let mut v = merge_view(&paths, Some(&out));
+        v.auto_merge();
+        // an edit that breaks it, not saved
+        let fixed = v.panes[1].doc.lines[0].clone();
+        v.panes[1].doc.lines[0] = "<r".into();
+        v.panes[1].doc.modified = true;
+        v.rediff();
+        let found = v.verify_merge().unwrap();
+        assert!(matches!(
+            found.syntax,
+            merge_session::Syntax::Invalid { format: "xml", .. }
+        ));
+        assert_eq!(v.merge_phase(), merge_session::Phase::ValidationFailed);
+        assert!(!out.exists(), "verifying writes nothing");
+        // put right: it passes
+        v.panes[1].doc.lines[0] = fixed;
+        v.rediff();
+        let again = v.verify_merge().unwrap();
+        assert!(again.passed(), "{again:?}");
+        assert_eq!(v.merge_phase(), merge_session::Phase::Modified);
+        v.merge_session.as_mut().unwrap().redact = true;
+        let report = dir.path().join("evidence.json");
+        v.export_merge_evidence_to(&report).unwrap();
+        let json = std::fs::read_to_string(&report).unwrap();
+        assert!(json.contains("\"automatic\": 2"), "{json}");
+        assert!(json.contains("\"destination\": \"merged.xml\""), "{json}");
+        assert!(!json.contains(&*dir.path().to_string_lossy()), "{json}");
+    }
+
+    #[test]
+    fn writing_the_result_over_the_base_asks_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let mut v = merge_view(&paths, None);
+        v.auto_merge();
+        v.request_merge_save().unwrap();
+        assert!(matches!(
+            v.merge_session.as_ref().unwrap().notice,
+            Some(MergeNotice::ConfirmOverwrite(_))
+        ));
+        // the base is not touched until that is confirmed
+        assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "a\nb\nc\nd\n");
+        v.merge_session.as_mut().unwrap().overwrite_ok = true;
+        v.request_merge_save().unwrap();
+        assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "a\nL\nc\nR\n");
+        // the base written by the merge itself is not a changed input
+        assert_eq!(
+            v.merge_session.as_ref().unwrap().state,
+            merge_session::State::Finalized
+        );
+    }
+
+    #[test]
+    fn an_input_changed_since_opening_keeps_the_result_a_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let out = dir.path().join("merged");
+        let mut v = merge_view(&paths, Some(&out));
+        v.auto_merge();
+        std::fs::write(&paths[2], "a\nb\nc\nchanged meanwhile\n").unwrap();
+        v.request_merge_save().unwrap();
+        assert!(matches!(
+            v.merge_session.as_ref().unwrap().notice,
+            Some(MergeNotice::ConfirmDraft(ref b))
+                if b.iter().any(|b| matches!(b, Blocker::StaleInputs(_)))
+        ));
+        assert!(!out.exists());
+        // taken as they are now, the inputs no longer block finalizing
+        let s = v.merge_session.as_mut().unwrap();
+        s.sources = s.sources.recaptured();
+        s.stale = (None, false);
+        s.notice = None;
+        assert_ne!(v.merge_phase(), merge_session::Phase::StaleInputs);
+        v.request_merge_save().unwrap();
+        assert_eq!(merge_session::external_exit_code(&out), 0);
+    }
+
+    #[test]
+    fn refreshing_an_input_clears_a_cached_stale_phase() {
+        // The merge bar caches staleness for two seconds. Accepting changed inputs or
+        // saving over a fingerprint must not leave Phase::StaleInputs until that expires.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let out = dir.path().join("merged");
+        let mut v = merge_view(&paths, Some(&out));
+        v.auto_merge();
+        std::fs::write(&paths[2], "a\nb\nc\nchanged meanwhile\n").unwrap();
+        assert_eq!(v.merge_phase(), merge_session::Phase::StaleInputs);
+        let s = v.merge_session.as_mut().unwrap();
+        s.sources = s.sources.recaptured();
+        s.stale = (None, false);
+        assert_ne!(v.merge_phase(), merge_session::Phase::StaleInputs);
+        v.merge_session.as_mut().unwrap().overwrite_ok = true;
+        std::fs::write(&paths[1], "a\nb\nc\nbase changed\n").unwrap();
+        // Destination-only staleness is ignored for finalize; refresh_input after save
+        // must still drop any cached stale flag from another input.
+        let s = v.merge_session.as_mut().unwrap();
+        s.stale = (Some(std::time::Instant::now()), true);
+        s.refresh_input(&out); // path may not match; force via saved()
+        v.save_pane_with(1, false).unwrap();
+        assert!(
+            !v.merge_session.as_ref().unwrap().stale.1,
+            "save must clear the stale cache"
+        );
+    }
+
+    #[test]
+    fn a_stale_base_the_result_overwrites_does_not_block_finalize() {
+        // Verify, Save, and the finalize record all ignore staleness of the destination
+        // input; a change to another input still forces a draft.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let mut v = merge_view(&paths, None);
+        v.auto_merge();
+        std::fs::write(&paths[1], "a\nb\nc\nchanged base\n").unwrap();
+        let found = v.verify_merge().unwrap();
+        assert!(found.passed(), "{found:?}");
+        v.merge_session.as_mut().unwrap().overwrite_ok = true;
+        v.request_merge_save().unwrap();
+        assert_eq!(
+            v.merge_session.as_ref().unwrap().state,
+            merge_session::State::Finalized
+        );
+        assert_eq!(merge_session::external_exit_code(&paths[1]), 0);
+    }
+
+    #[test]
+    fn save_as_of_the_merge_result_records_finalize() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let out = dir.path().join("merged.txt");
+        let mut v = merge_view(&paths, None);
+        v.auto_merge();
+        // Same path File → Save As takes once the dialog returns a name.
+        v.begin_merge_save_as(out.clone());
+        v.request_merge_save().unwrap();
+        assert_eq!(
+            v.merge_session.as_ref().unwrap().state,
+            merge_session::State::Finalized
+        );
+        assert_eq!(merge_session::external_exit_code(&out), 0);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "a\nL\nc\nR\n");
+    }
+
+    #[test]
+    fn save_as_of_an_untouched_merge_does_not_move_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let out = dir.path().join("merged.txt");
+        let mut v = merge_view(&paths, Some(&out));
+        assert!(v.merge_still_unapplied());
+        v.begin_merge_save_as(dir.path().join("elsewhere.txt"));
+        v.request_merge_save().unwrap();
+        assert!(
+            !dir.path().join("elsewhere.txt").exists(),
+            "untouched merge was written under the new name"
+        );
+        assert_eq!(
+            v.panes[1].doc.path.as_deref(),
+            Some(out.as_path()),
+            "Save As kept the new path after the save was refused"
+        );
+    }
+
+    #[test]
+    fn cancelling_save_as_of_a_clean_result_leaves_it_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let out = dir.path().join("out.txt");
+        let mut v = merge_view(&paths, Some(&out));
+        v.auto_merge();
+        v.request_merge_save().unwrap();
+        assert!(!v.panes[1].doc.modified);
+        v.begin_merge_save_as(paths[0].clone());
+        v.request_merge_save().unwrap();
+        v.cancel_merge_notice();
+        assert!(!v.panes[1].doc.modified);
+        assert_eq!(v.panes[1].doc.path.as_deref(), Some(out.as_path()));
+    }
+
+    #[test]
+    fn cancelling_save_as_confirm_restores_the_result_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let mut v = merge_view(&paths, Some(&dir.path().join("out.txt")));
+        v.auto_merge();
+        let original = v.panes[1].doc.path.clone();
+        // Save As onto the left input → ConfirmOverwrite; cancel must restore out.txt.
+        v.begin_merge_save_as(paths[0].clone());
+        v.request_merge_save().unwrap();
+        assert!(matches!(
+            v.merge_session.as_ref().unwrap().notice,
+            Some(MergeNotice::ConfirmOverwrite(_))
+        ));
+        v.cancel_merge_notice();
+        assert_eq!(v.panes[1].doc.path, original);
+    }
+
+    #[test]
+    fn a_three_way_view_records_how_many_conflicts_it_opened_with() {
+        let docs = vec![
+            TextDoc::from_text(None, "a\nL\nc\n"),
+            TextDoc::from_text(None, "a\nb\nc\n"),
+            TextDoc::from_text(None, "a\nR\nc\n"),
+        ];
+        let v = TextView::new(docs, &Config::default());
+        let opened = v.merge_session.as_ref().unwrap().opened;
+        assert!(opened > 0, "opened={opened}");
+        assert_eq!(opened, v.conflicts_left());
+    }
+
+    #[test]
+    fn save_command_asks_before_overwriting_an_input_unlike_save_modified() {
+        // Save All / exit "save all" use save_command (via Tab::save). They must not
+        // silently overwrite the base the way a bare save_modified would.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let mut v = merge_view(&paths, None);
+        v.auto_merge();
+        v.save_command().unwrap();
+        assert!(matches!(
+            v.merge_session.as_ref().unwrap().notice,
+            Some(MergeNotice::ConfirmOverwrite(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "a\nb\nc\nd\n");
+        assert!(v.panes[1].doc.modified);
+    }
+
+    #[test]
+    fn confirming_save_draft_never_finalizes_over_a_changed_base() {
+        // Finalize ignores staleness of the destination input (see
+        // `a_stale_base_the_result_overwrites_does_not_block_finalize`). An explicit
+        // *Save draft* must still stay a draft when that base has changed on disk.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let mut v = merge_view(&paths, None);
+        v.auto_merge();
+        v.merge_session.as_mut().unwrap().overwrite_ok = true;
+        std::fs::write(&paths[1], "a\nb\nc\nchanged on disk\n").unwrap();
+        v.save_pane_with(1, true).unwrap();
+        assert_eq!(
+            v.merge_session.as_ref().unwrap().state,
+            merge_session::State::DraftSaved
+        );
+        assert_eq!(merge_session::external_exit_code(&paths[1]), 1);
     }
 
     #[test]

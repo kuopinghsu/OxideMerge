@@ -3,7 +3,7 @@
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -315,11 +315,12 @@ pub(super) fn locate_with(
     path: &Path,
     top: impl FnOnce(&Path) -> Result<Vec<u8>>,
 ) -> Result<(PathBuf, String)> {
-    let abs = dunce_canonical(path)?;
+    let abs = canonical_path(path)?;
     let dir = if abs.is_dir() {
         abs.clone()
     } else {
-        abs.parent().context("no parent folder")?.to_path_buf()
+        // The file, or a folder above it, may already be gone from the working copy.
+        existing_dir(abs.parent().context("no parent folder")?)
     };
     let top = top(&dir)?;
     // Only the trailing newline Git prints, not a real space in the folder's name.
@@ -354,6 +355,128 @@ pub(super) fn dunce_canonical(path: &Path) -> Result<PathBuf> {
     Ok(p)
 }
 
+/// Absolute path of `path` without following a final symlink to a file (so an index
+/// symlink keeps its own name). A symlink to a folder is still followed.
+pub fn canonical_path(path: &Path) -> Result<PathBuf> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            let target_dir = std::fs::metadata(path).is_ok_and(|t| t.is_dir());
+            if target_dir {
+                return dunce_canonical(path);
+            }
+            let name = path.file_name().context("no file name")?;
+            let parent = match path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                Some(p) => dunce_canonical(p)?,
+                None => dunce_canonical(Path::new("."))?,
+            };
+            Ok(parent.join(name))
+        }
+        Ok(_) => dunce_canonical(path),
+        // A two-revision compare names a file that may already be gone from the working
+        // copy. Keep its name and resolve the nearest folder that is still there.
+        Err(_) => {
+            let name = path.file_name().context("no file name")?;
+            let parent = match path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                Some(p) => canonical_path(p)?,
+                None => dunce_canonical(Path::new("."))?,
+            };
+            Ok(parent.join(name))
+        }
+    }
+}
+
+/// Whether `path` is present as a directory entry, including a dangling symlink.
+pub(crate) fn entry_present(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// `path` if it is still on disk, otherwise the nearest folder above it that is.
+pub(crate) fn existing_dir(path: &Path) -> PathBuf {
+    let mut dir = path.to_path_buf();
+    loop {
+        if dir.as_os_str().is_empty() {
+            return PathBuf::from(".");
+        }
+        if entry_present(&dir) {
+            return dir;
+        }
+        dir = match dir.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            Some(_) => return PathBuf::from("."),
+            None => return dir,
+        };
+    }
+}
+
+/// Whether `path` is a tree in revision `rev`. A folder gone from the working copy is
+/// still a folder in the revisions that have it.
+pub fn tree_in_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<bool> {
+    let rev = check_rev(rev)?;
+    let (root, rel) = locate(path)?;
+    if rel.is_empty() {
+        return Ok(true);
+    }
+    let object = format!("{rev}:{rel}");
+    let mut cmd = command(&root);
+    cmd.args(["cat-file", "-t", &object]);
+    match run_cancellable(cmd, cancel) {
+        Ok(out) => Ok(String::from_utf8_lossy(&out).trim() == "tree"),
+        Err(e) if cancel.load(Ordering::Relaxed) => Err(e),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether the index lists files under `path` (a folder), as opposed to `path` itself.
+pub fn index_has_folder(path: &Path, cancel: &AtomicBool) -> Result<bool> {
+    let (root, rel) = locate(path)?;
+    if rel.is_empty() {
+        return Ok(true);
+    }
+    let listed = listed_files(&root, &rel, &["--stage"], cancel)?;
+    let prefix = format!("{rel}/");
+    Ok(listed.iter().any(|entry| {
+        let full = entry
+            .iter()
+            .position(|&b| b == b'\t')
+            .map(|i| &entry[i + 1..])
+            .unwrap_or(entry);
+        full != rel.as_bytes() && full.starts_with(prefix.as_bytes())
+    }))
+}
+
+/// Whether the index lists `path` itself (a file, symlink, or unmerged file), as opposed to
+/// files under it.
+pub fn index_has_file(path: &Path, cancel: &AtomicBool) -> Result<bool> {
+    let (root, rel) = locate(path)?;
+    if rel.is_empty() {
+        return Ok(false);
+    }
+    let listed = listed_files(&root, &rel, &["--stage"], cancel)?;
+    Ok(listed.iter().any(|entry| {
+        let full = entry
+            .iter()
+            .position(|&b| b == b'\t')
+            .map(|i| &entry[i + 1..])
+            .unwrap_or(entry);
+        full == rel.as_bytes()
+    }))
+}
+
+/// Whether a Git state capture of `path` is a folder: one on disk, or, when it is gone,
+/// one the index or `HEAD` still has as a tree.
+pub fn state_is_folder(path: &Path, cancel: &AtomicBool) -> Result<bool> {
+    if path.is_dir() {
+        return Ok(true);
+    }
+    if entry_present(path) {
+        return Ok(false);
+    }
+    if index_has_folder(path, cancel)? {
+        return Ok(true);
+    }
+    tree_in_rev(path, "HEAD", cancel)
+}
+
 /// A revision is passed to git as an argument, so it must not look like an option.
 pub(super) fn check_rev(rev: &str) -> Result<&str> {
     let rev = rev.trim();
@@ -361,6 +484,21 @@ pub(super) fn check_rev(rev: &str) -> Result<&str> {
         bail!("invalid revision: {rev}");
     }
     Ok(rev)
+}
+
+/// Whether file `path` is present in revision `rev` (a blob or a symlink), without writing it.
+pub fn path_in_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<bool> {
+    let rev = check_rev(rev)?;
+    let (root, rel) = locate(path)?;
+    let object = format!("{rev}:{rel}");
+    let mut cmd = command(&root);
+    cmd.args(["cat-file", "-e", &object]);
+    match run_cancellable(cmd, cancel) {
+        Ok(_) => Ok(true),
+        Err(e) if cancel.load(Ordering::Relaxed) => Err(e),
+        // Exit 128 for a missing path; the revision is already resolved by the caller.
+        Err(_) => Ok(false),
+    }
 }
 
 /// Writes file `path` as it was in revision `rev` (a commit, branch, tag, `HEAD~2`, ...) to the
@@ -581,7 +719,7 @@ impl ExportBudget {
 /// Whether a folder on the way to `rel` under `base`, or `rel` itself, is a symbolic link: a
 /// submodule path must not be created or deleted through one, or it would act outside the
 /// export's temporary folder.
-fn through_link(base: &Path, rel: &str) -> bool {
+pub(crate) fn through_link(base: &Path, rel: &str) -> bool {
     let mut at = base.to_path_buf();
     rel.split('/').any(|part| {
         if part.is_empty() || part == "." {
@@ -613,7 +751,7 @@ fn export_name_ok(part: &str) -> bool {
 /// Whether every component of a git path (slash-separated bytes, not necessarily UTF-8) can be
 /// written into the export folder. A path that is not Unicode is still checked component by
 /// component: otherwise one bad byte keeps a reserved Windows name such as `CON` from being seen.
-fn export_path_bytes_ok(path: &[u8]) -> bool {
+pub(super) fn export_path_bytes_ok(path: &[u8]) -> bool {
     !path.is_empty() && path.split(|b| *b == b'/').all(export_component_ok)
 }
 
@@ -1195,12 +1333,24 @@ pub fn merge_base(path: &Path, a: &str, b: &str) -> Result<Option<String>> {
     let (root, _) = locate(path)?;
     let mut cmd = command(&root);
     cmd.args(["merge-base", "--end-of-options", a, b]);
-    match run(cmd, None) {
-        Ok(out) => Ok(Some(String::from_utf8(out)?.trim().to_string())),
-        // `git merge-base` prints nothing and fails with status 1 when there is none.
-        Err(e) if e.to_string().trim().is_empty() => Ok(None),
-        Err(e) => Err(e),
+    // Inspect status ourselves: empty stderr with exit 1 means no common ancestor, but
+    // [`run`]/[`finish`] would turn that into the opaque error "git failed".
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = cmd.output().with_context(|| "git could not be started")?;
+    if out.status.success() {
+        return Ok(Some(String::from_utf8(out.stdout)?.trim().to_string()));
     }
+    // Exit 1 with no message: the two commits share no ancestor.
+    if out.status.code() == Some(1)
+        && out.stdout.iter().all(|b| b.is_ascii_whitespace())
+        && out.stderr.iter().all(|b| b.is_ascii_whitespace())
+    {
+        return Ok(None);
+    }
+    finish("git", out.status, out.stdout, &out.stderr)?;
+    Ok(None)
 }
 
 /// A path that differs between two commits, under the folder compared.
@@ -1279,57 +1429,211 @@ pub fn export_changed(
     } else {
         format!("{rel}/")
     };
-    let mut budget: u64 = 0;
-    for (modes, path_bytes) in parse_tree_listing(&out, left.is_some()) {
+    let present = |m: &str| m != "000000" && !m.is_empty();
+    let gitlink = |m: &str| m == "160000";
+    #[cfg(not(unix))]
+    let symlink = |m: &str| m == "120000";
+
+    struct Pending {
+        full: String,
+        inner: String,
+        left_mode: String,
+        right_mode: String,
+        left_hash: String,
+        right_hash: String,
+    }
+    let mut pending = Vec::new();
+    // Skipped paths that still appear in the right-hand tree (gitlinks, bad names, folds).
+    // Left-only skips are not in that listing and must not shrink `unchanged_omitted`.
+    let mut skipped_right = 0usize;
+    for (modes, hashes, path_bytes) in parse_tree_listing(&out, left.is_some()) {
+        let (left_mode, right_mode) = modes;
+        let (left_hash, right_hash) = hashes;
         let Some(full) = std::str::from_utf8(&path_bytes).ok() else {
             export
                 .skipped
                 .push(String::from_utf8_lossy(&path_bytes).into_owned());
+            if present(&right_mode) {
+                skipped_right += 1;
+            }
             continue;
         };
         let Some(inner) = full.strip_prefix(&prefix) else {
             continue;
         };
-        let (left_mode, right_mode) = modes;
-        let gitlink = |m: &str| m == "160000";
-        if gitlink(&left_mode) || gitlink(&right_mode) || !export_path_bytes_ok(inner.as_bytes()) {
+        if !export_path_bytes_ok(inner.as_bytes()) {
             export.skipped.push(inner.to_string());
+            if present(&right_mode) {
+                skipped_right += 1;
+            }
             continue;
         }
-        let present = |m: &str| m != "000000" && !m.is_empty();
-        let changed = ChangedPath {
-            rel: inner.to_string(),
-            in_left: left.is_some() && present(&left_mode),
-            in_right: present(&right_mode),
-        };
-        for (side, rev, there) in [
-            (0, left, changed.in_left),
-            (1, Some(right), changed.in_right),
-        ] {
-            let (Some(rev), true) = (rev, there) else {
-                continue;
-            };
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                bail!("stopped");
-            }
-            let dest = dests[side].join(inner);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            save_rel_with(&root, rev, full, &dest, &filters, cancel)?;
-            budget += std::fs::metadata(&dest).map_or(0, |m| m.len());
-            if budget > MAX_EXPORT_BYTES {
-                bail!(
-                    "stopped after {} GB; export a smaller revision or folder",
-                    MAX_EXPORT_BYTES >> 30
-                );
+        pending.push(Pending {
+            full: full.to_string(),
+            inner: inner.to_string(),
+            left_mode,
+            right_mode,
+            left_hash,
+            right_hash,
+        });
+    }
+
+    // Where the volume folds names, two changed paths that become one entry would overwrite
+    // each other; leave every involved path out, as [`checkout_into`] does for a full export.
+    let fold = super::folder::NameFold {
+        case: super::fsutil::ignores_case(dests[0]),
+        unicode: super::fsutil::ignores_normalization(dests[0]),
+    };
+    let mut skip_fold = vec![false; pending.len()];
+    if fold.folds() {
+        let mut claims: HashMap<String, HashMap<String, HashSet<usize>>> = HashMap::new();
+        for (i, e) in pending.iter().enumerate() {
+            let parts: Vec<&str> = e.inner.split('/').filter(|p| !p.is_empty()).collect();
+            for len in 1..=parts.len() {
+                let spelling = parts[..len].join("/");
+                let key = fold.key(&spelling);
+                claims
+                    .entry(key)
+                    .or_default()
+                    .entry(spelling)
+                    .or_default()
+                    .insert(i);
             }
         }
-        export.changed.push(changed);
+        let mut collided = HashSet::new();
+        for spellings in claims.values() {
+            if spellings.len() > 1 {
+                for entries_here in spellings.values() {
+                    collided.extend(entries_here.iter().copied());
+                }
+            }
+        }
+        for i in collided {
+            skip_fold[i] = true;
+        }
     }
-    if export.changed.len() > MAX_EXPORT_FILES {
-        bail!("too many changed files");
+
+    let mut left_paths = Vec::new();
+    let mut right_paths = Vec::new();
+    for (i, entry) in pending.into_iter().enumerate() {
+        if skip_fold[i] {
+            export.skipped.push(entry.inner);
+            if present(&entry.right_mode) {
+                skipped_right += 1;
+            }
+            continue;
+        }
+        // A submodule on one side must not drop a regular file on the other.
+        let left_link = gitlink(&entry.left_mode);
+        let right_link = gitlink(&entry.right_mode);
+        if left_link || right_link {
+            export.skipped.push(entry.inner.clone());
+            if right_link && present(&entry.right_mode) {
+                skipped_right += 1;
+            }
+        }
+        // `in_*` may be cleared when a symlink cannot be written on this platform.
+        #[allow(unused_mut)]
+        let mut changed = ChangedPath {
+            rel: entry.inner.clone(),
+            in_left: left.is_some() && present(&entry.left_mode) && !left_link,
+            in_right: present(&entry.right_mode) && !right_link,
+        };
+        if !changed.in_left && !changed.in_right {
+            continue;
+        }
+        // Refuse before writing, as [`export_index`] / [`export_worktree`] do.
+        if export.changed.len() >= MAX_EXPORT_FILES {
+            bail!("too many changed files");
+        }
+        #[cfg(not(unix))]
+        {
+            if changed.in_left && symlink(&entry.left_mode) {
+                changed.in_left = false;
+                if !export.skipped.iter().any(|s| s == &entry.inner) {
+                    export.skipped.push(entry.inner.clone());
+                }
+            }
+            if changed.in_right && symlink(&entry.right_mode) {
+                changed.in_right = false;
+                skipped_right += 1;
+                if !export.skipped.iter().any(|s| s == &entry.inner) {
+                    export.skipped.push(entry.inner.clone());
+                }
+            }
+        }
+        if changed.in_left {
+            left_paths.push((entry.full.clone(), entry.left_hash));
+        }
+        if changed.in_right {
+            right_paths.push((entry.full, entry.right_hash));
+        }
+        if changed.in_left || changed.in_right {
+            export.changed.push(changed);
+        }
     }
+    // One checkout per side, not two `git cat-file`s per changed path.
+    let mut budget: u64 = 0;
+    if let Some(rev) = left {
+        checkout_rev_paths(
+            &root,
+            rev,
+            RevCheckout {
+                dest: dests[0],
+                rel: &rel,
+                paths: &left_paths,
+                filters: &filters,
+            },
+            cancel,
+            &mut budget,
+        )?;
+    }
+    checkout_rev_paths(
+        &root,
+        right,
+        RevCheckout {
+            dest: dests[1],
+            rel: &rel,
+            paths: &right_paths,
+            filters: &filters,
+        },
+        cancel,
+        &mut budget,
+    )?;
+    // Unchanged targets of changed symlinks are filled in so the folder compare can read
+    // the link, as a full revision export does. The same relative path is then written on
+    // the other side when that revision has it, so an unchanged target is not left-only.
+    if let Some(rev) = left {
+        fill_symlink_targets(&root, rev, dests[0], &rel, &filters, cancel)?;
+    }
+    fill_symlink_targets(&root, right, dests[1], &rel, &filters, cancel)?;
+    mirror_export_paths(&root, left, right, dests, &rel, &filters, cancel)?;
+    // Absolute or `..`-escaping symlinks would otherwise be opened as if they were part of
+    // the revision. Unchanged targets of the links that remain were filled in above. A link
+    // whose target is still missing is not in the revision either, and leaving it makes the
+    // folder compare fail, the same as a full, INDEX, or WORKTREE capture.
+    for (side, dest) in dests.iter().enumerate() {
+        if !dest.exists() {
+            continue;
+        }
+        let mut gone = drop_escaping_symlinks(dest)?;
+        gone.extend(drop_dangling_symlinks(dest)?);
+        for gone in gone {
+            let shown = gone.to_string_lossy().replace('\\', "/");
+            if let Some(c) = export.changed.iter_mut().find(|c| c.rel == shown) {
+                if side == 0 {
+                    c.in_left = false;
+                } else {
+                    c.in_right = false;
+                    skipped_right += 1;
+                }
+            }
+            if !export.skipped.iter().any(|s| s == &shown) {
+                export.skipped.push(shown);
+            }
+        }
+    }
+    export.changed.retain(|c| c.in_left || c.in_right);
     // Files in the right-hand commit that are not among the changed ones.
     let mut ls = vec![
         "ls-tree".to_string(),
@@ -1346,37 +1650,463 @@ pub fn export_changed(
     let listed = run_cancellable(cmd, cancel)?;
     let total = listed.split(|b| *b == 0).filter(|p| !p.is_empty()).count();
     let changed_right = export.changed.iter().filter(|c| c.in_right).count();
-    export.unchanged_omitted = total.saturating_sub(changed_right + export.skipped.len());
+    export.unchanged_omitted = total.saturating_sub(changed_right + skipped_right);
     Ok(export)
 }
 
+/// Writes the symlink at `rev:rel` to `dest` as a real link (not its target as a file).
+#[cfg(unix)]
+fn save_symlink_rel(
+    root: &Path,
+    rev: &str,
+    rel: &str,
+    dest: &Path,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let object = format!("{rev}:{rel}");
+    let mut cmd = command(root);
+    cmd.args(["cat-file", "-p", &object]);
+    let target = run_cancellable(cmd, cancel)?;
+    let target = String::from_utf8(target).context("symlink target")?;
+    std::os::unix::fs::symlink(target.trim_end_matches('\0'), dest)
+        .with_context(|| dest.display().to_string())?;
+    Ok(())
+}
+
+/// Whether `link`'s target leaves `root` by an absolute path or a `..` that climbs out.
+/// A relative target that merely does not exist yet (unchanged file omitted) does not escape.
+fn symlink_target_escapes(root: &Path, link: &Path) -> bool {
+    let Ok(target) = std::fs::read_link(link) else {
+        return true;
+    };
+    if target.is_absolute() {
+        return true;
+    }
+    let mut at = link.parent().unwrap_or(link).to_path_buf();
+    for c in target.components() {
+        match c {
+            Component::ParentDir => {
+                if !at.pop() || !at.starts_with(root) {
+                    return true;
+                }
+            }
+            Component::Normal(name) => at.push(name),
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    !at.starts_with(root)
+}
+
+/// Writes unchanged files that changed-scope symlinks point at, so those links are not
+/// left dangling for the folder compare.
+fn fill_symlink_targets(
+    root: &Path,
+    rev: &str,
+    dest: &Path,
+    prefix: &str,
+    filters: &[String],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if !dest.is_dir() {
+        return Ok(());
+    }
+    for _ in 0..MAX_EXPORT_FILES {
+        let mut missing = Vec::new();
+        let mut dirs = vec![dest.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir)? {
+                let path = entry?.path();
+                let md = std::fs::symlink_metadata(&path)?;
+                if md.file_type().is_symlink() {
+                    let Ok(target) = std::fs::read_link(&path) else {
+                        continue;
+                    };
+                    if target.is_absolute() {
+                        continue;
+                    }
+                    let Some(resolved) =
+                        resolve_under(dest, path.parent().unwrap_or(dest), &target)
+                    else {
+                        continue;
+                    };
+                    if std::fs::symlink_metadata(&resolved).is_ok() {
+                        continue;
+                    }
+                    let Ok(rel) = resolved.strip_prefix(dest) else {
+                        continue;
+                    };
+                    missing.push(rel.to_path_buf());
+                } else if md.is_dir() {
+                    dirs.push(path);
+                }
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let mut wrote = false;
+        for rel in missing {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                bail!("stopped");
+            }
+            let inner = rel.to_string_lossy().replace('\\', "/");
+            let full = if prefix.is_empty() {
+                inner.clone()
+            } else {
+                format!("{prefix}/{inner}")
+            };
+            let Some(mode) = tree_mode(root, rev, &full, cancel)? else {
+                continue;
+            };
+            let out = dest.join(&rel);
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            write_tree_path(root, rev, &full, &mode, &out, filters, cancel)?;
+            wrote = std::fs::symlink_metadata(&out).is_ok();
+        }
+        if !wrote {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// Resolves a relative symlink target under `root`, including `..` that stays inside it.
+fn resolve_under(root: &Path, parent: &Path, target: &Path) -> Option<PathBuf> {
+    let mut at = parent.to_path_buf();
+    for c in target.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                if !at.pop() || !at.starts_with(root) {
+                    return None;
+                }
+            }
+            std::path::Component::Normal(name) => at.push(name),
+            std::path::Component::CurDir => {}
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    at.starts_with(root).then_some(at)
+}
+
+/// Writes onto each changed-scope side any path the other side filled in, when that
+/// revision has the path, so an unchanged symlink target is not reported as one-sided.
+fn mirror_export_paths(
+    root: &Path,
+    left: Option<&str>,
+    right: &str,
+    dests: [&Path; 2],
+    prefix: &str,
+    filters: &[String],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if !dests[0].is_dir() || !dests[1].is_dir() {
+        return Ok(());
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    for dest in dests {
+        collect_export_paths(dest, dest, &mut paths)?;
+    }
+    for rel in paths {
+        for (side, rev) in [(0, left), (1, Some(right))] {
+            let Some(rev) = rev else { continue };
+            let out = dests[side].join(&rel);
+            if std::fs::symlink_metadata(&out).is_ok() {
+                continue;
+            }
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                bail!("stopped");
+            }
+            let inner = rel.to_string_lossy().replace('\\', "/");
+            let full = if prefix.is_empty() {
+                inner
+            } else {
+                format!("{prefix}/{inner}")
+            };
+            let Some(mode) = tree_mode(root, rev, &full, cancel)? else {
+                continue;
+            };
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            write_tree_path(root, rev, &full, &mode, &out, filters, cancel)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_export_paths(
+    root: &Path,
+    dir: &Path,
+    out: &mut std::collections::BTreeSet<PathBuf>,
+) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let md = std::fs::symlink_metadata(&path)?;
+        if md.is_dir() && !md.file_type().is_symlink() {
+            collect_export_paths(root, &path, out)?;
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            out.insert(rel.to_path_buf());
+        }
+    }
+    Ok(())
+}
+
+fn write_tree_path(
+    root: &Path,
+    rev: &str,
+    full: &str,
+    mode: &str,
+    dest: &Path,
+    filters: &[String],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if mode == "120000" {
+        #[cfg(unix)]
+        save_symlink_rel(root, rev, full, dest, cancel)?;
+        Ok(())
+    } else if mode == "040000" || mode == "160000" {
+        Ok(())
+    } else {
+        save_rel_with(root, rev, full, dest, filters, cancel)
+    }
+}
+
+/// Mode of `path` in `rev`, if that tree has it.
+fn tree_mode(root: &Path, rev: &str, path: &str, cancel: &AtomicBool) -> Result<Option<String>> {
+    let mut cmd = command(root);
+    cmd.args(["ls-tree", "-z", "--end-of-options", rev, "--", path]);
+    let out = run_cancellable(cmd, cancel)?;
+    let Some(entry) = out.split(|&b| b == 0).find(|e| !e.is_empty()) else {
+        return Ok(None);
+    };
+    let mode = entry
+        .split(|&b| b == b' ')
+        .next()
+        .and_then(|m| std::str::from_utf8(m).ok())
+        .unwrap_or("");
+    Ok((!mode.is_empty()).then(|| mode.to_string()))
+}
+
+/// Removes symlinks under `root` whose targets are missing. Returns each removed path
+/// relative to `root`.
+fn drop_dangling_symlinks(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut dirs = vec![root.to_path_buf()];
+    let mut removed = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            let md = std::fs::symlink_metadata(&path)?;
+            if md.file_type().is_symlink() {
+                if std::fs::metadata(&path).is_err() {
+                    std::fs::remove_file(&path)
+                        .or_else(|_| std::fs::remove_dir(&path))
+                        .with_context(|| path.display().to_string())?;
+                    if let Ok(rel) = path.strip_prefix(root) {
+                        removed.push(rel.to_path_buf());
+                    }
+                }
+            } else if md.is_dir() {
+                dirs.push(path);
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// Removes symlinks under `root` whose targets escape it. Relative links to missing
+/// (omitted) paths are kept. Returns each removed path relative to `root`.
+fn drop_escaping_symlinks(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut dirs = vec![root.to_path_buf()];
+    let mut removed = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            let md = std::fs::symlink_metadata(&path)?;
+            if md.file_type().is_symlink() {
+                if symlink_target_escapes(root, &path) {
+                    std::fs::remove_file(&path)
+                        .or_else(|_| std::fs::remove_dir(&path))
+                        .with_context(|| path.display().to_string())?;
+                    if let Ok(rel) = path.strip_prefix(root) {
+                        removed.push(rel.to_path_buf());
+                    }
+                }
+            } else if md.is_dir() {
+                dirs.push(path);
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// One side of a changed-files export: the folder copy, the compared path inside the
+/// repository, the blobs to write, and the filters [`checkout_into`] would use.
+struct RevCheckout<'a> {
+    dest: &'a Path,
+    rel: &'a str,
+    paths: &'a [(String, String)],
+    filters: &'a [String],
+}
+
+/// Writes `checkout.paths` (repository-relative, with blob hashes) of `rev` into the folder
+/// copy `checkout.dest`. One `read-tree` and one `checkout-index` for the side, with the same
+/// filters and LFS fallback as [`checkout_into`].
+fn checkout_rev_paths(
+    root: &Path,
+    rev: &str,
+    checkout: RevCheckout<'_>,
+    cancel: &AtomicBool,
+    budget: &mut u64,
+) -> Result<()> {
+    let RevCheckout {
+        dest,
+        rel,
+        paths,
+        filters,
+    } = checkout;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        bail!("stopped");
+    }
+    let scratch = tempfile::tempdir()?;
+    let index = scratch.path().join("index");
+    let with_index = |args: &[&str]| {
+        let mut cmd = command(root);
+        cmd.env("GIT_INDEX_FILE", &index)
+            .arg("-c")
+            .arg("core.protectNTFS=false")
+            .args(filters)
+            .arg("--literal-pathspecs")
+            .args(args);
+        cmd
+    };
+    run_until(with_index(&["read-tree", rev]), None, cancel)?;
+    let mut hashes = Vec::new();
+    let mut files = Vec::new();
+    for (path, hash) in paths {
+        hashes.extend_from_slice(hash.as_bytes());
+        hashes.push(b'\n');
+        files.extend_from_slice(path.as_bytes());
+        files.push(0);
+    }
+    let sizes = run_until(
+        with_index(&["cat-file", "--batch-check=%(objectsize)"]),
+        Some(hashes),
+        cancel,
+    )?;
+    let total = String::from_utf8_lossy(&sizes)
+        .lines()
+        .filter_map(|l| l.trim().parse::<u64>().ok())
+        .try_fold(0u64, u64::checked_add)
+        .unwrap_or(u64::MAX);
+    if budget.saturating_add(total) > MAX_EXPORT_BYTES {
+        bail!(
+            "stopped after {} GB; export a smaller revision or folder",
+            MAX_EXPORT_BYTES >> 30
+        );
+    }
+    // Index paths are repository-relative and `dest` is the compared folder itself.
+    // Checking a nested `rel` (`src/lib`) out with `--prefix=dest/` would write
+    // `dest/src/lib/...`. Stage the checkout, then move each entry to `dest/<path in rel>`.
+    let stage = if rel.is_empty() {
+        None
+    } else {
+        Some(tempfile::tempdir()?)
+    };
+    let prefix_root = stage.as_ref().map_or(dest, |t| t.path());
+    let to = format!("--prefix={}/", prefix_root.display());
+    let checkout = |skip_lfs: bool| {
+        let mut cmd = with_index(&["checkout-index", "--stdin", "-z", "-f", &to]);
+        if skip_lfs {
+            cmd.env("GIT_LFS_SKIP_SMUDGE", "1");
+        }
+        run_until(cmd, Some(files.clone()), cancel)
+    };
+    checkout(false).or_else(|e| {
+        if cancel.load(Ordering::Relaxed) {
+            Err(e)
+        } else {
+            checkout(true)
+        }
+    })?;
+    if let Some(stage) = &stage {
+        let from = stage.path().join(rel);
+        if std::fs::symlink_metadata(&from).is_ok() {
+            for entry in std::fs::read_dir(&from)? {
+                let entry = entry?;
+                let to = dest.join(entry.file_name());
+                std::fs::rename(entry.path(), &to).with_context(|| to.display().to_string())?;
+            }
+        }
+    }
+    // LFS (and other filters) may write more than the pointer size counted above.
+    for (path, _) in paths {
+        let inner = if rel.is_empty() {
+            path.as_str()
+        } else {
+            path.strip_prefix(rel)
+                .and_then(|p| p.strip_prefix('/'))
+                .unwrap_or(path)
+        };
+        let at = dest.join(inner);
+        *budget = budget.saturating_add(std::fs::symlink_metadata(&at).map_or(0, |m| m.len()));
+        if *budget > MAX_EXPORT_BYTES {
+            bail!(
+                "stopped after {} GB; export a smaller revision or folder",
+                MAX_EXPORT_BYTES >> 30
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Left and right modes, left and right blob hashes, and the path as git listed it.
+type TreeEntry = ((String, String), (String, String), Vec<u8>);
+
 /// Each entry of `git diff-tree -r -z --raw` (`diff`) or `git ls-tree -r -z` output: the
-/// modes on the left and right, and the path. An `ls-tree` entry is on the right only.
-fn parse_tree_listing(out: &[u8], diff: bool) -> Vec<((String, String), Vec<u8>)> {
+/// modes and blob hashes on the left and right, and the path. An `ls-tree` entry is on the
+/// right only.
+fn parse_tree_listing(out: &[u8], diff: bool) -> Vec<TreeEntry> {
     let mut entries = Vec::new();
     let mut fields = out.split(|b| *b == 0);
     while let Some(head) = fields.next() {
         if head.is_empty() {
             continue;
         }
-        let head = String::from_utf8_lossy(head);
         if diff {
-            // ":100644 100644 <sha> <sha> M" then the path
+            // ":100644 100644 <sha> <sha> M" then the path (raw bytes, may not be UTF-8)
+            let head = String::from_utf8_lossy(head);
             let mut parts = head.trim_start_matches(':').split(' ');
             let (Some(l), Some(r)) = (parts.next(), parts.next()) else {
                 continue;
             };
+            let left_hash = parts.next().unwrap_or("").to_string();
+            let right_hash = parts.next().unwrap_or("").to_string();
             let Some(path) = fields.next() else { break };
-            entries.push(((l.to_string(), r.to_string()), path.to_vec()));
+            entries.push((
+                (l.to_string(), r.to_string()),
+                (left_hash, right_hash),
+                path.to_vec(),
+            ));
         } else {
-            // "<mode> <type> <sha>\t<path>"
-            let Some((meta, path)) = head.split_once('\t') else {
+            // "<mode> <type> <sha>\t<path>" — keep the path as git listed it
+            let Some(tab) = head.iter().position(|&b| b == b'\t') else {
                 continue;
             };
-            let mode = meta.split(' ').next().unwrap_or_default();
+            let meta = String::from_utf8_lossy(&head[..tab]);
+            let mut parts = meta.split(' ');
+            let mode = parts.next().unwrap_or_default();
+            let _kind = parts.next();
+            let hash = parts.next().unwrap_or("").to_string();
             entries.push((
                 ("000000".to_string(), mode.to_string()),
-                path.as_bytes().to_vec(),
+                (String::new(), hash),
+                head[tab + 1..].to_vec(),
             ));
         }
     }
@@ -2151,6 +2881,289 @@ mod tests {
             left_out.iter().all(|p| !p.ends_with('/')),
             "colliding files must be skipped as files, not folders: {left_out:?}"
         );
+
+        // The same collision under `--revision-scope changed` must not overwrite either.
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let export =
+            export_changed(repo, None, "HEAD", [left.path(), right.path()], &never).unwrap();
+        assert!(
+            !left.path().join("Makefile").exists() && !left.path().join("makefile").exists(),
+            "changed export must not write colliding names"
+        );
+        assert!(!right.path().join("Makefile").exists() && !right.path().join("makefile").exists());
+        assert!(
+            export
+                .skipped
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case("Makefile")),
+            "{:?}",
+            export.skipped
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_changed_writes_symlinks_not_their_targets() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "secret\n").unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let never = AtomicBool::new(false);
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        std::os::unix::fs::symlink("a.txt", repo.join("rel.txt")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), repo.join("escape.txt"))
+            .unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "first"]);
+
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let export =
+            export_changed(repo, None, "HEAD", [left.path(), right.path()], &never).unwrap();
+        let link = right.path().join("rel.txt");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "relative symlink must stay a link"
+        );
+        assert_eq!(std::fs::read_link(&link).unwrap(), PathBuf::from("a.txt"));
+        assert!(
+            !right.path().join("escape.txt").exists(),
+            "escaping link must be dropped"
+        );
+        assert!(
+            export.skipped.iter().any(|p| p == "escape.txt"),
+            "{:?}",
+            export.skipped
+        );
+    }
+
+    /// A changed relative symlink whose unchanged target was omitted must stay, not be
+    /// dropped as if it escaped the export tree.
+    #[cfg(unix)]
+    #[test]
+    fn export_changed_keeps_a_relative_symlink_to_an_unchanged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let never = AtomicBool::new(false);
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("keep.txt"), "same\n").unwrap();
+        std::fs::write(repo.join("other.txt"), "x\n").unwrap();
+        std::os::unix::fs::symlink("keep.txt", repo.join("link.txt")).unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "first"]);
+        let left_id = String::from_utf8_lossy(&run(&["rev-parse", "HEAD"]))
+            .trim()
+            .to_string();
+        std::fs::remove_file(repo.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink("other.txt", repo.join("link.txt")).unwrap();
+        run(&["add", "link.txt"]);
+        run(&["commit", "-q", "-m", "retarget"]);
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let export = export_changed(
+            repo,
+            Some(&left_id),
+            "HEAD",
+            [left.path(), right.path()],
+            &never,
+        )
+        .unwrap();
+        assert!(
+            export.changed.iter().any(|c| c.rel == "link.txt"),
+            "{:?}",
+            export.changed
+        );
+        let link = right.path().join("link.txt");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "changed relative link must not be dropped"
+        );
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            PathBuf::from("other.txt")
+        );
+        // The unchanged target is filled in so the folder compare can read the link.
+        assert_eq!(
+            std::fs::read_to_string(right.path().join("other.txt")).unwrap(),
+            "x\n"
+        );
+    }
+
+    /// A changed symlink whose target is not in the revision is left out, as a full export
+    /// leaves it out, so the folder compare does not fail on it.
+    #[cfg(unix)]
+    #[test]
+    fn export_changed_drops_a_symlink_whose_target_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let never = AtomicBool::new(false);
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("keep.txt"), "same\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "first"]);
+        let left_id = String::from_utf8_lossy(&run(&["rev-parse", "HEAD"]))
+            .trim()
+            .to_string();
+        std::os::unix::fs::symlink("missing.txt", repo.join("dangling.txt")).unwrap();
+        run(&["add", "dangling.txt"]);
+        run(&["commit", "-q", "-m", "dangling"]);
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let export = export_changed(
+            repo,
+            Some(&left_id),
+            "HEAD",
+            [left.path(), right.path()],
+            &never,
+        )
+        .unwrap();
+        assert!(
+            std::fs::symlink_metadata(right.path().join("dangling.txt")).is_err(),
+            "dangling link must be dropped"
+        );
+        assert!(
+            export.skipped.iter().any(|p| p == "dangling.txt"),
+            "{:?}",
+            export.skipped
+        );
+        assert!(
+            !export.changed.iter().any(|c| c.rel == "dangling.txt"),
+            "{:?}",
+            export.changed
+        );
+    }
+
+    /// A nested folder's copy is named after the last component (`lib`), not `src/lib`.
+    #[test]
+    fn export_changed_writes_a_nested_folder_into_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let never = AtomicBool::new(false);
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::create_dir_all(repo.join("src/lib")).unwrap();
+        std::fs::write(repo.join("src/lib/x.txt"), "one\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "first"]);
+        let left_id = String::from_utf8_lossy(&run(&["rev-parse", "HEAD"]))
+            .trim()
+            .to_string();
+        std::fs::write(repo.join("src/lib/x.txt"), "two\n").unwrap();
+        run(&["commit", "-q", "-am", "second"]);
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let left_copy = left.path().join("lib");
+        let right_copy = right.path().join("lib");
+        std::fs::create_dir(&left_copy).unwrap();
+        std::fs::create_dir(&right_copy).unwrap();
+        let export = export_changed(
+            &repo.join("src/lib"),
+            Some(&left_id),
+            "HEAD",
+            [&left_copy, &right_copy],
+            &never,
+        )
+        .unwrap();
+        assert!(
+            export.changed.iter().any(|c| c.rel == "x.txt"),
+            "{:?}",
+            export.changed
+        );
+        assert_eq!(
+            std::fs::read_to_string(left_copy.join("x.txt")).unwrap(),
+            "one\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(right_copy.join("x.txt")).unwrap(),
+            "two\n"
+        );
+        assert!(
+            !left.path().join("src").exists() && !right.path().join("src").exists(),
+            "index paths must not keep the repository prefix"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn index_and_worktree_exports_keep_relative_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let never = AtomicBool::new(false);
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        std::os::unix::fs::symlink("a.txt", repo.join("link.txt")).unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "first"]);
+
+        // A single-file capture writes the link text as a regular file (no target beside it).
+        let out = tempfile::tempdir().unwrap();
+        let index = export_index(&repo.join("link.txt"), out.path(), &never).unwrap();
+        assert!(
+            !index.missing,
+            "indexed symlink must not become an empty placeholder"
+        );
+        assert!(std::fs::symlink_metadata(&index.copy)
+            .unwrap()
+            .file_type()
+            .is_file());
+        assert_eq!(std::fs::read_to_string(&index.copy).unwrap(), "a.txt");
+
+        let out = tempfile::tempdir().unwrap();
+        let work = export_worktree(&repo.join("link.txt"), out.path(), &never).unwrap();
+        assert!(!work.missing);
+        assert!(std::fs::symlink_metadata(&work.copy)
+            .unwrap()
+            .file_type()
+            .is_file());
+        assert_eq!(std::fs::read_to_string(&work.copy).unwrap(), "a.txt");
+
+        // A folder capture keeps the real symlink.
+        let out = tempfile::tempdir().unwrap();
+        let folder = export_index(repo, out.path(), &never).unwrap();
+        let link = folder.copy.join("link.txt");
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_link(&link).unwrap(), PathBuf::from("a.txt"));
     }
 
     #[test]
@@ -2376,6 +3389,69 @@ mod tests {
             );
         }
     }
+
+    /// An unmerged index entry has no stage 0. INDEX compare still has to open the file.
+    #[test]
+    fn index_export_keeps_an_unmerged_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run = |args: &[&str]| git(repo, args).unwrap();
+        let never = AtomicBool::new(false);
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        run(&["config", "init.defaultBranch", "main"]);
+        std::fs::write(repo.join("f.txt"), "base\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "first"]);
+        run(&["checkout", "-q", "-b", "topic"]);
+        std::fs::write(repo.join("f.txt"), "theirs\n").unwrap();
+        run(&["commit", "-q", "-am", "topic"]);
+        run(&["checkout", "-q", "-"]);
+        std::fs::write(repo.join("f.txt"), "ours\n").unwrap();
+        run(&["commit", "-q", "-am", "ours"]);
+        let _ = git(repo, &["merge", "topic"]);
+        let unmerged = String::from_utf8_lossy(&run(&["ls-files", "-u", "f.txt"])).into_owned();
+        assert!(!unmerged.trim().is_empty(), "expected a merge conflict");
+
+        let out = tempfile::tempdir().unwrap();
+        let file = export_index(&repo.join("f.txt"), out.path(), &never).unwrap();
+        assert!(!file.missing, "conflicted index file must not be absent");
+        assert!(
+            !file.skipped.iter().any(|p| p == "f.txt"),
+            "{:?}",
+            file.skipped
+        );
+        let text = std::fs::read_to_string(&file.copy).unwrap();
+        assert_eq!(text, "ours\n", "{text}");
+        std::fs::write(repo.join("f.txt"), "resolved-in-worktree\n").unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let edited = export_index(&repo.join("f.txt"), out.path(), &never).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&edited.copy).unwrap(),
+            "ours\n",
+            "an unstaged worktree edit must not become the INDEX capture"
+        );
+
+        let out = tempfile::tempdir().unwrap();
+        let folder = export_index(repo, out.path(), &never).unwrap();
+        assert!(folder.copy.join("f.txt").is_file());
+        assert!(
+            !folder.skipped.iter().any(|p| p == "f.txt"),
+            "{:?}",
+            folder.skipped
+        );
+
+        // Working tree gone: fall back to the ours stage.
+        std::fs::remove_file(repo.join("f.txt")).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let fallback = export_index(&repo.join("f.txt"), out.path(), &never).unwrap();
+        assert!(!fallback.missing);
+        assert_eq!(std::fs::read_to_string(&fallback.copy).unwrap(), "ours\n");
+    }
 }
 
 /// What [`export_index`] or [`export_worktree`] wrote.
@@ -2383,7 +3459,8 @@ mod tests {
 pub struct StateExport {
     /// The copy of the path asked for.
     pub copy: PathBuf,
-    /// Paths left out: submodules, conflicted index entries, names not valid here, links.
+    /// Paths left out: submodules, names not valid here, links, and unmerged entries the
+    /// working tree no longer has and no stage can supply.
     pub skipped: Vec<String>,
     /// Working tree: files Git does not track (and does not ignore), copied too.
     pub untracked: usize,
@@ -2430,12 +3507,106 @@ fn export_dest(copy: &Path, rel: &str, full: &str, is_dir: bool) -> Option<PathB
     export_path_bytes_ok(inner.as_bytes()).then(|| copy.join(inner))
 }
 
+/// Relative paths under `dest` that collide when the volume folds names, as
+/// [`checkout_into`] / [`export_changed`] leave out.
+fn folded_path_collisions(dest: &Path, paths: &[String]) -> HashSet<String> {
+    let fold = super::folder::NameFold {
+        case: super::fsutil::ignores_case(dest),
+        unicode: super::fsutil::ignores_normalization(dest),
+    };
+    if !fold.folds() || paths.is_empty() {
+        return HashSet::new();
+    }
+    let mut claims: HashMap<String, HashMap<String, HashSet<usize>>> = HashMap::new();
+    for (i, path) in paths.iter().enumerate() {
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        for len in 1..=parts.len() {
+            let spelling = parts[..len].join("/");
+            let key = fold.key(&spelling);
+            claims
+                .entry(key)
+                .or_default()
+                .entry(spelling)
+                .or_default()
+                .insert(i);
+        }
+    }
+    let mut out = HashSet::new();
+    for spellings in claims.values() {
+        if spellings.len() > 1 {
+            for entries in spellings.values() {
+                for &i in entries {
+                    out.insert(paths[i].clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// After an escaping single-file symlink was dropped, do not invent an empty “missing” file.
+fn finish_state_export(export: &mut StateExport, is_dir: bool, dest_dir: &Path) -> Result<()> {
+    if entry_present(&export.copy) {
+        let root_for_links = if is_dir {
+            export.copy.as_path()
+        } else {
+            dest_dir
+        };
+        for gone in drop_escaping_symlinks(root_for_links)? {
+            let shown = gone.to_string_lossy().replace('\\', "/");
+            if !export.skipped.iter().any(|s| s == &shown) {
+                export.skipped.push(shown);
+            }
+        }
+        // A commit export drops dangling links (`remove_links_outside`). Keep INDEX and
+        // WORKTREE folder captures comparable with a commit: a dangling link is not a
+        // regular file, and leaving it makes the folder compare exit with an error.
+        if is_dir {
+            for gone in drop_dangling_symlinks(root_for_links)? {
+                let shown = gone.to_string_lossy().replace('\\', "/");
+                if !export.skipped.iter().any(|s| s == &shown) {
+                    export.skipped.push(shown);
+                }
+            }
+        }
+    }
+    if !is_dir && !entry_present(&export.copy) {
+        let name = export
+            .copy
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // Refused (escape, fold, …): leave absent — not a fake empty placeholder.
+        if !export
+            .skipped
+            .iter()
+            .any(|s| s == &name || s.ends_with(&format!("/{name}")))
+        {
+            std::fs::write(&export.copy, b"")?;
+            export.missing = true;
+        }
+    }
+    Ok(())
+}
+
 /// File or folder `path` as Git's index (the staging area) has it, written into `dest_dir`
 /// with the filters a checkout applies. A file `git rm --cached` removed is not there.
+/// An unmerged path has no stage 0: the ours / theirs / base stage is captured, so INDEX
+/// stays the index even when the working tree holds conflict markers or a later edit.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn export_index(path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> Result<StateExport> {
+    export_index_as(path, dest_dir, state_is_folder(path, cancel)?, cancel)
+}
+
+/// [`export_index`] when the caller already knows whether `path` is a folder.
+pub fn export_index_as(
+    path: &Path,
+    dest_dir: &Path,
+    is_dir: bool,
+    cancel: &AtomicBool,
+) -> Result<StateExport> {
     let (root, rel) = locate(path)?;
     let filters = filter_overrides(&root, cancel)?;
-    let is_dir = path.is_dir();
     let copy = dest_dir.join(path.file_name().unwrap_or_else(|| "repository".as_ref()));
     if is_dir {
         std::fs::create_dir_all(&copy)?;
@@ -2444,7 +3615,16 @@ pub fn export_index(path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> Result
         copy: copy.clone(),
         ..StateExport::default()
     };
-    let (mut files, mut bytes) = (0usize, 0u64);
+    struct Item {
+        full: String,
+        mode: String,
+        dest: PathBuf,
+        /// `:0`, `:<stage>` for an unmerged fallback, or `worktree`.
+        rev: String,
+    }
+    let mut items = Vec::new();
+    // Unmerged paths are listed once per stage. Prefer ours, then theirs, then base.
+    let mut unmerged: HashMap<String, (String, String)> = HashMap::new();
     for entry in listed_files(&root, &rel, &["--stage"], cancel)? {
         // <mode> <object> <stage>\t<path>
         let Some(tab) = entry.iter().position(|&b| b == b'\t') else {
@@ -2459,8 +3639,22 @@ pub fn export_index(path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> Result
                 .push(String::from_utf8_lossy(full).into_owned());
             continue;
         };
-        if mode == "160000" || stage != "0" {
+        if mode == "160000" {
             export.skipped.push(full.to_string());
+            continue;
+        }
+        if stage != "0" {
+            let rank = |s: &str| match s {
+                "2" => 3,
+                "3" => 2,
+                _ => 1,
+            };
+            let keep = unmerged
+                .get(full)
+                .is_none_or(|(_, prev)| rank(stage) > rank(prev));
+            if keep {
+                unmerged.insert(full.to_string(), (mode.to_string(), stage.to_string()));
+            }
             continue;
         }
         let Some(dest) = export_dest(&copy, &rel, full, is_dir) else {
@@ -2469,16 +3663,111 @@ pub fn export_index(path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> Result
             }
             continue;
         };
+        items.push(Item {
+            full: full.to_string(),
+            mode: mode.to_string(),
+            dest,
+            rev: ":0".into(),
+        });
+    }
+    for (full, (mode, stage)) in unmerged {
+        let Some(dest) = export_dest(&copy, &rel, &full, is_dir) else {
+            if is_dir {
+                export.skipped.push(full);
+            }
+            continue;
+        };
+        // INDEX is what is staged. An unmerged path has no stage 0, so capture the
+        // preferred stage (ours, then theirs, then base) rather than the working tree,
+        // which may already hold conflict markers or an unstaged resolution.
+        items.push(Item {
+            full,
+            mode,
+            dest,
+            rev: format!(":{stage}"),
+        });
+    }
+    let fold_paths: Vec<String> = items
+        .iter()
+        .map(|i| {
+            i.dest
+                .strip_prefix(&copy)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| i.full.clone())
+        })
+        .collect();
+    let collided = folded_path_collisions(&copy, &fold_paths);
+    let (mut files, mut bytes) = (0usize, 0u64);
+    for (item, fold_key) in items.into_iter().zip(fold_paths) {
+        if collided.contains(&fold_key) {
+            export.skipped.push(item.full);
+            continue;
+        }
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             bail!("stopped");
         }
-        if let Some(parent) = dest.parent() {
+        if let Some(parent) = item.dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        // The object `:0:<path>`: stage 0 of the index.
-        save_rel_with(&root, ":0", full, &dest, &filters, cancel)?;
+        if item.rev == "worktree" {
+            let source = root.join(&item.full);
+            let meta = std::fs::symlink_metadata(&source)?;
+            if meta.file_type().is_symlink() {
+                #[cfg(unix)]
+                {
+                    let target = std::fs::read_link(&source)?;
+                    if is_dir {
+                        std::os::unix::fs::symlink(&target, &item.dest)
+                            .with_context(|| item.dest.display().to_string())?;
+                    } else {
+                        std::fs::write(&item.dest, target.as_os_str().as_encoded_bytes())
+                            .with_context(|| item.dest.display().to_string())?;
+                    }
+                    files += 1;
+                }
+                #[cfg(not(unix))]
+                {
+                    export.skipped.push(item.full);
+                }
+                continue;
+            }
+            if !meta.is_file() {
+                export.skipped.push(item.full);
+                continue;
+            }
+            std::fs::copy(&source, &item.dest)?;
+            files += 1;
+            bytes += meta.len();
+            if files > MAX_EXPORT_FILES || bytes > MAX_EXPORT_BYTES {
+                bail!(
+                    "stopped after {} GB or {} files; export a smaller folder",
+                    MAX_EXPORT_BYTES >> 30,
+                    MAX_EXPORT_FILES
+                );
+            }
+            continue;
+        }
+        if item.mode == "120000" {
+            #[cfg(unix)]
+            {
+                if is_dir {
+                    save_symlink_rel(&root, &item.rev, &item.full, &item.dest, cancel)?;
+                } else {
+                    // A single-file capture has no target beside it; write the link text as
+                    // a regular file, as [`save_file`] / `git cat-file` does for a commit.
+                    save_rel_with(&root, &item.rev, &item.full, &item.dest, &filters, cancel)?;
+                }
+                files += 1;
+            }
+            #[cfg(not(unix))]
+            {
+                export.skipped.push(item.full);
+            }
+            continue;
+        }
+        save_rel_with(&root, &item.rev, &item.full, &item.dest, &filters, cancel)?;
         files += 1;
-        bytes += std::fs::metadata(&dest).map_or(0, |m| m.len());
+        bytes += std::fs::metadata(&item.dest).map_or(0, |m| m.len());
         if files > MAX_EXPORT_FILES || bytes > MAX_EXPORT_BYTES {
             bail!(
                 "stopped after {} GB or {} files; export a smaller folder",
@@ -2487,19 +3776,27 @@ pub fn export_index(path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> Result
             );
         }
     }
-    if !is_dir && !copy.exists() {
-        std::fs::write(&copy, b"")?;
-        export.missing = true;
-    }
+    finish_state_export(&mut export, is_dir, dest_dir)?;
     Ok(export)
 }
 
 /// File or folder `path` as it is in the working tree now: the files Git tracks that are
 /// there, and those it neither tracks nor ignores (counted as untracked). A snapshot, so the
-/// compare does not change as the files are edited. Links are left out.
+/// compare does not change as the files are edited. Folder captures keep symlinks as links;
+/// a single-file capture writes the link text as a regular file.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn export_worktree(path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> Result<StateExport> {
+    export_worktree_as(path, dest_dir, state_is_folder(path, cancel)?, cancel)
+}
+
+/// [`export_worktree`] when the caller already knows whether `path` is a folder.
+pub fn export_worktree_as(
+    path: &Path,
+    dest_dir: &Path,
+    is_dir: bool,
+    cancel: &AtomicBool,
+) -> Result<StateExport> {
     let (root, rel) = locate(path)?;
-    let is_dir = path.is_dir();
     let copy = dest_dir.join(path.file_name().unwrap_or_else(|| "repository".as_ref()));
     if is_dir {
         std::fs::create_dir_all(&copy)?;
@@ -2512,38 +3809,106 @@ pub fn export_worktree(path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> Res
     let mut tracked = listed_files(&root, &rel, &["--cached"], cancel)?;
     tracked.dedup();
     let untracked = listed_files(&root, &rel, &["--others", "--exclude-standard"], cancel)?;
-    let (mut files, mut bytes) = (0usize, 0u64);
+    struct Item {
+        full: String,
+        source: PathBuf,
+        dest: PathBuf,
+        is_untracked: bool,
+        symlink: bool,
+    }
+    let mut items = Vec::new();
     for (full, is_untracked) in tracked
         .into_iter()
         .map(|p| (p, false))
         .chain(untracked.into_iter().map(|p| (p, true)))
     {
-        let Ok(full) = String::from_utf8(full) else {
-            continue;
+        let full = match String::from_utf8(full) {
+            Ok(s) => s,
+            Err(e) => {
+                export
+                    .skipped
+                    .push(String::from_utf8_lossy(e.as_bytes()).into_owned());
+                continue;
+            }
         };
         let source = root.join(&full);
         let Ok(meta) = std::fs::symlink_metadata(&source) else {
             // tracked, deleted in the working tree: not there
             continue;
         };
-        if !meta.is_file() {
-            export.skipped.push(full);
-            continue;
-        }
         let Some(dest) = export_dest(&copy, &rel, &full, is_dir) else {
             if is_dir {
                 export.skipped.push(full);
             }
             continue;
         };
+        if meta.file_type().is_symlink() {
+            items.push(Item {
+                full,
+                source,
+                dest,
+                is_untracked,
+                symlink: true,
+            });
+            continue;
+        }
+        if !meta.is_file() {
+            export.skipped.push(full);
+            continue;
+        }
+        items.push(Item {
+            full,
+            source,
+            dest,
+            is_untracked,
+            symlink: false,
+        });
+    }
+    let fold_paths: Vec<String> = items
+        .iter()
+        .map(|i| {
+            i.dest
+                .strip_prefix(&copy)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| i.full.clone())
+        })
+        .collect();
+    let collided = folded_path_collisions(&copy, &fold_paths);
+    let (mut files, mut bytes) = (0usize, 0u64);
+    for (item, fold_key) in items.into_iter().zip(fold_paths) {
+        if collided.contains(&fold_key) {
+            export.skipped.push(item.full);
+            continue;
+        }
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             bail!("stopped");
         }
-        if let Some(parent) = dest.parent() {
+        if let Some(parent) = item.dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::copy(&source, &dest)?;
-        export.untracked += usize::from(is_untracked);
+        if item.symlink {
+            #[cfg(unix)]
+            {
+                let target = std::fs::read_link(&item.source)?;
+                if is_dir {
+                    std::os::unix::fs::symlink(&target, &item.dest)
+                        .with_context(|| item.dest.display().to_string())?;
+                } else {
+                    std::fs::write(&item.dest, target.as_os_str().as_encoded_bytes())
+                        .with_context(|| item.dest.display().to_string())?;
+                }
+                export.untracked += usize::from(item.is_untracked);
+                files += 1;
+            }
+            #[cfg(not(unix))]
+            {
+                export.skipped.push(item.full);
+            }
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(&item.source)?;
+        std::fs::copy(&item.source, &item.dest)?;
+        export.untracked += usize::from(item.is_untracked);
         files += 1;
         bytes += meta.len();
         if files > MAX_EXPORT_FILES || bytes > MAX_EXPORT_BYTES {
@@ -2554,9 +3919,6 @@ pub fn export_worktree(path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> Res
             );
         }
     }
-    if !is_dir && !copy.exists() {
-        std::fs::write(&copy, b"")?;
-        export.missing = true;
-    }
+    finish_state_export(&mut export, is_dir, dest_dir)?;
     Ok(export)
 }

@@ -333,14 +333,24 @@ impl Job {
                 return Ok(text.into());
             }
             let p = PathBuf::from(&text);
-            Ok(if p.is_absolute() { p } else { dir.join(p) }.into_os_string())
+            Ok(if p.is_absolute() {
+                p
+            } else {
+                super::project::resolve_beside(dir, &p)
+            }
+            .into_os_string())
         };
         // Reports and patches are written as local files, so a value that looks like a URL is a
         // path beside the job file too, where `outputs` checks it.
         let output = |field: &str, v: &str| -> Result<OsString, String> {
             let text = expand(v).map_err(|e| format!("{field}: {e}"))?;
             let p = PathBuf::from(&text);
-            Ok(if p.is_absolute() { p } else { dir.join(p) }.into_os_string())
+            Ok(if p.is_absolute() {
+                p
+            } else {
+                super::project::resolve_beside(dir, &p)
+            }
+            .into_os_string())
         };
         let mut args: Vec<OsString> = Vec::new();
         let mut opt = |name: &str, value: Option<OsString>| {
@@ -473,7 +483,7 @@ impl Job {
                 if p.is_absolute() {
                     p
                 } else {
-                    dir.join(p)
+                    super::project::resolve_beside(dir, &p)
                 }
             })
             .collect()
@@ -496,7 +506,7 @@ impl Job {
                 {
                     p
                 } else {
-                    dir.join(p)
+                    super::project::resolve_beside(dir, &p)
                 }
             })
             .collect()
@@ -996,7 +1006,12 @@ mod tests {
             .outputs_outside(&jobs)
             .is_empty());
         let outside = file("../elsewhere/r.html", None).outputs_outside(&jobs);
-        assert_eq!(outside, [jobs.join("../elsewhere/r.html")]);
+        assert_eq!(outside.len(), 1);
+        assert_eq!(
+            std::fs::canonicalize(outside[0].parent().unwrap()).unwrap(),
+            std::fs::canonicalize(&elsewhere).unwrap()
+        );
+        assert_eq!(outside[0].file_name().unwrap(), "r.html");
         let abs = elsewhere.join("r.html").display().to_string();
         assert_eq!(file("r.html", Some(&abs)).outputs_outside(&jobs).len(), 1);
         #[cfg(unix)]

@@ -92,6 +92,9 @@ pub struct ImageView {
     /// Shown instead of the file names in the pane headers.
     pub descriptions: Vec<Option<String>>,
     images: Vec<RgbaImage>,
+    /// Original pixels, kept when [`scale_shared_aspect`] shrinks `images` for compare.
+    /// Saving writes these, so a mergetool result is not downscaled.
+    originals: Vec<RgbaImage>,
     textures: Vec<Option<TextureHandle>>,
     diff_tex: Option<TextureHandle>,
     /// The pixels that differ, white on nothing, tinted over the images where frames would
@@ -148,9 +151,24 @@ pub struct ImageView {
     cur: Option<usize>,
     pub modified: Vec<bool>,
     pub read_only: Vec<bool>,
+    /// A merge whose result path is an output file (`git mergetool`): saving it may finalize.
+    pub merge_output: bool,
+    /// Inputs of that merge, so a save is not finalized after they change.
+    pub merge_sources: Option<crate::core::merge_session::Sources>,
+    /// The mergetool output path is not the file the result was opened from, and has not
+    /// been written yet. Undo back to the opened pixels must not clear that.
+    pub output_pending: bool,
+    /// The mergetool result has been written at least once in this view, so a later save
+    /// that only finishes a remaining input can still finalize.
+    result_written: bool,
+    /// Digest of the result bytes this view last wrote, so a later save does not finalize
+    /// a file that was replaced on disk.
+    result_digest: Option<[u8; 32]>,
+    /// The result pane as it was opened, so saving the untouched base is a draft.
+    opened_result: Option<RgbaImage>,
     /// A folder docked preview: locked for the whole view.
     pub preview: bool,
-    undo: Vec<(Vec<RgbaImage>, Vec<bool>)>,
+    undo: Vec<(Vec<RgbaImage>, Vec<RgbaImage>, Vec<bool>)>,
     pub status: String,
     /// Set when difference navigation ran past the last (true) or first (false) difference,
     /// so the app can move on to the next or previous file of the folder compare.
@@ -177,6 +195,7 @@ impl ImageView {
         // size so blink/difference line up. Prefer the smaller size: downscaling the larger
         // side stays sharper than upscaling the smaller one. Region frames for "changed"
         // pixels are skipped when sizes differed — layout reflow makes those boxes wrong.
+        let originals = images.clone();
         images = scale_shared_aspect(images);
         let block = cfg.image_block;
         let (diff, region_info, pane_masks) =
@@ -186,6 +205,7 @@ impl ImageView {
             paths,
             descriptions: vec![None; n],
             images,
+            originals,
             textures: vec![None; n],
             diff_tex: None,
             mask_tex: Vec::new(),
@@ -218,6 +238,12 @@ impl ImageView {
             cur: None,
             modified: vec![false; n],
             read_only: vec![false; n],
+            merge_output: false,
+            merge_sources: None,
+            output_pending: false,
+            result_written: false,
+            result_digest: None,
+            opened_result: None,
             preview: false,
             undo: Vec::new(),
             status: String::new(),
@@ -252,7 +278,35 @@ impl ImageView {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.modified.iter().any(|&m| m)
+        self.output_pending || self.modified.iter().any(|&m| m)
+    }
+
+    fn result_pane(&self) -> usize {
+        if self.n() == 3 {
+            1
+        } else {
+            self.n().saturating_sub(1)
+        }
+    }
+
+    /// Makes the merge result pane (the middle of three, else the right one) save to `out`.
+    /// It counts as modified when `out` is another file, so saving always writes the result.
+    pub fn redirect_output(&mut self, out: &std::path::Path) {
+        let target = self.result_pane();
+        self.merge_sources = Some(crate::core::merge_session::Sources::capture(
+            self.paths.iter().map(|p| p.as_path()),
+        ));
+        self.opened_result = self.originals.get(target).cloned();
+        if let Some(p) = self.paths.get_mut(target) {
+            if p.as_path() != out {
+                if let Some(m) = self.modified.get_mut(target) {
+                    *m = true;
+                }
+                self.output_pending = true;
+            }
+            *p = out.to_path_buf();
+        }
+        self.merge_output = true;
     }
 
     /// Takes on the image settings of `cfg`, as OK in Options gives them, and compares again
@@ -428,30 +482,28 @@ impl ImageView {
             let b = self.bounds(i);
             (b, [b[0], b[1]])
         };
-        self.undo.push((self.images.clone(), self.modified.clone()));
-        let (src, dst) = if from < to {
-            let (a, b) = self.images.split_at_mut(to);
-            (&a[from], &mut b[0])
-        } else {
-            let (a, b) = self.images.split_at_mut(from);
-            (&b[0], &mut a[to])
-        };
-        for dy in 0..h {
-            for dx in 0..w {
-                let (sx, sy, dx, dy) = (x + dx, y + dy, tx + dx, ty + dy);
-                if sx < src.width() && sy < src.height() && dx < dst.width() && dy < dst.height() {
-                    dst.put_pixel(dx, dy, *src.get_pixel(sx, sy));
-                }
-            }
-        }
+        self.undo.push((
+            self.images.clone(),
+            self.originals.clone(),
+            self.modified.clone(),
+        ));
+        copy_between(&mut self.images, from, to, [x, y, w, h], [tx, ty]);
+        let src_from = image_size(&self.images[from]);
+        let src_to = image_size(&self.originals[from]);
+        let dst_from = image_size(&self.images[to]);
+        let dst_to = image_size(&self.originals[to]);
+        let src_region = map_region([x, y, w, h], src_from, src_to);
+        let dst_region = map_region([tx, ty, w, h], dst_from, dst_to);
+        copy_mapped_between(&mut self.originals, from, to, src_region, dst_region);
         self.modified[to] = true;
         self.textures_dirty = true;
         self.recompute();
     }
 
     pub fn undo(&mut self) {
-        if let Some((imgs, m)) = self.undo.pop() {
+        if let Some((imgs, originals, m)) = self.undo.pop() {
             self.images = imgs;
+            self.originals = originals;
             self.modified = m;
             self.textures_dirty = true;
             self.recompute();
@@ -474,25 +526,56 @@ impl ImageView {
 
     pub fn save(&mut self) -> anyhow::Result<()> {
         let mut saved = Vec::new();
+        let result = self.result_pane();
         for i in 0..self.n() {
-            if self.modified[i] {
-                anyhow::ensure!(!self.read_only[i], "{}", tr("msg.readonly"));
-                let format = image::ImageFormat::from_path(&self.paths[i])?;
-                let mut bytes = std::io::Cursor::new(Vec::new());
-                self.images[i].write_to(&mut bytes, format)?;
-                let warning = crate::core::fsutil::write_atomic(&self.paths[i], bytes.get_ref())?;
-                // Undo snapshots must describe dirtiness relative to this save, not the
-                // disk contents that existed when the snapshot was taken.
-                for (images, modified) in &mut self.undo {
-                    modified[i] = images[i] != self.images[i];
-                }
-                self.modified[i] = false;
-                saved.push(crate::core::fsutil::saved_status(
-                    self.paths[i].display().to_string(),
-                    warning,
-                ));
-                self.status = saved.join(" · ");
+            if !self.modified[i] && !(self.output_pending && i == result) {
+                continue;
             }
+            anyhow::ensure!(!self.read_only[i], "{}", tr("msg.readonly"));
+            let format = image::ImageFormat::from_path(&self.paths[i])?;
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            self.originals[i].write_to(&mut bytes, format)?;
+            let warning = crate::core::fsutil::write_atomic(&self.paths[i], bytes.get_ref())?;
+            // Undo snapshots must describe dirtiness relative to this save, not the
+            // disk contents that existed when the snapshot was taken.
+            for (images, originals, modified) in &mut self.undo {
+                modified[i] = images[i] != self.images[i] || originals[i] != self.originals[i];
+            }
+            self.modified[i] = false;
+            // Saving an edited input, or the result over a captured input, is
+            // intentional: it is not a foreign change.
+            if let Some(sources) = &mut self.merge_sources {
+                sources.refresh_input(&self.paths[i]);
+            }
+            if i == result {
+                self.output_pending = false;
+                self.result_written = true;
+                self.result_digest = crate::core::vcs::file_digest(&self.paths[i]);
+            }
+            saved.push(crate::core::fsutil::saved_status(
+                self.paths[i].display().to_string(),
+                warning,
+            ));
+            self.status = saved.join(" · ");
+        }
+        // A mergetool output: finalize only after the result has been written. A retry
+        // that only writes a remaining input still finalizes a result this view already wrote.
+        if self.merge_output
+            && self.result_written
+            && !self.modified[result]
+            && !self.output_pending
+            && self.result_digest == crate::core::vcs::file_digest(&self.paths[result])
+        {
+            let stale = self
+                .merge_sources
+                .as_ref()
+                .is_some_and(|s| !s.stale().is_empty());
+            let changed = self
+                .opened_result
+                .as_ref()
+                .is_some_and(|opened| self.originals.get(result) != Some(opened));
+            let finalized = changed && !stale;
+            crate::core::merge_session::record_save(&self.paths[result], finalized);
         }
         Ok(())
     }
@@ -1884,6 +1967,100 @@ fn images_share_aspect(images: &[RgbaImage]) -> bool {
     })
 }
 
+fn image_size(img: &RgbaImage) -> (u32, u32) {
+    (img.width(), img.height())
+}
+
+fn map_coord(v: u32, from: u32, to: u32) -> u32 {
+    if from == 0 || from == to {
+        v
+    } else {
+        ((v as u64 * to as u64) / from as u64) as u32
+    }
+}
+
+fn map_region(b: [u32; 4], from: (u32, u32), to: (u32, u32)) -> [u32; 4] {
+    let x2 = map_coord(b[0].saturating_add(b[2]), from.0, to.0);
+    let y2 = map_coord(b[1].saturating_add(b[3]), from.1, to.1);
+    let x = map_coord(b[0], from.0, to.0);
+    let y = map_coord(b[1], from.1, to.1);
+    [
+        x,
+        y,
+        x2.saturating_sub(x).max(1),
+        y2.saturating_sub(y).max(1),
+    ]
+}
+
+fn copy_mapped_between(
+    images: &mut [RgbaImage],
+    from: usize,
+    to: usize,
+    src_region: [u32; 4],
+    dst_region: [u32; 4],
+) {
+    if from < to {
+        let (a, b) = images.split_at_mut(to);
+        copy_mapped_region(&a[from], &mut b[0], src_region, dst_region);
+    } else {
+        let (a, b) = images.split_at_mut(from);
+        copy_mapped_region(&b[0], &mut a[to], src_region, dst_region);
+    }
+}
+
+fn copy_mapped_region(
+    src: &RgbaImage,
+    dst: &mut RgbaImage,
+    src_region: [u32; 4],
+    dst_region: [u32; 4],
+) {
+    let [sx, sy, sw, sh] = src_region;
+    let [dx, dy, dw, dh] = dst_region;
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return;
+    }
+    for y in 0..dh {
+        for x in 0..dw {
+            let px = dx + x;
+            let py = dy + y;
+            let qx = sx + x * sw / dw;
+            let qy = sy + y * sh / dh;
+            if qx < src.width() && qy < src.height() && px < dst.width() && py < dst.height() {
+                dst.put_pixel(px, py, *src.get_pixel(qx, qy));
+            }
+        }
+    }
+}
+
+fn copy_between(
+    images: &mut [RgbaImage],
+    from: usize,
+    to: usize,
+    region: [u32; 4],
+    dest: [u32; 2],
+) {
+    if from < to {
+        let (a, b) = images.split_at_mut(to);
+        copy_image_region(&a[from], &mut b[0], region, dest);
+    } else {
+        let (a, b) = images.split_at_mut(from);
+        copy_image_region(&b[0], &mut a[to], region, dest);
+    }
+}
+
+fn copy_image_region(src: &RgbaImage, dst: &mut RgbaImage, region: [u32; 4], to: [u32; 2]) {
+    let [x, y, w, h] = region;
+    let [tx, ty] = to;
+    for dy in 0..h {
+        for dx in 0..w {
+            let (sx, sy, dx, dy) = (x + dx, y + dy, tx + dx, ty + dy);
+            if sx < src.width() && sy < src.height() && dx < dst.width() && dy < dst.height() {
+                dst.put_pixel(dx, dy, *src.get_pixel(sx, sy));
+            }
+        }
+    }
+}
+
 /// Scales every image to the smallest width and height when they share an aspect ratio and
 /// differ in size; otherwise leaves them alone (top-left alignment in the comparison canvas).
 fn scale_shared_aspect(mut images: Vec<RgbaImage>) -> Vec<RgbaImage> {
@@ -2981,6 +3158,161 @@ mod tests {
         assert_eq!(
             image::open(&paths[1]).unwrap().to_rgba8().get_pixel(0, 0).0,
             [255, 0, 0, 255]
+        );
+    }
+
+    #[test]
+    fn copying_onto_a_larger_result_covers_the_saved_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = |name: &str, w: u32, h: u32, color: [u8; 4]| {
+            let path = dir.path().join(name);
+            RgbaImage::from_pixel(w, h, image::Rgba(color))
+                .save(&path)
+                .unwrap();
+            path
+        };
+        let paths = vec![
+            png("left.png", 2, 2, [255, 0, 0, 255]),
+            png("base.png", 4, 4, [0, 255, 0, 255]),
+            png("right.png", 2, 2, [0, 0, 255, 255]),
+        ];
+        let out = dir.path().join("merged.png");
+        let mut v = ImageView::load(paths, &Config::default()).unwrap();
+        v.redirect_output(&out);
+        v.first_diff();
+        v.copy_current(true);
+        v.save().unwrap();
+        let saved = image::open(&out).unwrap().to_rgba8();
+        assert_eq!((saved.width(), saved.height()), (4, 4));
+        assert_eq!(saved.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(
+            saved.get_pixel(3, 3).0,
+            [255, 0, 0, 255],
+            "copying the shown region must cover the saved result"
+        );
+    }
+
+    #[test]
+    fn a_mergetool_save_keeps_the_result_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = |name: &str, w: u32, h: u32, color: [u8; 4]| {
+            let path = dir.path().join(name);
+            RgbaImage::from_pixel(w, h, image::Rgba(color))
+                .save(&path)
+                .unwrap();
+            path
+        };
+        let paths = vec![
+            png("left.png", 2, 2, [255, 0, 0, 255]),
+            png("base.png", 4, 4, [0, 255, 0, 255]),
+            png("right.png", 2, 2, [0, 0, 255, 255]),
+        ];
+        let out = dir.path().join("merged.png");
+        let mut v = ImageView::load(paths, &Config::default()).unwrap();
+        v.redirect_output(&out);
+        v.save().unwrap();
+        let saved = image::open(&out).unwrap();
+        assert_eq!(
+            (saved.width(), saved.height()),
+            (4, 4),
+            "a mergetool save must not downscale the result"
+        );
+    }
+
+    fn mergetool_images() -> (
+        tempfile::TempDir,
+        ImageView,
+        Vec<std::path::PathBuf>,
+        std::path::PathBuf,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let png = |name: &str, color: [u8; 4]| {
+            let path = dir.path().join(name);
+            RgbaImage::from_pixel(2, 2, image::Rgba(color))
+                .save(&path)
+                .unwrap();
+            path
+        };
+        let paths = vec![
+            png("left.png", [255, 0, 0, 255]),
+            png("base.png", [0, 255, 0, 255]),
+            png("right.png", [0, 0, 255, 255]),
+        ];
+        let out = dir.path().join("merged.png");
+        let mut v = ImageView::load(paths.clone(), &Config::default()).unwrap();
+        v.read_only = vec![true, false, true];
+        v.redirect_output(&out);
+        (dir, v, paths, out)
+    }
+
+    #[test]
+    fn a_mergetool_save_of_the_untouched_base_is_not_finalized() {
+        let (_dir, mut v, paths, out) = mergetool_images();
+        let base_before = std::fs::read(&paths[1]).unwrap();
+        v.save().unwrap();
+        assert!(out.is_file());
+        assert_eq!(std::fs::read(&paths[1]).unwrap(), base_before);
+        assert_eq!(
+            image::open(&out).unwrap().to_rgba8().get_pixel(0, 0).0,
+            [0, 255, 0, 255]
+        );
+        assert!(
+            !crate::core::merge_session::is_finalized(&out),
+            "saving the base unchanged must leave the merge unresolved"
+        );
+        v.first_diff();
+        v.copy_current(true);
+        v.save().unwrap();
+        assert_eq!(
+            image::open(&out).unwrap().to_rgba8().get_pixel(0, 0).0,
+            [255, 0, 0, 255]
+        );
+        assert_eq!(std::fs::read(&paths[1]).unwrap(), base_before);
+        assert!(crate::core::merge_session::is_finalized(&out));
+    }
+
+    #[test]
+    fn a_later_save_does_not_finalize_a_replaced_result() {
+        let (_dir, mut v, _paths, out) = mergetool_images();
+        v.first_diff();
+        v.copy_current(true);
+        v.save().unwrap();
+        assert!(crate::core::merge_session::is_finalized(&out));
+        RgbaImage::from_pixel(2, 2, image::Rgba([9, 9, 9, 255]))
+            .save(&out)
+            .unwrap();
+        assert!(!crate::core::merge_session::is_finalized(&out));
+        v.save().unwrap();
+        assert!(
+            !crate::core::merge_session::is_finalized(&out),
+            "a save that did not rewrite the result must not finalize replaced bytes"
+        );
+    }
+
+    #[test]
+    fn undoing_a_mergetool_edit_still_leaves_the_unwritten_output() {
+        let (_dir, mut v, _paths, out) = mergetool_images();
+        v.first_diff();
+        v.copy_current(true);
+        v.undo();
+        assert!(v.is_modified(), "the output file has not been written yet");
+        v.save().unwrap();
+        assert!(out.is_file(), "save must still write the mergetool output");
+        assert!(!v.is_modified());
+    }
+
+    #[test]
+    fn a_mergetool_save_stays_a_draft_when_another_input_changed() {
+        let (_dir, mut v, paths, out) = mergetool_images();
+        v.first_diff();
+        v.copy_current(true);
+        RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))
+            .save(&paths[2])
+            .unwrap();
+        v.save().unwrap();
+        assert!(
+            !crate::core::merge_session::is_finalized(&out),
+            "an input changed outside the save must leave the merge unresolved"
         );
     }
 }

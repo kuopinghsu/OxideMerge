@@ -7,6 +7,45 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Added
 
+- **Drafts and finalized merges.** In a three-way merge the save button reads **Save draft** while
+  conflicts are left and **Finalize merge** when none are. A result is finalized only when it is
+  saved with no open conflict, no conflict markers, and the left, base and right files unchanged
+  since they were opened; anything else is a draft, saved only after the merge bar says why and you
+  confirm. Saving the result over one of its inputs (the base, when no separate output was given)
+  asks once per comparison first, and offers **Save result as...** to keep the result apart;
+  saving an edited left or right pane asks too. When an input changes on disk, **Use changed
+  inputs** takes the files as they are now. A JSON, TOML, YAML or XML result must parse to be
+  finalized (JSON may have comments and trailing commas, as `tsconfig.json` does). The merge bar counts the conflicts resolved by hand and the changes applied
+  automatically, and **Verify** checks the unsaved result, with **Export evidence...** writing a
+  JSON report of input and result digests, the resolutions and the verification (paths can be
+  hidden).
+- **Interrupted folder merges can be undone.** An automatic three-way folder merge now writes a
+  recovery journal to the `merge-recovery` folder of the settings folder, flushed to disk before
+  each change. When OxideMerge ends during a merge, **Tools → Operation History** lists it, and
+  **Recover** (or `--merge-recover` on the command line) puts back what the merge wrote, leaving any
+  file changed since as it is. A merge whose journal cannot be written does not start, nor does one
+  for which the destination's volume lacks the room for the merged files and the copies kept to
+  undo it. The journal names the plan it carries out (a fingerprint and its number of steps), and
+  the history shows how far it got. Recovering twice is harmless, a step that failed in a folder
+  that could not be written leaves nothing to put back, and a link out of the merged folder is
+  never written or recovered through.
+- **Two-revision compare**, in *File → More comparisons → Compare two revisions...* and on the command line: `--rev-left`/`--rev-right` compare two revisions of a
+  file or folder with each other, `--commit` compares a commit with its parent (`--parent` for a
+  merge commit, an empty side for a root commit), `--merge-base` compares the common ancestor of
+  two branches with one of them, and `--revision-scope changed` copies only the changed files and
+  counts the rest. With Git both sides are resolved to commits first and labeled with them; both
+  are read-only. `--rev` is unchanged. Recent comparisons remember such a compare as the path and
+  its two revisions, shown as `repo  v1 ↔ v2`, and capture them again when opened, rather than
+  listing the temporary copies; choosing one whose tab is still open goes to that tab. With Git a
+  side may be `INDEX` (what is staged) or `WORKTREE` (the working tree, untracked files counted),
+  for the staged changes or those not yet staged. `--repo` names the working copy's top folder and
+  `--vcs git|svn|hg|p4` the system, also chosen in the window. Changed files only now works with
+  Subversion, Mercurial and Perforce too. Perforce revisions (`#3`, `@4512`, `@label`) of a depot or
+  workspace path are read with `p4 print`, never syncing or opening a file in the workspace. A
+  capture is stopped as failed after ten minutes. A compare of two revisions can be saved as a
+  project or kept in a workspace, which compare the same commits when reopened however branches
+  moved (`"floating": true` resolves the names again). **Compare revisions** is also on the start
+  page.
 - **View → Text compare → Change signs** turns the `~`, `+`, `−`, `↕` and `!` signs beside the line
   numbers of changed lines on or off. They are off by default, which gives the gutter its width
   back, and always on with High contrast, where the kind of change must not rest on color alone.
@@ -20,13 +59,25 @@ release on GitHub uses its section of this file as the release notes.
   path, replaces earlier successful-import backups, and keeps open tabs in place. Export includes
   the Options draft still on screen. Imported unpacker commands start disabled, and imported
   language packs load after a restart.
-- A house control on the tab strip (and on the vertical tab sidebar) opens the start page while
-  every open comparison stays in place. Choosing a tab comes back to it. Escape and Close tab
-  shortcuts do not close the comparison behind the start page; close still works from a tab's
-  own control.
 
 ### Changed
 
+- **Faster two-revision compare.** Comparing two Git revisions with *Changed files only* now
+  checks out every changed path in one `git checkout-index` per side, instead of two `git
+  cat-file` processes per file. The Compare two revisions window starts with **Changed files
+  only** on for folders, so a large repository is not copied in full unless you ask.
+- **Tab strip matches Chrome’s layout.** A downward pull-down on the left opens **Switch tab**
+  (search, open comparisons with place/status/time and a close icon, and **Recently closed**;
+  relative times freeze when the menu opens). The house button is gone; **+** after the tabs (and
+  on the vertical tab sidebar) opens the start page in front of the open tabs with no Home tab on
+  the strip. Choosing a tab comes back to it; Escape and Close tab do not close the comparison
+  behind the start page.
+- A merge started by Git, Subversion, Mercurial or Perforce, or a command-line merge with `-o`, now
+  exits with code 0 only when its result was finalized. A draft saved with unresolved conflicts,
+  which used to exit with 0 because the file had changed, now exits with 1 and leaves the file
+  unresolved. The Git setup in the user guide now uses `mergetool.oxidemerge.trustExitCode true`;
+  with `false`, Git looks only at whether the file changed and takes a draft as resolved, so change
+  an existing setting to `true`.
 - Image compares can line up moved rows: **Line up moved rows**, in the compare options of an image
   compare and in **Options → Image / Binary**, compares two images of the same width row by row,
   as text is compared line by line, so content that only moved up or down, such as everything below

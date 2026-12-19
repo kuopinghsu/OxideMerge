@@ -184,7 +184,8 @@ button:disabled{opacity:.45;cursor:default}button:disabled:hover{border-color:va
 .dist .rows{list-style:none;margin:0;padding:6px 16px 14px}
 .dist .rows li{display:grid;grid-template-columns:minmax(7em,11em) minmax(0,1fr) 3.5em;align-items:center;gap:16px;padding:6px 0;font-size:14px}
 .dist .rows .t{height:12px;border-radius:6px;background:var(--surface2);overflow:hidden}
-.dist .rows .t span{display:block;height:100%;border-radius:6px;min-width:6px;background:var(--bar,var(--accent))}
+.dist .rows .t span{display:block;height:100%;border-radius:6px;min-width:6px;background:var(--bar,var(--accent));transform-origin:left center;animation:oxm-bar .75s cubic-bezier(.2,.85,.25,1) both}
+.dist .rows li:nth-child(1) .t span{animation-delay:.18s}.dist .rows li:nth-child(2) .t span{animation-delay:.26s}.dist .rows li:nth-child(3) .t span{animation-delay:.34s}.dist .rows li:nth-child(4) .t span{animation-delay:.42s}.dist .rows li:nth-child(5) .t span{animation-delay:.5s}.dist .rows li:nth-child(6) .t span{animation-delay:.58s}.dist .rows li:nth-child(n+7) .t span{animation-delay:.66s}
 .dist .rows .n{text-align:right;color:var(--dim);font-variant-numeric:tabular-nums}
 .dist .rows .lab{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dist .add{--bar:var(--ok)}.dist .del,.dist .conf{--bar:var(--bad)}.dist .chg{--bar:var(--warn)}.dist .uniq{--bar:var(--uniq)}.dist .acc{--bar:var(--accent)}
@@ -243,6 +244,7 @@ kbd{font-family:var(--mono);font-size:11px;padding:0 5px;border:1px solid var(--
 @keyframes oxm-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes oxm-pop{from{opacity:0;transform:scale(.6) rotate(-20deg)}to{opacity:1;transform:none}}
 @keyframes oxm-open{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+@keyframes oxm-bar{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 @keyframes oxm-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 45%,transparent)}100%{box-shadow:0 0 0 10px transparent}}
 @keyframes oxm-flash{0%,100%{filter:none}40%{filter:brightness(.9) saturate(1.6)}}
 .logo{animation:oxm-pop .6s cubic-bezier(.3,1.6,.5,1) both}
@@ -2889,6 +2891,7 @@ mod tests {
         assert_eq!(png.dimensions(), (64, 64));
         for want in [
             "@keyframes oxm-in",
+            "@keyframes oxm-bar",
             "prefers-reduced-motion:reduce",
             "prefers-reduced-motion: reduce",
             "oxm-pulse",

@@ -231,8 +231,12 @@ pub fn snap_scroll_offset(widths: &[f32], gap: f32, viewport: f32, offset: f32) 
                     .then(a.total_cmp(b))
             })
     };
-    nearest(&|n| clean(n))
-        .or_else(|| nearest(&|_| true))
+    // Only nudge to a nearby stop. When tabs do not tile the viewport, the nearest
+    // *clean* boundary can be a full page away — leaping there undoes paging and
+    // trackpad flicks. Prefer a local clean stop, else a local any-stop, else stay.
+    let local = |t: f32| (t - offset).abs() <= viewport * 0.55;
+    nearest(&|n| clean(n) && local(n))
+        .or_else(|| nearest(&|n| local(n)))
         .unwrap_or(offset)
 }
 
@@ -609,6 +613,22 @@ pub fn sidebar_frame(preferred: f32, collapsed: bool, window_width: f32) -> Side
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn snap_must_not_jump_back_over_a_page() {
+        let widths = [
+            257.8125, 248.5625, 256.875, 257.1875, 258.59375, 269.71875, 259.15625, 250.78125,
+            257.71875, 258.71875,
+        ];
+        let gap = 4.0;
+        let viewport = 534.0;
+        let at = 498.4;
+        let snapped = snap_scroll_offset(&widths, gap, viewport, at);
+        assert!(
+            (snapped - at).abs() < viewport * 0.55,
+            "snap {at} -> {snapped} jumped too far (viewport={viewport})"
+        );
+    }
     use super::*;
 
     fn uniform_mins(n: usize) -> Vec<f32> {
