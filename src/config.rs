@@ -679,6 +679,9 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
+/// How many different files *Open all in tabs* opens at once, unless the setting says otherwise.
+pub const OPEN_DIFF_TABS_DEFAULT: usize = 30;
+
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -810,6 +813,9 @@ pub struct Config {
     pub show_change_signs: bool,
     /// Folder compares show the selected file's differences below the list.
     pub folder_file_pane: bool,
+    /// How many different files *Open all in tabs* opens at once. 0 opens every listed file.
+    /// The default is [`OPEN_DIFF_TABS_DEFAULT`].
+    pub open_diff_tabs_limit: usize,
     /// The columns a folder compare's list shows besides the name, and how sizes are written.
     pub folder_columns: FolderColumns,
     pub session: Vec<SessionTab>,
@@ -899,6 +905,7 @@ impl Default for Config {
             show_edit_markers: true,
             show_change_signs: false,
             folder_file_pane: false,
+            open_diff_tabs_limit: OPEN_DIFF_TABS_DEFAULT,
             folder_columns: FolderColumns::default(),
             session: Vec::new(),
             session_active: 0,
@@ -1537,6 +1544,14 @@ mod tests {
         let loaded = Config::parse(&value.to_string()).unwrap();
         assert_eq!(loaded.image_view, ImageViewPrefs::default());
         assert_eq!(loaded.image_block, 4);
+    }
+
+    #[test]
+    fn open_diff_tabs_limit_defaults_to_thirty_when_the_setting_is_absent() {
+        let cfg = Config::parse(r#"{"language":"en"}"#).unwrap();
+        assert_eq!(cfg.open_diff_tabs_limit, OPEN_DIFF_TABS_DEFAULT);
+        let cfg = Config::parse(r#"{"open_diff_tabs_limit":0}"#).unwrap();
+        assert_eq!(cfg.open_diff_tabs_limit, 0);
     }
 
     #[test]

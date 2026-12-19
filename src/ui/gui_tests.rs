@@ -17460,6 +17460,254 @@ fn open_all_in_tabs_opens_each_listed_difference_once() {
     assert_eq!(gui.app.tabs.len(), 4);
 }
 
+/// After the limit leaves files unopened, closing some tabs and clicking again opens the rest.
+#[test]
+fn open_all_in_tabs_opens_the_rest_after_some_tabs_are_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "1"),
+            ("right/a.txt", "2"),
+            ("left/b.txt", "1"),
+            ("right/b.txt", "2"),
+            ("left/c.txt", "1"),
+            ("right/c.txt", "2"),
+            ("left/d.txt", "1"),
+            ("right/d.txt", "2"),
+        ],
+    );
+    let roots = [d.join("left"), d.join("right")];
+    let mut cfg = config();
+    cfg.open_diff_tabs_limit = 2;
+    let mut gui = Gui::with_config("open_all_rest", cfg, compare_folders(&roots));
+    gui.settle();
+    let hover_tip = |gui: &mut Gui| {
+        let at = gui.widget(tr("folder.open_diff_tabs")).rect.center();
+        gui.events.push(Event::PointerMoved(at));
+        gui.frame();
+        gui.time += 0.5;
+        gui.frames(4);
+    };
+    hover_tip(&mut gui);
+    let limit_tip = trf("folder.open_diff_tabs_tip_limit", &[("n", "2".into())]);
+    assert!(
+        gui.shows_text(&limit_tip) || gui.shows_text("Options → Folder"),
+        "the tip should name the limit of 2 and Options → Folder: {}",
+        gui.describe()
+    );
+    gui.events.push(Event::PointerMoved(Pos2::new(5.0, 5.0)));
+    gui.frames(3);
+    gui.click(tr("folder.open_diff_tabs"));
+    gui.settle();
+    assert_eq!(gui.app.tabs.len(), 3, "{}", gui.describe());
+    let opened = trf("folder.tabs_opened", &[("n", "2".into())]);
+    let more = trf("folder.tabs_more_limit", &[("n", "2".into())]);
+    assert!(
+        gui.toasts()
+            .iter()
+            .any(|(_, t)| t.contains(&opened) && t.contains(&more)),
+        "the message should say 2 opened, 2 left, and where to change the limit: {:?}\n{}",
+        gui.toasts(),
+        gui.describe()
+    );
+    // Close both opened file tabs, then ask for the rest.
+    while gui.app.tabs.len() > 1 {
+        gui.app.close_tab(gui.app.tabs.len() - 1, true);
+        gui.settle();
+    }
+    gui.click(tr("folder.open_diff_tabs"));
+    gui.settle();
+    let mut rels: Vec<String> = gui
+        .app
+        .tabs
+        .iter()
+        .filter_map(|t| t.origin.as_ref().map(|o| o.rel.clone()))
+        .collect();
+    rels.sort();
+    assert_eq!(
+        rels,
+        ["c.txt", "d.txt"],
+        "the second click should open the files the limit left out: {rels:?}"
+    );
+    assert!(
+        gui.toasts().iter().any(|(_, t)| t.contains(&opened)),
+        "the second click should say 2 opened: {:?}\n{}",
+        gui.toasts(),
+        gui.describe()
+    );
+}
+
+/// After every listed file has been opened and those tabs closed, Open all in tabs opens again.
+#[test]
+fn open_all_in_tabs_opens_again_after_every_file_tab_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "1"),
+            ("right/a.txt", "2"),
+            ("left/b.txt", "1"),
+            ("right/b.txt", "2"),
+            ("left/c.txt", "1"),
+            ("right/c.txt", "2"),
+            ("left/d.txt", "1"),
+            ("right/d.txt", "2"),
+        ],
+    );
+    let roots = [d.join("left"), d.join("right")];
+    let mut cfg = config();
+    cfg.open_diff_tabs_limit = 2;
+    let mut gui = Gui::with_config("open_all_again", cfg, compare_folders(&roots));
+    gui.settle();
+    gui.click(tr("folder.open_diff_tabs"));
+    gui.settle();
+    gui.click(tr("folder.open_diff_tabs"));
+    gui.settle();
+    let mut opened: Vec<String> = gui
+        .app
+        .tabs
+        .iter()
+        .filter_map(|t| t.origin.as_ref().map(|o| o.rel.clone()))
+        .collect();
+    opened.sort();
+    assert_eq!(opened, ["a.txt", "b.txt", "c.txt", "d.txt"]);
+    gui.app.activate_tab(0);
+    gui.settle();
+    while gui.app.tabs.len() > 1 {
+        gui.app.close_tab(gui.app.tabs.len() - 1, true);
+        gui.settle();
+    }
+    gui.click(tr("folder.open_diff_tabs"));
+    gui.settle();
+    let mut again: Vec<String> = gui
+        .app
+        .tabs
+        .iter()
+        .filter_map(|t| t.origin.as_ref().map(|o| o.rel.clone()))
+        .collect();
+    again.sort();
+    assert_eq!(
+        again,
+        ["a.txt", "b.txt"],
+        "after every file tab is closed, Open all in tabs should open again: {again:?}\n{}",
+        gui.describe()
+    );
+}
+
+/// With the limit at 0, Open all in tabs opens every listed different file and says so.
+#[test]
+fn open_all_in_tabs_with_no_limit_opens_every_listed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "1"),
+            ("right/a.txt", "2"),
+            ("left/b.txt", "1"),
+            ("right/b.txt", "2"),
+            ("left/c.txt", "1"),
+            ("right/c.txt", "2"),
+            ("left/d.txt", "1"),
+            ("right/d.txt", "2"),
+            ("left/same.txt", "s"),
+            ("right/same.txt", "s"),
+        ],
+    );
+    let roots = [d.join("left"), d.join("right")];
+    let mut cfg = config();
+    cfg.open_diff_tabs_limit = 0;
+    let mut gui = Gui::with_config("open_all_unlimited", cfg, compare_folders(&roots));
+    gui.settle();
+    let at = gui.widget(tr("folder.open_diff_tabs")).rect.center();
+    gui.events.push(Event::PointerMoved(at));
+    gui.frame();
+    gui.time += 0.5;
+    gui.frames(4);
+    assert!(
+        gui.shows_text(tr("folder.open_diff_tabs_tip")) || gui.shows_text("Options → Folder"),
+        "limit 0 should say every listed file opens and where to change the limit: {}",
+        gui.describe()
+    );
+    gui.events.push(Event::PointerMoved(Pos2::new(5.0, 5.0)));
+    gui.frames(3);
+    gui.click(tr("folder.open_diff_tabs"));
+    gui.settle();
+    let mut rels: Vec<String> = gui
+        .app
+        .tabs
+        .iter()
+        .filter_map(|t| t.origin.as_ref().map(|o| o.rel.clone()))
+        .collect();
+    rels.sort();
+    assert_eq!(rels, ["a.txt", "b.txt", "c.txt", "d.txt"]);
+    let opened = trf("folder.tabs_opened", &[("n", "4".into())]);
+    assert!(
+        gui.toasts().iter().any(|(_, t)| t.contains(&opened)),
+        "the message should say 4 opened: {:?}\n{}",
+        gui.toasts(),
+        gui.describe()
+    );
+    assert!(
+        gui.toasts()
+            .iter()
+            .all(|(_, t)| !t.contains("more not opened")),
+        "limit 0 should leave none unopened: {:?}",
+        gui.toasts()
+    );
+}
+
+/// Cancelling an archive password leaves that file unopened, so Open all in tabs asks again.
+#[test]
+fn open_all_in_tabs_retries_a_file_whose_password_was_cancelled() {
+    use zip::{write::SimpleFileOptions, AesMode};
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let make_zip = |path: &Path, content: &str, o: SimpleFileOptions| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut zw = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        zw.start_file("a.txt", o).unwrap();
+        std::io::Write::write_all(&mut zw, content.as_bytes()).unwrap();
+        zw.finish().unwrap();
+    };
+    make_zip(
+        &d.join("left/secret.zip"),
+        "left\n",
+        SimpleFileOptions::default(),
+    );
+    make_zip(
+        &d.join("right/secret.zip"),
+        "right\n",
+        SimpleFileOptions::default().with_aes_encryption(AesMode::Aes256, "sesame"),
+    );
+    write(
+        d,
+        &[
+            ("left/plain.txt", "1"),
+            ("right/plain.txt", "2"),
+        ],
+    );
+    let roots = [d.join("left"), d.join("right")];
+    let mut cfg = config();
+    cfg.open_diff_tabs_limit = 0;
+    let mut gui = Gui::with_config("open_all_password", cfg, compare_folders(&roots));
+    gui.settle();
+    gui.click(tr("folder.open_diff_tabs"));
+    gui.wait_until("the archive password", |g| {
+        g.shows(tr("label.archive_password_title"))
+    });
+    gui.click(tr("btn.cancel"));
+    gui.settle();
+    assert!(!gui.shows(tr("label.archive_password_title")));
+    gui.click(tr("folder.open_diff_tabs"));
+    gui.wait_until("the archive password again", |g| {
+        g.shows(tr("label.archive_password_title"))
+    });
+}
+
 #[test]
 fn a_spreadsheet_in_a_short_preview_keeps_its_table_above_the_details_and_sheet_tabs() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");

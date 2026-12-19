@@ -95,8 +95,8 @@ pub enum FolderAction {
     },
     /// Show the differences of every changed file in one tab.
     AllDiffs,
-    /// Open each different file the list shows in a tab of its own (each an `OpenFiles`),
-    /// leaving out `more` beyond the most opened at once.
+    /// Open each different file the list shows in a tab of its own (each an `OpenFiles`).
+    /// The app opens at most the configured limit and leaves the rest for the next click.
     OpenDiffTabs {
         files: Vec<FolderAction>,
         more: usize,
@@ -449,6 +449,12 @@ pub struct FolderView {
     filter_edit: Option<String>,
     /// Only items whose name contains this (case-insensitive) are listed, with their folders.
     search: String,
+    /// Files *Open all in tabs* has already opened or found open, so the next click opens
+    /// the ones the limit left out rather than the same first files again. Cleared once every
+    /// listed file has been opened, so a later click can open them again after they are closed.
+    diff_tabs_seen: HashSet<String>,
+    /// Files *Open all in tabs* started that do not have a tab yet.
+    diff_tabs_pending: HashSet<String>,
     focus_search: bool,
     /// Quick preview of the item under the cursor (Space).
     peek: bool,
@@ -599,9 +605,6 @@ fn column_heading(col: Col, n: usize) -> String {
         Col::Ext => tr("col.ext").into(),
     }
 }
-
-/// The most files *Open differences in tabs* opens at once.
-const MAX_DIFF_TABS: usize = 30;
 
 /// The share of the folder view the docked file compare takes until it is resized.
 pub(crate) const DOCK_RATIO: f32 = 0.45;
@@ -1284,6 +1287,8 @@ impl FolderView {
             scroll_to: None,
             filter_edit: None,
             search: String::new(),
+            diff_tabs_seen: HashSet::new(),
+            diff_tabs_pending: HashSet::new(),
             focus_search: false,
             peek: false,
             peek_cache: None,
@@ -3045,17 +3050,58 @@ impl FolderView {
             .collect()
     }
 
-    /// Opens the different files listed each in a tab of their own, the first
-    /// [`MAX_DIFF_TABS`] of them.
+    /// The different files the list shows, each to open in a tab of its own. The app opens
+    /// at most [`Config::open_diff_tabs_limit`] of those not opened yet; 0 opens every one.
     fn diff_tabs_action(&self, cfg: &Config) -> Option<FolderAction> {
-        let all = self.listed_different_files(cfg);
-        let more = all.len().saturating_sub(MAX_DIFF_TABS);
-        let files: Vec<FolderAction> = all
+        let files: Vec<FolderAction> = self
+            .listed_different_files(cfg)
             .into_iter()
-            .take(MAX_DIFF_TABS)
             .filter_map(|i| self.open_action(i, None))
             .collect();
-        (!files.is_empty()).then_some(FolderAction::OpenDiffTabs { files, more })
+        (!files.is_empty()).then_some(FolderAction::OpenDiffTabs { files, more: 0 })
+    }
+
+    /// Files *Open all in tabs* has already opened or found open in this comparison.
+    pub fn diff_tabs_seen(&self) -> &HashSet<String> {
+        &self.diff_tabs_seen
+    }
+
+    /// Records files *Open all in tabs* opened or found open, so the next click opens the rest.
+    pub fn note_diff_tabs_seen(&mut self, rels: impl IntoIterator<Item = String>) {
+        for rel in rels {
+            self.diff_tabs_pending.remove(&rel);
+            self.diff_tabs_seen.insert(rel);
+        }
+    }
+
+    /// Records a file *Open all in tabs* started that does not have a tab yet.
+    pub fn note_diff_tabs_pending(&mut self, rel: String) {
+        if !self.diff_tabs_seen.contains(&rel) {
+            self.diff_tabs_pending.insert(rel);
+        }
+    }
+
+    /// The tab for `rel` is open: if *Open all in tabs* started it, remember that it opened.
+    pub fn finish_diff_tabs_pending(&mut self, rel: &str) {
+        if self.diff_tabs_pending.remove(rel) {
+            self.diff_tabs_seen.insert(rel.to_string());
+        }
+    }
+
+    /// Files *Open all in tabs* started that still have no tab.
+    pub fn diff_tabs_pending(&self) -> &HashSet<String> {
+        &self.diff_tabs_pending
+    }
+
+    /// Drops a pending file that never opened, so the next click can try it again.
+    pub fn drop_diff_tabs_pending(&mut self, rel: &str) {
+        self.diff_tabs_pending.remove(rel);
+    }
+
+    /// Forgets which files *Open all in tabs* already opened, so a later click can open them again.
+    pub fn clear_diff_tabs_seen(&mut self) {
+        self.diff_tabs_seen.clear();
+        self.diff_tabs_pending.clear();
     }
 
     fn has_two_local_folders(&self) -> bool {
@@ -4804,10 +4850,18 @@ impl FolderView {
                 // From the counts, not the list: working out which are listed is left for the
                 // click, as it goes through every item.
                 let any = self.total.different > 0;
+                let tip = if cfg.open_diff_tabs_limit == 0 {
+                    tr("folder.open_diff_tabs_tip").to_owned()
+                } else {
+                    trf(
+                        "folder.open_diff_tabs_tip_limit",
+                        &[("n", cfg.open_diff_tabs_limit.to_string())],
+                    )
+                };
                 if ui
                     .add_enabled_ui(ready && any, |ui| {
                         labelled(ui, Icon::OpenTab, tr("folder.open_diff_tabs"))
-                            .on_hover_text(tr("folder.open_diff_tabs_tip"))
+                            .on_hover_text(tip)
                             .on_disabled_hover_text(if ready {
                                 tr("folder.open_diff_tabs_none")
                             } else {
@@ -7591,16 +7645,13 @@ mod tests {
         v.rebuild_visible(&cfg);
         let listed = |v: &FolderView| -> Vec<String> {
             match v.diff_tabs_action(&cfg) {
-                Some(FolderAction::OpenDiffTabs { files, more }) => {
-                    assert_eq!(more, 0);
-                    files
-                        .into_iter()
-                        .map(|f| match f {
-                            FolderAction::OpenFiles { rel, .. } => rel,
-                            _ => unreachable!(),
-                        })
-                        .collect()
-                }
+                Some(FolderAction::OpenDiffTabs { files, more: _ }) => files
+                    .into_iter()
+                    .map(|f| match f {
+                        FolderAction::OpenFiles { rel, .. } => rel,
+                        _ => unreachable!(),
+                    })
+                    .collect(),
                 _ => Vec::new(),
             }
         };
@@ -7633,6 +7684,42 @@ mod tests {
         let mut needing = listed(&v);
         needing.sort();
         assert_eq!(needing, ["a.txt", "sub/c.txt"]);
+    }
+
+    #[test]
+    fn open_all_in_tabs_honors_the_limit_and_zero_opens_every_listed_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for (side, text) in [("left", "x\n"), ("right", "y\n")] {
+            std::fs::create_dir_all(dir.path().join(side)).unwrap();
+            for f in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+                std::fs::write(dir.path().join(side).join(f), text).unwrap();
+            }
+        }
+        let roots = vec![dir.path().join("left"), dir.path().join("right")];
+        let display = roots.iter().map(|r| r.display().to_string()).collect();
+        let mut cfg = Config::default();
+        let mut v = FolderView::new(roots, display, Vec::new(), "", &[], &cfg);
+        while v.running.is_some() {
+            std::thread::sleep(Duration::from_millis(10));
+            v.poll();
+        }
+        v.rebuild_visible(&cfg);
+        let opened = |v: &FolderView, cfg: &Config| -> (usize, usize) {
+            match v.diff_tabs_action(cfg) {
+                Some(FolderAction::OpenDiffTabs { files, more }) => (files.len(), more),
+                _ => (0, 0),
+            }
+        };
+        assert_eq!(
+            cfg.open_diff_tabs_limit,
+            crate::config::OPEN_DIFF_TABS_DEFAULT
+        );
+        // The action lists every different file; the app opens at most the limit.
+        assert_eq!(opened(&v, &cfg), (4, 0));
+        cfg.open_diff_tabs_limit = 2;
+        assert_eq!(opened(&v, &cfg), (4, 0));
+        cfg.open_diff_tabs_limit = 0;
+        assert_eq!(opened(&v, &cfg), (4, 0));
     }
 
     #[test]

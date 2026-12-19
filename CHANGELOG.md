@@ -62,6 +62,11 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- **Open all in tabs limit.** *Options → Folder* sets how many different files *Open all in tabs*
+  opens at once. The default is 30; *0* opens every listed file. The button tip names the limit
+  and says it can be changed in *Options → Folder*. When the limit leaves files unopened, the
+  message says so too. After every listed file has been opened and those tabs are closed,
+  *Open all in tabs* opens them again.
 - **Faster two-revision compare.** Comparing two Git revisions with *Changed files only* now
   checks out every changed path in one `git checkout-index` per side, instead of two `git
   cat-file` processes per file. The Compare two revisions window starts with **Changed files

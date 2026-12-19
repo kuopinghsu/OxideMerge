@@ -1540,12 +1540,28 @@ mod tests {
         run(d, &["checkout", "-q", "-"]);
         std::fs::write(d.join("f.txt"), "ours\n").unwrap();
         run(d, &["commit", "-q", "-am", "ours"]);
+        // The same identity as `run`: a machine with no Git name cannot finish a merge,
+        // and that failure is not a conflict.
         let merge = Command::new("git")
-            .args(["merge", "topic"])
             .current_dir(d)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "merge",
+                "topic",
+            ])
             .output()
             .unwrap();
         assert!(!merge.status.success(), "expected a merge conflict");
+        assert!(
+            !run(d, &["ls-files", "-u", "f.txt"]).is_empty(),
+            "expected an unmerged index: {}",
+            String::from_utf8_lossy(&merge.stderr)
+        );
         let c = capture(
             &req(&d.join("f.txt"), INDEX, WORKTREE, Scope::Full),
             &AtomicBool::new(false),

@@ -1113,6 +1113,7 @@ const OPT_INDEX: &[(OptTab, &str)] = &[
     (OptTab::Folder, "opt.structured_equal"),
     (OptTab::Folder, "opt.time_tolerance"),
     (OptTab::Folder, "opt.threads"),
+    (OptTab::Folder, "opt.open_diff_tabs_limit"),
     (OptTab::Media, "img.threshold"),
     (OptTab::Media, "img.block_size"),
     (OptTab::Media, "img.block_size_auto"),
@@ -1726,6 +1727,7 @@ const OPT_SEARCH_EXTRA: &[(&str, &str)] = &[
     ("opt.highlight_limit", "opt.highlight_limit_tip"),
     ("opt.recovery", "opt.recovery_tip"),
     ("opt.recovery_keep", "opt.recovery_keep_tip"),
+    ("opt.open_diff_tabs_limit", "opt.open_diff_tabs_limit_tip"),
     ("theme.kde", "theme.kde_tip"),
     ("theme.edit", "theme.edit_tip"),
     ("tab.layout_horizontal", "tab.layout_horizontal_desc"),
@@ -3614,6 +3616,8 @@ struct ArchivePrompt {
     password: zeroize::Zeroizing<String>,
     /// Whether the field still needs focus (only the first frame it shows).
     focus: bool,
+    /// Opened from a folder compare: given to the tab once the password opens it.
+    from_folder: Option<FromFolder>,
 }
 
 /// A server's questions while signing in, put to the user in a window of their own (see
@@ -3747,6 +3751,7 @@ struct PendingOpen {
 
 /// What a tab opened from a folder compare is given: where it came from, the temporary copies
 /// that compare reads from, and the review decision taken there.
+#[derive(Clone)]
 struct FromFolder {
     origin: Origin,
     temps: Vec<std::sync::Arc<tempfile::TempDir>>,
@@ -8599,6 +8604,7 @@ impl OxideMergeApp {
                 recent,
                 password: Default::default(),
                 focus: true,
+                from_folder: None,
             });
             return Opened::Pending;
         }
@@ -8706,7 +8712,19 @@ impl OxideMergeApp {
                 let password = std::mem::take(&mut p.password);
                 archive::give_password(&p.archive, password);
                 self.archive_passwords.push(p.archive.clone());
-                self.open_with_recent(p.req, p.recent);
+                let before = (self.tabs.len(), self.opening.len());
+                match self.open_quietly(p.req, p.recent) {
+                    Opened::Failed(e) => self.error(e),
+                    Opened::Pending | Opened::Done => {
+                        if let Some(from) = p.from_folder {
+                            if let Some(prompt) = &mut self.archive_password {
+                                prompt.from_folder = Some(from);
+                            } else {
+                                self.attach_from_folder(from, before);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -10424,6 +10442,10 @@ impl OxideMergeApp {
                         if let (Some(from), true) = (&o.from_folder, self.tabs.len() > before.0) {
                             let item = (from.origin.folder, from.origin.rel.clone());
                             self.tabs.last_mut().unwrap().folder_item = Some(item);
+                            self.finish_folder_file_pending(
+                                from.origin.folder,
+                                &from.origin.rel.clone(),
+                            );
                         }
                         if let Opened::Failed(e) = opened {
                             self.error(e);
@@ -10438,6 +10460,7 @@ impl OxideMergeApp {
                                 recent: o.recent,
                                 password: Default::default(),
                                 focus: true,
+                                from_folder: o.from_folder,
                             });
                         }
                         None => self.error(format!("{e:#}")),
@@ -10466,8 +10489,9 @@ impl OxideMergeApp {
                                 view.drawer_tab = crate::ui::text_view::TextPanel::Review;
                             }
                         }
-                        t.origin = Some(from.origin);
-                        t.temps.extend(from.temps);
+                        t.origin = Some(from.origin.clone());
+                        t.temps.extend(from.temps.clone());
+                        self.finish_folder_file_pending(from.origin.folder, &from.origin.rel);
                     }
                     if let Some(r) = o.recent {
                         self.remember_tab_recent(&r);
@@ -16036,11 +16060,22 @@ impl OxideMergeApp {
             temps: temps.unwrap_or_default(),
             review,
         };
-        if self.tabs.len() > count {
+        if self.tabs.len() > count || self.opening.len() > opening {
+            self.attach_from_folder(from, (count, opening));
+        } else if let Some(prompt) = &mut self.archive_password {
+            // Waiting for the archive password: the tab is not open yet.
+            prompt.from_folder = Some(from);
+        }
+        FolderOpen::Opened
+    }
+
+    /// Gives a tab or a background open the folder compare it came from.
+    fn attach_from_folder(&mut self, from: FromFolder, before: (usize, usize)) {
+        if self.tabs.len() > before.0 {
             if let Some(t) = self.tabs.last_mut() {
                 if let Content::Text(view) = t.content.view_mut() {
                     let show_review = review_drawer_for(&from.review);
-                    view.review_decision = Some(Box::new(from.review));
+                    view.review_decision = Some(Box::new(from.review.clone()));
                     view.restore_review_cursor();
                     // Only open the hunk review drawer when the file already has review work.
                     if show_review {
@@ -16048,16 +16083,52 @@ impl OxideMergeApp {
                         view.drawer_tab = crate::ui::text_view::TextPanel::Review;
                     }
                 }
-                t.origin = Some(from.origin);
-                t.temps = from.temps;
+                t.origin = Some(from.origin.clone());
+                t.temps = from.temps.clone();
+                if matches!(t.content.view(), Content::Folder(_)) {
+                    t.folder_item = Some((from.origin.folder, from.origin.rel.clone()));
+                }
             }
-        } else if self.opening.len() > opening {
+            self.finish_folder_file_pending(from.origin.folder, &from.origin.rel);
+        } else if self.opening.len() > before.1 {
             // Read or unpacked on another thread: its tab is told once it opens.
             if let Some(o) = self.opening.last_mut() {
                 o.from_folder = Some(from);
             }
         }
-        FolderOpen::Opened
+    }
+
+    /// If *Open all in tabs* started this file, records that its tab is open.
+    fn finish_folder_file_pending(&mut self, folder: u64, rel: &str) {
+        if let Some(Content::Folder(v)) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == folder)
+            .map(|t| t.content.view_mut())
+        {
+            v.finish_diff_tabs_pending(rel);
+        }
+    }
+
+    /// Marks a file *Open all in tabs* started that does not have a tab yet.
+    fn note_folder_file_pending(&mut self, folder: u64, rel: String) {
+        if let Some(Content::Folder(v)) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == folder)
+            .map(|t| t.content.view_mut())
+        {
+            v.note_diff_tabs_pending(rel);
+        }
+    }
+
+    /// Whether this folder file is still being read or unpacked.
+    fn folder_file_opening(&self, folder: u64, rel: &str) -> bool {
+        self.opening.iter().any(|o| {
+            o.from_folder
+                .as_ref()
+                .is_some_and(|f| f.origin.folder == folder && f.origin.rel == rel)
+        })
     }
 
     /// Opens each of `files` (all [`FolderAction::OpenFiles`] of the folder compare shown) in a
@@ -16073,9 +16144,72 @@ impl OxideMergeApp {
         let folder = tab.id;
         let temps = tab.shown_temps();
         let (mut opened, mut open_already) = (0, 0);
+        let mut started = 0;
         let mut skipped = Vec::new();
         let mut more = more;
+        let mut hit_limit = false;
+        let files_were_listed = !files.is_empty();
         let total = files.len();
+        let limit = self.cfg.open_diff_tabs_limit;
+        let mut seen = self
+            .tabs
+            .iter()
+            .find(|t| t.id == folder)
+            .and_then(|t| match t.content.view() {
+                Content::Folder(v) => Some(v.diff_tabs_seen().clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        // Every listed file has already been opened by this command. A later click starts over,
+        // so closing those tabs and asking again opens them rather than doing nothing.
+        let all_seen = {
+            let listed: Vec<&str> = files
+                .iter()
+                .filter_map(|file| match file {
+                    FolderAction::OpenFiles { rel, .. } => Some(rel.as_str()),
+                    _ => None,
+                })
+                .collect();
+            !listed.is_empty() && listed.iter().all(|rel| seen.contains(*rel))
+        };
+        if all_seen {
+            seen.clear();
+            if let Some(Content::Folder(v)) = self
+                .tabs
+                .iter_mut()
+                .find(|t| t.id == folder)
+                .map(|t| t.content.view_mut())
+            {
+                v.clear_diff_tabs_seen();
+            }
+        }
+        let pending: Vec<String> = self
+            .tabs
+            .iter()
+            .find(|t| t.id == folder)
+            .and_then(|t| match t.content.view() {
+                Content::Folder(v) => Some(v.diff_tabs_pending().iter().cloned().collect()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        for rel in pending {
+            let tab_open = self.find_folder_file_tab(folder, &rel).is_some();
+            let opening_now = self.folder_file_opening(folder, &rel);
+            if tab_open {
+                self.finish_folder_file_pending(folder, &rel);
+                seen.insert(rel);
+            } else if !opening_now {
+                if let Some(Content::Folder(v)) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == folder)
+                    .map(|t| t.content.view_mut())
+                {
+                    v.drop_diff_tabs_pending(&rel);
+                }
+            }
+        }
+        let mut noted = Vec::new();
         for (k, file) in files.into_iter().enumerate() {
             // An archive asking for its password asks once: the files after it wait for the
             // next click, as the others of that archive would ask again.
@@ -16087,18 +16221,73 @@ impl OxideMergeApp {
                 FolderAction::OpenFiles { rel, .. } => rel.clone(),
                 _ => continue,
             };
+            let tab_open = self.find_folder_file_tab(folder, &rel).is_some();
+            let opening_now = self.folder_file_opening(folder, &rel);
+            // Already opened by an earlier click, and since closed: leave it, and open the rest.
+            // A file still opening, or waiting for a password, is not treated as closed.
+            if seen.contains(&rel) && !tab_open && !opening_now {
+                continue;
+            }
+            let already = tab_open || opening_now;
+            if limit != 0 && started >= limit && !already {
+                more += 1;
+                hit_limit = true;
+                continue;
+            }
             match self.open_folder_file(Some(folder), Some(temps.clone()), file) {
-                FolderOpen::Found(_) | FolderOpen::Opening => open_already += 1,
-                FolderOpen::Opened => opened += 1,
+                FolderOpen::Found(_) => {
+                    open_already += 1;
+                    noted.push(rel);
+                }
+                FolderOpen::Opening => {
+                    open_already += 1;
+                    started += 1;
+                    self.note_folder_file_pending(folder, rel);
+                }
+                FolderOpen::Opened => {
+                    if self.find_folder_file_tab(folder, &rel).is_some() {
+                        opened += 1;
+                        started += 1;
+                        noted.push(rel);
+                    } else if self.folder_file_opening(folder, &rel) {
+                        opened += 1;
+                        started += 1;
+                        self.note_folder_file_pending(folder, rel);
+                    } else if self.archive_password.is_some() {
+                        self.note_folder_file_pending(folder, rel);
+                        // The password prompt is up: this file and the ones after it wait.
+                        more += total - k;
+                        break;
+                    }
+                }
                 FolderOpen::Failed(e) => skipped.push(format!("{rel}: {e}")),
             }
+        }
+        if let Some(Content::Folder(v)) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == folder)
+            .map(|t| t.content.view_mut())
+        {
+            v.note_diff_tabs_seen(noted);
         }
         let failed = skipped.len();
         if let Some(i) = self.tabs.iter().position(|t| t.id == folder) {
             self.activate_tab(i);
         }
+        let more_msg = |n: usize| {
+            if hit_limit {
+                trf("folder.tabs_more_limit", &[("n", n.to_string())])
+            } else {
+                trf("folder.tabs_more", &[("n", n.to_string())])
+            }
+        };
         if opened + open_already + failed == 0 {
-            self.notify(tr("folder.open_diff_tabs_none"));
+            if more > 0 {
+                self.notify(more_msg(more));
+            } else if !files_were_listed {
+                self.notify(tr("folder.open_diff_tabs_none"));
+            }
             return;
         }
         let mut parts = Vec::new();
@@ -16115,7 +16304,7 @@ impl OxideMergeApp {
             parts.push(trf("folder.tabs_failed", &[("n", failed.to_string())]));
         }
         if more > 0 {
-            parts.push(trf("folder.tabs_more", &[("n", more.to_string())]));
+            parts.push(more_msg(more));
         }
         self.notify(parts.join(" · "));
         self.report_skipped(&skipped);
@@ -20283,49 +20472,72 @@ impl OxideMergeApp {
                                 OptTab::Theme => unreachable!("theme editor has its own dialog"),
                                 OptTab::Rules => rules_options(ui, &mut d),
                                 OptTab::Folder => {
-                                    let f = &mut d.cfg.folder;
-                                    egui::ComboBox::from_label(tr("label.method"))
-                                        .icon(widgets::combo_chevron)
-                                        .selected_text(tr(f.method.key()))
-                                        .show_ui(ui, |ui| {
-                                            for m in CompareMethod::ALL {
-                                                widgets::combo_value(
-                                                    ui,
-                                                    &mut f.method,
-                                                    m,
-                                                    tr(m.key()),
-                                                );
-                                            }
-                                        });
-                                    widgets::checkbox(ui, &mut f.recursive, tr("label.recursive"));
-                                    widgets::checkbox(
-                                        ui,
-                                        &mut f.include_unique_subfolders,
-                                        tr("opt.unique_subfolders"),
-                                    );
-                                    widgets::checkbox(
-                                        ui,
-                                        &mut f.skip_hidden,
-                                        tr("opt.skip_hidden"),
-                                    );
-                                    widgets::with_marks(ui, |ui| {
-                                        ui.add_enabled(
-                                            f.method == CompareMethod::FullContents,
-                                            egui::Checkbox::new(
-                                                &mut f.structured,
-                                                tr("opt.structured_equal"),
-                                            ),
+                                    {
+                                        let f = &mut d.cfg.folder;
+                                        egui::ComboBox::from_label(tr("label.method"))
+                                            .icon(widgets::combo_chevron)
+                                            .selected_text(tr(f.method.key()))
+                                            .show_ui(ui, |ui| {
+                                                for m in CompareMethod::ALL {
+                                                    widgets::combo_value(
+                                                        ui,
+                                                        &mut f.method,
+                                                        m,
+                                                        tr(m.key()),
+                                                    );
+                                                }
+                                            });
+                                        widgets::checkbox(
+                                            ui,
+                                            &mut f.recursive,
+                                            tr("label.recursive"),
+                                        );
+                                        widgets::checkbox(
+                                            ui,
+                                            &mut f.include_unique_subfolders,
+                                            tr("opt.unique_subfolders"),
+                                        );
+                                        widgets::checkbox(
+                                            ui,
+                                            &mut f.skip_hidden,
+                                            tr("opt.skip_hidden"),
+                                        );
+                                        widgets::with_marks(ui, |ui| {
+                                            ui.add_enabled(
+                                                f.method == CompareMethod::FullContents,
+                                                egui::Checkbox::new(
+                                                    &mut f.structured,
+                                                    tr("opt.structured_equal"),
+                                                ),
+                                            )
+                                        })
+                                        .on_hover_text(tr("opt.structured_equal_hint"))
+                                        .on_disabled_hover_text(tr("opt.structured_equal_hint"));
+                                        widgets::slider(
+                                            ui,
+                                            &mut f.time_tolerance_secs,
+                                            0..=10,
+                                            tr("opt.time_tolerance"),
+                                        );
+                                        widgets::slider(
+                                            ui,
+                                            &mut f.threads,
+                                            0..=32,
+                                            tr("opt.threads"),
+                                        );
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.label(tr("opt.open_diff_tabs_limit"));
+                                        ui.add(
+                                            egui::DragValue::new(&mut d.cfg.open_diff_tabs_limit)
+                                                .range(0..=usize::MAX)
+                                                .speed(0.2),
                                         )
+                                        .on_hover_text(tr("opt.open_diff_tabs_limit_tip"));
                                     })
-                                    .on_hover_text(tr("opt.structured_equal_hint"))
-                                    .on_disabled_hover_text(tr("opt.structured_equal_hint"));
-                                    widgets::slider(
-                                        ui,
-                                        &mut f.time_tolerance_secs,
-                                        0..=10,
-                                        tr("opt.time_tolerance"),
-                                    );
-                                    widgets::slider(ui, &mut f.threads, 0..=32, tr("opt.threads"));
+                                    .response
+                                    .on_hover_text(tr("opt.open_diff_tabs_limit_tip"));
+                                    ui.weak(tr("opt.open_diff_tabs_limit_tip"));
                                 }
                                 OptTab::Media => {
                                     let c = &mut d.cfg;

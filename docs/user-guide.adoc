@@ -1643,8 +1643,11 @@ Commands run left to right on the toolbar:
 * *Open all in tabs* opens each different file that the list shows in its own tab, as the filter
   chips, the *Show* options and the search leave the list; files in collapsed folders count too.
   A file that is already open in a tab from this comparison is not opened again. The folder
-  comparison stays in front, and a message says how many tabs were opened. At most 30 files are
-  opened at a time; click again after closing some tabs to open the rest.
+  comparison stays in front, and a message says how many tabs were opened. *Open all in tabs limit*
+  in *Options → Folder* is how many files are opened at a time (30 by default); *0* opens every
+  listed file. The button tip names the current limit and says it can be changed in *Options →
+  Folder*. When some are left, the message says so too; click again to open the rest. After every
+  listed file has been opened and those tabs are closed, *Open all in tabs* opens them again.
 * *Export HTML* saves an HTML report (see <<reports>>).
 * *Filter* selects which files and folders are compared (see <<filters>>).
 * *Rules* selects the compare rules file for this comparison (see <<compare-rules>>).
@@ -5726,7 +5729,7 @@ The compare rules files (see <<compare-rules>>).
 Folder::
 *Compare method*, *Include subfolders*, *Include contents of unique subfolders*, *Skip hidden files
 and folders*, *Treat JSON, XML, TOML and YAML files with the same structure as identical*, *Date
-tolerance (seconds)* and *Worker threads (0 = automatic)*.
+tolerance (seconds)*, *Worker threads (0 = automatic)* and *Open all in tabs limit (0 = unlimited)*.
 +
 The structure option works with the *Full contents* method. When the text of a file differs,
 OxideMerge reads the file as structured data and counts it as identical when the values are the
@@ -5739,6 +5742,9 @@ differ.
 *Worker threads* is the number of files a folder comparison compares at once; *0* uses one thread
 per processor thread, up to eight. Large text comparisons share their work among up to eight threads
 whatever this setting is; comparisons running at once share those threads.
++
+*Open all in tabs limit* is how many different files *Open all in tabs* opens at once; *0* opens
+every listed file. The default is 30.
 Image / Binary::
 *Color distance threshold*, *Block size*, *Line up moved rows* and *Bytes per line (binary)*.
 Plugins::
