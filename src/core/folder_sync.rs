@@ -3080,7 +3080,7 @@ fn check_space(plan: &SyncPlan, roots: &[PathBuf], journal_root: &Path) -> Resul
     verify_space(needs)
 }
 
-fn verify_space(needs: Vec<(&Path, u64)>) -> Result<(), String> {
+pub(crate) fn verify_space(needs: Vec<(&Path, u64)>) -> Result<(), String> {
     for (path, need) in needs {
         match free_space(path) {
             Some(free) if need > free => {
@@ -3150,7 +3150,7 @@ fn same_volume(_: &Path, _: &Path) -> bool {
 #[cfg(test)]
 thread_local! {
     /// The free space tests pretend every file system has.
-    static FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// Bytes the user may still write on the file system holding `path`, when it can be told.

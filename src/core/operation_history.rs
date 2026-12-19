@@ -3,6 +3,7 @@
 //! still be recovered or inspected.
 
 use crate::core::folder_sync::{self, Unfinished};
+use crate::core::merge_journal;
 use crate::core::recovery::{self, Found};
 use crate::core::remote_url;
 use crate::i18n::trf;
@@ -13,6 +14,8 @@ use std::time::SystemTime;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OpKind {
     FolderSync,
+    /// An automatic 3-way folder merge the program did not finish.
+    FolderMerge,
     Session,
 }
 
@@ -41,6 +44,8 @@ pub struct OperationSummary {
     pub recoverable: bool,
     /// Folder sync journal, when `kind` is [`OpKind::FolderSync`] and readable.
     pub sync: Option<Unfinished>,
+    /// Folder merge journal, when `kind` is [`OpKind::FolderMerge`].
+    pub merge: Option<merge_journal::Unfinished>,
     /// Session snapshot path, when `kind` is [`OpKind::Session`].
     pub session_path: Option<PathBuf>,
     /// Session payload when readable (for restore without re-reading).
@@ -53,6 +58,11 @@ pub fn list() -> Vec<OperationSummary> {
     if let Some(root) = folder_sync::journal_root() {
         for u in folder_sync::unfinished(&root) {
             out.push(sync_summary(u));
+        }
+    }
+    if let Some(root) = merge_journal::root() {
+        for u in merge_journal::unfinished(&root) {
+            out.push(merge_summary(u));
         }
     }
     if let Some(dir) = recovery::dir() {
@@ -95,6 +105,52 @@ fn sync_summary(u: Unfinished) -> OperationSummary {
         location_display,
         recoverable: true,
         sync: Some(u),
+        merge: None,
+        session_path: None,
+        session: None,
+    }
+}
+
+fn merge_summary(u: merge_journal::Unfinished) -> OperationSummary {
+    let title = u
+        .roots
+        .iter()
+        .map(|r| redact_path(r))
+        .collect::<Vec<_>>()
+        .join(" → ");
+    let newer = u.version > merge_journal::VERSION;
+    let broken = newer || u.error.is_some();
+    let detail = match &u.error {
+        Some(e) => e.clone(),
+        None => match u.steps {
+            Some(total) => trf(
+                "op_history.merge_detail_of",
+                &[("n", u.changes.to_string()), ("total", total.to_string())],
+            ),
+            None => trf("op_history.merge_detail", &[("n", u.changes.to_string())]),
+        },
+    };
+    // Which plan it carried out, by the start of its fingerprint.
+    let detail = match u.plan.as_deref().filter(|_| u.error.is_none()) {
+        Some(plan) => format!("{detail} · {}", &plan[..plan.len().min(12)]),
+        None => detail,
+    };
+    let location = u.dir.clone();
+    let location_display = redact_path(&location);
+    OperationSummary {
+        kind: OpKind::FolderMerge,
+        state: if broken {
+            OpState::Failed
+        } else {
+            OpState::Recoverable
+        },
+        title,
+        detail,
+        location,
+        location_display,
+        recoverable: !broken,
+        sync: None,
+        merge: Some(u),
         session_path: None,
         session: None,
     }
@@ -141,6 +197,7 @@ fn session_summary(found: Found) -> OperationSummary {
                 location_display,
                 recoverable: true,
                 sync: None,
+                merge: None,
                 session_path: Some(found.path.clone()),
                 session: Some(found),
             }
@@ -157,6 +214,7 @@ fn session_summary(found: Found) -> OperationSummary {
             location_display,
             recoverable: false,
             sync: None,
+            merge: None,
             session_path: Some(found.path.clone()),
             session: Some(found),
         },

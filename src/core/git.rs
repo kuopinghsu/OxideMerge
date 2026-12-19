@@ -370,6 +370,26 @@ pub(super) fn check_rev(rev: &str) -> Result<&str> {
 pub fn save_file(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Result<()> {
     let rev = check_rev(rev)?;
     let (root, rel) = locate(path)?;
+    save_rel(&root, rev, &rel, dest, cancel)
+}
+
+/// [`save_file`] for the file `rel` (with `/` separators) of the repository at `root`, which
+/// need not be in the working copy.
+fn save_rel(root: &Path, rev: &str, rel: &str, dest: &Path, cancel: &AtomicBool) -> Result<()> {
+    let filters = filter_overrides(root, cancel)?;
+    save_rel_with(root, rev, rel, dest, &filters, cancel)
+}
+
+/// [`save_rel`] with the filter overrides of the repository given.
+fn save_rel_with(
+    root: &Path,
+    rev: &str,
+    rel: &str,
+    dest: &Path,
+    filters: &[String],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let root = root.to_path_buf();
     let object = format!("{rev}:{rel}");
     let mut size_cmd = command(&root);
     size_cmd.args(["cat-file", "-s", &object]);
@@ -384,9 +404,8 @@ pub fn save_file(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Re
             MAX_EXPORT_BYTES >> 30
         );
     }
-    let filters = filter_overrides(&root, cancel)?;
     let mut cmd = command(&root);
-    cmd.args(&filters);
+    cmd.args(filters);
     cmd.args(["cat-file", "--filters", &object]);
     // Git LFS may write more than the pointer `cat-file -s` reported: counted as it is written.
     run_to_file(cmd, dest, MAX_EXPORT_BYTES, cancel)
@@ -1121,6 +1140,247 @@ pub fn recent_commits(path: &Path, n: usize, cancel: &AtomicBool) -> Vec<(String
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// A commit as shown beside a revision compare.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CommitInfo {
+    /// The full commit id.
+    pub id: String,
+    pub author: String,
+    /// Author date, strict ISO 8601.
+    pub date: String,
+    pub subject: String,
+    /// The full ids of its parents, the first parent first; none for a root commit.
+    pub parents: Vec<String>,
+}
+
+impl CommitInfo {
+    pub fn short(&self) -> &str {
+        &self.id[..self.id.len().min(10)]
+    }
+}
+
+/// The commit `id` (as [`resolve_commit`] gives it) of the repository holding `path`.
+pub fn commit_info(path: &Path, id: &str) -> Result<CommitInfo> {
+    let id = check_rev(id)?;
+    let (root, _) = locate(path)?;
+    let out = git(
+        &root,
+        &[
+            "show",
+            "-s",
+            "--no-show-signature",
+            "--format=%H%x00%an%x00%aI%x00%P%x00%s",
+            "--end-of-options",
+            id,
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&out);
+    let mut parts = text.trim_end_matches(['\n', '\r']).splitn(5, '\0');
+    let mut next = || parts.next().unwrap_or_default().to_string();
+    let (id, author, date, parents, subject) = (next(), next(), next(), next(), next());
+    Ok(CommitInfo {
+        id,
+        author,
+        date,
+        subject,
+        parents: parents.split_whitespace().map(str::to_string).collect(),
+    })
+}
+
+/// The best common ancestor of commits `a` and `b`; none when they share no history.
+pub fn merge_base(path: &Path, a: &str, b: &str) -> Result<Option<String>> {
+    let (a, b) = (check_rev(a)?, check_rev(b)?);
+    let (root, _) = locate(path)?;
+    let mut cmd = command(&root);
+    cmd.args(["merge-base", "--end-of-options", a, b]);
+    match run(cmd, None) {
+        Ok(out) => Ok(Some(String::from_utf8(out)?.trim().to_string())),
+        // `git merge-base` prints nothing and fails with status 1 when there is none.
+        Err(e) if e.to_string().trim().is_empty() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A path that differs between two commits, under the folder compared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedPath {
+    /// Relative to the folder compared, with `/` separators.
+    pub rel: String,
+    pub in_left: bool,
+    pub in_right: bool,
+}
+
+/// What [`export_changed`] wrote.
+#[derive(Debug, Default)]
+pub struct ChangedExport {
+    pub changed: Vec<ChangedPath>,
+    /// Files under the folder in the right-hand commit that did not change, so are not in
+    /// either copy.
+    pub unchanged_omitted: usize,
+    /// Changed paths that could not be written: submodules, names not valid here.
+    pub skipped: Vec<String>,
+}
+
+/// The files that differ between commits `left` (none: an empty tree, for a root commit) and
+/// `right` under folder `path`, written as a checkout would into the new folders `dests`.
+/// Only the changed files are written; the rest is counted, not copied.
+pub fn export_changed(
+    path: &Path,
+    left: Option<&str>,
+    right: &str,
+    dests: [&Path; 2],
+    cancel: &AtomicBool,
+) -> Result<ChangedExport> {
+    let right = check_rev(right)?;
+    let left = left.map(check_rev).transpose()?;
+    let (root, rel) = locate(path)?;
+    let filters = filter_overrides(&root, cancel)?;
+    let spec = |rest: &mut Vec<String>| {
+        if !rel.is_empty() {
+            rest.extend(["--".to_string(), rel.clone()]);
+        }
+    };
+    // Raw output gives modes, to leave out submodules; renames are a delete and an add.
+    let mut args: Vec<String> = match left {
+        Some(left) => [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--end-of-options",
+            left,
+            right,
+        ]
+        .map(String::from)
+        .to_vec(),
+        None => [
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            "--end-of-options",
+            right,
+        ]
+        .map(String::from)
+        .to_vec(),
+    };
+    spec(&mut args);
+    let mut cmd = command(&root);
+    cmd.arg("--literal-pathspecs").args(&args);
+    let out = run_cancellable(cmd, cancel)?;
+    let mut export = ChangedExport::default();
+    let prefix = if rel.is_empty() {
+        String::new()
+    } else {
+        format!("{rel}/")
+    };
+    let mut budget: u64 = 0;
+    for (modes, path_bytes) in parse_tree_listing(&out, left.is_some()) {
+        let Some(full) = std::str::from_utf8(&path_bytes).ok() else {
+            export
+                .skipped
+                .push(String::from_utf8_lossy(&path_bytes).into_owned());
+            continue;
+        };
+        let Some(inner) = full.strip_prefix(&prefix) else {
+            continue;
+        };
+        let (left_mode, right_mode) = modes;
+        let gitlink = |m: &str| m == "160000";
+        if gitlink(&left_mode) || gitlink(&right_mode) || !export_path_bytes_ok(inner.as_bytes()) {
+            export.skipped.push(inner.to_string());
+            continue;
+        }
+        let present = |m: &str| m != "000000" && !m.is_empty();
+        let changed = ChangedPath {
+            rel: inner.to_string(),
+            in_left: left.is_some() && present(&left_mode),
+            in_right: present(&right_mode),
+        };
+        for (side, rev, there) in [
+            (0, left, changed.in_left),
+            (1, Some(right), changed.in_right),
+        ] {
+            let (Some(rev), true) = (rev, there) else {
+                continue;
+            };
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                bail!("stopped");
+            }
+            let dest = dests[side].join(inner);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            save_rel_with(&root, rev, full, &dest, &filters, cancel)?;
+            budget += std::fs::metadata(&dest).map_or(0, |m| m.len());
+            if budget > MAX_EXPORT_BYTES {
+                bail!(
+                    "stopped after {} GB; export a smaller revision or folder",
+                    MAX_EXPORT_BYTES >> 30
+                );
+            }
+        }
+        export.changed.push(changed);
+    }
+    if export.changed.len() > MAX_EXPORT_FILES {
+        bail!("too many changed files");
+    }
+    // Files in the right-hand commit that are not among the changed ones.
+    let mut ls = vec![
+        "ls-tree".to_string(),
+        "-r".into(),
+        "-z".into(),
+        "--name-only".into(),
+        "--full-tree".into(),
+        "--end-of-options".into(),
+        right.into(),
+    ];
+    spec(&mut ls);
+    let mut cmd = command(&root);
+    cmd.arg("--literal-pathspecs").args(&ls);
+    let listed = run_cancellable(cmd, cancel)?;
+    let total = listed.split(|b| *b == 0).filter(|p| !p.is_empty()).count();
+    let changed_right = export.changed.iter().filter(|c| c.in_right).count();
+    export.unchanged_omitted = total.saturating_sub(changed_right + export.skipped.len());
+    Ok(export)
+}
+
+/// Each entry of `git diff-tree -r -z --raw` (`diff`) or `git ls-tree -r -z` output: the
+/// modes on the left and right, and the path. An `ls-tree` entry is on the right only.
+fn parse_tree_listing(out: &[u8], diff: bool) -> Vec<((String, String), Vec<u8>)> {
+    let mut entries = Vec::new();
+    let mut fields = out.split(|b| *b == 0);
+    while let Some(head) = fields.next() {
+        if head.is_empty() {
+            continue;
+        }
+        let head = String::from_utf8_lossy(head);
+        if diff {
+            // ":100644 100644 <sha> <sha> M" then the path
+            let mut parts = head.trim_start_matches(':').split(' ');
+            let (Some(l), Some(r)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            let Some(path) = fields.next() else { break };
+            entries.push(((l.to_string(), r.to_string()), path.to_vec()));
+        } else {
+            // "<mode> <type> <sha>\t<path>"
+            let Some((meta, path)) = head.split_once('\t') else {
+                continue;
+            };
+            let mode = meta.split(' ').next().unwrap_or_default();
+            entries.push((
+                ("000000".to_string(), mode.to_string()),
+                path.as_bytes().to_vec(),
+            ));
+        }
+    }
+    entries
 }
 
 /// Resolve a user revision once; callers retain this immutable commit in baseline reports.
@@ -2116,4 +2376,187 @@ mod tests {
             );
         }
     }
+}
+
+/// What [`export_index`] or [`export_worktree`] wrote.
+#[derive(Debug, Default)]
+pub struct StateExport {
+    /// The copy of the path asked for.
+    pub copy: PathBuf,
+    /// Paths left out: submodules, conflicted index entries, names not valid here, links.
+    pub skipped: Vec<String>,
+    /// Working tree: files Git does not track (and does not ignore), copied too.
+    pub untracked: usize,
+    /// The file asked for is not there (deleted from the index, or from the working tree):
+    /// `copy` is an empty file standing for it.
+    pub missing: bool,
+}
+
+/// The paths under `rel` (empty: the whole repository) that `ls-files` lists with `args`,
+/// relative to the repository's top folder.
+fn listed_files(
+    root: &Path,
+    rel: &str,
+    args: &[&str],
+    cancel: &AtomicBool,
+) -> Result<Vec<Vec<u8>>> {
+    let mut cmd = command(root);
+    cmd.arg("--literal-pathspecs")
+        .arg("ls-files")
+        .args(args)
+        .arg("-z");
+    if !rel.is_empty() {
+        cmd.args(["--", rel]);
+    }
+    let out = run_cancellable(cmd, cancel)?;
+    Ok(out
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
+/// Where a path the repository lists goes under `copy`, the copy of `rel`: none when it is not
+/// under `rel`, or cannot be written here.
+fn export_dest(copy: &Path, rel: &str, full: &str, is_dir: bool) -> Option<PathBuf> {
+    if !is_dir {
+        return (full == rel).then(|| copy.to_path_buf());
+    }
+    let inner = if rel.is_empty() {
+        full
+    } else {
+        full.strip_prefix(rel)?.strip_prefix('/')?
+    };
+    export_path_bytes_ok(inner.as_bytes()).then(|| copy.join(inner))
+}
+
+/// File or folder `path` as Git's index (the staging area) has it, written into `dest_dir`
+/// with the filters a checkout applies. A file `git rm --cached` removed is not there.
+pub fn export_index(path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> Result<StateExport> {
+    let (root, rel) = locate(path)?;
+    let filters = filter_overrides(&root, cancel)?;
+    let is_dir = path.is_dir();
+    let copy = dest_dir.join(path.file_name().unwrap_or_else(|| "repository".as_ref()));
+    if is_dir {
+        std::fs::create_dir_all(&copy)?;
+    }
+    let mut export = StateExport {
+        copy: copy.clone(),
+        ..StateExport::default()
+    };
+    let (mut files, mut bytes) = (0usize, 0u64);
+    for entry in listed_files(&root, &rel, &["--stage"], cancel)? {
+        // <mode> <object> <stage>\t<path>
+        let Some(tab) = entry.iter().position(|&b| b == b'\t') else {
+            continue;
+        };
+        let (meta, full) = (String::from_utf8_lossy(&entry[..tab]), &entry[tab + 1..]);
+        let mut parts = meta.split(' ');
+        let (mode, stage) = (parts.next().unwrap_or(""), parts.nth(1).unwrap_or("0"));
+        let Ok(full) = std::str::from_utf8(full) else {
+            export
+                .skipped
+                .push(String::from_utf8_lossy(full).into_owned());
+            continue;
+        };
+        if mode == "160000" || stage != "0" {
+            export.skipped.push(full.to_string());
+            continue;
+        }
+        let Some(dest) = export_dest(&copy, &rel, full, is_dir) else {
+            if is_dir {
+                export.skipped.push(full.to_string());
+            }
+            continue;
+        };
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            bail!("stopped");
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // The object `:0:<path>`: stage 0 of the index.
+        save_rel_with(&root, ":0", full, &dest, &filters, cancel)?;
+        files += 1;
+        bytes += std::fs::metadata(&dest).map_or(0, |m| m.len());
+        if files > MAX_EXPORT_FILES || bytes > MAX_EXPORT_BYTES {
+            bail!(
+                "stopped after {} GB or {} files; export a smaller folder",
+                MAX_EXPORT_BYTES >> 30,
+                MAX_EXPORT_FILES
+            );
+        }
+    }
+    if !is_dir && !copy.exists() {
+        std::fs::write(&copy, b"")?;
+        export.missing = true;
+    }
+    Ok(export)
+}
+
+/// File or folder `path` as it is in the working tree now: the files Git tracks that are
+/// there, and those it neither tracks nor ignores (counted as untracked). A snapshot, so the
+/// compare does not change as the files are edited. Links are left out.
+pub fn export_worktree(path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> Result<StateExport> {
+    let (root, rel) = locate(path)?;
+    let is_dir = path.is_dir();
+    let copy = dest_dir.join(path.file_name().unwrap_or_else(|| "repository".as_ref()));
+    if is_dir {
+        std::fs::create_dir_all(&copy)?;
+    }
+    let mut export = StateExport {
+        copy: copy.clone(),
+        ..StateExport::default()
+    };
+    // A conflicted file is listed once for each of its stages: once is enough.
+    let mut tracked = listed_files(&root, &rel, &["--cached"], cancel)?;
+    tracked.dedup();
+    let untracked = listed_files(&root, &rel, &["--others", "--exclude-standard"], cancel)?;
+    let (mut files, mut bytes) = (0usize, 0u64);
+    for (full, is_untracked) in tracked
+        .into_iter()
+        .map(|p| (p, false))
+        .chain(untracked.into_iter().map(|p| (p, true)))
+    {
+        let Ok(full) = String::from_utf8(full) else {
+            continue;
+        };
+        let source = root.join(&full);
+        let Ok(meta) = std::fs::symlink_metadata(&source) else {
+            // tracked, deleted in the working tree: not there
+            continue;
+        };
+        if !meta.is_file() {
+            export.skipped.push(full);
+            continue;
+        }
+        let Some(dest) = export_dest(&copy, &rel, &full, is_dir) else {
+            if is_dir {
+                export.skipped.push(full);
+            }
+            continue;
+        };
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            bail!("stopped");
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(&source, &dest)?;
+        export.untracked += usize::from(is_untracked);
+        files += 1;
+        bytes += meta.len();
+        if files > MAX_EXPORT_FILES || bytes > MAX_EXPORT_BYTES {
+            bail!(
+                "stopped after {} GB or {} files; export a smaller folder",
+                MAX_EXPORT_BYTES >> 30,
+                MAX_EXPORT_FILES
+            );
+        }
+    }
+    if !is_dir && !copy.exists() {
+        std::fs::write(&copy, b"")?;
+        export.missing = true;
+    }
+    Ok(export)
 }

@@ -322,20 +322,30 @@ pub fn copy_of(
     rev: &str,
     cancel: &AtomicBool,
 ) -> Result<(tempfile::TempDir, PathBuf)> {
+    copy_of_with(Vcs::of(path), path, rev, cancel)
+}
+
+/// [`copy_of`] by the system named, for a path in working copies of more than one (a Git
+/// repository inside a Subversion checkout, say).
+pub fn copy_of_with(
+    vcs: Vcs,
+    path: &Path,
+    rev: &str,
+    cancel: &AtomicBool,
+) -> Result<(tempfile::TempDir, PathBuf)> {
     if path.is_dir() {
-        return export_folder(path, rev, cancel);
+        return export_folder(vcs, path, rev, cancel);
     }
     let temp = tempfile::Builder::new()
         .prefix("oxidemerge-rev-")
         .tempdir()?;
     let copy = temp.path().join(path.file_name().unwrap_or_default());
-    save_file(path, rev, &copy, cancel)?;
+    save_file(vcs, path, rev, &copy, cancel)?;
     Ok((temp, copy))
 }
 
 /// Writes file `path` as it was in revision `rev` to the new file `dest`.
-fn save_file(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Result<()> {
-    let vcs = Vcs::of(path);
+fn save_file(vcs: Vcs, path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Result<()> {
     let rev = vcs.rev_or_default(rev);
     match vcs {
         Vcs::Git => no_working_copy(path, git::save_file(path, rev, dest, cancel)),
@@ -399,11 +409,11 @@ pub(super) fn bound_with_limits(dir: &Path, max_bytes: u64, max_files: u64) -> R
 /// Folder `path` as it was in revision `rev`, in a temporary folder. Returns the temporary
 /// folder (deleted when dropped) and the copy of `path` inside it.
 fn export_folder(
+    vcs: Vcs,
     path: &Path,
     rev: &str,
     cancel: &AtomicBool,
 ) -> Result<(tempfile::TempDir, PathBuf)> {
-    let vcs = Vcs::of(path);
     let rev = vcs.rev_or_default(rev);
     match vcs {
         Vcs::Git => no_working_copy(path, git::export_folder(path, rev, cancel)),
@@ -1492,7 +1502,7 @@ r9 | not | a | header</msg>
         hg(&["commit", "-q", "-m", "first", "-u", "T <t@example.com>"]).unwrap();
 
         let never = AtomicBool::new(false);
-        let (_tmp, copy) = export_folder(&repo, "0", &never).unwrap();
+        let (_tmp, copy) = export_folder(Vcs::of(&repo), &repo, "0", &never).unwrap();
         assert!(copy.join("a.txt").is_file());
         assert!(
             !copy.join("escape.txt").exists(),
@@ -1547,7 +1557,7 @@ r9 | not | a | header</msg>
         ok(&wc, &["commit", "-q", "-m", "first"]);
 
         let never = AtomicBool::new(false);
-        let (_tmp, copy) = export_folder(&wc, "1", &never).unwrap();
+        let (_tmp, copy) = export_folder(Vcs::of(&wc), &wc, "1", &never).unwrap();
         assert!(copy.join("a.txt").is_file());
         assert!(
             !copy.join("escape.txt").exists(),

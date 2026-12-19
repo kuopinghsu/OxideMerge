@@ -1091,6 +1091,16 @@ pub struct Access {
 }
 
 impl Access {
+    /// Whether a file with metadata `md` has this access: the same permissions and owner.
+    pub(crate) fn same_as(&self, md: &std::fs::Metadata) -> bool {
+        let now = Access::of(md);
+        #[cfg(unix)]
+        if now.owner != self.owner {
+            return false;
+        }
+        now.permissions == self.permissions
+    }
+
     pub fn of(md: &std::fs::Metadata) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;

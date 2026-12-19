@@ -38,6 +38,81 @@ pub struct Project {
     /// repository each time the project is opened (as `--rev` does).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rev: Option<String>,
+    /// Compares two revisions of the one path, neither the working copy (see
+    /// [`super::revisions`]), captured again each time the project is opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revisions: Option<ProjectRevisions>,
+}
+
+/// Two revisions of a project's path. The commits they resolved to when it was saved are
+/// kept, and read again in their place, so the project compares the same revisions however
+/// branches move since, unless `floating` asks for the names to be resolved again.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct ProjectRevisions {
+    pub left: String,
+    pub right: String,
+    /// The commit `left` resolved to (Git), or none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_commit: Option<String>,
+    /// Resolve `left` and `right` again on opening rather than read the commits kept.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub floating: bool,
+    /// Only the files that differ.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub changed_only: bool,
+    /// From the common ancestor of `left` and `right`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub merge_base: bool,
+    /// "git", "svn", "hg" or "p4"; found from the path when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vcs: Option<String>,
+}
+
+impl ProjectRevisions {
+    /// What capture `req` compared, with the commits it resolved to.
+    pub fn of(req: &super::revisions::Request, pins: &[Option<String>; 2]) -> ProjectRevisions {
+        use super::revisions::{Provider, Scope};
+        ProjectRevisions {
+            left: req.left.clone(),
+            right: req.right.clone(),
+            left_commit: pins[0].clone(),
+            right_commit: pins[1].clone(),
+            floating: false,
+            changed_only: req.scope == Scope::Changed,
+            merge_base: req.merge_base,
+            vcs: Some(req.provider)
+                .filter(|p| *p != Provider::Auto)
+                .map(|p| p.name().to_string()),
+        }
+    }
+
+    /// The capture of `path` these name.
+    pub fn request(&self, path: PathBuf) -> super::revisions::Request {
+        use super::revisions::{Provider, Request, Scope};
+        Request {
+            path,
+            left: self.left.clone(),
+            right: self.right.clone(),
+            scope: if self.changed_only {
+                Scope::Changed
+            } else {
+                Scope::Full
+            },
+            merge_base: self.merge_base,
+            provider: (self.vcs.as_deref())
+                .and_then(Provider::parse)
+                .unwrap_or_default(),
+            pinned: if self.floating {
+                [None, None]
+            } else {
+                [self.left_commit.clone(), self.right_commit.clone()]
+            },
+            ..Request::default()
+        }
+    }
 }
 
 pub fn is_project(path: &Path) -> bool {
@@ -54,7 +129,7 @@ impl Project {
         } else {
             serde_json::from_str(&text).with_context(|| format!("{}", path.display()))?
         };
-        if project.rev.is_some() {
+        if project.rev.is_some() || project.revisions.is_some() {
             if project.paths.len() != 1 {
                 bail!(
                     "{}: a project with a revision needs exactly 1 path",
@@ -202,6 +277,13 @@ pub fn relative_path(value: &str, base: &Path) -> Result<String> {
         return Ok(value.to_string());
     }
     let path = std::path::absolute(value)?;
+    // Through links (`/var` to `/private/var` on macOS, say) both by their real names, as `..`
+    // from the project's folder climbs the real folders, not the link's.
+    let real = |p: &Path| super::git::dunce_canonical(p).ok();
+    let (path, base) = match (real(&path), real(base)) {
+        (Some(p), Some(b)) => (p, b),
+        _ => (path, base.to_path_buf()),
+    };
     let a: Vec<_> = path.components().collect();
     let b: Vec<_> = base.components().collect();
     let common = a.iter().zip(&b).take_while(|(a, b)| a == b).count();

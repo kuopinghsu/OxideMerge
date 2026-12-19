@@ -7,6 +7,7 @@
 use super::diff::merge3;
 use super::folder::{self, delete_path, CmpStatus, DirItem, Folds};
 use super::fsutil;
+use super::merge_journal;
 use super::text::{self, TextDoc};
 use crate::i18n::tr;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -449,6 +450,20 @@ enum Before {
     },
 }
 
+/// Whether `path` still holds what `before` recorded: a file with the same bytes as its copy
+/// and the same access, or nothing where there was nothing.
+fn still_as_before(path: &Path, before: &Before) -> bool {
+    match before {
+        Before::Missing => std::fs::symlink_metadata(path).is_err(),
+        Before::File { copy, access, .. } => {
+            std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && access.same_as(&m))
+                && super::vcs::file_digest(path)
+                    .is_some_and(|d| super::vcs::file_digest(copy) == Some(d))
+        }
+        Before::Dir(..) => false,
+    }
+}
+
 /// The paths a merge changes, each with what it held before, in the order they changed.
 struct Journal {
     /// The folder the copies are made in, on the volume of the files merged.
@@ -457,9 +472,19 @@ struct Journal {
     /// Copies of the files changed, made on first use.
     dir: Option<tempfile::TempDir>,
     entries: Vec<(PathBuf, Before)>,
+    /// The number of each entry in the durable journal, when it has one.
+    ids: Vec<Option<usize>>,
     seen: HashSet<PathBuf>,
     written: HashMap<PathBuf, Option<PathStamp>>,
     parents: HashMap<PathBuf, Option<super::folder_sync::ObjectId>>,
+    /// Where the durable journal goes, made on the first change; none keeps it in memory only.
+    journal_root: Option<PathBuf>,
+    roots: Vec<PathBuf>,
+    persist: Option<merge_journal::Writer>,
+    /// The fingerprint and number of steps of the plan carried out, for the durable journal.
+    plan: Option<(String, usize)>,
+    /// What the step being carried out is to leave at a path, for the durable journal.
+    intended: HashMap<PathBuf, merge_journal::State>,
 }
 
 impl Journal {
@@ -469,10 +494,84 @@ impl Journal {
             root: same_file::Handle::from_path(root).ok(),
             dir: None,
             entries: Vec::new(),
+            ids: Vec::new(),
             seen: HashSet::new(),
             written: HashMap::new(),
             parents: HashMap::new(),
+            journal_root: None,
+            roots: Vec::new(),
+            persist: None,
+            plan: None,
+            intended: HashMap::new(),
         }
+    }
+
+    /// [`Self::new`], recording each change under `journal_root` before it is made, so it can
+    /// be undone after the program ends without finishing.
+    fn durable(roots: &[PathBuf], journal_root: Option<&Path>) -> Journal {
+        let mut journal = Journal::new(&roots[BASE]);
+        journal.journal_root = journal_root.map(Path::to_path_buf);
+        journal.roots = roots.to_vec();
+        journal
+    }
+
+    /// The durable journal, started on first use.
+    fn writer(&mut self) -> std::io::Result<Option<&mut merge_journal::Writer>> {
+        if self.persist.is_none() {
+            let Some(root) = &self.journal_root else {
+                return Ok(None);
+            };
+            let plan = self.plan.clone();
+            let mut writer =
+                merge_journal::Writer::create_for(root, &self.roots, plan).map_err(|e| {
+                    std::io::Error::other(crate::i18n::trf(
+                        "merge_recovery.err_create",
+                        &[("error", e.to_string())],
+                    ))
+                })?;
+            if let Some(dir) = &self.dir {
+                writer.copies(dir.path())?;
+            }
+            self.persist = Some(writer);
+        }
+        Ok(self.persist.as_mut())
+    }
+
+    /// Records in the durable journal the entry about to be pushed for `path`.
+    fn persist_entry(
+        &mut self,
+        path: &Path,
+        before: merge_journal::Before,
+    ) -> std::io::Result<Option<usize>> {
+        let rel = path
+            .strip_prefix(&self.near)
+            .map_err(|_| std::io::Error::other(tr("msg.outside_folder")))?
+            .to_string_lossy()
+            .into_owned();
+        let intended = self.intended.get(path).cloned();
+        match self.writer()? {
+            Some(w) => w.change(&rel, before, intended).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Makes a copy just written last through a power failure, and describes it.
+    fn persisted_copy(copy: &Path, mode: Option<u32>) -> std::io::Result<merge_journal::Before> {
+        std::fs::File::open(copy)?.sync_all()?;
+        if let Some(dir) = copy.parent() {
+            merge_journal::sync_dir(dir)?;
+        }
+        let merge_journal::State::File { sha256 } = merge_journal::state_of(copy)? else {
+            return Err(std::io::Error::other(tr("merge_recovery.err_copy_missing")));
+        };
+        Ok(merge_journal::Before::File {
+            copy: copy
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            sha256,
+            mode,
+        })
     }
 
     fn check_destination(&self, path: &Path) -> std::io::Result<()> {
@@ -538,12 +637,16 @@ impl Journal {
                 let near = tempfile::Builder::new()
                     .prefix(folder::UNDO_PREFIX)
                     .tempdir_in(&self.near);
-                none.insert(match near {
+                let made = none.insert(match near {
                     Ok(d) => d,
                     Err(_) => tempfile::Builder::new()
                         .prefix(folder::UNDO_PREFIX)
                         .tempdir()?,
-                })
+                });
+                if let Some(w) = self.persist.as_mut() {
+                    w.copies(made.path())?;
+                }
+                made
             }
         };
         // Named after the file, so a copy kept after a failed undo can be told apart, but
@@ -601,8 +704,25 @@ impl Journal {
             }
             Ok(_) => return Err(std::io::Error::other(tr("msg.outside_folder"))),
         };
+        let durable = match &before {
+            Before::Missing => merge_journal::Before::Missing,
+            Before::Dir(..) => merge_journal::Before::Dir {
+                mode: std::fs::symlink_metadata(path)
+                    .ok()
+                    .and_then(|m| merge_journal::mode_of(&m)),
+            },
+            Before::File { copy, .. } => Self::persisted_copy(
+                copy,
+                std::fs::symlink_metadata(path)
+                    .ok()
+                    .and_then(|m| merge_journal::mode_of(&m)),
+            )?,
+        };
+        // In the durable journal before anything changes at `path`.
+        let id = self.persist_entry(path, durable)?;
         self.seen.insert(path.to_path_buf());
         self.entries.push((path.to_path_buf(), before));
+        self.ids.push(id);
         Ok(())
     }
 
@@ -613,19 +733,44 @@ impl Journal {
         if !self.seen.contains(path) && m.is_file() {
             let acl = fsutil::NativeAcl::read(path)?;
             let copy = self.next_copy(path)?;
+            // Recorded before it is moved, under the name it is moved to.
+            let merge_journal::State::File { sha256 } = merge_journal::state_of(path)? else {
+                return Err(std::io::Error::other(tr("msg.changed_since_plan")).into());
+            };
+            let durable = merge_journal::Before::File {
+                copy: copy
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                sha256,
+                mode: merge_journal::mode_of(&m),
+            };
+            let id = self.persist_entry(path, durable)?;
             if std::fs::rename(path, &copy).is_ok() {
-                // writable, as the copies `remember` makes, for putting it back
-                fsutil::make_writable(&copy);
+                // Track before fsync: a sync failure must still restore via roll_back,
+                // not drop the only copy when the journal and TempDir are cleaned up.
                 self.seen.insert(path.to_path_buf());
                 self.entries.push((
                     path.to_path_buf(),
                     Before::File {
-                        copy,
+                        copy: copy.clone(),
                         access: fsutil::Access::of(&m),
                         acl,
                     },
                 ));
+                self.ids.push(id);
+                if let Some(dir) = copy.parent() {
+                    merge_journal::sync_dir(dir)?;
+                }
+                if let Some(parent) = path.parent() {
+                    merge_journal::sync_dir(parent)?;
+                }
+                // writable, as the copies `remember` makes, for putting it back
+                fsutil::make_writable(&copy);
                 return Ok(());
+            }
+            if let (Some(id), Some(w)) = (id, self.persist.as_mut()) {
+                w.dropped(id)?;
             }
         }
         self.remember(path)?;
@@ -636,18 +781,47 @@ impl Journal {
     /// back after the file.
     fn remember_with_backup(&mut self, path: &Path, backup: bool) -> std::io::Result<()> {
         if fsutil::backs_up(path, backup) {
-            self.remember(&fsutil::backup_path(path))?;
+            let bak = fsutil::backup_path(path);
+            // The backup is to hold what the file holds now.
+            if let Ok(now) = merge_journal::state_of(path) {
+                self.intended.insert(bak.clone(), now);
+            }
+            self.remember(&bak)?;
         }
         self.remember(path)
     }
 
+    /// What the step about to be carried out leaves at `path`, for recovery to tell it from a
+    /// change another program made, should the program end before recording what it wrote.
+    fn intend(&mut self, path: &Path, state: merge_journal::State) {
+        self.intended.insert(path.to_path_buf(), state);
+    }
+
     /// Keeps the folders missing on the way to `dir`, outermost first.
     fn remember_new_dirs(&mut self, dir: &Path) -> std::io::Result<()> {
-        let missing: Vec<&Path> = dir
+        let missing: Vec<PathBuf> = dir
             .ancestors()
             .take_while(|d| std::fs::symlink_metadata(d).is_err())
+            .map(Path::to_path_buf)
             .collect();
-        missing.into_iter().rev().try_for_each(|d| self.remember(d))
+        missing.into_iter().rev().try_for_each(|d| {
+            self.intend(&d, merge_journal::State::Dir);
+            self.remember(&d)
+        })
+    }
+
+    /// Records in the durable journal what the changes since entry `since` left.
+    fn persist_written(&mut self, since: usize) -> std::io::Result<()> {
+        self.intended.clear();
+        let Some(w) = self.persist.as_mut() else {
+            return Ok(());
+        };
+        for ((path, _), id) in self.entries[since..].iter().zip(&self.ids[since..]) {
+            if let Some(id) = id {
+                w.written(*id, merge_journal::state_of(path)?)?;
+            }
+        }
+        Ok(())
     }
 
     fn record_written(&mut self, since: usize) {
@@ -704,6 +878,10 @@ impl Journal {
                 .is_some_and(|expected| expected.is_none() || *expected != path_stamp(&path))
             {
                 Err(std::io::Error::other(tr("msg.changed_since_plan")))
+            } else if still_as_before(&path, &before) {
+                // The step failed before changing it (say, in a folder it could not write
+                // to): there is nothing to put back, and writing it again could fail the same.
+                Ok(())
             } else {
                 let restored_dir = matches!(&before, Before::Dir(..));
                 restore(&path, before).and_then(|()| {
@@ -734,20 +912,69 @@ impl Journal {
                     &[("folder", dir.keep().display().to_string())],
                 ));
             }
+            if let Some(w) = self.persist.take() {
+                w.keep();
+                errors.push(tr("merge_recovery.kept").to_string());
+            }
+        } else if let Some(w) = self.persist.take() {
+            // Undone in full: the record of what was changed is no longer needed. Should
+            // removing it fail, recovery later finds every path already as it was.
+            let _ = w.close();
         }
         errors
     }
 
+    /// Leaves the journal and the copies as they are, as when the program ends at once.
+    fn abandon(mut self) {
+        if let Some(w) = self.persist.take() {
+            w.keep();
+        }
+        if let Some(dir) = self.dir.take() {
+            let _ = dir.keep();
+        }
+    }
+
     /// Removes the copies after a merge that needs no undo; a warning if they stay.
     fn finish(mut self) -> Option<String> {
-        let dir = self.dir.take()?;
-        let folder = dir.path().display().to_string();
-        dir.close().err().map(|e| {
-            crate::i18n::trf(
-                "msg.folder_merge_copies_left",
-                &[("folder", folder), ("error", e.to_string())],
-            )
-        })
+        // The merge is done: nothing is to be undone, so its record goes first, and the
+        // copies after it. A journal close failure must not skip removing the copies, or
+        // leave a recoverable journal for a finished merge.
+        let mut warnings = Vec::new();
+        if let Some(w) = self.persist.take() {
+            if let Err(e) = w.close() {
+                warnings.push(crate::i18n::trf(
+                    "merge_recovery.err_close",
+                    &[("error", e.to_string())],
+                ));
+            }
+        }
+        if let Some(dir) = self.dir.take() {
+            let folder = dir.path().display().to_string();
+            if let Err(e) = dir.close() {
+                warnings.push(crate::i18n::trf(
+                    "msg.folder_merge_copies_left",
+                    &[("folder", folder), ("error", e.to_string())],
+                ));
+            }
+        }
+        (!warnings.is_empty()).then(|| warnings.join("\n"))
+    }
+}
+
+impl Drop for Journal {
+    fn drop(&mut self) {
+        // Still holding the durable writer means finish / roll_back / abandon did not run
+        // (typically a panic). Keep the undo copies it may name; TempDir would otherwise
+        // delete them while the merge-recovery journal remains listed for Operation History.
+        let keep_copies = self.persist.is_some();
+        if let Some(w) = self.persist.take() {
+            w.keep();
+        }
+        if let Some(dir) = self.dir.take() {
+            if keep_copies {
+                let _ = dir.keep();
+            }
+        }
     }
 }
 
@@ -852,6 +1079,10 @@ pub fn apply_with(
 /// or `stop` returns true, the changes made so far are undone. A file whose `<name>.bak` is
 /// itself listed is not merged with `backup`. A file sent to the trash is put back from a
 /// copy, so the trash keeps one too. Returns how many items changed and the errors.
+///
+/// Each change is first recorded in a journal in the settings folder (see
+/// [`merge_journal`]), so a merge the program does not finish can be undone from Operation
+/// History the next time.
 pub fn apply_until(
     plan: Plan,
     items: &[DirItem],
@@ -860,8 +1091,104 @@ pub fn apply_until(
     backup: bool,
     stop: &dyn Fn() -> bool,
 ) -> (usize, Vec<String>) {
+    let Some(journal_root) = merge_journal::root() else {
+        // Same rule as folder sync: no settings folder means no durable journal,
+        // so the merge must not change the middle folder.
+        return (
+            0,
+            vec![
+                tr("msg.no_config").to_string(),
+                tr("msg.folder_merge_not_applied").to_string(),
+            ],
+        );
+    };
+    apply_journaled(
+        plan,
+        items,
+        roots,
+        use_recycle_bin,
+        backup,
+        stop,
+        Some(journal_root.as_path()),
+        &|_| false,
+    )
+}
+
+/// [`apply_until`] with its journal under `journal_root`. After the change of each step,
+/// `crash` may end it as if the program had: nothing more is changed or undone, and the
+/// journal and copies are left as they are (for tests).
+/// SHA-256 of what `plan` does, path by path, and of the files it was planned from: the plan
+/// a journal carried out.
+fn plan_fingerprint(plan: &Plan, items: &[DirItem]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for (i, step) in &plan.steps {
+        h.update(items[*i].rel_path().as_bytes());
+        h.update([0]);
+        match step {
+            Step::Copy(from) => h.update(format!("copy:{from}")),
+            Step::Delete => h.update("delete"),
+            Step::Prune => h.update("prune"),
+            Step::Conflict => h.update("conflict"),
+            Step::Merge(doc) => {
+                h.update("merge:");
+                h.update(text::encode(&doc.text(), doc.encoding, doc.bom));
+            }
+        }
+        if let Some(stamp) = plan.stamps.get(i) {
+            for side in stamp.iter().flatten() {
+                h.update(side.0.to_le_bytes());
+                h.update(side.2);
+            }
+        }
+        h.update([0xff]);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The room the merge needs where it writes: what it copies and merges in, and the copies of
+/// the files it replaces, kept in the middle folder until it finishes (twice with `backup`).
+/// Deleted files are moved aside, which takes no room.
+fn space_needed(plan: &Plan, items: &[DirItem], roots: &[PathBuf], backup: bool) -> u64 {
+    let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| if m.is_file() { m.len() } else { 0 });
+    let mut need = 0u64;
+    for (i, step) in &plan.steps {
+        let it = &items[*i];
+        let target = it.path(&roots[BASE]);
+        let written = match step {
+            Step::Copy(from) if !it.is_dir => size(&it.path(&roots[*from])),
+            Step::Merge(doc) => text::encode(&doc.text(), doc.encoding, doc.bom).len() as u64,
+            _ => continue,
+        };
+        let kept = size(&target) * if backup { 2 } else { 1 };
+        need = need.saturating_add(written).saturating_add(kept);
+    }
+    need
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_journaled(
+    plan: Plan,
+    items: &[DirItem],
+    roots: &[PathBuf],
+    use_recycle_bin: bool,
+    backup: bool,
+    stop: &dyn Fn() -> bool,
+    journal_root: Option<&Path>,
+    crash: &dyn Fn(usize) -> bool,
+) -> (usize, Vec<String>) {
     let mut perf = crate::perf_monitor::op("folder.merge").always().total();
     perf.set("steps", plan.steps.len());
+    let Some(journal_root) = journal_root else {
+        perf.set("done", 0);
+        return (
+            0,
+            vec![
+                tr("msg.no_config").to_string(),
+                tr("msg.folder_merge_not_applied").to_string(),
+            ],
+        );
+    };
     if !plan.stale.is_empty() {
         perf.set("done", 0);
         let errors = plan.stale.iter().map(|&i| {
@@ -879,7 +1206,7 @@ pub fn apply_until(
         .map(|it| (it.parent, folds.key(&it.rel_dir, &it.name)))
         .collect();
     let mut errors = Vec::new();
-    let mut journal = Journal::new(&roots[BASE]);
+    let mut journal = Journal::durable(roots, Some(journal_root));
     for (i, step) in &plan.steps {
         let it = &items[*i];
         let target = it.path(&roots[BASE]);
@@ -910,11 +1237,19 @@ pub fn apply_until(
             errors.push(format!("{}: {}", it.rel_path(), tr(key)));
         }
     }
+    if errors.is_empty() {
+        // Refused while nothing is written, rather than failing half way on a full disk.
+        let need = space_needed(&plan, items, roots, backup);
+        if let Err(e) = super::folder_sync::verify_space(vec![(&roots[BASE], need)]) {
+            errors.push(e);
+        }
+    }
     if !errors.is_empty() {
         errors.push(tr("msg.folder_merge_not_applied").to_string());
         perf.set("done", 0);
         return (0, errors);
     }
+    journal.plan = Some((plan_fingerprint(&plan, items), plan.steps.len()));
 
     let mut done = 0;
     let mut prune = Vec::new();
@@ -955,6 +1290,24 @@ pub fn apply_until(
             }
         }
         let since = journal.entries.len();
+        match &step {
+            Step::Copy(from) if !it.is_dir => {
+                if let Ok(state) = merge_journal::state_of(&it.path(&roots[*from])) {
+                    journal.intend(&target, state);
+                }
+            }
+            Step::Delete => journal.intend(&target, merge_journal::State::Missing),
+            Step::Merge(doc) => {
+                let bytes = text::encode(&doc.text(), doc.encoding, doc.bom);
+                journal.intend(
+                    &target,
+                    merge_journal::State::File {
+                        sha256: merge_journal::bytes_sha256(&bytes),
+                    },
+                );
+            }
+            _ => {}
+        }
         let r = match step {
             Step::Copy(_) if it.is_dir => journal
                 .remember_new_dirs(&target)
@@ -1010,12 +1363,17 @@ pub fn apply_until(
             Step::Conflict => continue,
         };
         journal.record_written(since);
+        let r = r.and_then(|()| journal.persist_written(since).map_err(Into::into));
         match r {
             Ok(()) => done += 1,
             Err(e) => {
                 failure = Some(format!("{}: {e:#}", it.rel_path()));
                 break;
             }
+        }
+        if crash(done) {
+            journal.abandon();
+            return (done, vec!["crashed".into()]);
         }
     }
     // innermost folders first; a folder still holding files the filter hides stays
@@ -1032,9 +1390,13 @@ pub fn apply_until(
         let result = journal
             .check_destination(&dir)
             .and_then(|()| journal.check_parent_identity(&dir))
-            .and_then(|()| journal.remember(&dir))
+            .and_then(|()| {
+                journal.intend(&dir, merge_journal::State::Missing);
+                journal.remember(&dir)
+            })
             .and_then(|()| std::fs::remove_dir(&dir));
         journal.record_written(since);
+        let result = result.and_then(|()| journal.persist_written(since));
         match result {
             Ok(()) => done += 1,
             Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
@@ -1097,6 +1459,426 @@ mod tests {
 
     fn read(root: &Path, rel: &str) -> String {
         std::fs::read_to_string(root.join(rel)).unwrap()
+    }
+
+    /// A merge that ends at once after `steps` changes, as if the program had, leaving its
+    /// journal under `journal`.
+    fn merge_then_crash(roots: &[PathBuf], journal: &Path, steps: usize) -> usize {
+        let items = scan(roots);
+        let plan = plan(&items, roots);
+        let (done, _) = apply_journaled(
+            plan,
+            &items,
+            roots,
+            false,
+            true,
+            &|| false,
+            Some(journal),
+            &|done| done >= steps,
+        );
+        done
+    }
+
+    fn crash_fixture() -> (Vec<tempfile::TempDir>, Vec<PathBuf>) {
+        let (dirs, roots) = folders();
+        let [l, b, r] = [&roots[0], &roots[1], &roots[2]];
+        for root in [l, b, r] {
+            write(root, "same.txt", "same\n");
+            write(root, "gone.txt", "old\n");
+        }
+        write(b, "both.txt", "1\n2\n3\n4\n5\n");
+        write(l, "both.txt", "one\n2\n3\n4\n5\n");
+        write(r, "both.txt", "1\n2\n3\n4\nfive\n");
+        write(b, "left.txt", "base\n");
+        write(l, "left.txt", "left\n");
+        write(r, "left.txt", "base\n");
+        write(r, "new/added.txt", "new\n");
+        std::fs::remove_file(l.join("gone.txt")).unwrap();
+        std::fs::remove_file(r.join("gone.txt")).unwrap();
+        (dirs, roots)
+    }
+
+    fn snapshot(root: &Path) -> BTreeMap<String, Option<String>> {
+        let mut out = BTreeMap::new();
+        for e in walkdir_all(root) {
+            let rel = e
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.starts_with(folder::UNDO_PREFIX) {
+                continue;
+            }
+            out.insert(rel, std::fs::read_to_string(&e).ok());
+        }
+        out
+    }
+
+    fn walkdir_all(root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p.clone());
+                }
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_merge_ended_at_any_step_is_undone_from_its_journal() {
+        // Every point the merge could end at, each in folders of its own.
+        for steps in 1..=6 {
+            let (_dirs, roots) = crash_fixture();
+            let journal = tempfile::tempdir().unwrap();
+            let before = snapshot(&roots[1]);
+            let done = merge_then_crash(&roots, journal.path(), steps);
+            let found = merge_journal::unfinished(journal.path());
+            if done < steps {
+                // fewer changes than that: the merge finished and left no journal
+                assert!(found.is_empty(), "steps {steps}");
+                continue;
+            }
+            assert_eq!(found.len(), 1, "steps {steps}");
+            let out = merge_journal::recover(&found[0]);
+            assert!(out.complete(), "steps {steps}: {:?}", out.failed);
+            assert_eq!(snapshot(&roots[1]), before, "steps {steps}");
+            assert!(merge_journal::unfinished(journal.path()).is_empty());
+            // the copies folder goes with it
+            assert!(!std::fs::read_dir(&roots[1]).unwrap().flatten().any(|e| e
+                .file_name()
+                .to_string_lossy()
+                .starts_with(folder::UNDO_PREFIX)));
+        }
+    }
+
+    #[test]
+    fn a_panic_keeps_the_undo_copies_the_journal_names() {
+        // Unlike a hard kill, a panic runs Drop: TempDir must not delete copies while the
+        // durable journal stays listed for recovery.
+        let (_dirs, roots) = folders();
+        let target = roots[BASE].join("gone.txt");
+        std::fs::write(&target, "old\n").unwrap();
+        let journal_root = tempfile::tempdir().unwrap();
+        let before = std::fs::read(&target).unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut journal = Journal::durable(&roots, Some(journal_root.path()));
+            journal.take(&target).unwrap();
+            journal.record_written(0);
+            journal.persist_written(0).unwrap();
+            panic!("simulated crash");
+        }));
+        assert!(panicked.is_err());
+        let found = merge_journal::unfinished(journal_root.path());
+        assert_eq!(found.len(), 1);
+        let copies = found[0].copies.as_ref().expect("copies path recorded");
+        assert!(
+            copies.is_dir(),
+            "undo copies were deleted on panic unwind: {}",
+            copies.display()
+        );
+        let out = merge_journal::recover(&found[0]);
+        assert!(out.complete(), "{:?}", out.failed);
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+        assert!(merge_journal::unfinished(journal_root.path()).is_empty());
+    }
+
+    fn apply_into(roots: &[PathBuf], journal: &Path) -> (usize, Vec<String>) {
+        let items = scan(roots);
+        let plan = plan(&items, roots);
+        apply_journaled(
+            plan,
+            &items,
+            roots,
+            false,
+            false,
+            &|| false,
+            Some(journal),
+            &|_| false,
+        )
+    }
+
+    #[test]
+    fn too_little_room_for_the_merge_and_its_copies_changes_nothing() {
+        let (_dirs, roots) = crash_fixture();
+        let journal = tempfile::tempdir().unwrap();
+        let before = snapshot(&roots[1]);
+        super::super::folder_sync::FREE_SPACE.with(|f| f.set(Some(4)));
+        let (done, errors) = apply_into(&roots, journal.path());
+        super::super::folder_sync::FREE_SPACE.with(|f| f.set(None));
+        assert_eq!(done, 0);
+        assert!(errors[0].contains("MiB"), "{errors:?}");
+        assert_eq!(snapshot(&roots[1]), before);
+        assert_eq!(std::fs::read_dir(journal.path()).unwrap().count(), 0);
+        // with room, it goes ahead
+        super::super::folder_sync::FREE_SPACE.with(|f| f.set(Some(1 << 30)));
+        let (done, errors) = apply_into(&roots, journal.path());
+        super::super::folder_sync::FREE_SPACE.with(|f| f.set(None));
+        assert!(done > 0 && errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn the_journal_names_the_plan_it_carried_out() {
+        let (_dirs, roots) = crash_fixture();
+        let items = scan(&roots);
+        let planned = plan(&items, &roots);
+        let fingerprint = plan_fingerprint(&planned, &items);
+        let steps = planned.steps.len();
+        // the same folders plan the same; a change to a file makes another plan
+        assert_eq!(plan_fingerprint(&plan(&items, &roots), &items), fingerprint);
+        let journal = tempfile::tempdir().unwrap();
+        merge_then_crash(&roots, journal.path(), 2);
+        let found = merge_journal::unfinished(journal.path());
+        assert_eq!(found[0].plan.as_deref(), Some(fingerprint.as_str()));
+        assert_eq!(found[0].steps, Some(steps));
+        // a step may record more than one change: a new folder, a backup
+        assert!(found[0].changes >= 2);
+        write(&roots[2], "left.txt", "changed\n");
+        let items = scan(&roots);
+        assert_ne!(plan_fingerprint(&plan(&items, &roots), &items), fingerprint);
+    }
+
+    #[test]
+    fn recovering_again_changes_nothing_more() {
+        let (_dirs, roots) = crash_fixture();
+        let journal = tempfile::tempdir().unwrap();
+        let before = snapshot(&roots[1]);
+        merge_then_crash(&roots, journal.path(), 4);
+        let found = merge_journal::unfinished(journal.path());
+        let first = merge_journal::recover(&found[0]);
+        assert!(first.complete(), "{:?}", first.failed);
+        assert_eq!(snapshot(&roots[1]), before);
+        // the same journal, recovered again (from a list taken before): nothing to do
+        let again = merge_journal::recover(&found[0]);
+        assert!(again.failed.is_empty(), "{:?}", again.failed);
+        assert_eq!(snapshot(&roots[1]), before);
+        // a later edit is not touched by it
+        write(&roots[1], "both.txt", "mine now\n");
+        let _ = merge_journal::recover(&found[0]);
+        assert_eq!(read(&roots[1], "both.txt"), "mine now\n");
+    }
+
+    const CHILD: &str = "OXIDEMERGE_TEST_MERGE_CHILD";
+
+    /// Run as a child by the test below: merges the folders it is given and dies three changes
+    /// in, without unwinding, as a killed process would.
+    #[test]
+    fn a_merge_killed_in_another_process_is_undone_by_a_fresh_one() {
+        if let Ok(spec) = std::env::var(CHILD) {
+            let parts: Vec<PathBuf> = spec.split('\n').map(PathBuf::from).collect();
+            let (roots, journal) = (&parts[..3], &parts[3]);
+            let items = scan(roots);
+            let plan = plan(&items, roots);
+            apply_journaled(
+                plan,
+                &items,
+                roots,
+                false,
+                true,
+                &|| false,
+                Some(journal),
+                &|done| {
+                    if done >= 3 {
+                        std::process::abort();
+                    }
+                    false
+                },
+            );
+            return;
+        }
+        let (_dirs, roots) = crash_fixture();
+        let journal = tempfile::tempdir().unwrap();
+        let before = snapshot(&roots[1]);
+        let spec = roots
+            .iter()
+            .chain(std::iter::once(&journal.path().to_path_buf()))
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "core::folder_merge::tests::a_merge_killed_in_another_process_is_undone_by_a_fresh_one",
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env(CHILD, spec)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!status.success(), "the child was to die mid-merge");
+        assert_ne!(
+            snapshot(&roots[1]),
+            before,
+            "it changed the folder before dying"
+        );
+        // this process never saw the merge: it has only the journal
+        let found = merge_journal::unfinished(journal.path());
+        assert_eq!(found.len(), 1);
+        assert!(found[0].changes >= 3);
+        let out = merge_journal::recover(&found[0]);
+        assert!(out.complete(), "{:?}", out.failed);
+        assert_eq!(snapshot(&roots[1]), before);
+        assert!(merge_journal::unfinished(journal.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_written_stops_the_merge_and_puts_back_what_it_did() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dirs, roots) = crash_fixture();
+        write(&roots[0], "locked/a.txt", "left\n");
+        write(&roots[1], "locked/a.txt", "base\n");
+        write(&roots[2], "locked/a.txt", "base\n");
+        let journal = tempfile::tempdir().unwrap();
+        let before = snapshot(&roots[1]);
+        let locked = roots[1].join("locked");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (_, errors) = apply_into(&roots, journal.path());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if errors.is_empty() {
+            return; // run as root: the folder could be written after all
+        }
+        assert!(errors.iter().any(|e| e.contains("locked")), "{errors:?}");
+        assert_eq!(
+            snapshot(&roots[1]),
+            before,
+            "what was done is put back: {errors:?}"
+        );
+        let left = merge_journal::unfinished(journal.path());
+        assert!(left.is_empty(), "{errors:?} {left:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_its_bytes_but_other_permissions_is_not_as_before() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("x.sh");
+        std::fs::write(&f, "echo\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let access = fsutil::Access::of(&std::fs::metadata(&f).unwrap());
+        assert!(access.same_as(&std::fs::metadata(&f).unwrap()));
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!access.same_as(&std::fs::metadata(&f).unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_middle_folder_is_never_written_through() {
+        let (_dirs, roots) = crash_fixture();
+        let outside = tempfile::tempdir().unwrap();
+        // the middle has a link where the sides have a folder with a new file in it
+        std::os::unix::fs::symlink(outside.path(), roots[1].join("out")).unwrap();
+        write(&roots[0], "out/evil.txt", "x\n");
+        write(&roots[2], "out/evil.txt", "x\n");
+        let journal = tempfile::tempdir().unwrap();
+        let _ = apply_into(&roots, journal.path());
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+        // nor is a journal that names a path through such a link recovered through it
+        let victim = outside.path().join("victim.txt");
+        std::fs::write(&victim, "keep\n").unwrap();
+        let journal = tempfile::tempdir().unwrap();
+        let mut w = merge_journal::Writer::create(journal.path(), &roots).unwrap();
+        w.change("out/victim.txt", merge_journal::Before::Missing, None)
+            .unwrap();
+        w.keep();
+        let out = merge_journal::recover(&merge_journal::unfinished(journal.path())[0]);
+        assert!(!out.failed.is_empty());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep\n");
+    }
+
+    #[test]
+    fn a_finished_merge_leaves_no_journal() {
+        let (_dirs, roots) = crash_fixture();
+        let journal = tempfile::tempdir().unwrap();
+        let items = scan(&roots);
+        let plan = plan(&items, &roots);
+        let (done, errors) = apply_journaled(
+            plan,
+            &items,
+            &roots,
+            false,
+            false,
+            &|| false,
+            Some(journal.path()),
+            &|_| false,
+        );
+        assert!(done > 0);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(merge_journal::unfinished(journal.path()).is_empty());
+        assert_eq!(std::fs::read_dir(journal.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn recovery_keeps_a_file_edited_after_the_merge_ended() {
+        let (_dirs, roots) = crash_fixture();
+        let journal = tempfile::tempdir().unwrap();
+        merge_then_crash(&roots, journal.path(), 5);
+        let found = merge_journal::unfinished(journal.path());
+        assert_eq!(found.len(), 1);
+        write(&roots[1], "left.txt", "edited later\n");
+        let out = merge_journal::recover(&found[0]);
+        assert!(!out.complete());
+        assert!(out.failed.iter().any(|(p, _)| p == "left.txt"));
+        assert_eq!(read(&roots[1], "left.txt"), "edited later\n");
+        // the rest is put back
+        assert_eq!(read(&roots[1], "both.txt"), "1\n2\n3\n4\n5\n");
+        assert_eq!(read(&roots[1], "gone.txt"), "old\n");
+        // and the journal stays for another try
+        assert_eq!(merge_journal::unfinished(journal.path()).len(), 1);
+    }
+
+    #[test]
+    fn a_merge_without_a_writable_journal_folder_changes_nothing() {
+        let (_dirs, roots) = crash_fixture();
+        let blocker = tempfile::NamedTempFile::new().unwrap();
+        let before = snapshot(&roots[1]);
+        let items = scan(&roots);
+        let plan = plan(&items, &roots);
+        let (done, errors) = apply_journaled(
+            plan,
+            &items,
+            &roots,
+            false,
+            false,
+            &|| false,
+            // a file, so no folder can be made there
+            Some(&blocker.path().join("journal")),
+            &|_| false,
+        );
+        assert_eq!(done, 0);
+        assert!(!errors.is_empty());
+        assert_eq!(snapshot(&roots[1]), before);
+    }
+
+    #[test]
+    fn a_merge_without_a_settings_folder_changes_nothing() {
+        let (_dirs, roots) = crash_fixture();
+        let before = snapshot(&roots[1]);
+        let items = scan(&roots);
+        let plan = plan(&items, &roots);
+        let (done, errors) = apply_journaled(
+            plan,
+            &items,
+            &roots,
+            false,
+            false,
+            &|| false,
+            None,
+            &|_| false,
+        );
+        assert_eq!(done, 0);
+        assert!(
+            errors.iter().any(|e| e.contains("settings") || e.contains("設定")),
+            "{errors:?}"
+        );
+        assert_eq!(snapshot(&roots[1]), before);
     }
 
     #[test]
