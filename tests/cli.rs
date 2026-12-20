@@ -3250,3 +3250,63 @@ fn version_control_tools_keep_a_draft_unresolved_and_take_a_finished_merge() {
         }
     }
 }
+
+/// The script for continuous integration in both user guides, run as they say, with
+/// `oxidemerge` on `PATH` the program built for these tests: `0` for identical folders, `1` with
+/// the report written for different ones, and `2` when a folder is missing.
+#[cfg(unix)]
+#[test]
+fn the_user_guides_ci_script_tells_identical_different_and_failed_apart() {
+    for guide in ["docs/user-guide.adoc", "docs/user-guide.zh-TW.adoc"] {
+        let text = read(Path::new(env!("CARGO_MANIFEST_DIR")).join(guide)).replace("\r\n", "\n");
+        let open = "[source,sh]\n----\n";
+        let start = text
+            .find(&format!("{open}#!/bin/sh\n"))
+            .unwrap_or_else(|| panic!("{guide} has no /bin/sh script"))
+            + open.len();
+        let end = text[start..].find("\n----\n").unwrap() + 1;
+        let d = tmp();
+        let d = d.path();
+        let bin = d.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_oxidemerge"), bin.join("oxidemerge"))
+            .unwrap();
+        std::fs::write(d.join("ci.sh"), &text[start..start + end]).unwrap();
+        files(
+            d,
+            &[
+                ("expected/a.txt", "one\n"),
+                ("same/a.txt", "one\n"),
+                ("changed/a.txt", "two\n"),
+            ],
+        );
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let run = |folder: &str| {
+            let _ = std::fs::remove_file(d.join("diff.html"));
+            let out = Command::new("/bin/sh")
+                .args(["ci.sh", folder])
+                .current_dir(d)
+                .env("PATH", &path)
+                .env_remove("OXIDEMERGE_CONFIG_DIR")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr);
+            (out.status.code(), said)
+        };
+        let (code, said) = run("same");
+        assert_eq!(code, Some(0), "{guide}: {said}");
+        let (code, said) = run("changed");
+        assert_eq!(code, Some(1), "{guide}: {said}");
+        assert!(
+            read(d.join("diff.html")).contains("a.txt"),
+            "{guide}: the report"
+        );
+        let (code, said) = run("missing");
+        assert_eq!(code, Some(2), "{guide}: {said}");
+    }
+}

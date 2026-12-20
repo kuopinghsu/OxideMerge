@@ -82,9 +82,11 @@ web page samples, see [samples/web/README.md](../samples/web/README.md).
 | `make check` | Type-checks all targets in the current build configuration. |
 | `make lint` | Runs Clippy and treats warnings as errors. |
 | `make test` | Runs the unit, interface and command-line tests. |
-| `make docs-check` | Runs only the tests that read the documents: structure, local links, anchors and pictures, versions. See [Document checks](#document-checks). |
+| `make docs-check` | Runs only the tests that read the documents: structure, local links, anchors and pictures, versions, JSON examples, options. See [Document checks](#document-checks). |
+| `make docs-html` | Renders both user guides as HTML pages to look at, and fails on an Asciidoctor warning. |
+| `make docs-links` | Fetches the other sites that the documents link to. Run it by hand, before a release. |
 | `make deny` | Runs the CI dependency check: licenses, bans, sources and advisories (`cargo deny check`). It first refreshes Cargo's copy of the crates.io index, as cargo-deny finds yanked versions there and never refreshes it. |
-| `make release-check` | Runs the check CI makes before it packages a tag: the tag names the version in `Cargo.toml`, and `CHANGELOG.md` has notes and a release date for it. |
+| `make release-check` | Runs the check CI makes before it packages a tag: the tag names the version in `Cargo.toml`, `CHANGELOG.md` has notes and a release date for it, and the documents no longer call it unreleased. |
 | `make ci` | Runs `check`, `lint`, `test` and `deny`, and `release-check` when `HEAD` carries the tag of the version in `Cargo.toml`. |
 | `make gui-smoke` | Builds a release, opens real windows and checks their comparison results. |
 | `make docker-test` | Runs the Linux checks in a Docker container, with real test servers. See [Docker test environment](#docker-test-environment). |
@@ -215,16 +217,49 @@ job runs. They take seconds once the tests are built, and need no network:
   the local file it names. An AsciiDoc document defines each anchor once;
 - both user guides name the version in `Cargo.toml` in `:revnumber:`, and `CHANGELOG.md` has a
   section for it;
+- every JSON example is what it shows: a job or rules file that the program reads without error, a
+  theme file it imports, or output of `--job` or `--merge-recover` with no key the program does
+  not write. An example said to be a file of the samples (`` `samples/…` `` just before it) is that
+  file, and the job and rules files in `samples/` are read too;
+- every `--` option the documents name is the program's own, or another program's that the test
+  lists (Git, Subversion, cargo and others), and both user guides describe each option that
+  `--help` shows. Of the changelog, only the section for the version in `Cargo.toml` is read: the
+  older sections name options as they were then;
+- both user guides show the same pictures in the same order, each from its own language's folder;
+  every picture in `docs/images/en/` and `docs/images/zh-TW/` is shown, and is one that
+  `scripts/doc-screenshots.sh` takes or one of the three P4V pictures, which are taken by hand;
+  both READMEs show the same pictures;
+- the user guides' script for continuous integration, run with `/bin/sh` and the program the tests
+  built, exits with `0`, `1` (with its report) and `2`;
+- the daily CI run picks the document checks for documents alone, pictures alone, the feature
+  comparison alone, a rename and a change with code (`scripts/classify-changes.sh`);
+- each row of the [feature evidence register](feature-evidence.md) has a known status, names
+  source files and tests that exist, and links to its description; a row without a test is marked
+  *unverified*;
 - the README's job example runs as a job.
 
 ```sh
 make docs-check
 ```
 
-They do not fetch other sites, render the guides, or tell whether a picture is still up to date.
-A failure names the file, the line and the link; fix the link, or the heading or anchor it
-names. When you rename a heading that something links to, add an explicit anchor rather than
-breaking the links.
+The script and CI tests run on Linux and macOS only. These tests do not fetch other sites, and
+cannot tell whether a picture still shows the program as it is. A failure names the file, the
+line and what is wrong: fix the document, or the heading or anchor a link names. When you rename
+a heading that something links to, add an explicit anchor rather than breaking the links. When a
+document shows another program's option, or a picture that is taken by hand, add it to the list
+in the test that names it.
+
+Two more checks are run by hand, before a release:
+
+- `make docs-html` renders both user guides as HTML pages, with their pictures, in
+  `target/docs-html/docs/`, and fails on any Asciidoctor warning, such as a broken table or a
+  cross reference to no anchor. Open the pages to look at long headings, wide tables and pictures,
+  also in a narrow window. It needs `asciidoctor` (`gem install asciidoctor`). The CI *Documents*
+  job runs it whenever a document changed.
+- `make docs-links` fetches the other sites that the documents link to. Only a page the site says
+  does not exist (404 or 410) fails it. An address that times out, is rate limited or refuses
+  scripts is listed as not checked: open it in a browser. Links to this repository's own files are
+  left to `make docs-check`, as they may not be pushed yet.
 
 ### Random tests
 
@@ -461,13 +496,13 @@ gh workflow run ci.yml --ref <branch>
 
 The daily run compares `main` with the commit of the last daily run that passed. A day that fails is
 checked again the next day, together with the commits after it. The `changes` job sorts the changed
-files:
+files with `scripts/classify-changes.sh`, whose cases a document test checks:
 
 | Changed files | What runs |
 | --- | --- |
 | Code: `src/`, `tests/`, `lang/`, `samples/`, `assets/`, `images/`, `build.rs`, `build_info.rs`, `Cargo.toml`, `Cargo.lock`, `scripts/gui-smoke.sh`, and any file that is not listed in the last row | Clippy, the full test suite, a release build, and the command-line and window checks on Linux x64. |
-| `README.md`, `README_zh-TW.md`, `CHANGELOG.md`, `SECURITY.md`, `samples/README.md` or files in `docs/` other than `docs/dist/` and `docs/pdf/`, and no code | Only the tests that read the documents ([Document checks](#document-checks)). |
-| `.github/workflows/ci.yml` | Both of the above. |
+| `README.md`, `README_zh-TW.md`, `CHANGELOG.md`, `SECURITY.md`, `samples/README.md`, files in `docs/` other than `docs/dist/` and `docs/pdf/` (pictures too), `scripts/doc-screenshots.sh` or `scripts/docs-html.sh` | The HTML render of the user guides, and the tests that read the documents ([Document checks](#document-checks)); with code too, the Linux job runs those tests with the others. |
+| `.github/workflows/ci.yml`, `scripts/classify-changes.sh` | Both of the above. |
 | `docs/dist/` and `docs/pdf/` (the PDFs and their theme), `LICENSE`, `Makefile`, `docker/`, other files in `scripts/` and `.github/`, `samples/web/README.md` and the READMEs in `tests/fixtures/` | Nothing besides the dependency checks. |
 
 Without new commits, only the dependency checks run. When the changed files cannot be listed (no
@@ -646,6 +681,8 @@ that a change is made in one place.
 | `README.md`, `README_zh-TW.md` | A short overview with links; no detail found nowhere else |
 | `docs/development.md`, `docs/development.zh-TW.md` | Building, testing, continuous integration and releases |
 | `SECURITY.md` | Trusted external programs, credentials and how to report a vulnerability |
+| `docs/terminology.md` | The English and Traditional Chinese terms used around interface labels |
+| `docs/feature-evidence.md` | For each capability the README names: whether it is released, the code and tests behind it, the section that describes it, and open documentation issues |
 
 ### When a feature changes
 
@@ -661,10 +698,14 @@ In the same change as the code:
    product's cell only after checking its current documentation, and record the version checked.
    A rating describes the published release; describe what is only on `main` in the notes, marked
    unreleased.
-6. Update the pictures the change makes wrong (see [Window tests](#window-tests) for
+6. If a capability the README names was added, changed or removed, update its row in the
+   [feature evidence register](feature-evidence.md): status, code, tests and where it is described.
+7. Update the pictures the change makes wrong (see [Window tests](#window-tests) for
    `make update-snapshots`), with the same file names in `docs/images/en/` and
    `docs/images/zh-TW/`.
-7. Run `make docs-check`.
+8. Run `make docs-check`. If the user guides changed, `make docs-html` shows how they render.
+
+A pull request lists these steps ([pull request template](../.github/pull_request_template.md)).
 
 The README and the guides describe `main`. Say so where a difference matters, as the README's
 note on the unreleased version does, rather than leaving a claim a user of the last release cannot
@@ -675,6 +716,8 @@ reproduce.
 - Write short, direct sentences, and state each exception where the rule is.
 - Describe what the program does, not that it is better than another.
 - Leave command-line options, paths, file formats, JSON keys and code as they are in every language.
+- Use the terms in [Terminology](terminology.md) in both languages, and copy menu, button and
+  option names from `lang/*.json` word for word.
 - Use examples with synthetic files only: no home folders, user names, servers, credentials or
   private repositories, in text or in pictures.
 - Say what a check does not establish: a merge that parses is not a merge that builds, and an empty
@@ -725,10 +768,16 @@ These steps use version `0.9.13` as an example. Use the version that you want to
 2. Check the `0.9.13` section in `CHANGELOG.md`. In its heading, replace `Unreleased` with the
    release date in the form `YYYY-MM-DD`. Set `:revnumber:` and `:revdate:` at the top of both user
    guides to the version and that date, as GitHub shows them there.
-3. Run `make fmt-check ci`. Check the release notes with `scripts/release-notes.sh 0.9.13`. Run
-   `make user-guide-pdf`, so that the guides in `docs/dist/` show the new version. Check that the
-   README, the feature comparison and the supported formats pages no longer call this version's
-   features unreleased (see [Documentation](#documentation)).
+3. Run `make fmt-check ci`. Check the release notes with `scripts/release-notes.sh 0.9.13`. Then
+   check the documents (see [Documentation](#documentation)):
+   - Remove the notes that call 0.9.13 unreleased from both READMEs, both user guides (with the
+     0.9.13 row of their revision history), the supported formats pages and the header of the
+     feature comparison. `make release-check` lists the lines that still do.
+   - Look at the pictures of what changed since the last release, and take again with
+     `make update-snapshots` those that no longer show the program as it is.
+   - Add a dated review note to the feature comparison for each rating that this release changes.
+   - Run `make docs-html` and look at the pages, and `make docs-links`.
+   - Run `make user-guide-pdf`, so that the guides in `docs/dist/` show the new version.
 4. Commit, and push to `main`. Start a manual run of the CI workflow on `main`, which checks all
    platforms and packages, and wait until it passes:
 
@@ -746,8 +795,8 @@ These steps use version `0.9.13` as an example. Use the version that you want to
    ```
 
    `make release-check` runs the check that CI runs before it packages a tag: the tag names the
-   version in `Cargo.toml`, and `CHANGELOG.md` has notes and a release date for it. Once `HEAD`
-   carries the tag, `make ci` runs it too.
+   version in `Cargo.toml`, `CHANGELOG.md` has notes and a release date for it, and the documents no
+   longer call it unreleased. Once `HEAD` carries the tag, `make ci` runs it too.
 
 6. When the workflow finishes, check the new GitHub release. Make sure that all packages and PDF
    guides are there.

@@ -160,8 +160,9 @@ compare-only: the original file is never written.
 
 - **Detection:** a NUL byte in the first 8,192 bytes, unless the file starts with a UTF-16
   byte-order mark, or *Compare as → Binary* (`-t binary`).
-- **View:** side-by-side hexadecimal with a text column. *Moved blocks* marks runs of at least 16
-  equal bytes at different offsets.
+- **View:** side-by-side hexadecimal with a text column. *Moved blocks* marks equal bytes at different
+  offsets: data shifted up to 128 bytes by an insertion or deletion, and blocks of at least 16
+  bytes moved farther or swapped.
 - **Edit:** overwrite or insert bytes, copy differences, and save.
 - **Size:** the whole file is read into memory.
 - **Reports:** none; `--cli` prints up to 100 differing ranges.

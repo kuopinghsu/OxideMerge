@@ -67,10 +67,11 @@ transfer and undoing interrupted folder merges, is not in the 0.9.12 download ye
   RAR archives are read-only.
 - Compare a file or folder with a Git, Subversion or Mercurial revision.
 - **Compare two revisions** with each other (*File → More comparisons → Compare two
-  revisions...*, or **Compare revisions** on the start page): two tags, branches or commits, a
-  commit with its parent, or what a branch changed since it branched, with Git, Subversion,
-  Mercurial or Perforce. Both sides are read-only copies; **Changed files only** copies just the
-  files that differ. See [Comparing two revisions](docs/user-guide.adoc#two-revisions).
+  revisions...*, or **Compare revisions** on the start page): two revisions with Git, Subversion,
+  Mercurial or Perforce, such as two tags, branches or commits (in Subversion, one path at two
+  revisions); a commit with its parent (Git and Mercurial); or what a branch changed since it
+  branched (Git). Both sides are read-only copies; **Changed files only** keeps just the files
+  that differ. See [Comparing two revisions](docs/user-guide.adoc#two-revisions).
 - **Compare over SFTP and FTP:** download a file or folder from a server and compare it with
   a local path or another remote location. Enter a path or choose from the server's file list.
   Use a password, private key or SSH agent to sign in. *Save* uploads changes and deletes removed
@@ -90,10 +91,10 @@ transfer and undoing interrupted folder merges, is not in the 0.9.12 download ye
 - In a three-way comparison, merge all changes that do not conflict
   in one step. The merge bar shows how many conflicts are left.
 - **Drafts and finalized merges:** the save button reads **Save draft** while conflicts are left
-  and **Finalize merge** when none are. Only a result saved with no open conflict, no conflict
-  markers and unchanged inputs (and, for JSON, TOML, YAML or XML, one that parses) is finalized,
-  and only a finalized result tells Git or another version control system that the conflict is
-  resolved. **Verify** checks the unsaved result and **Export evidence...** writes a JSON report.
+  and **Finalize merge** when none are. Only a result saved with no open conflict and no conflict
+  markers, while the inputs it does not replace are unchanged (and, for JSON, TOML, YAML or XML,
+  one that parses), is finalized, and only a finalized result tells Git, Subversion, Mercurial or
+  `p4 resolve` that the conflict is resolved (P4V does not read the exit code). **Verify** checks the unsaved result and **Export evidence...** writes a JSON report.
   See [Drafts and finalized merges](docs/user-guide.adoc#safe-merge).
 - Open a file with conflict markers from Git or another version
   control system, and resolve the conflicts side by side.
@@ -141,8 +142,8 @@ transfer and undoing interrupted folder merges, is not in the 0.9.12 download ye
   and nothing else; outputs, execution counts and other run metadata are
   left out, so re-running a notebook without changing it compares equal.
 - **Formatted documents:** Word, PowerPoint and PDF comparisons open in **Formatted** view by
-  default. Workbooks open in **Table** view; choose **Formatted** above the panes for formatted
-  content. Headings, bold and italic text, lists, links and tables appear side by side.
+  default. Workbooks open in **Table** view; for Excel workbooks, choose **Formatted** above
+  the panes for formatted content. Headings, bold and italic text, lists, links and tables appear side by side.
   Presentations show each slide as a heading with its paragraphs and pictures. Tables show merged
   cells, and workbook values use date, amount and percentage formats. Images show a description
   and a content fingerprint so changes to the image can be detected. Tagged PDFs use their
@@ -164,9 +165,10 @@ transfer and undoing interrupted folder merges, is not in the 0.9.12 download ye
 - Create patches. Apply unified patches and review the result before you save it.
 - Save comparison settings as project files. Save text comparisons with their bookmarks and notes.
   Save portable folder reviews with the file contents, settings, bookmarks and comments.
-- **Workspaces:** *File → Workspaces → Save as workspace...* saves the open tabs under
-  a name, kept in your settings until deleted. *File → Workspaces* then lists every
-  saved workspace to reopen all of its tabs at once, alongside whatever is open already.
+- **Workspaces:** *File → Workspaces → Save as workspace...* saves the open tabs that can
+  be opened again from their files under a name, kept in your settings until deleted. *File →
+  Workspaces* then lists the saved workspaces (the first 15; *Manage workspaces...* lists them all)
+  to reopen all of a workspace's tabs at once, alongside whatever is open already.
 - **Crash recovery:** with *Keep unsaved work for recovery* on, OxideMerge can restore
   unsaved text after a crash. *Tools → Operation History...* lists abandoned snapshots,
   unfinished folder synchronizations and unfinished automatic folder merges, and undoes the
@@ -174,7 +176,7 @@ transfer and undoing interrupted folder merges, is not in the 0.9.12 download ye
   [Operation History](docs/user-guide.adoc#operation-history).
 - **Settings transfer:** *File → Settings transfer → Export Settings...* writes your preferences,
   comparison rules, filters, themes and language packs to one `.oxsettings` file; recent
-  comparisons, server entries and workspaces are optional. *Import Settings...* backs up the
+  comparisons, server entries and workspaces are optional. *Import Settings…* backs up the
   current settings first and shows where. See
   [Settings transfer](docs/user-guide.adoc#settings-transfer).
 - **Shareable change locations:** *Edit → Copy change location* copies an `oxidemerge:v1:…`
@@ -185,8 +187,9 @@ transfer and undoing interrupted folder merges, is not in the 0.9.12 download ye
 Analyses run only when you open them and do not write to input files. In the Semantic view,
 copy commands can change the text in a pane; those changes reach the file only when you save.
 
-- **Merge verification:** in a three-way text or folder comparison, expand **Merge
-  Verification**. Preview the merge in memory, or check the bytes of the saved result.
+- **Merge verification:** in a three-way text or folder comparison, open the *Merge verification*
+  tab of the side drawer. Preview the merge in memory, then check the saved result against it: the
+  bytes of a file, or each planned copy, merge and deletion of a folder.
 - **Semantic comparison:** **Text / Semantic** compares JSON, XML, TOML and YAML files by
   their structure. JSON, TOML and YAML numbers are compared by value, so `1` equals `1.0`.
   Changes appear in a tree of paths. Moved array items are marked, and you
@@ -194,15 +197,16 @@ copy commands can change the text in a pane; those changes reach the file only w
   touching the rest of the file, or compare three files and take the left or right value
   for each conflict. **Preview non-conflicting merge** shows how many changes can be applied
   together, and **Merge non-conflicting changes** applies them to the middle pane as one undoable
-  edit; conflicts, ambiguous matches and moves are left for you. A folder option counts files with
+  edit; conflicts, ambiguous matches, moves, insertions and removals in arrays matched by position,
+  and values already edited in the middle pane are left for you. A folder option counts files with
   the same structure as identical.
 - **Tree view:** **Tree** shows two JSON, YAML, TOML or XML files as one aligned tree, with matching
   nodes on the same row and placeholders where a node exists on one side only. Object members and
   attributes share a row whatever their order or style, an inserted array element or XML element
-  is one addition, and a reorder is a move. Changes inside folded nodes are counted and never
+  is one addition, and an unchanged subtree or a keyed entry that changed place is a move. Changes inside folded nodes are counted and never
   skipped by next/previous difference; the selected node's source lines and *Show source* link back
-  to the Text view. Arrays of objects are paired by their `id`, `name` or `key` member, and key
-  rules such as `servers@name` or `book@id` pair other repeated entries. Search by `$.server.port`
+  to the Text view. Arrays of objects are paired by an `id`, `name` or `key` member that every
+  element has, each with its own value, and key rules such as `servers@name` or `book@id` pair other repeated entries. Search by `$.server.port`
   or a small XPath subset, and *View as collection* lists repeated entries as a table.
 - **Review workspace:** in a folder comparison, record a decision for each file and each change.
   Add comments, reasons and tags, and go to the next item that is not reviewed yet.
@@ -212,7 +216,8 @@ copy commands can change the text in a pane; those changes reach the file only w
   Moved and renamed files are listed separately from added and deleted files.
 - **Potential impact:** find the code that the changes
   may affect, with the source lines as evidence:
-  - imports of changed files, and uses of changed functions and types (marked *exact*);
+  - imports of changed files, and uses of changed functions and types in the files that import
+    them by name (marked *exact*);
   - places that name a changed path, name or configuration key (marked *heuristic*).
 
   These results do not prove how the program behaves when it runs. They also do not show
@@ -226,7 +231,7 @@ For the rules and limits of each tool, see the [analysis guide](docs/analysis-gu
 - **Tab layout:** horizontal tabs above the comparison, or a resizable vertical list on the left.
   Choose either from *View → Tab layout* or *Options → General*.
 - A theme editor: change the interface, diff and syntax colors of the light and dark themes, see
-  them at once, and export or import both appearances in one JSON theme file, with a
+  each change at once, and export or import both appearances in one JSON theme file, with a
   [JSON Schema](docs/theme.schema.json) for editors. Ten themes (Blue & Orange, Teal & Rose,
   Breeze, Catppuccin Mocha, Dracula, Eldritch Cthulhu, GitHub, Paper, Solarized, Tokyo Night) are built into the editor, which
   also lists the theme files of the settings' `themes` folder to load with a click, and 26
@@ -357,13 +362,14 @@ OxideMerge checks the inputs and keeps copies so it can undo an interrupted merg
 In a two-way folder comparison, choose **Synchronize folders...** in the toolbar
 or the **Merge** menu. The comparison must include subfolders and must be finished.
 
-1. Choose a mode: **Mirror** makes the destination match the source and deletes what
-   only the destination has. **Update** copies new and changed files and deletes nothing.
+1. Choose a mode: **Mirror left → right** (or right → left) makes the destination match the
+   source and deletes what only the destination has. **Update right from left** (or left from
+   right) copies new and changed files and deletes nothing.
    **Two-way sync** asks for a common ancestor folder and previews changes in both directions.
 2. Review the preview. Nothing has changed yet. Each item shows what
    would happen and why. A file that was renamed or moved in the source
    is also listed under **Rename** in a mirror plan. You can export Mirror and Update plans as JSON.
-3. Choose **Apply changes...** and confirm. Large deletions ask a second time.
+3. Choose **Apply changes…** and confirm. Large deletions ask a second time.
    While the changes are applied, the dialog shows the file that is being changed.
 
 Before each change, OxideMerge checks that the file is still the one in the preview, and a file
@@ -407,7 +413,7 @@ oxidemerge -r old-folder new-folder --report report.html --report-diffs
 | `--structured` | In folder comparisons, count JSON, XML, TOML and YAML files with the same structure as identical. |
 | `--rules <name-or-path>` | Use a comparison rules file. |
 | `--rev <revision>` | Compare one file or folder with a Git, Subversion or Mercurial revision (also `--git-rev`). |
-| `--rev-left <rev> --rev-right <rev>` | Compare two revisions of a file or folder; `--commit <rev>` compares a commit with its parent, and `--revision-scope changed` keeps only the changed files. |
+| `--rev-left <rev> --rev-right <rev>` | Compare two revisions of a file or folder; `--commit <rev>` compares a commit with its parent (Git and Mercurial), and `--revision-scope changed` keeps only the changed files. |
 | `-L <title>` | Title the next side, as `diff -L` does (Subversion passes these). |
 | `--report <file>` | Export a report as `.html`, `.pdf` or `.xml`. Folder comparisons can also use `.csv` or `.txt`. |
 | `--report-diffs` | Add text differences to a folder HTML or PDF report. |
@@ -506,16 +512,18 @@ oxidemerge --job nightly.oxjob --yes
 
 Each job runs like the corresponding command. Paths are relative to the job file's folder.
 In paths, `${env:NAME}` and `${input:NAME}` are expanded (`${input:NAME}` reads
-`OXIDEMERGE_INPUT_NAME`, then `NAME`); commands are not run through a shell.
+`OXIDEMERGE_INPUT_NAME`, then `NAME`); a job file names no command and no shell.
 A sync job needs `"apply": true` in the file and `--yes` on the command line.
 A report or patch outside the job file's folder also needs `--yes`.
 The run stops at the first failed job unless `"continue_on_error": true` is set.
-It prints a JSON summary and returns the highest exit code from its jobs.
-See the user guide for all fields.
+It prints a JSON summary and returns the highest exit code from its jobs; a file that fails its
+checks before the first job prints only the error and exits with 2. `--dry-run` lists what each
+job would read and write without running it. See the user guide for all fields.
 
 In the program, *File → Projects and jobs → Save as job...* saves a folder
-comparison as a job, and *File → Projects and jobs → Run job...* runs a job file
-and lists the results; a sync job runs there only after you allow its changes.
+comparison as a job (folders on disk, or a folder compared with one of its revisions), and *File → Projects and jobs → Run job...* runs a job file
+and lists the results; a file with a sync job, or one that writes outside its folder, runs there
+only after you allow its changes.
 
 ## Git and file manager integration
 
@@ -537,13 +545,14 @@ git config --global mergetool.oxidemerge.trustExitCode true
 > Earlier versions of these instructions set `trustExitCode false`. With `false`, Git looks only at
 > whether the merged file changed, so it takes a saved **draft** with conflicts left as resolved.
 > From 0.9.13 OxideMerge exits with `0` only for a finalized result: set `trustExitCode true`
-> as above. 0.9.12 and earlier exit with `0` whenever the merged file changed, conflicts left or
-> not, so with them either setting takes a saved draft as resolved. See
+> as above. 0.9.12 and earlier always exit with `0` from a merge that Git starts, conflicts left or
+> not and saved or not, so with them `true` takes even an untouched file as resolved, and `false`
+> a saved draft. See
 > [Git](docs/user-guide.adoc#git) in the user guide.
 
 - `git difftool` compares single files. `git difftool --dir-diff` opens a folder comparison.
 - `git mergetool` resolves conflicts. Review the three versions, merge into the middle
-  pane, and save. The result goes to Git's merge output file. The base file does not change.
+  pane, and choose **Finalize merge** once no conflict is left. The result goes to Git's merge output file. The base file does not change.
 
 If the program is not in your `PATH`, use its full path in these commands.
 For more details, see the [user guide](docs/user-guide.adoc).
@@ -666,7 +675,7 @@ most shortcuts use Command instead of Ctrl. The app shows the right keys for you
 
 - The text panes are meant for reviewing and merging changes, not as a
   full editor. You can type at the cursor and select across lines, and
-  Alt+drag selects columns, but there is no cursor in the inline view.
+  Alt+drag selects columns, but the inline view is for viewing only.
 
 ### Other file types
 

@@ -87,8 +87,8 @@ release on GitHub uses its section of this file as the release notes.
 - **Two-revision compare**, in *File → More comparisons → Compare two revisions...* and on the command line: `--rev-left`/`--rev-right` compare two revisions of a
   file or folder with each other, `--commit` compares a commit with its parent (`--parent` for a
   merge commit, an empty side for a root commit), `--merge-base` compares the common ancestor of
-  two branches with one of them, and `--revision-scope changed` copies only the changed files and
-  counts the rest. With Git both sides are resolved to commits first and labeled with them; both
+  two branches with one of them, and `--revision-scope changed` keeps only the files that differ
+  and counts the rest (Git copies only those files when both sides are commits). With Git both sides are resolved to commits first and labeled with them; both
   are read-only. `--rev` is unchanged. Recent comparisons remember such a compare as the path and
   its two revisions, shown as `repo  v1 ↔ v2`, and capture them again when opened, rather than
   listing the temporary copies; choosing one whose tab is still open goes to that tab. With Git a
@@ -133,9 +133,10 @@ release on GitHub uses its section of this file as the release notes.
   the strip. Choosing a tab comes back to it; Escape and Close tab do not close the comparison
   behind the start page.
 - A merge started by Git, Subversion, Mercurial or Perforce, or a command-line merge with `-o`, now
-  exits with code 0 only when its result was finalized. A draft saved with unresolved conflicts,
-  which used to exit with 0 because the file had changed, now exits with 1 and leaves the file
-  unresolved. The Git setup in the user guide now uses `mergetool.oxidemerge.trustExitCode true`;
+  exits with code 0 only when its result was finalized. A draft saved with unresolved conflicts
+  now exits with 1 and leaves the file unresolved. It used to exit with 0: a merge with `-o`, as
+  Git starts one, always did, even when nothing was saved, and a Subversion or Perforce merge did
+  whenever the file had changed. The Git setup in the user guide now uses `mergetool.oxidemerge.trustExitCode true`;
   with `false`, Git looks only at whether the file changed and takes a draft as resolved, so change
   an existing setting to `true`.
 - Image compares can line up moved rows: **Line up moved rows**, in the compare options of an image
@@ -210,6 +211,10 @@ release on GitHub uses its section of this file as the release notes.
   image-4k benchmark, at a fixed size, 0.079–0.080 s instead of 0.082–0.084 s.
 - `--help` wraps its descriptions to the console's width, at spaces, up to 100 columns, instead
   of writing each on one line for the console to break wherever the line reaches its edge.
+- `--help` names what each option takes as the user guide does, such as `--report <FILE>`,
+  `--context <N>`, `--lang <CODE>` and `--dl <TEXT>`, rather than the option's own name in capitals
+  (`<REPORT>`, `<CONTEXT>`, `<LANG>`, `<DL>`). No option changes what it does.
+- The language files no longer have `recovery.restore` and `recovery.discard`, which nothing showed.
 - A table row's key is written directly, rather than by turning the row into JSON, and an
   unquoted CSV field is copied in one piece. On that machine, 100,000 rows compared by position
   take 0.27 s instead of 0.35 s, and stopping a comparison of about two million records takes
@@ -227,12 +232,50 @@ release on GitHub uses its section of this file as the release notes.
 - Lists in dialogs (diagnostics, statistics, command palette, operation history, session
   recovery, workspaces, folder sync and merge verification) grow with the interface font, up
   to half the window, so they show as many rows before scrolling at a larger size.
+- **User guides.** *Troubleshooting* starts with a table of symptoms and gains sections on
+  merging and finalizing, servers and revisions, and settings; each entry gives the cause, how
+  to check it, the solution and the limits. The guides now say what each folder *Comparison
+  result* means, what a save keeps (encoding, permissions, links) and that it does not check the
+  file again, and what a settings import checks and backs up. Corrected: the input a merge
+  result replaces does not block finalizing, three files without `-o` always exit with code 0,
+  and SFTP refuses to save through a symbolic link rather than updating its target.
+- **Command-line, job and revision documentation.** The guides list each version control
+  system's revision names, say what each two-revision example compares, map the native commands
+  to `git difftool`, `svn diff`, `hg` and `p4` for 0.9.12 and earlier, and give the
+  `--merge-recover` result and a tested POSIX script for continuous integration. Corrected: a
+  report or patch does not change the exit code, a folder with an item in *Error* exits with
+  `2`, one analysis *mode* (not option) per run, the options that need or exclude others, the
+  WinMerge switches, what `--dry-run` checks, and that a job can only turn switches on.
+  `SECURITY.md` now says that a repository's own Git filters are not run and that Git LFS
+  downloads nothing. `docs/terminology.md` lists the English and Traditional Chinese terms, and
+  the zh-TW guide's labels match the interface.
+- **Document checks.** `make docs-check` also checks that every JSON example in the documents
+  is a job, rules or theme file the program reads, or output it writes; that every `--` option
+  they name exists and that both guides describe each option `--help` shows; that the guides'
+  pictures are the ones `scripts/doc-screenshots.sh` takes, in both languages; that the guides'
+  CI script exits with `0`, `1` and `2`; that each row of the new feature evidence register,
+  `docs/feature-evidence.md`, names source files and tests that exist; and which checks the daily CI run picks for each kind of
+  change, now in `scripts/classify-changes.sh`. `make docs-html` renders the guides as HTML,
+  failing on an Asciidoctor warning, as the CI *Documents* job now does; `make docs-links`
+  checks the links to other sites by hand. `make release-check` fails while a document still
+  calls the version unreleased. A pull request template lists the documents to update.
 
 ### Fixed
 
 - In *Tools → Operation History...*, the list and the preview are as wide as their frames, so
   their scroll bars are at the right edge rather than where the longest line ends, and the
   dialog's help text names the unfinished automatic folder merges it lists too.
+- The merge bar says *1 conflict not resolved* rather than *1 conflicts not resolved* when it
+  explains why a result can only be saved as a draft, and a result with no file yet reads *Not
+  saved · saving asks where to save* rather than naming a *Save result* button the bar does not
+  have. The P4V steps in the user guides say *Finalize merge* for the same reason.
+- *File → Projects and jobs → Save as job...* saves a folder opened with *Compare with revision*
+  as a compare job that names the working folder and the revision (`right` and `rev`), rather
+  than refusing it as a temporary copy. Two revisions, a web page or an archive are still
+  refused, and the message now says which comparisons can be saved.
+- In Traditional Chinese, the *Presets* submenu reads 預設集, no longer the same word as the
+  *Defaults* label beside it (預設); *Reset to defaults* reads 還原預設值 in the compare options
+  menu as it does in the Options dialog; and a working copy is 工作複本 everywhere.
 - With *Use the KDE Plasma color scheme* on, a red, green or orange Plasma accent color no longer
   makes changed lines look removed, added or like search matches, and a grey accent no longer
   makes them look unchanged: changes keep Breeze's blue then, while the accent still colors the

@@ -2531,6 +2531,19 @@ impl FolderView {
         self.fopts.method = method;
     }
 
+    /// Whether a job saved from this tab would name a folder under one of `temps`, the
+    /// temporary copies the tab compares, which a job run later would not find: an archive's
+    /// contents, a server's files or a revision. The copy of the revision a working folder is
+    /// compared with is not named: the job reads that revision again (see [`Self::as_job`]).
+    pub fn job_needs_copies(&self, temps: &[&Path]) -> bool {
+        let named = if self.revision.is_some() {
+            &self.roots[1..]
+        } else {
+            &self.roots[..]
+        };
+        named.iter().any(|r| temps.iter().any(|t| r.starts_with(t)))
+    }
+
     /// This comparison as a compare job: its folders, filter, method, rules and the comparison
     /// options that are on, so the job compares as this tab does. A compare with a revision
     /// names the working folder and the revision, which the job takes from the repository each
@@ -9554,6 +9567,46 @@ pub(crate) fn statistics_tabs_bench(roots: &[PathBuf], tabs: usize) -> String {
 mod tests {
     use super::*;
     use crate::core::folder_statistics::ThreeWayStats;
+
+    #[test]
+    fn a_job_names_no_temporary_copy_but_reads_a_working_folders_revision_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let copies = dir.path().join("copies");
+        let [rev, v1, v2, archive] = ["rev", "v1", "v2", "archive"].map(|n| copies.join(n));
+        let work = dir.path().join("work");
+        let other = dir.path().join("other");
+        for d in [&rev, &v1, &v2, &archive, &work, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let cfg = Config::default();
+        let temps = [copies.as_path()];
+        let names = || vec!["left".to_string(), "right".to_string()];
+        let view = |roots: Vec<PathBuf>| {
+            FolderView::with_options(roots, names(), Vec::new(), "", &[], &cfg)
+        };
+        let against = |copy: &Path, work: &Path| {
+            FolderView::against_revision(
+                vec![copy.to_path_buf(), work.to_path_buf()],
+                names(),
+                "",
+                &[],
+                &cfg,
+                work.to_path_buf(),
+                "HEAD",
+            )
+        };
+
+        // *Compare with revision*: the job names the working folder and the revision, which
+        // it reads again, not the revision's copy.
+        assert!(!against(&rev, &work).job_needs_copies(&temps));
+        // ... unless the working side is a copy too.
+        assert!(against(&rev, &v1).job_needs_copies(&temps));
+        // Two revisions, or an archive's contents beside a folder: copies a later run lacks.
+        assert!(view(vec![v1.clone(), v2.clone()]).job_needs_copies(&temps));
+        assert!(view(vec![other.clone(), archive.clone()]).job_needs_copies(&temps));
+        // Folders on disk.
+        assert!(!view(vec![other, work]).job_needs_copies(&temps));
+    }
 
     #[test]
     fn the_room_a_step_leaves_widens_the_changes_heading_first_then_the_others_from_the_left() {

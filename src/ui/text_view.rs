@@ -1500,7 +1500,14 @@ fn blocker_text(blockers: &[Blocker]) -> String {
     blockers
         .iter()
         .map(|b| match b {
-            Blocker::Unresolved(n) => trf("merge.blocker_unresolved", &[("n", n.to_string())]),
+            Blocker::Unresolved(n) => trf(
+                if *n == 1 {
+                    "merge.blocker_unresolved_one"
+                } else {
+                    "merge.blocker_unresolved"
+                },
+                &[("n", n.to_string())],
+            ),
             Blocker::Markers => tr("merge.blocker_markers").to_string(),
             Blocker::InvalidSyntax { format, error } => trf(
                 "merge.blocker_syntax",
@@ -23483,6 +23490,18 @@ beta
             merge_session::State::Finalized
         );
         assert_eq!(merge_session::external_exit_code(&out), 0);
+    }
+
+    #[test]
+    fn one_open_conflict_is_named_in_the_singular() {
+        assert_eq!(
+            blocker_text(&[Blocker::Unresolved(1)]),
+            "1 conflict not resolved"
+        );
+        assert_eq!(
+            blocker_text(&[Blocker::Unresolved(2), Blocker::Markers]),
+            "2 conflicts not resolved; conflict markers in the result"
+        );
     }
 
     /// The first conflict still open.

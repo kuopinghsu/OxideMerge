@@ -14349,13 +14349,11 @@ impl OxideMergeApp {
             self.error(tr("msg.job_folder_only"));
             return;
         };
-        // A revision, web page or archive is compared through temporary copies, which a job
-        // run later would not find.
+        // A web page, an archive or two revisions are compared through temporary copies,
+        // which a job run later would not find; a folder compared with a revision is not.
         let temps = tab.shown_temps();
-        if v.roots
-            .iter()
-            .any(|r| temps.iter().any(|t| r.starts_with(t.path())))
-        {
+        let temps: Vec<&std::path::Path> = temps.iter().map(|t| t.path()).collect();
+        if v.job_needs_copies(&temps) {
             self.error(tr("msg.job_temp_folders"));
             return;
         }

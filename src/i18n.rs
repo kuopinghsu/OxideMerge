@@ -838,6 +838,599 @@ mod tests {
         );
     }
 
+    /// The JSON examples of the documents, and of the notes on the job samples: where each
+    /// starts, the lines just before it, and its text. In Markdown a ```` ```json ```` block,
+    /// in AsciiDoc a `[source,json]` listing.
+    fn json_examples() -> Vec<(String, String, String)> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut docs = linked_documents();
+        let mut notes: Vec<String> = std::fs::read_dir(root.join("samples/jobs"))
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".md"))
+            .map(|n| format!("samples/jobs/{n}"))
+            .collect();
+        notes.sort();
+        docs.extend(notes);
+        let mut out = Vec::new();
+        for doc in docs {
+            let text = std::fs::read_to_string(root.join(&doc)).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            let mut i = 0;
+            while i < lines.len() {
+                let l = lines[i].trim();
+                let start = if l.starts_with("```json") {
+                    i + 1
+                } else if l.starts_with("[source,json")
+                    && lines.get(i + 1).map(|n| n.trim()) == Some("----")
+                {
+                    i + 2
+                } else {
+                    i += 1;
+                    continue;
+                };
+                let markdown = start == i + 1;
+                let end = (start..lines.len())
+                    .find(|&j| {
+                        let t = lines[j].trim();
+                        if markdown {
+                            t.starts_with("```")
+                        } else {
+                            t == "----"
+                        }
+                    })
+                    .unwrap_or_else(|| panic!("{doc}:{}: the block does not end", i + 1));
+                let before = lines[i.saturating_sub(4)..i].join("\n");
+                out.push((
+                    format!("{doc}:{}", i + 1),
+                    before,
+                    lines[start..end].join("\n"),
+                ));
+                i = end + 1;
+            }
+        }
+        out
+    }
+
+    /// The keys of `example` that `known` does not have, as paths such as `jobs[].error`. An
+    /// array's elements are compared with the first element of `known`'s.
+    fn unknown_keys(
+        example: &serde_json::Value,
+        known: &serde_json::Value,
+        at: &str,
+        out: &mut Vec<String>,
+    ) {
+        use serde_json::Value;
+        match (example, known) {
+            (Value::Object(e), Value::Object(k)) => {
+                for (key, v) in e {
+                    let path = if at.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{at}.{key}")
+                    };
+                    match k.get(key) {
+                        Some(kv) => unknown_keys(v, kv, &path, out),
+                        None => out.push(path),
+                    }
+                }
+            }
+            (Value::Array(e), Value::Array(k)) => {
+                if let Some(first) = k.first() {
+                    for v in e {
+                        unknown_keys(v, first, &format!("{at}[]"), out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Every JSON example in the documents is a file the program reads, which it reads without
+    /// error, or output it writes, with no key it does not write. An example said to be a file of
+    /// the samples (`` `samples/...` `` just before it) is that file. The job and rules files
+    /// of the samples are read too.
+    #[test]
+    fn documents_show_json_that_the_program_reads_or_writes() {
+        use serde_json::Value;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        // What the program writes, with every field that can be left out given.
+        let sync = || crate::SyncReport {
+            status: "recovery_required",
+            problem: Some(crate::core::problem::Problem::RecoveryNeeded),
+            changes: 1,
+            messages: vec!["a.txt: reason".into()],
+            journals: vec!["journal".into()],
+        };
+        let sync_report = serde_json::to_value(sync()).unwrap();
+        let jobs_report = serde_json::to_value(crate::JobsReport {
+            exit_code: 2,
+            jobs: vec![crate::JobReport {
+                name: "job".into(),
+                kind: "sync",
+                exit_code: 2,
+                error: Some("error".into()),
+                sync: Some(sync()),
+            }],
+            not_run: vec!["later".into()],
+            stopped: true,
+        })
+        .unwrap();
+        let sample = regex::Regex::new(r"`(samples/[^`]+\.(?:oxjob|oxrules|json))`").unwrap();
+        let check = |at: &str, text: &str| -> Vec<String> {
+            let mut problems = Vec::new();
+            let value: Value = match serde_json::from_str(text) {
+                Ok(v) => v,
+                Err(e) => return vec![format!("{at}: not JSON: {e}")],
+            };
+            let has = |k: &str| value.get(k).is_some();
+            let mut unknown = Vec::new();
+            if has("jobs") && has("version") {
+                if let Err(e) = crate::core::job::JobFile::parse(text) {
+                    problems.push(format!("{at}: not a job file: {e}"));
+                }
+            } else if has("jobs") && has("exit_code") {
+                unknown_keys(&value, &jobs_report, "", &mut unknown);
+            } else if has("status") {
+                unknown_keys(&value, &sync_report, "", &mut unknown);
+            } else if has("light") || has("dark") {
+                if let Err(e) = crate::ui::theme_file::import(text) {
+                    problems.push(format!("{at}: not a theme file: {e:?}"));
+                }
+            } else if ["ignore_lines", "substitutions", "ignore_blocks", "compare"]
+                .iter()
+                .any(|k| has(k))
+            {
+                match serde_json::from_value::<crate::core::rules::RuleSet>(value.clone()) {
+                    Ok(set) => unknown_keys(
+                        &value,
+                        &serde_json::to_value(&set).unwrap(),
+                        "",
+                        &mut unknown,
+                    ),
+                    Err(e) => problems.push(format!("{at}: not a rules file: {e}")),
+                }
+            } else {
+                problems.push(format!(
+                    "{at}: JSON of no kind this test knows; add how to check it"
+                ));
+            }
+            for k in unknown {
+                problems.push(format!("{at}: the program does not read or write `{k}`"));
+            }
+            problems
+        };
+        let mut problems = Vec::new();
+        for (at, before, text) in json_examples() {
+            problems.extend(check(&at, &text));
+            // "This is `samples/rules/Build logs.oxrules`:" and the like.
+            if let Some(c) = sample.captures_iter(&before).last() {
+                let file = std::fs::read_to_string(root.join(&c[1]))
+                    .unwrap_or_else(|e| panic!("{at}: {}: {e}", &c[1]));
+                let same = serde_json::from_str::<Value>(&file).ok()
+                    == serde_json::from_str::<Value>(&text).ok();
+                if !same {
+                    problems.push(format!("{at}: not the same as {}", &c[1]));
+                }
+            }
+        }
+        for dir in ["samples/jobs", "samples/rules"] {
+            for e in std::fs::read_dir(root.join(dir)).unwrap() {
+                let path = e.unwrap().path();
+                if path
+                    .extension()
+                    .is_some_and(|x| x == "oxjob" || x == "oxrules")
+                {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    problems.extend(check(&path.display().to_string(), &text));
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// Every `--option` the documents name is the program's own, or another program's listed
+    /// here, so that a renamed or mistyped option is found; and both user guides describe each
+    /// option `--help` shows. The changelog is read for the version in `Cargo.toml` only: the
+    /// older sections name options as they were then.
+    #[test]
+    fn documents_name_the_programs_own_options() {
+        use clap::CommandFactory;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut cmd = crate::Cli::command();
+        cmd.build();
+        let mut own = std::collections::HashSet::new();
+        let mut shown = Vec::new();
+        for a in cmd.get_arguments() {
+            let Some(long) = a.get_long() else {
+                continue;
+            };
+            own.insert(format!("--{long}"));
+            if !a.is_hide_set() {
+                shown.push(format!("--{long}"));
+            }
+            for alias in a.get_all_aliases().into_iter().flatten() {
+                own.insert(format!("--{alias}"));
+            }
+        }
+        // Options of the other programs the documents show, by program.
+        let others: &[(&str, &[&str])] = &[
+            (
+                "AppImage",
+                &["--appimage-extract", "--appimage-extract-and-run"],
+            ),
+            (
+                "cargo and the test harness",
+                &[
+                    "--bin",
+                    "--ignored",
+                    "--locked",
+                    "--nocapture",
+                    "--offline",
+                    "--release",
+                    "--test",
+                    "--test-threads",
+                ],
+            ),
+            (
+                "git",
+                &[
+                    "--cached",
+                    "--dir-diff",
+                    "--ff-only",
+                    "--force",
+                    "--global",
+                    "--no-prompt",
+                    "--oneline",
+                    "--tags",
+                    "--tool",
+                ],
+            ),
+            ("gh", &["--jq", "--ref"]),
+            ("hg", &["--list", "--template"]),
+            (
+                "svn",
+                &["--accept", "--diff-cmd", "--non-interactive", "--xml"],
+            ),
+            ("shasum, sha256sum", &["--ignore-missing"]),
+            (
+                "codesign, spctl, notarytool",
+                &[
+                    "--assess",
+                    "--deep",
+                    "--master-enable",
+                    "--options",
+                    "--status",
+                    "--strict",
+                    "--timestamp",
+                    "--type",
+                    "--verify",
+                    "--wait",
+                ],
+            ),
+            ("scripts/bench-baseline.sh", &["--large", "--quick"]),
+        ];
+        let other: std::collections::HashSet<&str> =
+            others.iter().flat_map(|(_, o)| o.iter().copied()).collect();
+        let option = regex::Regex::new(r"(?:^|[^\w-])(--[a-z][a-z0-9-]*)").unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        let mut problems = Vec::new();
+        for doc in linked_documents() {
+            let text = std::fs::read_to_string(root.join(&doc)).unwrap();
+            let mut current = doc != "CHANGELOG.md";
+            for (n, line) in text.lines().enumerate() {
+                if doc == "CHANGELOG.md" && line.starts_with("## [") {
+                    current = line.starts_with(&format!("## [{version}]"));
+                }
+                if !current {
+                    continue;
+                }
+                for c in option.captures_iter(line) {
+                    let name = &c[1];
+                    if !own.contains(name) && !other.contains(name) {
+                        problems.push(format!(
+                            "{doc}:{}: {name} is not an option of oxidemerge; fix it, or add \
+                             the program it belongs to in this test",
+                            n + 1
+                        ));
+                    }
+                }
+            }
+        }
+        let named = |text: &str, name: &str| {
+            regex::Regex::new(&format!(r"{}(?:[^\w-]|$)", regex::escape(name)))
+                .unwrap()
+                .is_match(text)
+        };
+        for guide in ["docs/user-guide.adoc", "docs/user-guide.zh-TW.adoc"] {
+            let text = std::fs::read_to_string(root.join(guide)).unwrap();
+            for name in &shown {
+                if !named(&text, name) {
+                    problems.push(format!("{guide} does not describe {name}"));
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// The pictures of the user guides: both guides show the same pictures in the same order,
+    /// each from its own language's folder, `docs/images/en` or `docs/images/zh-TW`; every
+    /// picture in those folders is shown, and is one that `scripts/doc-screenshots.sh` takes, or
+    /// one of Perforce's own program, taken by hand; and both READMEs show the same pictures.
+    /// Whether a picture still matches the program is for a person to see (see the release
+    /// steps in the development guide).
+    #[test]
+    fn user_guides_show_the_pictures_the_screenshot_script_takes() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let script = std::fs::read_to_string(root.join("scripts/doc-screenshots.sh")).unwrap();
+        let recipe = regex::Regex::new(r#""\$recipe" ([a-z0-9-]+)"#).unwrap();
+        let taken: std::collections::BTreeSet<String> = recipe
+            .captures_iter(&script)
+            .map(|c| format!("{}.png", &c[1]))
+            .collect();
+        assert!(
+            taken.len() > 10,
+            "the test no longer finds the script's pictures"
+        );
+        // Perforce's own program, which the script does not start.
+        let by_hand = [
+            "p4v-diff-prefs.png",
+            "p4v-merge-prefs.png",
+            "p4v-resolve.png",
+        ];
+        let image = regex::Regex::new(r"image::?([^\s\[:][^\s\[]*)\[").unwrap();
+        let mut problems = Vec::new();
+        let mut shown_by = Vec::new();
+        for (guide, lang) in [
+            ("docs/user-guide.adoc", "en"),
+            ("docs/user-guide.zh-TW.adoc", "zh-TW"),
+        ] {
+            let text = std::fs::read_to_string(root.join(guide)).unwrap();
+            let dir = text
+                .lines()
+                .find_map(|l| l.strip_prefix(":imagesdir:"))
+                .map(str::trim);
+            if dir != Some(format!("images/{lang}").as_str()) {
+                problems.push(format!("{guide}: :imagesdir: is not images/{lang}"));
+            }
+            let shown: Vec<String> = prose_lines(&text, true)
+                .iter()
+                .flat_map(|(_, _, l)| {
+                    image
+                        .captures_iter(l)
+                        .map(|c| c[1].to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let folder = root.join("docs/images").join(lang);
+            let files: std::collections::BTreeSet<String> = std::fs::read_dir(&folder)
+                .unwrap()
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .filter(|n| !n.starts_with('.'))
+                .collect();
+            for f in &files {
+                if !shown.contains(f) {
+                    problems.push(format!("docs/images/{lang}/{f} is not shown in {guide}"));
+                }
+                if !taken.contains(f) && !by_hand.contains(&f.as_str()) {
+                    problems.push(format!(
+                        "docs/images/{lang}/{f} is not a picture scripts/doc-screenshots.sh \
+                         takes: add it there, or to the pictures taken by hand in this test"
+                    ));
+                }
+            }
+            for f in taken.iter().map(String::as_str).chain(by_hand) {
+                if !files.contains(f) {
+                    problems.push(format!("docs/images/{lang}/{f} is missing"));
+                }
+            }
+            shown_by.push((guide, shown));
+        }
+        if shown_by[0].1 != shown_by[1].1 {
+            problems.push(format!(
+                "{} and {} do not show the same pictures in the same order",
+                shown_by[0].0, shown_by[1].0
+            ));
+        }
+        let readme_pictures = |doc: &str| {
+            let text = std::fs::read_to_string(root.join(doc)).unwrap();
+            let picture = regex::Regex::new(r#"(?:src="|\]\()(images/[^")\s]+)"#).unwrap();
+            prose_lines(&text, false)
+                .iter()
+                .flat_map(|(_, _, l)| {
+                    picture
+                        .captures_iter(l)
+                        .map(|c| c[1].to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        if readme_pictures("README.md") != readme_pictures("README_zh-TW.md") {
+            problems.push("README.md and README_zh-TW.md show different pictures".into());
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// The daily CI run picks its checks from the files changed (`scripts/classify-changes.sh`,
+    /// run by `.github/workflows/ci.yml`): a change to documents alone runs the document checks
+    /// without the build, and one to code runs both, also when the change is mixed, only to
+    /// pictures, only to the feature comparison, or a rename. Nothing is fetched.
+    #[cfg(unix)]
+    #[test]
+    fn ci_runs_the_document_checks_for_each_kind_of_change() {
+        use std::io::Write;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let classify = |files: &[&str]| {
+            let mut child = std::process::Command::new("bash")
+                .arg(root.join("scripts/classify-changes.sh"))
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("bash runs");
+            let mut input = child.stdin.take().unwrap();
+            for f in files {
+                writeln!(input, "{f}").unwrap();
+            }
+            drop(input);
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{files:?}");
+            let text = String::from_utf8(out.stdout).unwrap();
+            let set = |key: &str| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix(key))
+                    .unwrap_or_else(|| panic!("no {key} for {files:?}: {text}"))
+                    == "true"
+            };
+            (set("code="), set("docs="))
+        };
+        // What changed, the names the comparison lists (both for a rename), and whether the
+        // code checks and the document checks run.
+        let cases: &[(&str, &[&str], bool, bool)] = &[
+            (
+                "documents only",
+                &["README_zh-TW.md", "docs/user-guide.zh-TW.adoc"],
+                false,
+                true,
+            ),
+            (
+                "documents and code",
+                &["docs/user-guide.adoc", "src/main.rs"],
+                true,
+                true,
+            ),
+            (
+                "pictures only",
+                &["docs/images/en/start.png", "docs/images/zh-TW/start.png"],
+                false,
+                true,
+            ),
+            (
+                "the feature comparison only",
+                &["docs/OxideMerge_Feature_Comparison.md"],
+                false,
+                true,
+            ),
+            (
+                "a document renamed",
+                &["docs/formats.md", "docs/supported-formats.md"],
+                false,
+                true,
+            ),
+            (
+                "code moved into the documents",
+                &["docs/notes.md", "src/notes.rs"],
+                true,
+                true,
+            ),
+            (
+                "the screenshot script's list of pictures",
+                &["scripts/doc-screenshots.sh"],
+                false,
+                true,
+            ),
+            (
+                "the PDF files only",
+                &["docs/dist/oxidemerge-user-guide.pdf"],
+                false,
+                false,
+            ),
+            (
+                "scripts run by hand",
+                &["scripts/check-links.sh", "Makefile"],
+                false,
+                false,
+            ),
+            ("the workflow", &[".github/workflows/ci.yml"], true, true),
+            (
+                "the classification",
+                &["scripts/classify-changes.sh"],
+                true,
+                true,
+            ),
+        ];
+        for (what, files, code, docs) in cases {
+            assert_eq!(classify(files), (*code, *docs), "{what}: {files:?}");
+        }
+    }
+
+    /// Every row of the feature register (`docs/feature-evidence.md`) has a known status, names
+    /// source files that exist and tests that exist where it says, and links to where the
+    /// capability is described (the link test checks those links); a row with no test says it is
+    /// unverified, and each ID is used once.
+    #[test]
+    fn the_feature_register_names_code_and_tests_that_exist() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let doc = "docs/feature-evidence.md";
+        let text = std::fs::read_to_string(root.join(doc)).unwrap();
+        let statuses = [
+            "released",
+            "0.9.13",
+            "changed in 0.9.13",
+            "partial",
+            "unverified",
+        ];
+        let code = regex::Regex::new(r"`([^`]+)`").unwrap();
+        let link = regex::Regex::new(r"\]\([^)]+\)").unwrap();
+        let mut ids = std::collections::HashSet::new();
+        let mut problems = Vec::new();
+        let mut rows = 0;
+        for (n, line) in text.lines().enumerate() {
+            let at = format!("{doc}:{}", n + 1);
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            // | ID | Capability | Status | Since | Code | Tests | Described in | Limits |
+            let Some(id) = cells.get(1).filter(|c| {
+                c.len() == 4 && c.starts_with('F') && c[1..].bytes().all(|b| b.is_ascii_digit())
+            }) else {
+                continue;
+            };
+            rows += 1;
+            if cells.len() != 10 {
+                problems.push(format!("{at}: {id} has {} cells, not 8", cells.len() - 2));
+                continue;
+            }
+            if !ids.insert(id.to_string()) {
+                problems.push(format!("{at}: {id} is used twice"));
+            }
+            let status: Vec<&str> = cells[3].split(',').map(str::trim).collect();
+            for s in &status {
+                if !statuses.contains(s) {
+                    problems.push(format!("{at}: {id}: unknown status {s:?}"));
+                }
+            }
+            for c in code.captures_iter(cells[5]) {
+                if !root.join(&c[1]).exists() {
+                    problems.push(format!("{at}: {id}: {} does not exist", &c[1]));
+                }
+            }
+            let tests: Vec<String> = code
+                .captures_iter(cells[6])
+                .map(|c| c[1].to_string())
+                .collect();
+            if tests.is_empty() != status.contains(&"unverified") {
+                problems.push(format!(
+                    "{at}: {id}: a row is unverified exactly when it names no test"
+                ));
+            }
+            for t in tests {
+                let Some((file, name)) = t.rsplit_once("::") else {
+                    problems.push(format!("{at}: {id}: {t} is not path::test_name"));
+                    continue;
+                };
+                let found = std::fs::read_to_string(root.join(file))
+                    .is_ok_and(|s| s.contains(&format!("fn {name}(")));
+                if !found {
+                    problems.push(format!("{at}: {id}: {file} has no test {name}"));
+                }
+            }
+            if !link.is_match(cells[7]) {
+                problems.push(format!("{at}: {id}: links to no description"));
+            }
+        }
+        assert!(rows > 20, "{doc}: the test finds only {rows} rows");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
     #[test]
     fn chinese_packs_keep_to_their_script() {
         // Simplified and Traditional forms of common characters in the interface.

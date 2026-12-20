@@ -35,6 +35,11 @@ is built in Rust.
 This guide covers OxideMerge {revnumber}. It is also available in
 xref:user-guide.zh-TW.adoc[繁體中文].
 
+NOTE: Version 0.9.13 is not released yet. This guide describes the `main` branch; what the
+{repo-url}/blob/main/CHANGELOG.md[changelog] lists under 0.9.13, such as drafts and finalized
+merges, comparing two revisions, settings transfer and undoing interrupted folder merges, is not
+in the 0.9.12 download.
+
 === Who this guide is for
 
 Read this guide if you need to see exactly what changed before you accept it: developers, reviewers,
@@ -123,6 +128,16 @@ Check <<troubleshooting>> and <<limitations>> first.
 |===
 |Version |Date |Changes
 
+|0.9.13
+|Unreleased
+|Rewrote *Troubleshooting* by symptom, with the cause, check, solution and limitation of each
+problem. Documented drafts and finalized merges, comparing two revisions (with the revision names
+of each system and the equivalent version control commands), settings transfer, job checks and
+dry runs, the `--merge-recover` result, and a tested script for continuous integration. Corrected
+the command-line reference, saving, links, synchronization renames, the crash recovery prompt,
+folder merge verification, the files the Formatted view reads, pictures of web pages and the tabs a
+workspace keeps against the program.
+
 |0.9.12
 |2026-12-12
 |Merged the preface and introduction; reorganized sections and rephrased the full guide (English
@@ -198,7 +213,8 @@ as a PDF (English and Traditional Chinese). The release page lists the SHA-256 d
 |`oxidemerge-<version>-macos-universal.dmg`, for Apple silicon and Intel
 
 |Linux x64 or Arm64
-|An AppImage (for Ubuntu 20.04, RHEL 8, Debian 10 and later) or a TAR.GZ archive.
+|An AppImage (for Ubuntu 20.04, RHEL 8, Debian 10 and later; it needs glibc 2.28 or newer) or a
+TAR.GZ archive (built on Ubuntu 22.04; it needs a newer glibc than RHEL 8 has).
 For Intel and AMD processors, choose `oxidemerge-<version>-x86_64.AppImage` or
 `oxidemerge-<version>-linux-x64.tar.gz`; for 64-bit Arm, `oxidemerge-<version>-aarch64.AppImage`
 or `oxidemerge-<version>-linux-arm64.tar.gz`.
@@ -740,6 +756,7 @@ image::inline.png[Inline view]
 * Switching between the views keeps every edit and the selected difference, as well as the text
   cursor and its selection from the side-by-side view, which return when you switch back.
 
+[[moving-between-differences]]
 === Moving between differences
 
 Jump from one difference to the next in the current file, or through every changed file in a folder
@@ -846,16 +863,34 @@ Write edited panes to disk with save commands or *File → Save as*.
 
 OxideMerge saves each file safely, in two steps:
 
-. It writes the new content to a temporary file in the same folder.
+. It writes the new content to a temporary file (`.oxidemerge-…`) in the same folder and flushes it
+  to the disk.
 . It replaces the original file with the temporary file.
 
-If either step fails, OxideMerge shows an error; it never writes directly over the original. For
-this reason, the folder must allow OxideMerge to create and replace files, even when the file itself
-is writable.
+If either step fails, OxideMerge shows an error (_Could not write_ and the file name) and the file
+keeps its old content; a regular file is never written over in place. For this reason, the folder
+must allow OxideMerge to create and replace files, even when the file itself is writable. A file
+marked read-only is not saved: save it under another name. Devices, pipes and terminals, which
+cannot be replaced, are written to directly.
+
+What a save keeps:
+
+* The encoding and the byte order mark. Line endings are kept when the file uses one style. A file
+  with mixed line endings (the footer shows `LF*` or `CRLF*`) is saved with its most common one,
+  except a merge result, which keeps the endings each line had.
+* Permissions: the Unix mode, and the owner and group where you may set them; the access list on
+  Windows and macOS; extended attributes on Linux and macOS. Windows file attributes other than
+  read-only, such as hidden, and the creation time are not kept.
+* Links: saving a symbolic link replaces the file it points to, so the link stays; that file's
+  folder is the one that must allow the replacement. A file with several hard links is separated
+  from them: the other names keep the old content.
 
 To keep the previous content of a file, turn on *Keep a .bak copy when saving over a file* in
-*Options → General*. OxideMerge then keeps the old content as `<name>.bak`. The next save replaces
-this backup, so it is not a version history.
+*Options → General*. OxideMerge then keeps the old content as `<name>.bak` beside the file (beside
+the file a link points to). The next save replaces this backup, so it is not a version history. A
+new file, a file inside an extracted archive and a file of a fetched remote folder get no backup.
+When the backup cannot be put in place, the file is still saved and the status line warns that the
+backup was not kept.
 
 [[editing-text]]
 === Editing text
@@ -1002,11 +1037,12 @@ than others, such as Chinese characters, still count as one column, so a column 
 them can look uneven.
 
 Each edit, paste, cut or deletion is one undo step; typing within a line counts as one step until
-the cursor moves. Saving preserves each file's line endings, encoding and byte order mark.
+the cursor moves. Saving preserves each file's encoding, byte order mark and line endings, as <<saving-files>>
+describes.
 
 Right-click a line to edit it, insert a line below it, delete it, copy its text, set a bookmark, or
 create a compare rule from it (see <<add-rule>>). Right-clicking inside selected text keeps the
-selection, and *Copy text* then copies only that text; right-clicking elsewhere moves the cursor
+selection, and *Copy line text* then copies only that text; right-clicking elsewhere moves the cursor
 there first.
 
 [[tracking-edits]]
@@ -1015,11 +1051,16 @@ there first.
 Edit markers in the gutter show the lines that have changed since you opened the files.
 
 When another program changes a file, OxideMerge detects the change when its window becomes active
-again:
+again, by the file's modification time:
 
 * A file without unsaved changes reloads automatically.
-* A file with unsaved changes shows a message with a reload option. Reloading replaces your edits
-  with the file on disk.
+* A file with unsaved changes shows a message with *Reload* and *Ignore*. Reloading replaces your
+  edits with the file on disk.
+
+WARNING: Saving does not check the file again first. A change made while the OxideMerge window
+stays in front, or one you chose to *Ignore*, is replaced by your save without a question. Switch
+to another window and back to check, or compare the file again, before you save over a file that
+another program may be writing.
 
 === Find and replace
 
@@ -1329,6 +1370,8 @@ The revision you can enter depends on the version control system:
   is used.
 * In Mercurial, it can be `.` (the working copy's parent), `.^`, `tip`, a number, a hash, a tag, a
   bookmark or another revset; if you leave it empty, `.` is used.
+* Perforce has no *Compare with revision*; compare two of its revisions instead (see
+  <<two-revisions>>).
 
 The older version is shown read-only on the left, and the current file or folder on the right.
 
@@ -1350,13 +1393,16 @@ turned off, set `TMP`, which Windows reads before `TEMP`, to an ASCII folder to 
 with a revision; set `TEMP` to the same folder so other programs agree.
 
 The revision is read in the background; *Cancel* stops a server that is slow or does not respond,
-and the dialog returns. Clicking *Compare* lets Mercurial read the repository's own `.hg/hgrc`, just
-as Git's filters are honored. The list of recent revisions, which is read while you type, skips that
+and the dialog returns. Clicking *Compare* lets Mercurial read the repository's own `.hg/hgrc`. Git runs the filters of
+your own and the system Git configuration; the filters a repository defines in its own
+configuration are cleared, and Git LFS files come from the local LFS store, never downloaded (see
+{repo-url}/blob/main/SECURITY.md[SECURITY]). The list of recent revisions, which is read while you type, skips that
 file; skipping it needs Mercurial 5.4 or later. When you compare the top folder of a working copy,
 the `.git`, `.svn` or `.hg` folder is listed on the right only; the *Exclude Source Control* filter
 hides it. Exporting a revision's folder is refused if it would exceed 8 GB or 500,000 files, the
 same limit that <<archives,archive extraction>> already has, so that a mistaken or very large
-revision cannot fill the disk.
+revision cannot fill the disk. Git stops as soon as the copy reaches the limit; Subversion and
+Mercurial write the whole copy first, and it is then deleted.
 
 On the command line, use `--rev` (or `--git-rev`, which is the same option):
 
@@ -1370,13 +1416,19 @@ oxidemerge --rev .^ docs
 [[two-revisions]]
 ==== Comparing two revisions
 
+NOTE: Comparing two revisions is new in 0.9.13, which is not released yet. With 0.9.12 and
+earlier, use *Compare with revision* for one revision and the working copy, or let the version
+control tool start OxideMerge, as the table at the end of this section shows.
+
 To compare two revisions with each other, neither of them the working copy, choose
 *File → More comparisons → Compare two revisions...*, *Compare revisions* on the start page, or the
 command palette. Pick the file or folder and the version control system (*Detect from the path* by
 default; name one for a working copy nested inside another), then one of:
 
-* *Two revisions*: any two tags, branches or commits, each with a list of recent commits beside it.
-* *Commit and parent*: a commit with its first parent, or the parent number given.
+* *Two revisions*: any two tags, branches or commits, each with a list of recent commits beside it
+  (none for Perforce).
+* *Commit and parent* (Git and Mercurial): a commit with its first parent, or the parent number
+  given.
 * *Since branch point* (Git): what the right revision changed since it branched from the left one.
 
 .The Compare two revisions dialog with its list of recent commits
@@ -1391,47 +1443,83 @@ that are not ignored (both are offered beside each revision field):
 * `INDEX` and `WORKTREE`: what `git diff` shows, plus the untracked files, counted in the pane's
   label.
 
+Each system names its revisions in its own way:
+
+[cols="1,4",options="header"]
+|===
+|System |Revisions
+|Git
+|Anything that `git rev-parse` resolves to a commit: `HEAD`, `HEAD~1`, a branch such as
+`origin/main`, a tag, a full or short commit hash. `INDEX` and `WORKTREE`, in capitals, are the
+staged files and the working tree.
+|Subversion
+|`HEAD`, `BASE`, `COMMITTED`, `PREV`, a number such as `1234` or `r1234`, or a date such as
+`{2026-11-01}`. A branch or tag is a path in Subversion, not a revision, so both sides are the same
+path; to compare two branch or tag paths, use `svn diff` (see <<other-vcs>>).
+|Mercurial
+|`.`, `.^`, `tip`, a number, a hash, a tag, a bookmark or another revset.
+|Perforce
+|A file revision (`#3`, `#head`), a changelist (`@4512`, or just `4512`), shelved changes
+(`@=4512`), or a label, client or date (`@rel-1.0`, or just `rel-1.0`).
+|===
+
 Both revisions are read on another thread, with a button to stop; if one cannot be read the
 window comes back with the reason, and no compare is opened. A capture is stopped after ten
-minutes as failed. On the command line, give both revisions:
+minutes as failed; *Compare with revision* has no such limit. A step that cannot be interrupted,
+such as Git resolving a revision, is waited for before the capture stops. On the command line, give
+both revisions:
 
 [source,sh]
 ----
-oxidemerge --rev-left v1.0 --rev-right main src          # two tags, branches or commits
-oxidemerge --commit 3f2a9c1                              # a commit with its parent
-oxidemerge --commit 3f2a9c1 --parent 2                   # a merge commit with its second parent
-oxidemerge --rev-left main --rev-right topic --merge-base   # what topic changed since it branched
-oxidemerge --rev-left v1.0 --rev-right HEAD --revision-scope changed -r
-oxidemerge --rev-left HEAD --rev-right INDEX              # what is staged
+# The folder src: every file of tag v1.0 and of branch main.
+oxidemerge --rev-left v1.0 --rev-right main src
+# The current folder: only the files that commit 3f2a9c1 changed, against its first parent.
+oxidemerge --commit 3f2a9c1 --revision-scope changed
+# A merge commit against its second parent, every file of both.
+oxidemerge --commit 3f2a9c1 --parent 2
+# What topic changed since it branched from main, as `git diff main...topic` lists it.
+oxidemerge --rev-left main --rev-right topic --merge-base --revision-scope changed
+# Only the files that differ between tag v1.0 and HEAD.
+oxidemerge --rev-left v1.0 --rev-right HEAD --revision-scope changed
+# What is staged, as `git diff --cached` lists it.
+oxidemerge --rev-left HEAD --rev-right INDEX --revision-scope changed
+# Mercurial: the folder src of the working copy in ~/work/app, revision 10 against tip.
 oxidemerge --repo ~/work/app --vcs hg --rev-left 10 --rev-right tip src
+# Perforce: a depot folder at label rel-1.0 and at changelist 4512.
 oxidemerge --vcs p4 --rev-left rel-1.0 --rev-right 4512 //depot/app/src
 ----
 
-The path is a file or folder in a working copy; without one, the current folder is compared. Both
-sides are read-only copies, removed when OxideMerge closes.
+The path is a file or folder in a working copy. Without one, the current folder is compared, which
+is the whole repository only when you run the command from its top folder; with `--repo` and no
+path, the top folder is compared. The default scope, `full`, copies every file of both sides, so add
+`--revision-scope changed` to see only the files that differ. Both sides are read-only copies. In
+the program they are removed when their tab closes; when the command line opened them, when
+OxideMerge exits.
 
 * With Git, both revisions are resolved to commits before anything is read, so a branch that moves
   meanwhile cannot mix two states, and each pane is labeled with its commit and subject.
-* `--commit` compares a commit with its first parent, or the parent `--parent` names. The parent
-  side of a root commit is empty.
+* `--commit` (Git and Mercurial) compares a commit with its first parent, or the parent `--parent`
+  names. With Git, the parent side of a root commit is empty.
 * `--merge-base` (Git) compares the common ancestor of the two revisions with `--rev-right`.
 * `--revision-scope changed` keeps only the files that differ and says how many unchanged files
-  it left out; the default, `full`, keeps every file of both revisions. Git copies only the
-  changed files; Subversion, Mercurial and Perforce copy both revisions and then take out the
-  files the same on both sides. Submodules and names that cannot be written on this system are
+  it left out; the default, `full`, keeps every file of both revisions. For a folder at two Git
+  commits, only the changed files are copied; with `INDEX` or `WORKTREE`, and with Subversion,
+  Mercurial and Perforce, both revisions are copied and the files the same on both sides are then
+  taken out. Submodules and names that cannot be written on this system are
   listed and left out.
 * `--repo <DIR>` names the working copy's top folder: a relative path is taken inside it, and its
-  system is used. `--vcs git|svn|hg|p4` names the system.
+  system is used. `--vcs git|svn|hg|p4` names the system. Perforce is never detected from the path:
+  name it with `--vcs p4`, or give a `+//depot/...+` path.
 * With Subversion and Mercurial, `--rev-left` and `--rev-right` accept the revisions `--rev` does;
   a moving name there (`HEAD`, `tip`) is read once for each side.
-* With Perforce (`--vcs p4`, or a `//depot/...` path), a revision is a file revision (`#3`,
+* With Perforce (`--vcs p4`, or a `+//depot/...+` path), a revision is a file revision (`#3`,
   `#head`), a changelist (`@4512`, or just `4512`) or a label, client or date (`@rel-1.0`, or just
   `rel-1.0`). The path is a depot path or a local one in the current workspace. Each file is read
   with `p4 print` at the revision `p4 files` listed, so nothing is synced or opened in the
   workspace; deleted files are not on that side. When `p4` is not signed in, the error says to run
   `p4 login`.
 
-A compare of two revisions can be saved as a project (*File → Save project*) or kept in a
+A compare of two revisions can be saved as a project (*File → Projects and jobs → Save as project...*) or kept in a
 workspace. Either keeps the commits the revisions resolved to (Git), and reads those again when
 reopened, so it compares the same revisions however the branches have moved since; the panes are
 still named as typed. In the project file, `"floating": true` under `revisions` resolves the names
@@ -1442,7 +1530,40 @@ an identical result.
 
 See also <<integration>>: you can also set up OxideMerge as the diff and merge tool of Git,
 Subversion, Mercurial or Perforce, so that they invoke it themselves instead of you opening a
-revision from within OxideMerge.
+revision from within OxideMerge. That also works with 0.9.12 and earlier:
+
+[cols="2,3,3",options="header"]
+|===
+|To compare |From 0.9.13 |With the version control tool
+|Two tags, with only the changed files
+|`oxidemerge --rev-left v1.0 --rev-right v1.1 --revision-scope changed`
+|`git difftool --dir-diff v1.0 v1.1` (see <<git>>)
+|What one commit changed
+|`oxidemerge --commit SHA --revision-scope changed`
+|`git difftool --dir-diff SHA^ SHA`
+|A merge commit with its second parent
+|`oxidemerge --commit SHA --parent 2 --revision-scope changed`
+|`git difftool --dir-diff SHA^2 SHA`
+|What a branch changed since it branched
+|`oxidemerge --rev-left main --rev-right topic --merge-base --revision-scope changed`
+|`+git difftool --dir-diff main...topic+`
+|What is staged
+|`oxidemerge --rev-left HEAD --rev-right INDEX --revision-scope changed`
+|`git difftool --dir-diff --cached`
+|Two Subversion revisions of a file
+|`oxidemerge --rev-left 12 --rev-right 18 f.txt`
+|`svn diff --diff-cmd oxidemerge -r 12:18 f.txt` (see <<other-vcs>>)
+|Two Mercurial revisions
+|`oxidemerge --rev-left v1.0 --rev-right v1.1`
+|`hg oxidemerge -r v1.0 -r v1.1`
+|A Perforce file at two labels
+|`oxidemerge --vcs p4 --rev-left @release-1.0 --rev-right @release-1.1 //depot/main/f.txt`
+|`p4_compare_file '@release-1.0' '@release-1.1'`
+|===
+
+The `git difftool` commands need OxideMerge set up as Git's diff tool, as <<git>> shows, and list
+only the changed files. A folder at two Perforce revisions has no equivalent with the `p4` command line:
+`p4_compare_file` compares one file.
 
 [[merging]]
 == Merging files and resolving conflicts
@@ -1501,7 +1622,7 @@ Use the merge bar above the panes to move through conflicts and apply a resoluti
 ===== Drafts and finalized merges
 
 A result is _finalized_ only when it is saved with no conflict left open, no conflict markers
-(`<<<<<<<` … `>>>>>>>`) in it, and the left, base and right files unchanged since the merge opened
+(`<<<<<<<` … `>>>>>>>`) in it, and the inputs it does not replace unchanged since the merge opened
 them. Anything else you save is a _draft_. Before saving a draft, the bar says why the result
 cannot be finalized and asks you to confirm; a draft is written where you asked, but it is never
 reported to Git, Subversion, Mercurial or Perforce as a resolved merge.
@@ -1513,20 +1634,26 @@ image::merge-draft.png[The merge bar with two conflicts left, asking to confirm 
   base above all when no separate output was given, the bar asks once per comparison before
   anything is written: choose *Overwrite input* or *Cancel*. Merges started by a version-control
   tool write to the result file it passes and do not ask.
-* *Changed inputs.* When another program changes the left, base or right file after the merge
-  opened it, the result can only be saved as a draft. Reload the changed file to see what changed,
-  then choose *Use changed inputs* to merge from the files as they are now.
+* *Changed inputs.* When another program changes the left or right file after the merge opened
+  it, or the base when the result goes to a file of its own, the result can only be saved as a
+  draft. Reload the changed file to see what changed, then choose *Use changed inputs* to merge from
+  the files as they are now. The file the result replaces, such as the base when no `-o` was given,
+  does not block finalizing, because saving replaces it; the merge bar still warns that it changed.
 * *Inputs stay as they are.* Saving an edited left or right pane writes over a file the merge
   reads, so it too asks once per comparison (*Save input*).
 * *A result of its own.* Where the result would replace an input, *Save result as...* writes it to a
   file of its own instead (offered as `name.merged.ext`) and leaves every input untouched.
-* *Syntax.* A result saved as JSON, TOML, YAML or XML (by its extension) is finalized only when it
-  parses. JSON may have comments and trailing commas, as `tsconfig.json` does. A valid syntax shows
+* *Syntax.* A result saved as JSON, TOML, YAML or XML is finalized only when it parses. The format
+  comes from the result's extension, or, when it has none of those, from the first input that has
+  one. JSON may have comments and trailing commas, as `tsconfig.json` does. A valid syntax shows
   only that it parses, not that it builds or does what was intended.
-* *Exit code.* When a version-control tool started the merge, or the command line gave a separate
-  result with `-o`, OxideMerge exits with code 0 only when the result was finalized and has not been
-  written to since. A draft, a result that does not parse, or closing without finishing exits with
-  code 1, so the file stays unresolved. A result whose conflicts were all resolved as the base has
+* *Exit code.* When a version-control tool started the merge, or the command line gave three files
+  and `-o`, OxideMerge exits with code 0 only when the result was finalized and the file has not been
+  written to since. A draft, a result that does not parse, a result never saved or saved under
+  another name, and a result that another program changed or deleted after it was finalized all
+  exit with code 1, so the file stays unresolved. Edits made after finalizing that you then discard
+  do not change the code. Three files without `-o`, and a conflict file, always exit with code 0:
+  check the merge bar before you close the window. A result whose conflicts were all resolved as the base has
   them can be finalized without editing anything: *Finalize merge* stays available.
 
 The merge bar shows where the merge stands: the conflicts left, how many were resolved by hand
@@ -1534,9 +1661,11 @@ and how many changes *Auto merge* applied, and a warning when an input changed o
 verification failed. Undoing a resolution opens its conflict again.
 
 *Verify* checks the result as it is, unsaved edits included, without writing anything: open
-conflicts, markers, changed inputs and the syntax above. Its bar offers *Export evidence...*, a JSON
-report with the SHA-256 of every input when it was opened and now and of the result, the conflicts
-resolved by hand and automatically, what the verification found and what it cannot tell. *Hide
+conflicts, markers, changed inputs and the syntax above. Its bar offers *Export evidence...*, which runs the check again and saves a JSON
+report: the merge phase and the destination, the SHA-256 of every input when it was opened and now,
+the SHA-256 of the result in the window and of the file on disk (`saved` says whether they are the
+same), the conflicts resolved by hand and automatically, what the verification found and what it
+cannot tell. *Hide
 paths* reduces every path in it to a file name.
 
 How each tool takes the exit code, as checked with Git 2.5x, Mercurial 7 and Subversion 1.15:
@@ -1586,7 +1715,8 @@ To open a conflict file:
 * The command line: `oxidemerge conflict.txt`.
 
 The left side is *Mine*, the right side is *Theirs*, and the middle is the *Merged result*. Resolve
-each conflict, then save the middle pane. OxideMerge writes the result back to the conflict file.
+each conflict, then save the middle pane. OxideMerge writes the result back to the conflict file;
+as with any input, the first save asks before it writes over it (*Overwrite input*).
 
 NOTE: This differs from opening three separate files. For a conflict file, the original file is the
 output.
@@ -1622,6 +1752,22 @@ The main area is a sortable list of files and folders. Each row shows these colu
   the date. To see the date of each side, move the pointer over the date.
 * The size on each side.
 * *Extension*.
+
+*Comparison result* says how each item ended:
+
+* *Text files are identical*, *Binary files are different* and the like: the verdict of the compare
+  method. A date or size method does not read the files, so files it calls identical can still
+  differ (see <<compare-methods>>).
+* *Left only*, *Missing in Right* and the like: the item is not on every side.
+* *Error*, followed by the reason: a side could not be read. An error is never counted as identical
+  or as different.
+* *Not compared*: a file left over when the comparison was stopped. *Folder not compared*: a folder
+  whose contents were not compared, because *Include subfolders* is off.
+* *Comparing…*: the comparison has not reached the file yet.
+
+A folder is shown as identical only when everything in it is. A file inside it that could not be
+read, was not compared or is still being compared makes the folder show *Error*, *Not compared* or
+*Comparing…* instead, unless something in it differs.
 
 By default the tree list shows *Name*, *Comparison result*, *Changes*, left and right sizes,
 and *Extension*. The date columns are optional. To sort the list by a column, click its header; click the header again to reverse the order. A
@@ -1964,10 +2110,15 @@ The following settings in *Options → General* control file operations:
 
 * *Confirm copy operations*: OxideMerge asks for confirmation before it copies items. It always asks
   before it deletes items.
-* *Use the recycle bin when deleting*: deleted items are moved to the recycle bin or trash. If an
-  item cannot be moved there, OxideMerge does not delete it.
-* *Keep a .bak copy when saving over a file*: OxideMerge keeps the previous content of a replaced
-  file.
+* *Use the recycle bin when deleting* (on by default): deleted items are moved to the recycle bin
+  or trash. If an item cannot be moved there, for example on a network drive or on a Linux system
+  without a trash, OxideMerge does not delete it. With the option off, deleting is permanent.
+* *Keep a .bak copy when saving over a file*: applies to saved text files and to automatic folder
+  merges. Copying items in the folder list does not make a `.bak` copy.
+
+Copying follows links: a linked file is copied as a regular file and a linked folder's contents
+are copied. A destination path that passes through a linked folder is refused. Deleting a link
+removes the link, not what it points to.
 
 IMPORTANT: Copy and delete operations change the files on disk immediately. They do not wait for
 *Save*, and the *Undo* command of the text editor does not reverse them. Check the selected items
@@ -2088,7 +2239,7 @@ until you choose *Recover* or *Discard* for it in *Operation History*. Discardin
 journal but leaves its undo folder, whose location the history shows, for you to delete.
 
 Before the merge starts, it also checks that the middle folder's volume has room for the merged
-files and the copies kept to undo it, and does not start when it has not (on Windows the free
+files and the copies of the files they replace, and does not start when it has not (on Windows the free
 space is not checked). Every step checks again, just before it writes, that the file is still as
 it was when the merge was planned, writes through a temporary file renamed into place on the same
 volume, and refuses a path that leaves the middle folder through a link. A merge has no renames: a
@@ -2189,8 +2340,10 @@ the other name. A rename is applied by moving the file in the destination, so no
 kept in the journal: the file is first renamed to a temporary name, which the journal records, and
 then to its new name. A rename that changes only the case of a name, or how its accents are written,
 is made the same way, also on file systems that treat both names as one, such as those of Windows
-and macOS. When the old and the new location are on different drives, the file is copied and the old
-one is deleted. A folder renamed only in case is still left alone, and so is a file renamed only in
+and macOS. A rename is applied as a move only when both places are on the same volume and the
+file's time (within 2 seconds) and permissions match, or when only the spelling changed; otherwise
+the file is copied and the old one is deleted. On Windows the volume is not checked: a rename into
+a folder mounted from another drive fails, and the synchronization is undone. A folder renamed only in case is still left alone, and so is a file renamed only in
 case whose contents also changed.
 
 Warnings appear above the list:
@@ -2199,13 +2352,13 @@ Warnings appear above the list:
   destination may not be an exact mirror. A folder that still holds such items is kept.
 * Large deletions are flagged and require a second confirmation.
 
-*Export plan...* saves the plan as JSON, with a version number and paths relative to the folders.
+*Export plan…* saves the plan as JSON, with a version number and paths relative to the folders.
 The plan does not contain the absolute paths of the folders. It records the filter and a SHA-256 of
 the two folder paths, so a plan is applied only to the folders it was made for.
 
 ==== Applying the plan
 
-*Apply changes...* asks for confirmation and names the destination. When many items would be
+*Apply changes…* asks for confirmation and names the destination. When many items would be
 deleted, you must also select a check box that states their number.
 
 OxideMerge then works in this order: it creates folders, copies and replaces files, deletes files,
@@ -2241,8 +2394,9 @@ Before it replaces or deletes a file, OxideMerge copies the file into a recovery
 * If a file was changed again in the meantime, OxideMerge does not overwrite it. Instead, it reports
   _Partially applied — recovery required_ and keeps the journal with the copies.
 * If OxideMerge exits before the synchronization finishes, it offers at the next start to undo the
-  synchronization or to keep the folders as they are. Until you choose, these folders cannot be
-  synchronized again.
+  synchronization or to keep the folders as they are; *Tools → Operation History...* (see
+  <<operation-history>>) and `oxidemerge --sync-recover` offer the same. Until you choose, these
+  folders cannot be synchronized again.
 * This holds wherever OxideMerge stops: while making the journal, while a copy is still under its
   temporary name, between a rename's two steps, after a deletion, during the final check, or while
   undoing. Undoing first removes the temporary files the synchronization left, then puts back each
@@ -2644,8 +2798,9 @@ and other content that is not extracted are not compared.
 [[documents-formatted]]
 === Formatted comparison
 
-Choose *Formatted* above the panes to compare two or three `.docx`, PowerPoint (`.pptx`, `.pptm`,
-`.potx`), workbook (`.xlsx`, `.xlsm`), or tagged PDF files as structured blocks side by side.
+Choose *Formatted* above the panes to compare two or three Word (`.docx`, `.docm`, `.dotx`, `.dotm`),
+PowerPoint (`.pptx`, `.pptm`, `.potx`), workbook (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) or PDF files
+as structured blocks side by side.
 The documents are shown as Markdown, block by block: headings, paragraphs with
 their bold, italic and strikethrough text, list items, links and tables. A presentation shows each
 slide as a page of its own, with its heading on a band across the top, then its paragraphs and
@@ -2659,7 +2814,7 @@ when its description is the same. *Next difference* and *Previous difference* st
 changed blocks. As in the text, the Formatted view leaves out headers, footers, notes and comments,
 and shows tracked changes as accepted.
 
-For workbooks (`.xlsx`, `.xlsm`), with one sheet or several, each sheet appears as a heading and a
+For workbooks (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`), with one sheet or several, each sheet appears as a heading and a
 table. Sheets are matched by name, so a sheet that
 was added or removed shows as one whole difference. Merged cells are drawn across the cells they
 cover. Numbers are shown in their number formats: dates and times in ISO form (`2026-09-30 18:00`),
@@ -2687,11 +2842,11 @@ Formatted view, so a change made only in them is not shown. On a PDF of one page
 line that holds only a number at its top or bottom is taken for its page number in the Formatted
 view, but kept in the Text view.
 
-The *Text* / *Formatted* switch appears above the panes when every side is a `.docx` file, every
-side is a PowerPoint file (`.pptx`, `.pptm`, `.potx`), every side is a workbook (`.xlsx`, `.xlsm`)
-or every side is a `.pdf` file, read by OxideMerge itself. It is not offered for `.odt`, `.rtf` or
-`.ods` files. A comparison of `.docx`, PowerPoint or `.pdf` files opens in the Formatted view; a
-workbook opens in the Table view. The Formatted view reads the files itself even when a converter
+The *Text* / *Formatted* switch appears above the panes when every side is a Word file (`.docx`,
+`.docm`, `.dotx`, `.dotm`), every side is a PowerPoint file (`.pptx`, `.pptm`, `.potx`), every side
+is a workbook (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) or every side is a `.pdf` file, read by
+OxideMerge itself. It is not offered for `.odt`, `.rtf` or `.ods` files. A comparison of Word,
+PowerPoint or `.pdf` files opens in the Formatted view; a workbook opens in the Table view. The Formatted view reads the files itself even when a converter
 is set up for them under *Options → Plugins*. Whether a block differs depends on its text alone;
 the comparison options decide only which words of a changed block are highlighted. The view is
 rebuilt when a file or an option changes. While the view is shown, the difference counter on the
@@ -2785,7 +2940,9 @@ as → Text* (`-t text`).
 === The Formatted mode
 
 Use *Formatted* to review pages much as a reader sees them: headings, paragraphs, emphasis, links,
-lists, quotes, code blocks and tables. Images are shown as links.
+lists, quotes, code blocks and tables. The pictures of each block are shown under it. A page on
+this computer shows only pictures on this computer and never contacts a web server for them; a page
+loaded from the web never opens a file on this computer.
 
 .Two web pages in the Formatted mode
 image::web.png[Web page comparison in the Formatted mode]
@@ -3050,11 +3207,15 @@ far.
 Edit a fetched *file* and use *Save* to upload it to the server.
 
 A fetched *file* is writable. When you edit it, *Save* uploads it back to the server over a fresh
-connection in the background. If the server's path is a link, the file it points to is updated. If
-the server's file changed or disappeared after you fetched it, the upload is refused before writing.
+connection in the background. Over SFTP, a path that is a symbolic link on the server is not
+saved: the save is refused and the link is left as it is. If the server's file changed or
+disappeared after you fetched it, the upload is refused before writing, and your edits stay in the
+tab; compare them with the server's version to merge them. When the server's size and time cannot
+tell (a time of 0, or one within 5 seconds of now), OxideMerge downloads the file again and compares
+its contents before it uploads.
 
 Over SFTP, the upload goes to a hidden temporary file beside the original, named
-`.NAME.oxidemerge-new-...` and ending in the original's extension (`.config.oxidemerge-new-....php`
+`+.NAME.oxidemerge-new-...+` and ending in the original's extension (`+.config.oxidemerge-new-....php+`
 for `config.php`), so a web server never shows a script's source as text. Only you can read that
 copy until it is checked. OxideMerge then reads that copy back and compares it with the file here.
 Only a complete, matching copy is given the original's owner, group and permissions (set-user-ID and
@@ -3064,7 +3225,7 @@ that nobody else changed the file on the server. So a dropped connection, a full
 leaves the server's file as it was, and the message says so.
 
 Most SFTP servers, OpenSSH's included, cannot rename one file over another in one step. OxideMerge
-then renames the original aside first (`.NAME.oxidemerge-old-...`), renames the new copy into its
+then renames the original aside first (`+.NAME.oxidemerge-old-...+`), renames the new copy into its
 place, and deletes the original. For that moment the file is missing, but it is never partly
 written. If the connection drops between the two renames, the message names the file that holds the
 other version, so you can check the server and rename it back if needed. A temporary file that could
@@ -3207,7 +3368,9 @@ of the recent paths, because their temporary copies are gone after the app close
 same remote path again, connect again.
 
 Before the password or key is sent, OxideMerge checks the server's host key. It first reads your own
-SSH `~/.ssh/known_hosts` the way `ssh` does: host patterns such as `*.example.com` or
+SSH known hosts files the way `ssh` does (those `UserKnownHostsFile` names, or else
+`~/.ssh/known_hosts` and `known_hosts2`, then the system's `/etc/ssh/ssh_known_hosts` and
+`ssh_known_hosts2`, or `%ProgramData%\ssh\ssh_known_hosts` on Windows): host patterns such as `*.example.com` or
 `!host.example.com`, in any letter case, and names hashed by `ssh-keygen -H` all match, and a server
 on a port other than 22 is found under `[host]:port`. A server listed there with the same key is
 trusted, provided that the key also matches the one that OxideMerge saved for that server, if there
@@ -3215,14 +3378,14 @@ is one. A server listed there with a different key of the same type, or whose ke
 `@revoked` there, is refused, as `ssh` refuses it. If the server was reinstalled, remove its old key
 with `ssh-keygen -R host` (or `ssh-keygen -R "[host]:port"`) and connect again. OxideMerge also
 checks its own `known_hosts` file, next to its settings file. The first time you connect to a server
-that is found in neither file, OxideMerge shows the key's type and fingerprint (`SHA256:...`, as
+that is found in neither file, OxideMerge shows the key's type and fingerprint (`+SHA256:...+`, as
 `ssh` shows it) and asks whether to trust it. Compare the fingerprint with the one that the server's
 administrator gives you before you click *Trust and connect*. A warning is shown when your
 `~/.ssh/known_hosts` lists only keys of other types for that server.
 
 A server can also prove its identity with a host certificate, signed by an authority that your
 `~/.ssh/known_hosts` names in a `@cert-authority` line, such as
-`@cert-authority *.example.com ssh-ed25519 AAAA...`. OxideMerge asks for a certificate only from a
+`+@cert-authority *.example.com ssh-ed25519 AAAA...+`. OxideMerge asks for a certificate only from a
 server that such a line names. It trusts the certificate, without asking you first, when that
 authority signed it, it names the server (or its `HostKeyAlias`) among its principals, it is valid
 now, and it has no critical options. A certificate that fails any of these checks is refused, and so
@@ -3240,9 +3403,11 @@ holds a line that OxideMerge cannot read (any line of its own file, or a line of
 `~/.ssh/known_hosts` for a key type it checks), OxideMerge connects to no server until it can.
 
 FTPS servers are checked the way a web browser checks a website: their certificate must be valid for
-the host name and vouched for by a well-known certificate authority. Many FTP servers have a
-self-signed certificate instead. The first time you connect to one, OxideMerge shows the
-certificate's fingerprint and asks whether to trust it, as for an unknown SSH host key. Once
+the host name and vouched for by a well-known certificate authority (the list built into
+OxideMerge, not the system's certificate store). Many FTP servers have a self-signed certificate
+instead. The first time you connect to a server whose certificate fails these checks (self-signed,
+expired, or made for another name), OxideMerge shows the certificate's fingerprint (`SHA256:` and
+hexadecimal pairs) and asks whether to trust it, as for an unknown SSH host key. Once
 trusted, the certificate is remembered in the `known_certs` file next to the settings file
 (`oxidemerge-known_certs` in portable use), and a later connection that shows another certificate is
 refused. If the server's certificate was renewed, remove the server's line (`host:port` followed by
@@ -3349,7 +3514,7 @@ the same file.
 Servers are checked as in the program, against the same `known_hosts` and `known_certs` files. A
 server that is not trusted yet is refused, and the error shows its fingerprint. Compare it with the
 fingerprint that its administrator gives you, then run the command again with
-`--trust-fingerprint SHA256:...` to trust the server; it is then remembered, as when you click
+`+--trust-fingerprint SHA256:...+` to trust the server; it is then remembered, as when you click
 *Trust and connect*. A server whose key or certificate changed is refused.
 
 Each server path is fetched to a temporary copy before the comparison and opened like a local path.
@@ -3579,7 +3744,7 @@ substitution there are two spaces before `=>`, because the pattern ends with a s
 image::rules-editor.png[The rules editor showing the Build logs rules]
 
 In scripts, the same rules decide the exit code. For these logs,
-`oxidemerge --cli --rules "samples/rules/Build logs.oxrules" ...` exits with `1` because of line 10.
+`+oxidemerge --cli --rules "samples/rules/Build logs.oxrules" ...+` exits with `1` because of line 10.
 When the only differences are those that the rules ignore, it prints nothing and exits with `0`.
 
 [[add-rule]]
@@ -3761,7 +3926,9 @@ out of the session that OxideMerge reopens automatically:
 * *All differences* and review tabs;
 * the clipboard;
 * tabs of temporary copies, such as a file or folder fetched over SFTP or FTP (see <<remote-sftp>>),
-  a revision, or a file opened from inside an archive comparison.
+  a side read from a revision by *Compare with revision*, or a file opened from inside an archive
+  comparison. A compare of two revisions is kept: it reads the same revisions again (see
+  <<two-revisions>>).
 
 A message reports how many tabs were saved and how many were left out. If none of the open tabs can
 be saved, the dialog tells you so and nothing is saved.
@@ -3802,9 +3969,13 @@ the option off. Turning the option off, or starting with it off, also deletes th
 windows which did not close normally left behind, without asking.
 
 When OxideMerge starts after a window did not close normally (a crash, a forced quit, a power cut),
-it asks what to do with the snapshot left behind:
+it asks what to do with the snapshot left behind. The prompt lists the snapshot's comparisons, each
+with a check box, all selected at first, and notes those with unsaved edits and those whose files
+changed since:
 
-* *Restore* reopens the comparisons and puts the unsaved text back in their sides. The restored
+* *Restore selected* reopens the selected comparisons and puts the unsaved text back in their sides.
+  The comparisons left unselected are not restored: once the restored ones are in this window's
+  snapshot, the old snapshot is deleted. The restored
   sides are marked as modified and are written to the files only when you save them. A message names
   every compared file that changed since the snapshot. When an unsaved side's file also changed on
   disk, OxideMerge leaves that pane as it is on disk and opens a separate Recovered|On disk compare
@@ -3814,9 +3985,9 @@ it asks what to do with the snapshot left behind:
   deleted, or on a drive not connected) comes back in a new text compare, each side named after its
   file, to save where you choose. Until you save it, that text is kept in this window's snapshot like
   any unsaved edit, so it is offered again if this window does not close normally either.
-* *Show details* lists the snapshot's comparisons, which of their files changed since, and how many
-  sides have unsaved edits.
-* *Discard* deletes the snapshot.
+* *Show details* adds each comparison's files, marking those that changed since, and how many sides
+  had too much unsaved text to keep. *Hide details* hides them again.
+* *Start fresh* deletes the snapshot.
 * *Later*, or kbd:[Esc], keeps it, to ask again at the next start.
 
 Limits:
@@ -4283,8 +4454,8 @@ matching rules, see xref:analysis-guide.md[the analysis guide].
 [[merge-verification]]
 === Merge verification
 
-Preview a three-way merge before you save, then confirm the saved file matches that preview. For
-folder merges, use the command-line options in *Folders* below.
+Preview a three-way merge before you save, then confirm that the saved result matches that
+preview, for text files and for folders.
 
 ==== Text files
 
@@ -4313,7 +4484,14 @@ correct.
 
 ==== Folders
 
-Two command-line options cover folder merges.
+In a three-way folder comparison, open the *Merge verification* tab in the side drawer.
+
+* *Preview merge* lists what a folder merge would do to the middle folder, file by file: copies,
+  merges, deletions and conflicts, without writing anything. Click a line to select its file.
+* *Validate saved result*, once the merge has run, checks the middle folder against that plan.
+* *Export analysis…* writes the plan, or the validation report once there is one, to a JSON file.
+
+The same checks are on the command line.
 
 `--merge-plan` lists the operations and the conflicts of a folder merge without carrying them out.
 
@@ -4345,7 +4523,8 @@ image::semantic.png[Semantic comparison]
 
 JSON::
 * The order of object keys does not count.
-* Numbers are compared by value, so `1` and `1.0` are equal.
+* Numbers are compared by their exact decimal value, without rounding, so `1`, `1.0` and `1e0`
+  are equal, while `0.1` and `0.10000000000000001` are not.
 * The order of array elements counts.
 * A missing value and `null` are different.
 * Duplicate keys are an error.
@@ -4372,7 +4551,7 @@ The following limits apply:
 * A YAML file must contain a single document, without aliases, complex keys or custom tags. A core
   tag such as `!!int` must match its value.
 
-The compare rules for text are not used as filters in the semantic view.
+The compare rules for text are not used as filters in the semantic view. *Treat numbers as equal within* does not apply either: numbers are equal only when their values are.
 
 ==== Reading the results
 
@@ -4647,8 +4826,8 @@ Uncommitted changes are not included.
 The first side is `0`.
 |===
 
-For Git sources, your Git configuration and filters must be trusted, as for
-<<git-revision,Git revision comparisons>>.
+For Git sources, the filters of your own and the system Git configuration run, as for
+<<git-revision,Git revision comparisons>>, so that configuration must be trusted.
 
 ==== The summary
 
@@ -4758,6 +4937,9 @@ complete.
 
 OxideMerge never runs builds, tests or scripts of the repository.
 
+An empty list means only that none of the patterns above matched. It does not prove that a change
+affects nothing.
+
 ==== Working with findings
 
 * Click *Dismiss finding* to hide a finding. This does not change the files.
@@ -4831,9 +5013,11 @@ Files that a filter excludes on purpose are outside the scope, so they are not e
 
 Other notes:
 
-* `--format` accepts `json`, `xml`, `toml` and `yaml`. The default comes from the extension of the
-  first file.
-* Use one analysis option per run.
+* `--format` accepts `json`, `xml`, `toml` and `yaml` (also `yml`). The default comes from the
+  extension of the first file, or is JSON when that extension is none of these.
+* Use one analysis mode per run. `--baseline-left`/`--baseline-right`, `--impact` and
+  `--release-report` together are one mode, as are `--merge-plan` and `--validate-merge` (the
+  validation then runs).
 * `--semantic` only reports. To copy values, open the files and use the semantic view (see
   <<semantic>>).
 * A three-file `--semantic` report lists each path with its `state` (`left`, `right`, `both` or
@@ -4882,12 +5066,12 @@ The options are grouped by purpose in the tables below.
 |===
 |Option |Description
 
-|`PATHS...`
+|`+PATHS...+`
 |Two or three files, folders, web addresses or server paths (`sftp://`, `ftp://`, `ftpes://`,
 `ftps://`; see <<remote-command-line>>), or a single conflict file, project file or saved
 comparison.
 
-|`-t`, `--compare-as <T>`
+|`-t`, `--compare-as <KIND>`
 |Sets the comparison type: `text`, `binary`, `image` or `web`.
 
 |`-o`, `--output <PATH>`
@@ -4912,8 +5096,8 @@ in a three-way comparison.
 fingerprint, and remembers that server (see <<remote-command-line>>).
 
 |`--proxy <URL>`
-|Connects to server paths through a SOCKS5 (`socks5://[user@]host:port`) or HTTP CONNECT
-(`http://[user@]host:port`) proxy.
+|Connects to server paths through a SOCKS5 (`socks5://[user@]host[:port]`) or HTTP CONNECT
+(`http://[user@]host[:port]`) proxy. Without a port, SOCKS5 uses 1080 and HTTP 8080.
 The proxy password is read from `OXIDEMERGE_PROXY_PASSWORD` (see <<remote-advanced>>).
 
 |`--ftp-active`
@@ -4921,30 +5105,37 @@ The proxy password is read from `OXIDEMERGE_PROXY_PASSWORD` (see <<remote-advanc
 
 |`--client-cert <FILE>`, `--client-key <FILE>`
 |Specifies the client certificate (PEM) to present to FTPS servers, and its private key if the
-key is not in the same file (see <<remote-advanced>>).
+key is not in the same file (see <<remote-advanced>>). `--client-key` requires `--client-cert`.
 
 |`--rev`, `--git-rev <REV>`
 |Compares the single path given with its version in a Git, Subversion or Mercurial revision
-(see <<git-revision>>).
+(see <<git-revision>>). Takes exactly one path, and cannot be combined with `--rev-left` or
+`--commit`.
 
 |`--rev-left <REV>`, `--rev-right <REV>`
 |Compares two revisions of the path given, or of the current folder, with each other (see
-<<two-revisions>>).
+<<two-revisions>>). Give both, and at most one path. New in 0.9.13, not released yet, as are the
+other options to the end of this table.
 
 |`--commit <REV>`, `--parent <N>`
-|Compares a commit with its parent, the first unless `--parent` names another.
+|Git and Mercurial: compares a commit with its parent, the first unless `--parent` names another.
+`--parent` counts from 1 and requires `--commit`.
 
 |`--merge-base`
 |With `--rev-left`/`--rev-right`: compares their common ancestor with `--rev-right` (Git).
 
-|`--revision-scope full\|changed`
-|With two revisions: copies every file (`full`, the default) or only the changed ones (`changed`).
+|`--revision-scope <SCOPE>`
+|With `--rev-left`/`--rev-right` or `--commit`: keeps every file (`full`, the default) or only the
+files that differ (`changed`).
 
 |`--repo <DIR>`
-|With two revisions: the working copy's top folder; a relative path is taken inside it.
+|With `--rev-left`/`--rev-right` or `--commit`: the working copy's top folder; a relative path is
+taken inside it.
 
-|`--vcs git\|svn\|hg\|p4`
-|With two revisions: the version control system to read from (default: found from the path).
+|`--vcs <VCS>`
+|With `--rev-left`/`--rev-right` or `--commit`: the version control system to read from, `git`,
+`svn`, `hg` or `p4` (default: found from the path; Perforce must be named, or a `+//depot/...+` path
+given).
 |===
 
 .Folder comparisons
@@ -4958,7 +5149,7 @@ key is not in the same file (see <<remote-advanced>>).
 |`-f`, `--filter <MASK>`
 |Applies a filter mask, such as `*.c;*.h` or `!*.bak`, or a named filter given as `"[F] name"`.
 
-|`-m`, `--method <M>`
+|`-m`, `--method <METHOD>`
 |Sets the compare method: `full`, `quick`, `binary`, `date`, `datesize` or `size`.
 |===
 
@@ -4980,11 +5171,12 @@ key is not in the same file (see <<remote-advanced>>).
 |Formats JSON and XML before comparing.
 
 |`--structured`
-|In folder comparisons, treats JSON, XML, TOML and YAML files that have the same structure as
-identical.
+|In folder comparisons with the full-contents method, treats JSON, XML, TOML and YAML files that
+have the same structure as identical.
 
 |`--numeric-tolerance <AMOUNT>`
-|Treats numbers that are at most this far apart as equal.
+|Treats numbers that are at most this far apart as equal. A negative amount counts as positive;
+NaN and infinity are refused.
 
 |`--rules <NAME>`
 |Selects the compare rules file: a name from the rules folder, or the path of an `.oxrules` file.
@@ -5024,9 +5216,10 @@ A folder's patch holds every changed file that can be written as text and leaves
 others, each named on the error output: a file that is not text, such as a picture, a PDF or
 a workbook, as a `note:`; a text file whose changes cannot be written, such as one not in
 UTF-8, as an `error:`, which makes the run end with exit code `2`. The patch is written
-either way.
+either way. With three paths, a note says that no patch is written. Two binary files or images
+get no patch and no report.
 
-|`--patch-style <S>`
+|`--patch-style <STYLE>`
 |Sets the patch format: `normal`, `context` or `unified` (the default).
 
 |`--context <N>`
@@ -5046,6 +5239,9 @@ The default is 3.
 |Shows the whole files in a PDF report, rather than only the differences and their context.
 |===
 
+`--report-diffs`, `--report-hide-paths`, `--report-detail` and `--slideshow` apply only with
+`--report`; without it, each prints a note and does nothing.
+
 .Analysis
 [cols="2,3"]
 |===
@@ -5063,13 +5259,15 @@ With three files (left, base, right), lists what each side changed from the base
 the conflicts.
 
 |`--format <FORMAT>`
-|Sets the semantic format: `json`, `xml`, `toml` or `yaml`. Requires `--semantic`.
+|Sets the semantic format: `json`, `xml`, `toml` or `yaml` (also `yml`). Requires `--semantic`.
+Without it, the format comes from the first file's extension, or is JSON when that extension is
+none of these.
 
 |`--array-key <MEMBER>`
 |Pairs the objects in arrays by this member. Requires `--semantic`.
 
 |`--review-summary <SNAPSHOT>`
-|Summarizes the decisions in a saved `.oxmreview` folder review.
+|Summarizes the decisions in a saved `.oxmreview` folder review. Takes no other paths.
 
 |`--impact`
 |Lists where the changed files of two folders or baselines may be used.
@@ -5106,22 +5304,27 @@ Without this option, links are left alone.
 |`--yes`
 |Confirms that `--sync-apply`, or the sync jobs of `--job`, may replace and delete files in the
 destination, and that the jobs of `--job` may write reports and patches outside the job file's
-folder.
+folder. Without `--sync-apply` or `--job`, it is an error (exit code `2`).
 
 |`--sync-recover`
-|Undoes the folder synchronizations that did not finish.
+|Undoes the folder synchronizations that did not finish. Takes no paths.
 
 |`--merge-recover`
-|Undoes the automatic folder merges that did not finish and prints a JSON summary. Exit code 0:
-undone, or nothing to undo; 5: not everything could be undone.
+|Undoes the automatic folder merges that did not finish and prints a JSON summary (see
+<<scripting>>). Takes no paths. Exit code 0: undone, or nothing to undo; 5: not everything could be
+undone.
 
 |`--job <FILE>`
 |Runs the jobs of a job file in order and prints a JSON summary (see <<jobs>>).
-Takes no paths.
+Takes no paths and no options except `--yes`, `--dry-run` and `--lang`.
+
+|`--dry-run`
+|With `--job`: lists what each job would read and write, and runs nothing (see <<jobs>>).
 |===
 
-Use only one analysis option per run. Analysis options cannot be combined with `-o`, `--patch`,
-`--git-rev`, `--slideshow` or `--report-diffs`.
+Use one analysis mode per run: `--baseline-left`/`--baseline-right`, `--impact` and
+`--release-report` together are one mode, as are `--merge-plan` and `--validate-merge`. Analysis
+options cannot be combined with `-o`, `--patch`, `--git-rev`, `--slideshow` or `--report-diffs`.
 
 .Other options
 [cols="2,3"]
@@ -5146,13 +5349,27 @@ Use only one analysis option per run. Analysis options cannot be combined with `
 |`-h`, `--help`
 |Lists the options. `-h` gives a short summary.
 
+|`--geometry <GEOM>`
+|Sets the size of the window's inside and the position of its outer corner from the top left of
+the screen: `WIDTHxHEIGHT`, `+X+Y` or both, such as `1280x800+100+100`. `-geometry` is the same
+option.
+
 |`-V`, `--version`
 |Prints the version.
 |===
 
-On Windows, OxideMerge also accepts WinMerge-style switches, such as `/r`, `/f`, `/o`, `/dl`, `/dr`,
-`/wl` and `/wr`. Some WinMerge switches are ignored or not supported, so test your scripts before
-you rely on them.
+`--help` also lists options for testing OxideMerge itself (`--ui-test`, `--scenario`, `--theme`,
+`--window-size`, `--screenshot`, `--diff-screenshots`, `--diff-tolerance-ratio` and
+`--diff-tolerance-mean`); the {repo-url}/blob/main/docs/development.md[development guide]
+describes them.
+
+On Windows, OxideMerge also accepts WinMerge-style switches: `/r`, `/f`, `/o`, `/or`, `/dl`, `/dm`,
+`/dr`, `/wl`, `/wm`, `/wr`, `/t` and `/m` stand for `--recursive`, `--filter`, `--output`,
+`--report`, `--dl`, `--dm`, `--dr`, `--wl`, `--wm`, `--wr`, `--compare-as` and `--method`. A
+switch's value is the next argument (`/f *.c`, not `/f:*.c`) and is one of OxideMerge's values, such
+as `/m quick` or `/t text`. `/e`, `/u`, `/x`, `/s`, `/minimize`, `/maximize`, `/noninteractive`,
+`/noprefs`, `/ub`, `/fl`, `/fm` and `/fr` are ignored, so `/x` does not close the window when the
+files are identical. Any other `/word` is read as a path. Test your scripts before you rely on them.
 
 [[scripting]]
 === Scripting and exit codes
@@ -5169,10 +5386,11 @@ codes:
 
 |`1`
 |Differences were found.
-This code is also returned when a report or patch was written successfully.
+Writing a report or patch does not change the code.
 
 |`2`
-|An error occurred.
+|An error occurred. A folder comparison also returns `2` when an item could not be compared (its
+status is *Error*); the report is still written.
 With `--patch` for folders, this also means that the patch, which is still written, leaves out
 the changes of a text file it could not write, such as one not in UTF-8. A file that is not
 text, such as a picture, is left out of every text patch and does not change the exit code.
@@ -5232,10 +5450,31 @@ Other commands have exit codes of their own:
   given `-o`, opens a window and exits with `0` only when the result was finalized, and with `1`
   for a draft, a result written to since, or a window closed without finishing (see
   <<safe-merge>>). Here `1` means the conflict is still open, not that the files differ.
-* `--merge-recover` prints a JSON result like `--sync-recover`, with `status` `recovered` (exit `0`,
-  also when there was nothing to undo) or `recovery_required` (exit `5`, with the problem
-  `recovery_needed`, the paths that could not be put back in `messages`, and the journals kept in
-  `journals`).
+* `--merge-recover` prints a JSON result like `--sync-recover`. With nothing to undo, it prints
+  `{"status": "recovered", "changes": 0}` and exits with `0`. When a merged file was changed by
+  another program afterwards, the result is:
++
+[source,json]
+----
+{
+  "status": "recovery_required",
+  "problem": "recovery_needed",
+  "changes": 2,
+  "messages": [
+    "left-only-change.txt: Changed after the merge; left as it is."
+  ],
+  "journals": [
+    "…/merge-recovery/merge-Q7f3kD9xL2pW8nB4"
+  ]
+}
+----
++
+`status` is `recovered` (exit `0`) or `recovery_required` (exit `5`, with the problem
+`recovery_needed`). `changes` counts the files put back in this run. Each entry of `messages` is
+`PATH: REASON`, in the interface language: `PATH` is relative to the middle folder, or is the
+journal folder when the whole journal was refused, such as one written by a newer version.
+`journals` lists the journals kept, so that a later run can try again. Empty fields are left
+out.
 * The analysis commands use `0` to `3`; see <<analysis-command-line>>.
 
 When you script OxideMerge:
@@ -5265,18 +5504,30 @@ oxidemerge --cli -r build1 build2 --rules "Build logs"
 ----
 
 In a shell that uses `set -e`, save the exit code explicitly so that differences do not stop the
-script:
+script. This POSIX script, for a continuous integration step, compares the folder a build wrote
+(its argument) with the folder `expected`, without the options saved on the computer, and keeps an
+HTML report:
 
 [source,sh]
 ----
+#!/bin/sh
+set -eu
+OXIDEMERGE_CONFIG_DIR=$(mktemp -d)   # leave this computer's saved options out
+export OXIDEMERGE_CONFIG_DIR
+trap 'rm -rf "$OXIDEMERGE_CONFIG_DIR"' EXIT
 result=0
-oxidemerge --cli -r old-folder new-folder || result=$?
+oxidemerge -r expected "$1" --report diff.html || result=$?
 case "$result" in
   0) echo "No differences" ;;
-  1) echo "Differences found" ;;
+  1) echo "Differences found: see diff.html"; exit 1 ;;
   *) echo "Comparison failed" >&2; exit "$result" ;;
 esac
 ----
+
+Run with `/bin/sh`, it exits with `0` for identical folders, `1` with the report written for
+different ones, and `2` when a folder is missing. In PowerShell, read `$LASTEXITCODE` after the
+command instead. In `cmd`, `^` is the escape character, so write `HEAD~1` rather than `HEAD^` in
+revision arguments.
 
 [[jobs]]
 === Jobs
@@ -5323,55 +5574,79 @@ oxidemerge --job nightly.oxjob             # runs the first two jobs, refuses th
 oxidemerge --job nightly.oxjob --yes       # runs all three
 ----
 
+`--dry-run` prints each job's name, kind, inputs, rules, filter and outputs, and whether it needs
+`--yes`, then exits with `0`. It checks only that each field belongs to the job's kind: a value that
+is not allowed, a missing rules file or a missing input is found only when the job runs, and an
+unset `${env:NAME}` is left out of the list rather than reported.
+
 Sample recipes for release compares, configuration checks and measurement files live in
-`samples/jobs/`. Jobs are the reusable comparison recipes; named workspaces reopen tabs in the
+`samples/jobs/`. They name folders and files that are not included: copy a sample beside your own
+files and change its paths before you run it. Jobs are the reusable comparison recipes; named workspaces reopen tabs in the
 GUI, and `.oxmreview` holds review evidence separately.
 
 Each job is converted into the options of a command line and runs as that command line would, so a
-job and its command line give the same result. As on the command line, your saved options apply.
+job and its command line give the same result. As on the command line, your saved options apply,
+and a job can only turn a switch such as `ignore_case` on: `false` leaves your saved setting as it
+is. For a job that runs the same on every computer, set `OXIDEMERGE_CONFIG_DIR` to a folder of its
+own (see <<configuration>>).
 `--job` takes no paths and no other options except `--yes`, `--dry-run` and `--lang`; the options of each job are
 in the file.
 
 The file has these top-level fields:
 
-`version`:: Required; must be `1`. A file of a newer version is refused.
+`version`:: Required; must be the number `1` (not the text `"1"`). A file of a newer version is
+refused.
 `continue_on_error`:: When `false` (the default), the jobs after one that ends with an error
 (code 2 or higher) are not run. When `true`, every job runs.
-`jobs`:: The jobs, in order. A field that OxideMerge does not recognize is an error, so a
-misspelled name is never ignored.
+`jobs`:: The jobs, in order; the list must not be empty. A field that OxideMerge does not
+recognize is an error, so a misspelled name is never ignored.
 
-Every job has an optional `name`, which appears in the summary and in error messages, and a `kind`:
+The whole file is checked before the first job runs: that it is JSON, its `version`, that every
+field and `kind` is known, and the values of `report_detail`. Everything else, such as a field that
+does not belong to the job's kind, a variable, an option value, the rules and the inputs, is
+checked when that job's turn comes, after the jobs before it have run.
+
+Every job has an optional `name`, which appears in the summary and in error messages (`job 2` when
+it has none), and a `kind`:
 
 `compare` (the default):: Requires `left` and `right` (and `base` for a three-way comparison).
-Options: `recursive`, `report`, `report_diffs`, `report_hide_paths`, `slideshow`, `patch`,
-`patch_style`, `context`, `compare_as`. To compare a working file or folder with a revision of it,
-as `--rev` does, give `right` and `rev` instead of `left`: the revision is read from the repository
+Options: `recursive`, `report`, `report_diffs`, `report_hide_paths`, `report_detail`,
+`slideshow`, `patch`, `patch_style`, `context`, `compare_as`. To compare a working file or folder
+with a revision of it, as `--rev` does, give `right` and `rev` instead of `left` (and without
+`base`): the revision is read from the repository
 each time the job runs, and a folder leaves out what Git ignores in it. A revision name such as
 `HEAD~1` or a branch is looked up again on each run, so it may name a later commit than when the job
 was saved; give a commit hash to always compare with the same one. `right` must then be a local file
-or folder. *Save as job...* from a *Compare with revision* folder tab saves such a job.
+or folder. *Save as job...* writes such a job for a folder opened with *Compare with revision*; for a
+file, write it by hand (see <<jobs-in-the-program>>).
 `sync_plan`:: Writes a sync plan. Requires `source`, `destination`, `mode` (`mirror` or `update`)
 and `report` (the plan file).
 `sync`:: Plans and applies a synchronization in one step. Requires `source`, `destination`,
-`mode` and `"apply": true`; the run also needs `--yes`. A sync that would delete many items is
-refused unless the job has `"allow_large_deletion": true`. Both sync kinds accept
-`"copy_links": true` as the equivalent of `--sync-links`.
+`mode` and `"apply": true`; the run also needs `--yes`. It writes no `report`. A sync that would
+delete 50 or more items, or 10 or more that are at least a quarter of the destination's items, is
+refused unless the job has `"allow_large_deletion": true`. Both sync kinds always include
+subfolders, so they take no `recursive`, and accept `"copy_links": true` as the equivalent of
+`--sync-links`.
 
 All kinds also accept `filter`, `method`, `rules`, `whitespace`, `ignore_case`, `ignore_blank`,
 `ignore_eol`, `ignore_numbers`, `ignore_comments`, `prettify`, `structured` and `numeric_tolerance`,
 and the compare kind also accepts `page_size`, `portrait`, `unified` and `whole_file` for a `.pdf`
-report. These fields have the same meanings as the command-line options of the same names. A field
-that does not fit the kind, such as `apply` in a compare job, is an error. For server paths, all
+report. These fields have the same meanings and values as the command-line options of the same
+names; `whitespace` is `--ignore-ws` (`compare`, `change` or `all`) and `copy_links` is
+`--sync-links`. A field that does not fit the kind, such as `apply` in a compare job, is an error. For server paths, all
 kinds accept `ssh_key`, `trust_fingerprint`, `proxy`, `ftp_active`, `client_cert` and `client_key`,
 which correspond to `--ssh-key`, `--trust-fingerprint`, `--proxy`, `--ftp-active`, `--client-cert`
 and `--client-key` (see <<remote-command-line>>). A `sync` job whose `destination` is a server path
 writes the changes back to the server.
 
-Paths, including `rules`, are relative to the folder of the job file unless they are absolute paths,
-URLs or server paths. In paths and in `rules`, `${env:NAME}` is replaced with the environment
-variable `NAME`, and `${input:NAME}` with `OXIDEMERGE_INPUT_NAME` if that is set, otherwise
-`NAME`. An unset name is an error. Nothing else is expanded, and a job file names no command and no
-shell. Comparing a file that one of your unpackers reads (see <<unpackers>>) runs that unpacker, as
+Paths are relative to the folder of the job file unless they are absolute paths, URLs or server
+paths; `report` and `patch` are always files on this computer, so a URL there names a file beside
+the job. `rules` is the name of a compare rules set in the rules folder, unless it is an absolute
+path, a path with a folder in it, or the name of an `.oxrules` file beside the job. In paths, in `rules` and in the key and certificate
+fields, `${env:NAME}` is replaced with the environment variable `NAME`, and `${input:NAME}` with
+`OXIDEMERGE_INPUT_NAME` if that is set, otherwise `NAME`. An unset name, and any other `+${...}+`
+such as `${HOME}`, is an error; `~` and `$HOME` are kept as they are written. A job file names no
+command and no shell. Comparing a file that one of your unpackers reads (see <<unpackers>>) runs that unpacker, as
 any comparison does.
 
 A job writes its report or patch as a new file or over a plain file, never through a symbolic link.
@@ -5380,10 +5655,15 @@ A report or patch outside the job file's folder, such as `../report.html` or a p
 replace your files.
 
 `--job` prints a JSON summary. Its `exit_code` is the worst of the jobs' exit codes, and it is also
-the exit code of the run. Each entry of `jobs` has the `name`, the `kind` and the `exit_code`, plus
-an `error` when the job failed and, for a sync job, the same `sync` result that `--sync-apply`
-prints. `not_run` lists the jobs skipped after a failure, and `stopped` is `true` when the run was
-stopped in the program:
+the exit code of the run: for a compare job `0`, `1` or `2` as on the command line, for a
+`sync_plan` job `0` (nothing to do) or `1` (changes), and for a sync job the codes of
+`--sync-apply` (`0`, `2`, `4` or `5`; see <<scripting>>). Each entry of `jobs` has the `name`, the
+`kind` and the `exit_code`, plus an `error` when the job failed and, for a sync job, the same `sync`
+result that `--sync-apply` prints. `not_run` lists the jobs skipped after a failure, and `stopped`
+is `true` when the run was stopped in the program; both are left out otherwise. Every error is also
+printed on the error output. A file that fails the checks before the first job prints only the
+error and exits with `2`, with no summary. The summary and the error messages always show full
+paths, even when a report hides them:
 
 [source,json]
 ----
@@ -5405,7 +5685,7 @@ Create and run job files from the OxideMerge window as well.
 
 *File → Projects and jobs → Save as job...* saves the active folder comparison as a job file. The
 job records the compared folders, the filter, the compare method, the compare rules file and the
-comparison options that are turned on, so it compares exactly as the tab does. Choose what the job
+comparison options that are turned on, so with your settings it compares as the tab does. Choose what the job
 does:
 
 * *Compare and write a report*: the report file is relative to the job file, and its extension
@@ -5415,9 +5695,13 @@ does:
   update. The job has `"apply": true`; *Allow deleting many files* adds
   `"allow_large_deletion": true`.
 
-Select *Store paths relative to the job file* if you want to move the job and its folders together.
-Only a comparison of two folders can be saved as a sync job. A comparison of a revision, a web page
-or an archive works on temporary copies, so it cannot be saved as a job.
+Select *Store paths relative to the job file* if you want to move the job and its folders together;
+otherwise the paths are absolute.
+Only a comparison of two folders on disk can be saved as a sync job. A folder opened with *Compare
+with revision* is saved as a compare job with the working folder as `right` and the revision as
+`rev`, not the revision's temporary copy: each run reads that revision from the repository again.
+Two revisions, a web page or an archive are compared through temporary copies, so they cannot be
+saved as a job.
 
 *File → Projects and jobs → Run job...* runs a job file and lists how each job ended. Click *Open*
 to open the report or plan that a job wrote, or *Compare* to open its folders in a tab. *Open* is
@@ -5437,7 +5721,8 @@ OxideMerge waits for it to finish before it quits.
 == Integrating with other tools
 
 Configure Git, Subversion, Mercurial, or Perforce to open OxideMerge for diffs and merges, and add
-OxideMerge to your file manager. To compare a revision inside OxideMerge, see <<git-revision>>.
+OxideMerge to your file manager. To compare a revision inside OxideMerge, see <<git-revision>> and
+<<two-revisions>>.
 
 [[git]]
 === Git
@@ -5595,7 +5880,8 @@ To compare a file with its checked-out base revision, run `svn diff --diff-cmd o
 
 At Subversion's conflict prompt, choose *l* (launch), or run `svn update --accept launch`.
 Subversion marks the conflict as resolved when OxideMerge exits with code 0, that is, when the
-merged file changed. Closing the window without saving leaves it unresolved.
+merge was finalized (see <<safe-merge>>). A draft, or closing the window without finishing, leaves
+it unresolved.
 
 ==== Mercurial
 
@@ -5695,7 +5981,7 @@ P4MERGE=oxidemerge (enviro)
 ----
 +
 The text in parentheses shows where p4 found each value: `(enviro)` for `p4 set` on macOS and Linux,
-`(set)` for `p4 set` on Windows, and `(config '...')` for a `P4CONFIG` file. A value with nothing
+`(set)` for `p4 set` on Windows, and `+(config '...')+` for a `P4CONFIG` file. A value with nothing
 after it comes from an environment variable, which takes precedence over `p4 set`. If a line names
 another tool, change the value where it is set.
 
@@ -5862,10 +6148,11 @@ To merge a conflict:
 +
 .The P4V Resolve dialog
 image::p4v-resolve.png[P4V Resolve dialog with Run Merge Tool]
-. Resolve each conflict, click *Save result* and close the window. The result file that P4V passes
+. Resolve each conflict, click *Finalize merge*, and close the window once the merge bar says
+  *Finalized*. The result file that P4V passes
   already contains P4V's own conflict markers; saving replaces them. *Yours* is your workspace file
-  itself rather than a copy, so make your changes in the middle pane: anything that you save in the
-  left pane is written to your workspace file immediately.
+  itself rather than a copy; the arguments above open it read-only (`--wl`), so make your changes
+  in the middle pane.
 . In the Resolve dialog, click *Accept Merged*, and then click *Yes* when P4V asks whether to
   replace the file with the merged result. The dialog still shows the conflict count from before the
   merge; P4V does not read the result again until you accept it. Check the result first: OxideMerge
@@ -6267,6 +6554,22 @@ The import replaces preferences, updates custom files with matching names, and k
 immediately. Restart OxideMerge to load imported language packs. Open tabs stay open.
 Enable imported unpacker commands in Options after reviewing them.
 
+What the import checks and keeps:
+
+* The whole file is checked before anything is written: its format version (only files from this
+  version of the format are read), the preferences, and every file name and size (at most 32 MiB
+  each and in all). A file that fails is refused and nothing changes.
+* The current session and, unless the history was included, the current history stay as they are.
+  Passwords are never saved, so none are transferred, and the `known_hosts` and `known_certs`
+  files and the recovery folders are not part of the file.
+* If writing fails partway, the files already written are put back and the settings are as they
+  were. If even that fails, the message names the folder (`settings-restore-*`) that holds the old
+  settings.
+* The backup holds the previous `config.json` and the previous contents of each custom file the
+  import replaced (numbered, with their places listed in `files.json`). There is no command to restore it: copy
+  the files back by hand while OxideMerge is closed. A later import removes the backups of earlier
+  ones, so only the latest is kept.
+
 [[configuration]]
 === Configuration files
 
@@ -6291,6 +6594,14 @@ The configuration folder also contains these folders:
 * `Rules`: compare rules files.
 * `Filters`: WinMerge `.flt` filter files.
 * `Languages`: added or changed language packs.
+* `themes`: theme files exported from the theme editor (see <<theme-editor>>).
+* `recovery`: snapshots of unsaved work (see <<recovery>>).
+* `sync-recovery` and `merge-recovery`: journals of folder synchronizations and automatic folder
+  merges that did not finish (see <<operation-history>>).
+* `settings-backup-*`: the settings as they were before each import (see <<settings-transfer>>).
+
+Do not delete the recovery folders to fix a problem: they hold what is needed to undo an unfinished
+operation. Discard an entry in *Tools → Operation History...* instead.
 
 === Portable and separate configurations
 
@@ -6416,19 +6727,59 @@ their own: in a text comparison, kbd:[←] and kbd:[→] still move the caret.
 == Troubleshooting
 
 Fix common problems when you install, start, compare, merge, or save with OxideMerge. Each entry
-names a symptom, states the cause when known, and gives steps to resolve it.
+names a symptom, then gives what applies to it:
+
+* _Cause:_ why it happens, when that is known.
+* _Check:_ how to confirm that this is the cause.
+* _Solution:_ what to do.
+* _Limitation:_ what OxideMerge cannot do about it.
 
 On errors, read the message and note any path it names. Before you retry a merge or save, check the
-destination, free disk space, permissions, and whether another program changed the file.
+destination, free disk space, permissions, and whether another program changed the file. Do not
+delete the recovery folders in the settings folder to get past an error: they hold what is needed
+to undo an unfinished operation (see <<configuration>>).
 
+[[ts-symptoms]]
+=== Finding your symptom
+
+[cols="3,2",options="header"]
+|===
+|Symptom |Where to look
+
+|A file opens as the wrong kind of comparison |<<ts-results>>
+|Differences that do not matter, or files that look the same but differ |<<ts-results>>
+|Characters look wrong or show as boxes |<<ts-results>>, <<ts-install>>
+|Table records or lines that moved are shown as removed and added |<<ts-results>>
+|A document, spreadsheet or other file is not read |<<ts-results>>
+|Folder items show *Error* or *Not compared* |<<ts-results>>
+|Large files are slow or use a lot of memory |<<ts-performance>>
+|A pane cannot be edited, or a save is refused or fails |<<ts-editing>>
+|A file changed by another program |<<ts-editing>>, <<ts-merging>>
+|A merge can only be saved as a draft, or stays unresolved in version control |<<ts-merging>>
+|An automatic folder merge or a synchronization did not start, or was interrupted |<<ts-merging>>
+|Signing in to a server fails, or reading revisions fails |<<ts-remote>>
+|The settings are lost, refused or not saved |<<ts-settings>>
+|The app does not start, or looks wrong |<<ts-install>>
+|===
+
+[[ts-install]]
 === Installation and startup
 
-Install, first-run, permission, desktop integration, and file-manager entry issues.
+Install, first-run, permission, display, font, and file-manager entry issues.
 
 macOS refuses to open the app::
+_Cause:_ The app is signed ad hoc and not notarized, so macOS blocks a downloaded copy the first
+time.
++
+_Check:_ The package came from the GitHub release page, and its SHA-256 digest matches the one
+listed there (`shasum -a 256 oxidemerge-*-macos-universal.dmg`).
++
 _Solution:_ Try to open the app once, then choose *Open Anyway* in *System Settings → Privacy &
 Security*. Alternatively, remove the download flag in Terminal:
 `xattr -dr com.apple.quarantine /Applications/OxideMerge.app`.
++
+CAUTION: Remove the flag only from a copy whose digest you checked. It turns off the macOS check
+for that app.
 
 macOS asks for access to a folder::
 _Cause:_ macOS asks once before OxideMerge reads Desktop, Documents, Downloads, removable volumes or
@@ -6442,6 +6793,17 @@ _Solution:_ Make the AppImage executable with `chmod +x`. If the message mention
 with `--appimage-extract-and-run`. If no window opens, start the AppImage from a terminal to see
 the message. If it says the window needs the system's X11 or Wayland client libraries, install the
 packages it names, for example `libx11-6 libx11-xcb1 libxcb1` on Ubuntu.
+
+The program stops at once with `GLIBC_2.xx not found`::
+_Cause:_ The AppImage needs glibc 2.28 or newer, and the TAR.GZ packages need a newer glibc than
+RHEL 8 has.
++
+_Check:_ `ldd --version` shows the system's glibc version.
++
+_Solution:_ On RHEL 8 and similar systems, use the AppImage rather than the TAR.GZ archive.
++
+_Limitation:_ Systems with an older glibc, such as RHEL 7 and CentOS 7, cannot run the release
+packages.
 
 The window stays empty or does not open on Linux::
 _Cause:_ OxideMerge draws with OpenGL, which needs a working graphics driver. A virtual machine, for
@@ -6465,6 +6827,26 @@ _Cause:_ File dialogs use the XDG desktop portal.
 _Solution:_ Install `xdg-desktop-portal` and the portal for your desktop, such as
 `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`.
 
+Characters show as empty boxes::
+_Cause:_ None of the fonts in use has those characters.
++
+_Solution:_ Install a font that has them, such as Noto Sans CJK for Chinese, Japanese or Korean on
+Linux, or choose another *Interface font* or *Code font* in *Options → General*. Fonts installed
+while OxideMerge runs are listed and used within a few seconds.
+
+Text is too small or too large::
+_Cause:_ By default, both fonts follow the desktop's font settings.
++
+_Solution:_ Set the size of the *Interface font* (menus, dialogs, lists and toolbars) and of the
+*Code font* in *Options → General*. *View → Zoom* (kbd:[Ctrl+{plus}] and kbd:[Ctrl+-]) changes the
+code font by one point, and *Reset Zoom* goes back to the desktop's size.
+
+The colors do not follow the system's light or dark appearance::
+_Check:_ *Theme* in *Options → General*.
++
+_Solution:_ Choose *Match system*, the default. *Light* and *Dark* keep their appearance whatever
+the system uses.
+
 The file manager entries are missing::
 _Solution:_ On Windows 11, look under *Show more options*.
 +
@@ -6473,15 +6855,10 @@ folder, add them again from the new program.
 +
 On Linux, restart the file manager (for example, `nautilus -q`) to see new entries.
 
-The settings are not saved::
-When OxideMerge cannot save the settings, it tells you why.
-+
-_Solution:_ Check that the configuration folder (see <<configuration>>) is writable and that the
-disk is not full.
-
+[[ts-editing]]
 === Editing and saving
 
-Read-only panes, encoding, and failed saves or copies.
+Read-only panes, encoding, changed files, and failed saves or copies.
 
 A pane cannot be edited::
 _Cause:_ The pane is read-only for one of these reasons:
@@ -6494,7 +6871,15 @@ _Cause:_ The pane is read-only for one of these reasons:
   is one that stays read-only, such as a signed package.
 * It is a JSON or XML file shown formatted. To edit and merge it, turn off *Format JSON and XML
   before comparing*.
+* It is a revision read from version control (see <<two-revisions>>).
 --
+
+A file is not saved because it is read-only on disk::
+_Cause:_ The file is marked read-only. OxideMerge does not replace a file that the system marks as
+read-only, even when its folder would allow it.
++
+_Solution:_ Save it under another name with *File → Save as*, or clear the read-only mark in your
+file manager and save again.
 
 A file cannot be saved because of its encoding::
 _Cause:_ The encoding cannot represent some characters in the edited text.
@@ -6506,16 +6891,58 @@ place first.
 
 A save or copy fails, but the file is writable::
 _Cause:_ OxideMerge must also be able to create and replace a temporary file in the same folder (see
-<<saving-files>>).
+<<saving-files>>). For a symbolic link, that is the folder of the file it points to.
 +
-_Solution:_ Check the folder permissions and the free space, and look for programs that lock the
-file. OxideMerge reports the failure rather than writing over the original.
+_Check:_ The message names the file (_Could not write_). Look at the folder's permissions and free
+space, and for programs that hold the file open.
++
+_Solution:_ Fix what blocks the folder, or save under another name. OxideMerge reports the failure
+rather than writing over the original.
 +
 IMPORTANT: Keep the comparison open until you have saved your edits successfully.
 
+Changes that another program made were lost when you saved::
+_Cause:_ Saving does not check the file again. A change made while the OxideMerge window stayed in
+front, or one you dismissed with *Ignore*, is replaced (see <<tracking-edits>>).
++
+_Solution:_ If *Keep a .bak copy when saving over a file* was on, the content from before your save
+is in `<name>.bak`. Otherwise, restore the file from version control or a backup.
++
+_Limitation:_ Changes are noticed by the modification time, when the OxideMerge window becomes
+active again. A change that keeps the time as it was is not noticed.
+
+[[ts-results]]
 === Comparison results
 
-Unexpected matches or mismatches, missing files, read errors, and folder auto-merge.
+Unexpected comparison types, matches or mismatches, missing files, and read errors.
+
+A file opens in the wrong comparison type::
+_Cause:_ With *Compare as* set to *Automatic*, the type comes from the names and the first bytes of
+the files (see <<compare-types>>). For example, a zero byte in the first 8 KB makes a binary
+comparison, and HTML files open as web pages.
++
+_Solution:_ Choose the type with *Compare as* in the dialog, *Compare → Compare as* in the open tab,
+or `-t` on the command line.
+
+Characters look wrong::
+_Cause:_ A file without a byte order mark that is not valid UTF-8 is read in the encoding that
+OxideMerge guesses from its bytes. A short file, or one that mixes encodings, can be guessed wrong.
++
+_Check:_ The footer below the pane names the encoding in use.
++
+_Solution:_ Choose the right encoding in the footer: OxideMerge reads the file again with it. Check
+the text before you edit or save. To compare files in different encodings by their text, turn on
+*Ignore code page differences*.
+
+Many differences do not matter::
+_Cause:_ Line endings, whitespace, letter case, comments, the order of keys and reformatting all
+count as differences unless an option or a rule ignores them.
++
+_Solution:_ Turn on the comparison options that fit (see <<compare-options>>), such as *Ignore line
+endings*, or add compare rules (see <<compare-rules>>). For JSON, XML, YAML and TOML, the semantic
+view compares values and structure rather than text (see <<semantic>>).
++
+_Limitation:_ Ignored differences are still in the files: saving writes the text as it is.
 
 Files look identical, but their bytes are different::
 _Cause:_ Depending on its options and the compare rules, a text comparison can ignore some
@@ -6524,6 +6951,33 @@ differences on purpose.
 _Solution:_ Check the options for whitespace, case, line endings, encoding and comments, and check
 the compare rules. To check that files are exactly the same, use a binary comparison, or the *Binary
 contents* folder method.
+
+Lines that moved are shown as removed and added::
+_Check:_ *Detect moved lines* in the comparison options (see <<compare-options>>).
++
+_Solution:_ Turn it on.
++
+_Limitation:_ A line counts as moved only when the same line, as the comparison options read it,
+is part of another difference on the other side. A line that was moved and also edited is shown as
+removed and added.
+
+Table records show as removed and added instead of changed::
+_Cause:_ By default, records are paired by their position, so a sorted, inserted or removed record
+moves all the records after it.
++
+_Solution:_ Pair the records by a key column, such as `id`, with *Match rows by* (see
+<<table-keys>>). Turn on *Ignore row order* when the order does not matter.
++
+_Limitation:_ A key repeated on one side, or an empty key, leaves records unpaired or ambiguous;
+*Next ambiguous row* goes through them.
+
+A document, spreadsheet or other file is not read::
+_Cause:_ OxideMerge reads only the formats listed in xref:supported-formats.md[Supported formats].
+Other files are compared as text or as bytes. A scanned PDF without a text layer has no text to
+compare.
++
+_Solution:_ Convert the file to a supported format, use an unpacker plugin that converts it to text
+(see <<unpackers>>), or compare it as binary.
 
 Files are missing from a folder comparison::
 _Solution:_ Check the filter, *Skip hidden files and folders*, *Include subfolders* and the *Show*
@@ -6537,16 +6991,189 @@ _Cause:_ OxideMerge could not read the file. The message names the file.
 +
 _Solution:_ Check the permissions of the file. On macOS, also check the folder access described
 above.
-
-Automatic folder merge does not start, or merges nothing::
-_Solution:_ Turn on *Include subfolders* and *Include contents of unique subfolders*, and let the
-comparison finish.
 +
-If a file changed after the comparison, nothing is merged and the file is listed. If a change fails
-during the merge, OxideMerge attempts to undo all changes made so far. If restoration fails, it
-keeps the recovery copies and shows their location for manual restoration. Refresh the comparison
-and review the merge plan again.
+_Limitation:_ An error is never counted as identical, so the folder that holds the file is not
+shown as identical either.
 
+Items show *Not compared*, or a folder shows *Folder not compared*::
+_Cause:_ The comparison was stopped before it reached the items, or *Include subfolders* is off.
++
+_Solution:_ Turn on *Include subfolders* if you need the folder's contents, and compare again
+(kbd:[F5]) to let the comparison finish.
+
+[[ts-merging]]
+=== Merging and finalizing
+
+Drafts, exit codes, changed inputs, and folder merges or synchronizations that did not finish.
+
+A merge result can only be saved as a draft::
+_Cause:_ The merge bar names each reason before it saves the draft (see <<safe-merge>>):
++
+--
+* _conflicts not resolved_: go to each conflict with *Next conflict*, then take a side, edit the
+  result, or choose *Mark resolved*.
+* _conflict markers in the result_: a line that starts with `<<<<<<<` and a later one that starts
+  with `>>>>>>>` are still in the result. Remove them.
+* _changed since opened_: another program changed an input that the result does not replace.
+  Reload it to see what changed, then choose *Use changed inputs*.
+* _invalid JSON_, TOML, YAML or XML, with the parser's message: correct the syntax where the message
+  says.
+--
++
+_Solution:_ Deal with each reason, then choose *Finalize merge*. *Verify* checks the result again
+without saving anything.
++
+_Limitation:_ A finalized result has no open conflict, no markers and a valid syntax. It is not
+proof that the merged program or document is correct: review it and run your project's checks.
+
+A save reports that the merge result was not saved::
+_Cause:_ *Save all*, or saving while you close, reached a merge that is waiting for an answer on its
+own tab, such as whether to overwrite an input or to save a draft (_confirm the save on that tab
+first_).
++
+_Solution:_ Go to that tab, answer the question on its merge bar, and save again.
+
+Version control still lists the file as unresolved::
+_Cause:_ OxideMerge exited with code 1: the result was saved as a draft, was not saved, was saved
+under another name, or was changed after it was finalized (see <<safe-merge>>).
++
+_Check:_ Before you close the window, the merge bar says *Finalized*.
++
+_Solution:_ Start the merge tool again, finish the merge, and choose *Finalize merge*. P4V does not
+read the exit code: choose *Accept Merged* only once the bar says *Finalized*.
++
+_Limitation:_ Three files compared without `-o`, and a conflict file, always exit with code 0.
+
+An automatic folder merge does not start, or merges nothing::
+_Cause:_ The merge changes nothing and lists the reason when:
++
+--
+* an item changed after the comparison (_compare again (F5) before merging_);
+* an item would be written outside the middle folder, or its `.bak` copy would replace a compared
+  file;
+* the middle folder's volume does not have room for the merged files and the copies of the files
+  they replace;
+* the settings folder, which holds the merge's journal, cannot be found.
+--
++
+_Solution:_ Turn on *Include subfolders* and *Include contents of unique subfolders*, let the
+comparison finish, and deal with each item listed. Then compare again and review the merge plan.
+
+An automatic folder merge or a synchronization was interrupted::
+_Cause:_ OxideMerge ended during the operation (a crash, a forced quit, a power cut), or a change
+failed and could not be undone.
++
+_Check:_ *Tools → Operation History...* lists each unfinished operation with its folders and how
+many of its steps were done (see <<operation-history>>).
++
+_Solution:_ Choose *Recover* to undo what the operation did, or *Discard* to keep the folders as
+they are. A script can run `oxidemerge --merge-recover` or `oxidemerge --sync-recover` instead.
+Undoing can be repeated: what is already back is skipped, and a file changed since is left as it is
+and listed.
++
+_Limitation:_ Until you choose, the folders of an unfinished synchronization cannot be synchronized
+again. Discarding a folder merge leaves its undo folder, whose location the history shows, for you
+to delete.
+
+[[ts-remote]]
+=== Servers and revisions
+
+Signing in, server identity, uploads, and revisions read from version control.
+
+Signing in to a server fails::
+_Cause:_ The message says which way of signing in failed: the user name and password, the private
+key (_check the key file, its passphrase, and that the server accepts it_), or the SSH agent.
++
+_Check:_ Sign in with `sftp` from a terminal with the same user and key. For the SSH agent,
+`ssh-add -l` lists the keys it holds.
++
+_Solution:_ Correct the user name, the password or the key, or choose another way to sign in. When
+OxideMerge tried your SSH keys without asking, as for an `sftp://` path, and they failed, the dialog
+opens so that you can enter the password.
++
+_Limitation:_ Passwords stay in memory only and are never saved.
+
+OxideMerge refuses to connect because the server's key or certificate changed::
+_Cause:_ The key or certificate no longer matches the one remembered, or your known hosts file marks
+it `@revoked`. This happens when a server is reinstalled or gets a new self-signed certificate, but
+it can also mean that someone is between you and the server.
++
+_Check:_ Ask the server's administrator for the new fingerprint.
++
+_Solution:_ Only when you are sure, remove the server's old line from the file the message names:
+OxideMerge's own `known_hosts` or `known_certs`, next to its settings file, or your
+`~/.ssh/known_hosts`, with `ssh-keygen -R host`. Then connect again, and compare the fingerprint
+before you choose *Trust and connect*.
++
+_Limitation:_ OxideMerge never offers to accept a changed key: it refuses, as `ssh` does.
+
+Saving to a server is refused::
+_Cause:_ The server's file changed or disappeared after you fetched it, or, over SFTP, the path is a
+symbolic link (_is a symbolic link, so it is left unchanged_).
++
+_Solution:_ Your edits stay in the tab. Save them to a local file with *File → Save as*, fetch the
+server's version again, and merge the two. For a link, fetch the file the link points to and edit
+that.
+
+Reading a revision fails, or stops after 600 seconds::
+_Cause:_ OxideMerge never answers a sign-in question from the version-control tool: Git reads only
+the local repository and never connects, Mercurial reads the local repository (an extension such as
+`largefiles` may still contact a server), and Subversion and Perforce are run so that they fail
+rather than wait for a password; for Subversion over ssh, only while `SVN_SSH` is not set. A
+compare of two revisions still being read after 600 seconds is stopped; *Compare with revision*
+has no time limit.
++
+_Check:_ The message names the tool's error, for example _Perforce: not signed in to the server
+(run p4 login)_. Run the same tool in a terminal to see more.
++
+_Solution:_ For Git or Mercurial, get the revision into the local repository first (`git fetch`,
+`hg pull`). For Subversion and Perforce, sign in with `svn` or `p4 login` first. For a very large folder, compare a
+smaller part of it.
++
+_Limitation:_ A revision that cannot be read, or a stopped capture, is an error, never an identical
+result. The time-out message is in English. Stopping a capture ends `git`, `svn`, `hg` or `p4` at
+once, but a program that one started, such as a Git filter, may go on until it finishes.
+
+[[ts-settings]]
+=== Settings
+
+Settings that are lost, not saved, or not imported.
+
+The settings are not saved::
+When OxideMerge cannot save the settings, it tells you why.
++
+_Solution:_ Check that the configuration folder (see <<configuration>>) is writable and that the
+disk is not full.
+
+The settings were reset to the defaults::
+_Cause:_ OxideMerge could not read the settings file, so it saved it as `config.json.bad` and
+started with the default settings.
++
+_Solution:_ Correct the JSON in `config.json.bad`, then put it back as `config.json` while
+OxideMerge is closed.
+
+OxideMerge uses other settings than you expect::
+_Cause:_ The environment variable `OXIDEMERGE_CONFIG_DIR`, or an `oxidemerge.json` file next to the
+program, chooses another settings file (see <<configuration>>).
++
+_Check:_ *Help & Shortcuts* shows the location of the settings file in use.
++
+_Solution:_ Remove the variable or the file, or move your settings there.
+
+A settings import is refused, or undone::
+_Cause:_ The file is checked before anything is written: a file from another version of the
+format, settings that cannot be read, or a file name or size that is not allowed refuses the
+import, and nothing changes. When writing fails partway, the files already written are put back.
++
+_Solution:_ Export the settings again with the same version of OxideMerge as the one you import
+into, and import that file.
+If the message says that putting the files back failed, copy the files from the
+`settings-restore-*` folder it names back by hand.
++
+_Limitation:_ An import cannot be undone with a command. The `settings-backup-*` folder of the
+latest import holds the previous settings (see <<settings-transfer>>).
+
+[[ts-web]]
 === Web pages
 
 Web comparisons that omit content you see in a browser.
@@ -6559,6 +7186,7 @@ included.
 The status bar counts the resources that could not be downloaded, and the resources that were
 skipped because they are on this computer or on a private network.
 
+[[ts-performance]]
 === Performance
 
 Slow comparisons and high memory use on large files.

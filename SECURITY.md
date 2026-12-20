@@ -113,18 +113,29 @@ The following are **trusted**, because they configure what OxideMerge runs:
   quotes nothing in a Windows file name is special, and the name can't contain a quote to
   end them. Quotes written around `${file}` are dropped, as they would pair with these and
   leave the path unquoted.
-- **Git configuration** (repository, user and system), including checkout/smudge filters.
-  Git revision comparisons honor these filters, so configured filter commands can execute
-  with your permissions. Repository attributes select configured filters; attributes alone
-  do not define executable commands. Git LFS and custom filters may download content or
-  otherwise access the network. Compare revisions only with Git configuration you trust.
-- **Mercurial and Subversion configuration**, when you compare with a revision: Mercurial
-  reads the repository's `.hg/hgrc`, whose hooks, extensions and decode filters can run
-  commands, and Subversion its own configuration. The list of recent revisions, which
-  *Compare with revision* reads by itself while you type a path, tells Mercurial to skip
-  the repository's `.hg/hgrc` (Mercurial 5.4 or later), so browsing to a downloaded
-  repository runs nothing from it. Only clicking *Compare* reads the repository with its
-  configuration.
+- **Your own and the system Git configuration**, including checkout and smudge filters.
+  When OxideMerge reads a Git revision, the filters defined there run with your
+  permissions, and may access the network. The filters a repository defines in its own
+  configuration do not run: OxideMerge clears them, except Git LFS, which it runs as
+  `git-lfs` when that is installed, with downloads turned off, so a file missing from the
+  local LFS store shows as its pointer. For every `git` it starts, OxideMerge also turns off
+  hooks, the file system monitor, askpass and SSH commands, credential helpers and signing
+  programs, and allows no transport, so a repository's configuration cannot run them and Git
+  does not connect to a server. Attribute conversions (`text`, `eol`, `ident`,
+  `working-tree-encoding`) still apply. A revision that starts with `-` is refused.
+- **Mercurial, Subversion and Perforce configuration**, when you compare with a revision or
+  compare two revisions: Mercurial reads the repository's `.hg/hgrc`, whose hooks,
+  extensions and decode filters can run commands and access the network. Subversion reads
+  its own configuration and follows the `svn:externals` of the revision, which can name
+  other repositories. Perforce reads its own settings (`p4 set`, and `P4CONFIG` files above
+  the folder it runs in). `svn` runs with `--non-interactive`, and OxideMerge sets
+  `SVN_SSH` to `ssh -o BatchMode=yes` when you have not set it, so ssh does not ask for a
+  password; an `SVN_SSH` or tunnel of your own may still ask on the terminal. None of these
+  tools is given a password: they use only the sign-ins they have stored. The list of
+  recent revisions, which *Compare with revision* reads by itself while you type a path,
+  tells Mercurial to skip the repository's `.hg/hgrc` (Mercurial 5.4 or later), so browsing
+  to a downloaded repository runs nothing from it. Only clicking *Compare* reads the
+  repository with its configuration.
 - **Compare rules and filter files** in the configuration folder.
 - **Project files** (`.oxmproj`, `.winmerge`) only name paths and compare options; they
   can't name commands.
@@ -132,15 +143,24 @@ The following are **trusted**, because they configure what OxideMerge runs:
   expand `${env:NAME}` and `${input:NAME}` (`OXIDEMERGE_INPUT_NAME`, then `NAME`); nothing
   else is expanded, and a job never names a shell command.
 
-OxideMerge also starts `git` for Git revisions and conflict files, `svn` and `hg` for
-Subversion and Mercurial revisions, `locale` on Linux to find a UTF-8 locale for `svn`,
+OxideMerge also starts `git` for Git revisions and conflict files, `git-lfs version` to
+find Git LFS, `svn`, `hg` and `p4` for Subversion, Mercurial and Perforce revisions
+(Perforce runs only `p4 where`, `p4 files` and `p4 print`), `locale` on Unix systems other
+than macOS to find a UTF-8 locale for `svn`,
 and the system's file opener when you choose *Open with associated application* or *Show
 in file manager*. On Windows files are opened through the shell's file associations, and
 Explorer gets the path to show in quotes; neither goes through `cmd`.
 
+Revisions are copied to the system temporary folder (folders named `oxidemerge-rev-…` and
+similar). Links in a copy that point outside it are removed, and a copy is limited to 8 GB
+and 500,000 files. The files of a compare of two revisions are marked read-only. A copy is
+deleted when its comparison closes, or, when the command line opened it, when OxideMerge
+exits; after a crash it stays in the temporary folder.
+
 OxideMerge has no application telemetry. Its own downloads are for the web addresses you
-compare and the resources those pages name. Git LFS, configured Git filters and unpacker
-commands can also access the network under their own configuration.
+compare and the resources those pages name. Filters from your own or the system Git
+configuration, Mercurial extensions, Subversion externals and unpacker commands can also
+access the network under their own configuration.
 
 ## Dependencies
 

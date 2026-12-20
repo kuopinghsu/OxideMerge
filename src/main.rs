@@ -154,7 +154,7 @@ struct Cli {
     #[arg(short = 'r', long)]
     recursive: bool,
     /// File filter: wildcard mask (e.g. "*.c;*.h;!*.bak") or "[F] <filter name>"
-    #[arg(short = 'f', long)]
+    #[arg(short = 'f', long, value_name = "MASK")]
     filter: Option<String>,
     /// Folder compare method
     #[arg(short = 'm', long, value_enum)]
@@ -163,16 +163,16 @@ struct Cli {
     #[arg(short = 't', long = "compare-as", value_enum)]
     kind: Option<KindArg>,
     /// Merge output file (middle pane in 3-way, right pane in 2-way)
-    #[arg(short = 'o', long)]
+    #[arg(short = 'o', long, value_name = "PATH")]
     output: Option<PathBuf>,
     /// Description of the left side
-    #[arg(long)]
+    #[arg(long, value_name = "TEXT")]
     dl: Option<String>,
     /// Description of the middle side
-    #[arg(long)]
+    #[arg(long, value_name = "TEXT")]
     dm: Option<String>,
     /// Description of the right side
-    #[arg(long)]
+    #[arg(long, value_name = "TEXT")]
     dr: Option<String>,
     /// Title of a side, given once per path in the same order (as diff -L, which Subversion and
     /// other version control systems pass); --dl, --dm and --dr take precedence
@@ -197,7 +197,7 @@ struct Cli {
     #[arg(long)]
     wr: bool,
     /// Whitespace handling
-    #[arg(long, value_enum)]
+    #[arg(long, value_name = "MODE", value_enum)]
     ignore_ws: Option<WsArg>,
     #[arg(long)]
     ignore_case: bool,
@@ -226,10 +226,10 @@ struct Cli {
     rules: Option<String>,
     /// Write a report without opening the GUI: folder compares as .html, .pdf, .csv, .txt or
     /// .xml, text compares as side-by-side .html, as .pdf or as .xml
-    #[arg(long)]
+    #[arg(long, value_name = "FILE")]
     report: Option<PathBuf>,
     /// Page size of a .pdf report
-    #[arg(long, value_enum, default_value = "a4")]
+    #[arg(long, value_name = "SIZE", value_enum, default_value = "a4")]
     page_size: PageArg,
     /// Portrait pages in a .pdf report (landscape otherwise)
     #[arg(long)]
@@ -295,12 +295,12 @@ struct Cli {
     #[arg(long, value_enum, value_name = "VCS")]
     vcs: Option<VcsArg>,
     /// Write a patch file without opening the GUI
-    #[arg(long)]
+    #[arg(long, value_name = "FILE")]
     patch: Option<PathBuf>,
-    #[arg(long, value_enum, default_value = "unified")]
+    #[arg(long, value_name = "STYLE", value_enum, default_value = "unified")]
     patch_style: PatchArg,
     /// Context lines for context/unified patches and .pdf reports
-    #[arg(long, default_value_t = 3)]
+    #[arg(long, value_name = "N", default_value_t = 3)]
     context: usize,
     /// Compare in the console only: print differences, exit code 0 = identical, 1 = different, 2 = error
     #[arg(long)]
@@ -361,21 +361,21 @@ struct Cli {
     #[arg(long)]
     impact: bool,
     /// folder:PATH, git:REV:PATH or review:SIDE:PATH (zero-based snapshot side)
-    #[arg(long, requires = "baseline_right")]
+    #[arg(long, value_name = "SPEC", requires = "baseline_right")]
     baseline_left: Option<String>,
-    #[arg(long, requires = "baseline_left")]
+    #[arg(long, value_name = "SPEC", requires = "baseline_left")]
     baseline_right: Option<String>,
     /// Write an opt-in release baseline report (.json/.html/.xml)
-    #[arg(long)]
+    #[arg(long, value_name = "FILE")]
     release_report: Option<PathBuf>,
     /// Flag changed baseline paths containing this literal substring; repeatable
-    #[arg(long)]
+    #[arg(long, value_name = "TEXT")]
     important_path: Vec<String>,
     /// Keep this added baseline path added rather than a suspected rename with edits; repeatable
     #[arg(long, value_name = "PATH")]
     split_rename: Vec<String>,
     /// User interface language code (en, zh-TW, zh-CN, ja, ko, de, fr, es, ru, pt-BR, it, ...)
-    #[arg(long)]
+    #[arg(long, value_name = "CODE")]
     lang: Option<String>,
     /// List available languages
     #[arg(long)]
@@ -388,13 +388,13 @@ struct Cli {
     #[arg(long)]
     unregister_shell: bool,
     /// Remember a path as the left side for a later compare (Explorer integration)
-    #[arg(long)]
+    #[arg(long, value_name = "PATH")]
     select_left: Option<PathBuf>,
     /// Remember a path as the middle side for a later 3-way compare (Explorer integration)
-    #[arg(long)]
+    #[arg(long, value_name = "PATH")]
     select_middle: Option<PathBuf>,
     /// Compare a path with the side(s) remembered by --select-left and --select-middle
-    #[arg(long)]
+    #[arg(long, value_name = "PATH")]
     compare_to: Option<PathBuf>,
     /// Explorer's Compare entry: compares all items selected together, or one item like --compare-to
     #[arg(long, hide = true)]

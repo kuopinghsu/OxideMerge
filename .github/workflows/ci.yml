@@ -1,9 +1,10 @@
 # Commits to main are checked once a day, not one by one: the daily run looks at what changed
 # since the last daily run that passed, and runs only the checks those changes can affect (see
-# the `changes` job): the Linux x64 checks for code, the document tests for the READMEs, the
-# changelog and the documents in docs/ (`make docs-check`), and dependency checks for
-# Cargo.toml, Cargo.lock and deny.toml. A change to this workflow runs all three; one to
-# anything else, such as the PDFs or the packaging scripts, runs none of them. The dependency checks run every day, for advisories
+# the `changes` job and scripts/classify-changes.sh): the Linux x64 checks for code, the
+# document tests and the HTML render of the guides for the READMEs, the changelog and the
+# documents in docs/ (`make docs-check`), and dependency checks for Cargo.toml, Cargo.lock and
+# deny.toml. A change to this workflow runs all three; one to anything else, such as the PDFs or
+# the packaging scripts, runs none of them. The dependency checks run every day, for advisories
 # published since. Pull requests are not checked; start a run by hand to check a branch.
 # Release-tag pushes and manual runs check Windows x64/Arm64, Linux x64/Arm64
 # and macOS. Release tags build packages automatically; manual runs build them
@@ -75,6 +76,13 @@ jobs:
         if: github.ref_type == 'tag'
         run: bash scripts/release-latest.sh --check "$GITHUB_REF_NAME"
 
+      # The daily run decides from the files changed since the last daily run that passed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'schedule'
+        with:
+          sparse-checkout: scripts/classify-changes.sh
+          sparse-checkout-cone-mode: false
+
       - name: Classify the changed files
         id: classify
         env:
@@ -99,27 +107,11 @@ jobs:
             all "Cannot compare $BASE with $HEAD"
           count=$(jq '.files | length' compare.json)
           [ "$count" -lt 300 ] || all "$count files changed"
-          code=false docs=false
-          while IFS= read -r f; do
-            echo "$f"
-            case "$f" in
-              .github/workflows/ci.yml) code=true docs=true ;;
-              Cargo.toml | Cargo.lock) code=true ;;
-              deny.toml) ;;
-              # Read by i18n::tests and core::job::tests: the documents, and the pictures and
-              # files they link to. The PDFs and their theme are made from the guides.
-              docs/dist/* | docs/pdf/*) ;;
-              README.md | README_zh-TW.md | CHANGELOG.md | SECURITY.md | samples/README.md | \
-                docs/*) docs=true ;;
-              scripts/gui-smoke.sh | scripts/release-latest.sh) code=true ;;
-              # Notes on the test files; no test reads them.
-              samples/web/README.md | tests/fixtures/*/README.md) ;;
-              # Used only by release-tag jobs, by hand, or not by a check at all.
-              scripts/* | docker/* | .github/* | LICENSE | \
-                Makefile | .gitignore | .gitattributes | .vscode/* | .claude/*) ;;
-              *) code=true ;;
-            esac
-          done < <(jq -r '.files[] | .filename, (.previous_filename // empty)' compare.json)
+          # Both names of a renamed file count. The script lists the files in the log.
+          result=$(jq -r '.files[] | .filename, (.previous_filename // empty)' compare.json |
+            bash scripts/classify-changes.sh)
+          code=$(sed -n 's/^code=//p' <<<"$result")
+          docs=$(sed -n 's/^docs=//p' <<<"$result")
           # The dependency checks run every day, for advisories published since the last run.
           out "$code" "$docs" true
 
@@ -1101,37 +1093,41 @@ jobs:
 
   # deny.toml lists the licenses allowed and the advisories reviewed. New advisories appear
   # without any change here, so outside of release tags they warn instead of failing.
-  # The tests that read the documents (make docs-check), for a change to those alone: the
-  # Linux job runs them with the others whenever code changed too.
+  # The user guides rendered as HTML, which fails on an Asciidoctor warning (scripts/docs-html.sh),
+  # and the tests that read the documents (make docs-check). The Linux job runs those tests with
+  # the others whenever code changed too, so they run here only for a change to documents alone.
   docs:
     name: Documents
     needs: changes
-    if: needs.changes.outputs.docs == 'true' && needs.changes.outputs.code != 'true'
+    if: needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install build dependencies
+      # The Asciidoctor version the user guide PDF job pins.
+      - name: Install Asciidoctor and build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libgl1-mesa-dev
+          sudo apt-get install -y --no-install-recommends ruby pkg-config libxkbcommon-dev libgl1-mesa-dev
+          sudo gem install --no-document asciidoctor:2.0.26
+
+      - name: Render the user guides
+        run: bash scripts/docs-html.sh
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        if: needs.changes.outputs.code != 'true'
         with:
           toolchain: stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: needs.changes.outputs.code != 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Document tests
-        run: >-
-          cargo test --locked --bin oxidemerge -- --exact
-          i18n::tests::english_and_chinese_documents_keep_the_same_structure
-          i18n::tests::documents_link_to_files_and_anchors_that_exist
-          i18n::tests::documents_name_the_version_in_cargo_toml
-          core::job::tests::a_job_without_a_kind_compares_as_the_readme_example_shows
+        if: needs.changes.outputs.code != 'true'
+        run: make docs-check
 
   dependencies:
     name: Dependencies

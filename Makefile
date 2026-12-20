@@ -44,7 +44,7 @@ DIST_DIR    := dist/$(DIST_NAME)
 
 .PHONY: all help build release opt-size run run-release demo demo-text demo-3way demo-3way-merge demo-3way-folder demo-conflict \
         demo-web demo-web-text demo-web-headings demo-web-tables \
-        test docs-check gui-smoke ui-smoke ui-baselines ci-baselines bench bench-quick docker-test check check-platforms lint deny release-check fmt fmt-check ci install uninstall shell-register shell-unregister \
+        test docs-check docs-html docs-links gui-smoke ui-smoke ui-baselines ci-baselines bench bench-quick docker-test check check-platforms lint deny release-check fmt fmt-check ci install uninstall shell-register shell-unregister \
         languages dist appimage user-guide user-guide-pdf update-snapshots clean
 
 # Print through Make so the help text is literal in every shell.
@@ -70,7 +70,11 @@ OxideMerge $(VERSION) - make targets
   demo-web-tables   Web page compare of tables: changed cells, rows and columns
   test              Run the unit, window and command line tests
   docs-check        Document tests only: EN/zh-TW structure, local links,
-                    anchors and pictures, versions, the README job example
+                    anchors and pictures, versions, JSON examples, options
+  docs-html         User guides as HTML pages in target/docs-html to look at;
+                    an Asciidoctor warning fails it (needs asciidoctor)
+  docs-links        Fetch the other sites the documents link to: by hand,
+                    before a release (needs a network and curl)
   gui-smoke         Open real windows for each primary compare mode
                     (needs a display or Xvfb)
   ui-smoke          Same as gui-smoke
@@ -171,10 +175,27 @@ test:
 DOC_TESTS := i18n::tests::english_and_chinese_documents_keep_the_same_structure \
              i18n::tests::documents_link_to_files_and_anchors_that_exist \
              i18n::tests::documents_name_the_version_in_cargo_toml \
+             i18n::tests::documents_show_json_that_the_program_reads_or_writes \
+             i18n::tests::documents_name_the_programs_own_options \
+             i18n::tests::user_guides_show_the_pictures_the_screenshot_script_takes \
+             i18n::tests::ci_runs_the_document_checks_for_each_kind_of_change \
+             i18n::tests::the_feature_register_names_code_and_tests_that_exist \
              core::job::tests::a_job_without_a_kind_compares_as_the_readme_example_shows
+# The user guides' script for continuous integration, run with the built program (not on
+# Windows).
+DOC_CLI_TESTS := the_user_guides_ci_script_tells_identical_different_and_failed_apart
 
 docs-check:
 	$(CARGO) test --locked --bin $(BIN) -- --exact $(DOC_TESTS)
+	$(CARGO) test --locked --test cli -- --exact $(DOC_CLI_TESTS)
+
+# The guides as HTML pages, with their pictures, to look at before a release.
+docs-html:
+	"$(HOST_BASH)" scripts/docs-html.sh
+
+# The links to other sites, which docs-check does not fetch; only a missing page fails it.
+docs-links:
+	"$(HOST_BASH)" scripts/check-links.sh
 
 gui-smoke: release
 	"$(HOST_BASH)" scripts/gui-smoke.sh "$(RELEASE_BIN)"

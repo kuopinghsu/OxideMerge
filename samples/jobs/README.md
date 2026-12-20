@@ -1,6 +1,10 @@
 # Sample comparison jobs (`.oxjob`)
 
 These recipes use the existing OxideMerge job format. Paths are relative to the job file’s folder.
+The folders and files they name are not included, so every sample exits with code 2 as it is:
+copy a sample beside your own files and change its paths first. `verify-config.oxjob` also names
+the compare rules set `Default`, which a new installation does not have; create it, or change
+`rules` to the name or path of your own rules (`""` for none).
 
 | File | Scenario |
 |---|---|
@@ -8,7 +12,8 @@ These recipes use the existing OxideMerge job format. Paths are relative to the 
 | `verify-config.oxjob` | Compare configuration with blank/EOL ignored |
 | `measurement-files.oxjob` | Compare structured measurement data with numeric tolerance |
 
-Preview without running:
+Preview without running. The preview checks only that each field belongs to its job's kind; a
+missing input, a missing rules set or an unset variable is found when the job runs:
 
 ```sh
 oxidemerge --job samples/jobs/compare-releases.oxjob --dry-run

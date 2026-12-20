@@ -824,6 +824,8 @@ mod tests {
             "HEAD",
         );
         v.start_compare();
+        // *Save as job...* takes the tab: the job does not need its copy of the revision.
+        assert!(!v.job_needs_copies(&[temp.path()]));
         let template = v.as_job(&cfg);
         assert_eq!(template.left, None, "not the temporary copy");
         assert_eq!(template.right, Some(repo.display().to_string()));

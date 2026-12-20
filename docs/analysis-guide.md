@@ -241,10 +241,15 @@ attributes are unordered and child order, text whitespace and comments count.
 Type-aware dependency analysis (a name is matched to what a file imports by name, not
 resolved through types, methods or re-exports), semantic path ignore rules, moving array
 elements or merging conflicting structured changes automatically, schema validation of a
-merged result, and cryptographic reviewer identity are not provided. Git checkout/export
-cancellation waits for the existing trusted Git provider to return; capture limits are
-checked after export. External Git filters may execute/download as explained in
-SECURITY.md. No native-language dependency graph or API compatibility rules are
+merged result, and cryptographic reviewer identity are not provided. Stopping a revision
+capture ends the `git`, `svn`, `hg` or `p4` process at once, but a process that one started,
+such as a Git filter, may run on until it finishes. A Git folder revision is checked against the
+capture limits before it is written, from the sizes Git stores, apart from Git LFS files, which
+are stored as small pointers and checked after they are written. A Subversion or Mercurial folder
+export is checked after it is written, and a Perforce one after each file. A single file of any
+of them is stopped as soon as it passes the limits. Filters from your own and the system
+Git configuration run; a repository's own filters do not, and Git LFS downloads nothing (see
+[SECURITY.md](../SECURITY.md)). No native-language dependency graph or API compatibility rules are
 implemented. Every bundled language pack has every interface string; the translations
 were machine-assisted and have not been reviewed by native speakers. See
 [benchmarks](benchmarks.md) for comparison-engine measurement methods and recorded
@@ -256,7 +261,8 @@ What a check of a merge establishes, from weakest to strongest, and what it does
   A draft may still hold open conflicts or conflict markers, or come from inputs that
   changed after they were opened.
 - *Finalized* (three-way text merge) means saved with no open conflict, no conflict
-  markers and every input unchanged since it was opened, and, for a result whose
+  markers and every input it does not replace unchanged since it was opened (the input
+  the result is saved over, such as the base without `-o`, is not checked), and, for a result whose
   extension names JSON (`.json`, `.jsonc`, `.geojson`, `.har`, `.ipynb`), TOML, YAML
   (`.yaml`, `.yml`) or XML (`.xml`, `.svg`, `.xaml`, `.xsd`, `.xsl`, `.xslt`, `.plist`,
   `.csproj`, `.vbproj`, `.fsproj`, `.props`, `.targets`, `.resx`, `.config`, `.wsdl`,
@@ -268,7 +274,7 @@ What a check of a merge establishes, from weakest to strongest, and what it does
   builds or runs the result.
 - *Verify* on the merge bar checks the result as it is, unsaved edits included, for open
   conflicts, markers, changed inputs and the syntax above, and writes nothing. Its
-  *Export evidence…* writes the SHA-256 of each input when it was opened and now, and of
+  *Export evidence...* writes the SHA-256 of each input when it was opened and now, and of
   the result, with the resolutions and what the check found. It records what was
   checked, not that the merge is correct.
 - *Merge Verification* and `--validate-merge` compare saved bytes with the automatic

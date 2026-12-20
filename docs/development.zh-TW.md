@@ -77,10 +77,12 @@ macOS 與 Linux 的程式位於 `target/release/oxidemerge`，Windows 則為
 | `make fmt-check` | 檢查 Rust 程式碼格式；`make fmt` 會自動修正格式。 |
 | `make check` | 依目前的建置設定，對所有目標執行型別檢查。 |
 | `make lint` | 執行 Clippy，並將警告視為錯誤。 |
-| `make test` | 執行單元測試、介面測試與指令列測試。 |
-| `make docs-check` | 只執行讀取文件的測試：結構、本機連結、錨點與圖片、版本。請參閱[文件檢查](#文件檢查)。 |
+| `make test` | 執行單元測試、介面測試與命令列測試。 |
+| `make docs-check` | 只執行讀取文件的測試：結構、本機連結、錨點與圖片、版本、JSON 範例、選項。請參閱[文件檢查](#文件檢查)。 |
+| `make docs-html` | 將兩份使用者指南轉譯為 HTML 頁面以供檢視；Asciidoctor 發出任何警告即失敗。 |
+| `make docs-links` | 連線檢查文件中指向其他網站的連結。請在發行前手動執行。 |
 | `make deny` | 執行與 CI 相同的相依套件檢查：授權、禁用、來源與安全公告（`cargo deny check`）。它會先更新 Cargo 保存的 crates.io 索引，因為 cargo-deny 從那裡找出已撤回的版本，卻從不更新它。 |
-| `make release-check` | 執行 CI 打包標籤前的檢查：標籤必須與 `Cargo.toml` 中的版本相符，且 `CHANGELOG.md` 有該版本的說明與發行日期。 |
+| `make release-check` | 執行 CI 打包標籤前的檢查：標籤必須與 `Cargo.toml` 中的版本相符，`CHANGELOG.md` 有該版本的說明與發行日期，且文件已不再將該版本標示為尚未發行。 |
 | `make ci` | 依序執行 `check`、`lint`、`test` 與 `deny`；`HEAD` 有 `Cargo.toml` 中該版本的標籤時，也會執行 `release-check`。 |
 | `make gui-smoke` | 建置發行版本、開啟實際視窗，並檢查比較結果。 |
 | `make docker-test` | 在 Docker 容器中執行 Linux 檢查，並使用實際的測試伺服器。請參閱 [Docker 測試環境](#docker-測試環境)。 |
@@ -140,7 +142,7 @@ DejaVu Sans 字型。指令碼會自動下載所需的 Noto Sans CJK 字型。�
   中的隨機測試也會產生差異、合併與修補案例進行驗證。
 - **介面操作：** 在沒有顯示器的情況下操作實際的檢視畫面，涵蓋選單、編輯、拖放檔案與儲存結果。
   視窗測試失敗時，會將詳細資訊寫入 `target/gui-tests/<test>.txt`。
-- **指令列行為：** `tests/cli.rs` 中的測試會執行程式，檢查結束代碼、報告、修補檔與錯誤訊息。
+- **命令列行為：** `tests/cli.rs` 中的測試會執行程式，檢查結束代碼、報告、修補檔與錯誤訊息。
 
 測試使用獨立的設定資料夾，不會變更您的設定。其他不應影響設定的測試，也可以將 `OXIDEMERGE_CONFIG_DIR`
 指向另一個資料夾。部分網頁測試會啟動本機 HTTP 伺服器，因此測試環境必須允許程式監聽本機網路連接埠。
@@ -201,15 +203,41 @@ cargo test --locked i18n::
   `https://github.com/kuopinghsu/OxideMerge/blob/main/…` 的連結，會當作它所指的本機檔案檢查。
   每份 AsciiDoc 文件中的每個錨點只能定義一次；
 - 兩份使用者指南的 `:revnumber:` 都是 `Cargo.toml` 中的版本，且 `CHANGELOG.md` 有該版本的段落；
+- 每個 JSON 範例都符合它所示範的格式：程式能無誤讀取的工作檔或比較規則檔、能匯入的佈景主題檔，或
+  `--job` 與 `--merge-recover` 的輸出，且不含程式不會寫出的鍵。範例前註明是範例檔
+  （緊接在前的 `` `samples/…` ``）時，內容必須與該檔案相同；`samples/` 中的工作檔與比較規則檔也會讀取；
+- 文件中提到的每個 `--選項` 都是本程式的選項，或測試中列出的其他程式的選項（Git、Subversion、cargo 等）；
+  `--help` 顯示的每個選項，兩份使用者指南都有說明。`CHANGELOG.md` 只讀取 `Cargo.toml` 中版本的段落，
+  因為較舊的段落記載的是當時的選項名稱；
+- 兩份使用者指南以相同的順序顯示相同的圖片，各自取自該語言的資料夾；`docs/images/en/` 與
+  `docs/images/zh-TW/` 中的每張圖片都有顯示，且都是 `scripts/doc-screenshots.sh` 會拍攝的圖片，或三張以手動
+  拍攝的 P4V 圖片；兩份讀我檔案顯示相同的圖片；
+- 使用者指南中供持續整合使用的指令碼，以 `/bin/sh` 和測試建置的程式執行時，會以 `0`、`1`（並寫出報告）
+  與 `2` 結束；
+- 每日的持續整合執行，在只變更文件、只變更圖片、只變更功能比較、重新命名，以及同時變更程式碼時，
+  都會選擇執行文件檢查（`scripts/classify-changes.sh`）；
+- [功能佐證清冊](feature-evidence.md)的每一列都有已知的狀態、列出存在的原始檔與測試，並連結到說明它的
+  位置；沒有測試的列標示為 *unverified*；
 - 讀我檔案中的工作範例可以當作工作執行。
 
 ```sh
 make docs-check
 ```
 
-這些測試不會連線到其他網站、不會轉譯指南，也無法判斷圖片是否仍是最新的。失敗時會指出檔案、行號與
-連結；請修正連結，或修正它所指向的標題或錨點。若要重新命名有其他地方連結到的標題，請加上明確的錨點，
-而不要讓連結失效。
+指令碼與持續整合的測試只在 Linux 與 macOS 上執行。這些測試不會連線到其他網站，也無法判斷圖片是否仍與
+目前的程式相符。失敗時會指出檔案、行號與問題所在：請修正文件，或修正連結所指向的標題或錨點。若要重新命名
+有其他地方連結到的標題，請加上明確的錨點，而不要讓連結失效。文件示範其他程式的選項，或加入手動拍攝的
+圖片時，請將它加入測試中對應的清單。
+
+另有兩項檢查在發行前手動執行：
+
+- `make docs-html` 會將兩份使用者指南連同圖片轉譯為 HTML 頁面，放在 `target/docs-html/docs/`；
+  Asciidoctor 發出任何警告（例如表格損壞，或交互參照指向不存在的錨點）即失敗。請開啟頁面檢視較長的標題、
+  較寬的表格與圖片，也請在較窄的視窗中檢視。需要 `asciidoctor`（`gem install asciidoctor`）。持續整合的
+  *Documents* 工作會在文件變更時執行它。
+- `make docs-links` 會連線到文件中指向的其他網站。只有網站表示頁面不存在（404 或 410）時才會失敗；
+  逾時、受到流量限制或拒絕指令碼存取的網址會列為未檢查，請在瀏覽器中開啟確認。指向本儲存庫自身檔案的
+  連結由 `make docs-check` 檢查，因為它們可能還沒有推送。
 
 ### 隨機測試
 
@@ -365,8 +393,11 @@ highlight、貼圖與標記快取，以減輕多大型分頁的記憶體；文�
 ### Docker 測試環境
 
 在任何裝有 Docker 的電腦上（包括 Mac），都可以執行 `scripts/docker-test.sh`（或 `make docker-test`）
-來檢查 Linux。容器定義於 [docker/Dockerfile](../docker/Dockerfile)，會執行 Clippy、完整測試、
-發行版本建置，以及在 Xvfb 上的指令列與視窗檢查；測試與持續整合相同，以發行模式建置。
+來檢查 Linux。容器定義於 [docker/Dockerfile](../docker/Dockerfile)，會執行 Clippy（`-D warnings`）、完整測試、
+發行版本建置，以及在 Xvfb 上的命令列與視窗檢查；測試與持續整合相同，以**發行**模式建置。這與在主機桌面上執行
+`make test` 不同：`make test` 是**除錯**建置，不會執行 Clippy；而 Plasma 或 GNOME 工作階段使用的字型、DPI
+與縮放，也可能與容器的 Debian Bookworm + Noto + Xvfb 環境不同，因此對版面敏感的視窗測試可能在一邊失敗、
+在另一邊通過。
 測試以一般使用者身分執行。容器也會啟動實際的伺服器（[docker/servers.sh](../docker/servers.sh)），
 並安裝 Subversion 與 Mercurial，執行一般 `cargo test` 會略過的測試：
 
@@ -396,7 +427,7 @@ Cargo 以離線方式執行，使用已下載到 `~/.cargo/registry` 的套件�
 | 觸發時機 | 執行內容 |
 | --- | --- |
 | 每天在 `main` 上，台北時間 17:00（UTC 09:00） | 執行自上次通過的每日執行以來的變更可能影響的檢查（請參閱下一個表格），以及相依套件檢查。 |
-| 推送發行標籤 | 在 Windows x64 與 Arm64、Linux x64 與 Arm64，以及 macOS 上執行 Clippy、完整測試、建置發行版本，並檢查指令列與視窗行為，同時產生及驗證所有套件，完成後發布版本。 |
+| 推送發行標籤 | 在 Windows x64 與 Arm64、Linux x64 與 Arm64，以及 macOS 上執行 Clippy、完整測試、建置發行版本，並檢查命令列與視窗行為，同時產生及驗證所有套件，完成後發布版本。 |
 | 手動執行 | 在您選擇的分支上執行與發行標籤相同的檢查。開啟 `packages`（預設開啟）時也會產生並驗證所有套件，但不會發布；開啟 `stress_cases` 或 `benchmarks` 可執行更多隨機測試案例或效能測試。 |
 
 合併請求不會自動檢查。若要檢查某個分支，請從 Actions 分頁手動執行，或使用 GitHub 命令列工具：
@@ -406,13 +437,13 @@ gh workflow run ci.yml --ref <branch>
 ```
 
 每日執行會將 `main` 與上次通過的每日執行所用的提交比較。某天失敗時，隔天會連同之後的提交再檢查一次。
-`changes` 工作會依變更的檔案決定執行內容：
+`changes` 工作會以 `scripts/classify-changes.sh` 依變更的檔案決定執行內容，其中的各種情況由一項文件測試檢查：
 
 | 變更的檔案 | 執行內容 |
 | --- | --- |
-| 程式碼：`src/`、`tests/`、`lang/`、`samples/`、`assets/`、`images/`、`build.rs`、`build_info.rs`、`Cargo.toml`、`Cargo.lock`、`scripts/gui-smoke.sh`，以及最後一列未列出的任何檔案 | 在 Linux x64 上執行 Clippy、完整測試、建置發行版本，並檢查指令列與視窗行為。 |
-| 只有 `README.md`、`README_zh-TW.md`、`CHANGELOG.md`、`SECURITY.md`、`samples/README.md`，或 `docs/dist/` 與 `docs/pdf/` 以外的 `docs/` 檔案，沒有程式碼 | 只執行讀取文件的測試（[文件檢查](#文件檢查)）。 |
-| `.github/workflows/ci.yml` | 以上兩者。 |
+| 程式碼：`src/`、`tests/`、`lang/`、`samples/`、`assets/`、`images/`、`build.rs`、`build_info.rs`、`Cargo.toml`、`Cargo.lock`、`scripts/gui-smoke.sh`，以及最後一列未列出的任何檔案 | 在 Linux x64 上執行 Clippy、完整測試、建置發行版本，並檢查命令列與視窗行為。 |
+| `README.md`、`README_zh-TW.md`、`CHANGELOG.md`、`SECURITY.md`、`samples/README.md`、`docs/dist/` 與 `docs/pdf/` 以外的 `docs/` 檔案（包括圖片）、`scripts/doc-screenshots.sh` 或 `scripts/docs-html.sh` | 將使用者指南轉譯為 HTML，並執行讀取文件的測試（[文件檢查](#文件檢查)）；同時變更了程式碼時，這些測試由 Linux 工作與其他測試一起執行。 |
+| `.github/workflows/ci.yml`、`scripts/classify-changes.sh` | 以上兩者。 |
 | `docs/dist/` 與 `docs/pdf/`（PDF 及其佈景主題）、`LICENSE`、`Makefile`、`docker/`、`scripts/` 與 `.github/` 中的其他檔案、`samples/web/README.md`，以及 `tests/fixtures/` 中的 README | 除相依套件檢查外不執行任何檢查。 |
 
 沒有新的提交時，只執行相依套件檢查。無法列出變更的檔案時（尚無通過的每日執行、強制推送移除了該次執行的提交，
@@ -440,8 +471,8 @@ gh workflow run ci.yml --ref <branch>
   基本用戶端函式庫（`libX11`、`libX11-xcb`、`libxcb`、`libwayland-client`）。每個套件都帶有 AppStream
   中繼資料（`assets/oxidemerge.appdata.xml`），供軟體中心與 AppImageHub 使用；系統缺少這些基本函式庫而無法開啟視窗時，
   OxideMerge 會指出要安裝哪些套件（AppRun 會告訴它缺少哪些）。兩種處理器架構都會在 Ubuntu 22.04、AlmaLinux 8 與 AlmaLinux 8.4 上檢查：
-  先在沒有這些基本函式庫時，確認視窗啟動會指出要安裝的套件、指令列則不會；
-  再只安裝這些基本函式庫，檢查函式庫載入與指令列行為，最後加裝 Xvfb 與 Mesa 檢查視窗啟動。
+  先在沒有這些基本函式庫時，確認視窗啟動會指出要安裝的套件、命令列則不會；
+  再只安裝這些基本函式庫，檢查函式庫載入與命令列行為，最後加裝 Xvfb 與 Mesa 檢查視窗啟動。
   在 Ubuntu 上，還會以系統的 `libxkbcommon`（但沒有 `libxkbcommon-x11`）再檢查一次視窗啟動，並驗證桌面項目檔與
   AppStream 中繼資料。AlmaLinux 8.4 取自其封存庫，內含 Mesa 20.3，
   因此在其上的視窗啟動會以軟體繪製器檢查下方的 glutin 修補；若其 Mesa 為 21 或更新版本，
@@ -567,6 +598,8 @@ SHA-1，PDF 必須完整。之後會將 `SHA256SUMS` 與套件一併發布。
 | `README.md`、`README_zh-TW.md` | 附連結的簡短概覽；不放其他文件沒有的細節 |
 | `docs/development.md`、`docs/development.zh-TW.md` | 建置、測試、持續整合與版本發布 |
 | `SECURITY.md` | 信任的外部程式、憑證，以及如何回報安全性漏洞 |
+| `docs/terminology.md` | 介面標籤以外的英文與繁體中文用語對照 |
+| `docs/feature-evidence.md` | 讀我檔案提到的每項功能：是否已發行、背後的程式碼與測試、說明它的章節，以及尚待處理的文件問題 |
 
 ### 功能變更時
 
@@ -580,9 +613,13 @@ SHA-1，PDF 必須完整。之後會將 `SHA256SUMS` 與套件一併發布。
 5. 若評等可能改變，請在功能比較中新增附日期的修訂說明。只有在查閱其他產品目前的文件後，才能修改該產品
    的欄位，並記錄所查閱的版本。評等描述的是已發布的版本；只在 `main` 上的內容請寫在說明中，並標示為
    尚未發行。
-6. 更新因這次變更而不再正確的圖片（`make update-snapshots` 請參閱[視窗測試](#視窗測試)），
+6. 若讀我檔案提到的功能有新增、變更或移除，請更新[功能佐證清冊](feature-evidence.md)中的該列：狀態、
+   程式碼、測試與說明它的位置。
+7. 更新因這次變更而不再正確的圖片（`make update-snapshots` 請參閱[視窗測試](#視窗測試)），
    `docs/images/en/` 與 `docs/images/zh-TW/` 中的檔名要相同。
-7. 執行 `make docs-check`。
+8. 執行 `make docs-check`。使用者指南有變更時，可用 `make docs-html` 查看轉譯結果。
+
+合併請求會列出這些步驟（[合併請求範本](../.github/pull_request_template.md)）。
 
 讀我檔案與使用者指南描述的是 `main`。差異會造成影響時，請明確說明（如讀我檔案中關於尚未發行版本的提示），
 而不要留下使用最新發行版本的使用者無法重現的說法。
@@ -592,6 +629,7 @@ SHA-1，PDF 必須完整。之後會將 `SHA256SUMS` 與套件一併發布。
 - 句子簡短直接，並在規則所在之處說明每個例外。
 - 描述程式做了什麼，而不是說它比其他產品好。
 - 命令列選項、路徑、檔案格式、JSON 鍵與程式碼在各語言中都保持原樣。
+- 兩種語言都使用[用語對照](terminology.md)中的用語；選單、按鈕與選項名稱一律照抄 `lang/*.json`。
 - 範例只使用虛構的檔案：文字與圖片中都不要出現家目錄、使用者名稱、伺服器、憑證或私人儲存庫。
 - 說明檢查無法確認的事項：能解析的合併結果不代表能建置，空白的影響報告也不能證明沒有任何影響。
 
@@ -636,10 +674,15 @@ AppImage 一律用於 Linux，所以依 AppImage 的命名慣例，檔名只標�
 
 1. 修改 `Cargo.toml` 中的 `version`，再執行 `cargo build` 更新 `Cargo.lock`。
 2. 檢查 `CHANGELOG.md` 中 `0.9.13` 的段落，將標題中的 `Unreleased` 改為 `YYYY-MM-DD`
-   格式的發行日期。將兩份使用指南開頭的 `:revnumber:` 與 `:revdate:` 改為該版本與日期，GitHub 會顯示這兩項。
-3. 執行 `make fmt-check ci`，並以 `scripts/release-notes.sh 0.9.13` 檢查發行說明。執行
-   `make user-guide-pdf`，讓 `docs/dist/` 中的指南顯示新版本。確認讀我檔案、功能比較與支援的格式頁面
-   已不再將此版本的功能標示為尚未發行（請參閱[文件維護](#文件維護)）。
+   格式的發行日期。將兩份使用者指南開頭的 `:revnumber:` 與 `:revdate:` 改為該版本與日期，GitHub 會顯示這兩項。
+3. 執行 `make fmt-check ci`，並以 `scripts/release-notes.sh 0.9.13` 檢查發行說明。接著檢查文件
+   （請參閱[文件維護](#文件維護)）：
+   - 從兩份讀我檔案、兩份使用者指南（包括修訂紀錄中 0.9.13 的那一列）、支援的格式頁面與功能比較的開頭，
+     移除將 0.9.13 標示為尚未發行的說明。`make release-check` 會列出仍有這類說明的行。
+   - 檢視自上次發行以來有變更之處的圖片；不再符合目前程式的圖片，請以 `make update-snapshots` 重新拍攝。
+   - 這次發行改變的每項評等，都要在功能比較中加上註明日期的審查說明。
+   - 執行 `make docs-html` 並檢視頁面，再執行 `make docs-links`。
+   - 執行 `make user-guide-pdf`，讓 `docs/dist/` 中的指南顯示新版本。
 4. 提交並推送到 `main`。在 `main` 上手動執行持續整合工作流程（會檢查所有平台與套件），並等待它通過：
 
    ```sh
@@ -656,7 +699,7 @@ AppImage 一律用於 Linux，所以依 AppImage 的命名慣例，檔名只標�
    ```
 
    `make release-check` 會執行持續整合在打包標籤前做的檢查：標籤必須與 `Cargo.toml` 中的版本相符，
-   且 `CHANGELOG.md` 有該版本的說明與發行日期。`HEAD` 有這個標籤後，`make ci` 也會執行這項檢查。
+   `CHANGELOG.md` 有該版本的說明與發行日期，且文件已不再將該版本標示為尚未發行。`HEAD` 有這個標籤後，`make ci` 也會執行這項檢查。
 
 6. 工作流程完成後，檢查 GitHub 上的新發行版本，確認所有套件與 PDF 指南都已提供。
 7. 在 `CHANGELOG.md` 中為下一個版本加入 `Unreleased` 段落，之後的變更都記錄在這裡。
