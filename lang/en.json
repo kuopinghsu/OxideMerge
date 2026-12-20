@@ -2121,7 +2121,7 @@
   "op_history.filter_all": "All",
   "op_history.filter_failed": "Failed",
   "op_history.filter_recoverable": "Recoverable",
-  "op_history.help": "Unfinished folder synchronizations and abandoned session snapshots. Completed work is not listed — only items that can still be recovered or discarded.",
+  "op_history.help": "Unfinished folder synchronizations and automatic folder merges, and abandoned session snapshots. Completed work is not listed — only items that can still be recovered or discarded.",
   "op_history.kind_session": "Session",
   "op_history.kind_sync": "Folder sync",
   "op_history.location": "Journal: {path}",

@@ -2121,7 +2121,7 @@
   "op_history.filter_all": "Todo",
   "op_history.filter_failed": "Fallido",
   "op_history.filter_recoverable": "Recuperable",
-  "op_history.help": "Sincronizaciones de carpetas incompletas e instantáneas de sesión abandonadas. El trabajo completado no aparece: solo lo que aún se puede recuperar o descartar.",
+  "op_history.help": "Sincronizaciones y combinaciones automáticas de carpetas incompletas, e instantáneas de sesión abandonadas. El trabajo completado no aparece: solo lo que aún se puede recuperar o descartar.",
   "op_history.kind_session": "Sesión",
   "op_history.kind_sync": "Sincronización de carpetas",
   "op_history.location": "Diario: {path}",

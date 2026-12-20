@@ -2121,7 +2121,7 @@
   "op_history.filter_all": "Alle",
   "op_history.filter_failed": "Fehlgeschlagen",
   "op_history.filter_recoverable": "Wiederherstellbar",
-  "op_history.help": "Unvollendete Ordnersynchronisationen und hinterlassene Sitzungs-Snapshots. Abgeschlossene Arbeit wird nicht aufgeführt — nur noch wiederherstellbare oder verwerfbare Einträge.",
+  "op_history.help": "Unvollendete Ordnersynchronisationen und automatische Ordnerzusammenführungen sowie hinterlassene Sitzungs-Snapshots. Abgeschlossene Arbeit wird nicht aufgeführt — nur noch wiederherstellbare oder verwerfbare Einträge.",
   "op_history.kind_session": "Sitzung",
   "op_history.kind_sync": "Ordnersynchronisation",
   "op_history.location": "Journal: {path}",

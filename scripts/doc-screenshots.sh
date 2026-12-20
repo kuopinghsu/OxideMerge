@@ -54,14 +54,18 @@ if [ "$wsl_windows" = 1 ]; then
   win_temp_u=$(wslpath -u "$win_temp" | tr -d '\r\n')
   work=$(mktemp -d "$win_temp_u/oxidemerge-shots.XXXXXX")
   fixtures=$win_temp_u/oxidemerge-doc-fixtures
+  short=$win_temp_u/oxidemerge-doc
 else
   work=$(mktemp -d)
-  fixtures=${TMPDIR:-/tmp}/oxidemerge-doc-fixtures
+  tmp=${TMPDIR:-/tmp}
+  fixtures=${tmp%/}/oxidemerge-doc-fixtures
+  # Pictures of recovery material show its paths in full: a short folder keeps each on a line.
+  short=/tmp/oxidemerge-doc
 fi
 xvfb=
 cleanup() {
   [ -z "$xvfb" ] || kill "$xvfb" 2>/dev/null || true
-  rm -rf "$work" "$fixtures"
+  rm -rf "$work" "$fixtures" "$short"
 }
 trap cleanup EXIT
 
@@ -104,9 +108,11 @@ fi
 
 native_work=$work
 native_fixtures=$fixtures
+native_short=$short
 if [ -n "$exe" ]; then
   native_work=$(cygpath -am "$work")
   native_fixtures=$(cygpath -am "$fixtures")
+  native_short=$(cygpath -am "$short")
   # The app receives native paths for absolute arguments and keeps the screenshot steps verbatim
   # (including `select:src/...` and `click:...` values that look like Unix paths to MSYS).
   export MSYS2_ARG_CONV_EXCL='*'
@@ -114,6 +120,8 @@ if [ -n "$exe" ]; then
 elif [ "$wsl_windows" = 1 ]; then
   native_work=$(wslpath -w "$work" | tr -d '\r\n')
   native_fixtures=$(wslpath -w "$fixtures" | tr -d '\r\n')
+  mkdir -p "$short"
+  native_short=$(wslpath -w "$short" | tr -d '\r\n')
   # Already Windows paths. A /p flag would translate them a second time.
   # Screenshot steps stay verbatim: `select:src/...` must not be rewritten as a path.
   spec="OXIDEMERGE_CONFIG_DIR:OXIDEMERGE_SCREENSHOT:OXIDEMERGE_SCREENSHOT_WIDTH:OXIDEMERGE_SCREENSHOT_COMMAND"
@@ -137,7 +145,7 @@ fi
 rm -rf "$fixtures"
 mkdir -p "$fixtures"
 for tree in samples/left samples/right samples/three samples/tables samples/sync \
-  samples/web samples/xml samples/rules; do
+  samples/web samples/xml samples/rules samples/moved-rows; do
   mkdir -p "$fixtures/$(dirname "$tree")"
   cp -R "$tree" "$fixtures/$tree"
 done
@@ -207,12 +215,86 @@ stop_pid() {
   wait "$pid" 2>/dev/null || true
   return 0
 }
+# A Git repository for the two-revisions picture: the config and src samples of left, then
+# those of right in three commits. Fixed names and dates, and no global or system Git settings,
+# keep the commits the same on every run.
+repo=$fixtures/repo/inventory
+make_repo() {
+  (
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+      GIT_AUTHOR_NAME='Ann Example' GIT_AUTHOR_EMAIL=ann@example.com \
+      GIT_COMMITTER_NAME='Ann Example' GIT_COMMITTER_EMAIL=ann@example.com
+    local here=$PWD
+    mkdir -p "$repo/config" "$repo/src"
+    cd "$repo"
+    git init -q .
+    git symbolic-ref HEAD refs/heads/main
+    commit() {
+      GIT_AUTHOR_DATE=$1 GIT_COMMITTER_DATE=$1 git add -A
+      GIT_AUTHOR_DATE=$1 GIT_COMMITTER_DATE=$1 git -c commit.gpgsign=false commit -q -m "$2"
+    }
+    cp "$here"/samples/left/config/{service.toml,deploy.yaml,app.json,layout.xml} config/
+    cp "$here"/samples/left/src/{main.rs,queue.c,inventory.py} src/
+    commit 2023-11-10T09:00:00Z 'Import the inventory service'
+    git tag v1.0
+    cp "$here"/samples/right/config/{service.toml,deploy.yaml} config/
+    commit 2023-11-12T10:30:00Z 'Add report workers and a third replica'
+    cp "$here"/samples/right/config/{app.json,layout.xml} config/
+    commit 2023-11-13T14:15:00Z 'Add the location column to the list'
+    cp "$here"/samples/right/src/{main.rs,queue.c,inventory.py} src/
+    commit 2023-11-14T16:45:00Z 'Log restocks and document the queue'
+  )
+}
+
+# A path as a JSON string's contents (WSL gives Windows paths with backslashes).
+json_path() {
+  local p=${1//\\/\\\\}
+  printf '%s' "${p//\"/\\\"}"
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+# What an automatic merge of samples/three/folders, copied to the short folder, leaves in the
+# settings folder when the program ends partway: the journal of four of its six changes, the
+# last not yet made, for Operation History to list. SEED functions get the settings folder.
+seed_merge_journal() {
+  local F=$short nF=$native_short sep=/ dir=$1/merge-recovery/merge-Q7f3kD9xL2pW8nB4
+  [ "$wsl_windows" = 0 ] || sep='\'
+  rm -rf "$F/left" "$F/base" "$F/right"
+  mkdir -p "$F"
+  cp -R "$fixtures/samples/three/folders/." "$F/"
+  mkdir -p "$dir"
+  printf '{"version":1,"roots":["%s","%s","%s"],"started":1700000000000,"plan":"%s","steps":6}' \
+    "$(json_path "$nF${sep}left")" "$(json_path "$nF${sep}base")" "$(json_path "$nF${sep}right")" \
+    5c1e9a07d3b24f6880e1c2a9b7d4f03e6a1b5c8d9e2f7a4b3c6d0e1f2a3b4c5d > "$dir/header.json"
+  {
+    printf '{"op":"copies","dir":"%s"}\n' "$(json_path "$nF${sep}base${sep}.oxidemerge-undo-Xa81kQ")"
+    printf '{"op":"change","path":"added-on-left.txt","before":{"kind":"missing"},"intended":{"kind":"file","sha256":"%s"}}\n' \
+      "$(sha256 "$F/left/added-on-left.txt")"
+    printf '{"op":"written","entry":0,"after":{"kind":"file","sha256":"%s"}}\n' \
+      "$(sha256 "$F/left/added-on-left.txt")"
+    printf '{"op":"change","path":"docs/guide.md","before":{"kind":"file","copy":"1","sha256":"%s"}}\n' \
+      "$(sha256 "$F/base/docs/guide.md")"
+    printf '{"op":"written","entry":1,"after":{"kind":"file","sha256":"%s"}}\n' \
+      "$(sha256 "$F/right/docs/guide.md")"
+    printf '{"op":"change","path":"left-only-change.txt","before":{"kind":"file","copy":"2","sha256":"%s"},"intended":{"kind":"file","sha256":"%s"}}\n' \
+      "$(sha256 "$F/base/left-only-change.txt")" "$(sha256 "$F/left/left-only-change.txt")"
+    printf '{"op":"written","entry":2,"after":{"kind":"file","sha256":"%s"}}\n' \
+      "$(sha256 "$F/left/left-only-change.txt")"
+    printf '{"op":"change","path":"removed-on-right.txt","before":{"kind":"file","copy":"3","sha256":"%s"},"intended":{"kind":"missing"}}\n' \
+      "$(sha256 "$F/base/removed-on-right.txt")"
+  } > "$dir/journal.jsonl"
+}
+
 recent='"recent_compares":[["samples/left","samples/right"],["samples/left/src/main.rs","samples/right/src/main.rs"],["samples/three/left.txt","samples/three/base.txt","samples/three/right.txt"],["samples/left/picture.png","samples/right/picture.png"]]'
 remote='"recent_remotes":[{"protocol":"sftp","host":"build.example.com","port":"2222","user":"ann","sign_in":"password"}]'
 failed=0
 
 # shot NAME SETTINGS STEPS [ARGS...]: SETTINGS are extra config.json fields, STEPS the steps of
-# OXIDEMERGE_SCREENSHOT_COMMAND ("" for none). RULES=1 adds the Build logs rules file.
+# OXIDEMERGE_SCREENSHOT_COMMAND ("" for none). RULES=1 adds the Build logs rules file. SEED=FUNC
+# runs FUNC with the settings folder first, which is then a fixed one, as the picture shows it.
 # GEOMETRY=WxH sizes the window (1280x820 by default); the picture keeps the others' scale, so a
 # narrower window gives a narrower picture.
 shot() {
@@ -222,7 +304,11 @@ shot() {
   contains_name "$name" "${selected[@]}" || return 0
   local lang
   for lang in en zh-TW; do
-    local cfg=$work/$name-$lang log=$work/$name-$lang.log status=0
+    local cfg=$work/$name-$lang ncfg=$native_work/$name-$lang log=$work/$name-$lang.log status=0
+    if [ -n "${SEED:-}" ]; then
+      cfg=$short/settings ncfg=$native_short/settings
+      rm -rf "$cfg"
+    fi
     mkdir -p "$cfg"
     if [ -n "${RULES:-}" ]; then
       mkdir -p "$cfg/Rules"
@@ -230,8 +316,9 @@ shot() {
     fi
     echo "{\"language\":\"$lang\",\"theme\":\"Light\",\"recovery\":false,\"restore_session\":false${extra:+,$extra}}" \
       > "$cfg/config.json"
+    [ -z "${SEED:-}" ] || "$SEED" "$cfg"
     # A merge closed without saving ends with 1, as p4 expects: the picture says how it went.
-    OXIDEMERGE_CONFIG_DIR="$native_work/$name-$lang" \
+    OXIDEMERGE_CONFIG_DIR="$ncfg" \
       OXIDEMERGE_SCREENSHOT="$native_work/$name-$lang.png" OXIDEMERGE_SCREENSHOT_WIDTH="$width" \
       OXIDEMERGE_SCREENSHOT_COMMAND="$steps" "$bin" --geometry "$size+100+100" "$@" >/dev/null 2>"$log" &
     local pid=$! deadline=$((SECONDS + 120))
@@ -263,6 +350,8 @@ guide_shots() {
   local three=$native_fixtures/samples/three tables=$native_fixtures/samples/tables
   local sync=$native_fixtures/samples/sync web=$native_fixtures/samples/web
   local xml=$native_fixtures/samples/xml p4=$native_fixtures/p4demo
+  local moved=$native_fixtures/samples/moved-rows
+  local revisions="\"recent_compares\":[[\"oxidemerge-revisions:$(json_path "$native_fixtures/repo/inventory")\",\"v1.0\",\"main\",\"changed\"],${recent#*:[}"
   "$recipe" start "$recent" ""
   "$recipe" dialog "$recent" "menu.open"
   "$recipe" sftp-connect "$recent,$remote" "menu.open_remote"
@@ -274,6 +363,9 @@ guide_shots() {
   "$recipe" three "" "" "$three/left.txt" "$three/base.txt" "$three/right.txt"
   "$recipe" verify "" "click:drawer.toggle;click:analysis.merge_verification;click:analysis.preview_merge" \
     "$three/left.txt" "$three/base.txt" "$three/right.txt"
+  "$recipe" merge-draft "" "cmd.auto_merge;click:btn.close;click:merge.save_draft" \
+    "$three/settings/left.ini" "$three/settings/base.ini" "$three/settings/right.ini" \
+    -o "$three/settings/merged.ini"
   "$recipe" conflict "" "" "$three/conflict.txt"
   "$recipe" p4-merge "" "" "$p4/tmp.4821.base.txt" "$p4/tmp.4821.theirs.txt" \
     "$p4/yours.txt" "$p4/tmp.4821.result.txt"
@@ -288,9 +380,16 @@ guide_shots() {
   "$recipe" baseline "" "select:src/main.rs;click:drawer.toggle;click:baseline.title;click:impact.title;click:baseline.important;type:config;click:baseline.compare" "$L" "$R"
   "$recipe" alldiffs "" "cmd.all_diffs" -r "$L" "$R"
   "$recipe" sync "" "cmd.sync_folders" "$sync/source" "$sync/destination"
+  "$recipe" two-revisions "$revisions" \
+    "right-click:inventory  v1.0;click:start.recent_edit;click:label.recent_commits"
+  SEED=seed_merge_journal "$recipe" operation-history "" \
+    "menu.operation_history;click:op_history.kind_merge"
+  "$recipe" settings-transfer "" "menu.options;click:opt.settings_transfer"
   "$recipe" binary-compact '"text_layout":"Compact"' "" "$L/bin/firmware.bin" "$R/bin/firmware.bin"
   "$recipe" binary-aligned '"text_layout":"Aligned"' "" "$L/bin/firmware.bin" "$R/bin/firmware.bin"
   "$recipe" image "" "" "$L/picture.png" "$R/picture.png"
+  "$recipe" image-rows-off '"image_align_rows":false' "" "$moved/left.png" "$moved/right.png"
+  "$recipe" image-rows-on '"image_align_rows":true' "" "$moved/left.png" "$moved/right.png"
   "$recipe" web "" "" "$web/left.html" "$web/right.html"
   "$recipe" rules-off "" "" "$L/logs/build.log" "$R/logs/build.log"
   RULES=1 "$recipe" rules-on '"rules":"Build logs"' "" "$L/logs/build.log" "$R/logs/build.log"
@@ -330,6 +429,10 @@ done
 selected=("$@")
 if [ "$#" -eq 0 ]; then
   selected=("${available[@]}")
+fi
+if contains_name two-revisions "${selected[@]}"; then
+  command -v git >/dev/null || { echo "two-revisions needs git to make its repository" >&2; exit 2; }
+  make_repo
 fi
 guide_shots shot
 [ "$failed" -eq 0 ] || exit 1

@@ -230,6 +230,9 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Fixed
 
+- In *Tools → Operation History...*, the list and the preview are as wide as their frames, so
+  their scroll bars are at the right edge rather than where the longest line ends, and the
+  dialog's help text names the unfinished automatic folder merges it lists too.
 - With *Use the KDE Plasma color scheme* on, a red, green or orange Plasma accent color no longer
   makes changed lines look removed, added or like search matches, and a grey accent no longer
   makes them look unchanged: changes keep Breeze's blue then, while the accent still colors the

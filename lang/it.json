@@ -2121,7 +2121,7 @@
   "op_history.filter_all": "Tutto",
   "op_history.filter_failed": "Non riuscito",
   "op_history.filter_recoverable": "Ripristinabile",
-  "op_history.help": "Sincronizzazioni di cartelle incomplete e snapshot di sessione abbandonati. Il lavoro completato non è elencato: solo ciò che si può ancora ripristinare o scartare.",
+  "op_history.help": "Sincronizzazioni e unioni automatiche di cartelle incomplete, e snapshot di sessione abbandonati. Il lavoro completato non è elencato: solo ciò che si può ancora ripristinare o scartare.",
   "op_history.kind_session": "Sessione",
   "op_history.kind_sync": "Sincronizzazione cartelle",
   "op_history.location": "Registro: {path}",

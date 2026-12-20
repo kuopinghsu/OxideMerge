@@ -2121,7 +2121,7 @@
   "op_history.filter_all": "すべて",
   "op_history.filter_failed": "失敗",
   "op_history.filter_recoverable": "復元可能",
-  "op_history.help": "未完了のフォルダー同期と、異常終了で残ったセッションのスナップショット。完了した作業は表示されません。復元または破棄できる項目のみです。",
+  "op_history.help": "未完了のフォルダー同期とフォルダーの自動マージ、および異常終了で残ったセッションのスナップショット。完了した作業は表示されません。復元または破棄できる項目のみです。",
   "op_history.kind_session": "セッション",
   "op_history.kind_sync": "フォルダー同期",
   "op_history.location": "ジャーナル: {path}",

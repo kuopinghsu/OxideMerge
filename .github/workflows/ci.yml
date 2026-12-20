@@ -1,9 +1,9 @@
 # Commits to main are checked once a day, not one by one: the daily run looks at what changed
 # since the last daily run that passed, and runs only the checks those changes can affect (see
-# the `changes` job): the Linux x64 checks for code, two document tests for the README and the
-# guides, and dependency checks for Cargo.toml, Cargo.lock and deny.toml. A change to this
-# workflow runs all three; one to anything else, such as the PDFs, CHANGELOG.md or the
-# packaging scripts, runs none of them. The dependency checks run every day, for advisories
+# the `changes` job): the Linux x64 checks for code, the document tests for the READMEs, the
+# changelog and the documents in docs/ (`make docs-check`), and dependency checks for
+# Cargo.toml, Cargo.lock and deny.toml. A change to this workflow runs all three; one to
+# anything else, such as the PDFs or the packaging scripts, runs none of them. The dependency checks run every day, for advisories
 # published since. Pull requests are not checked; start a run by hand to check a branch.
 # Release-tag pushes and manual runs check Windows x64/Arm64, Linux x64/Arm64
 # and macOS. Release tags build packages automatically; manual runs build them
@@ -106,14 +106,16 @@ jobs:
               .github/workflows/ci.yml) code=true docs=true ;;
               Cargo.toml | Cargo.lock) code=true ;;
               deny.toml) ;;
-              # Read by i18n::tests and core::job::tests.
-              README.md | README_zh-TW.md | docs/user-guide.adoc | docs/user-guide.zh-TW.adoc | \
-                docs/development.md | docs/development.zh-TW.md) docs=true ;;
+              # Read by i18n::tests and core::job::tests: the documents, and the pictures and
+              # files they link to. The PDFs and their theme are made from the guides.
+              docs/dist/* | docs/pdf/*) ;;
+              README.md | README_zh-TW.md | CHANGELOG.md | SECURITY.md | samples/README.md | \
+                docs/*) docs=true ;;
               scripts/gui-smoke.sh | scripts/release-latest.sh) code=true ;;
               # Notes on the test files; no test reads them.
-              samples/README.md | samples/web/README.md | tests/fixtures/*/README.md) ;;
+              samples/web/README.md | tests/fixtures/*/README.md) ;;
               # Used only by release-tag jobs, by hand, or not by a check at all.
-              docs/* | scripts/* | docker/* | .github/* | CHANGELOG.md | SECURITY.md | LICENSE | \
+              scripts/* | docker/* | .github/* | LICENSE | \
                 Makefile | .gitignore | .gitattributes | .vscode/* | .claude/*) ;;
               *) code=true ;;
             esac
@@ -1099,8 +1101,8 @@ jobs:
 
   # deny.toml lists the licenses allowed and the advisories reviewed. New advisories appear
   # without any change here, so outside of release tags they warn instead of failing.
-  # The tests that read the README and the guides, for a change to those alone: the Linux job
-  # runs them with the others whenever code changed too.
+  # The tests that read the documents (make docs-check), for a change to those alone: the
+  # Linux job runs them with the others whenever code changed too.
   docs:
     name: Documents
     needs: changes
@@ -1127,6 +1129,8 @@ jobs:
         run: >-
           cargo test --locked --bin oxidemerge -- --exact
           i18n::tests::english_and_chinese_documents_keep_the_same_structure
+          i18n::tests::documents_link_to_files_and_anchors_that_exist
+          i18n::tests::documents_name_the_version_in_cargo_toml
           core::job::tests::a_job_without_a_kind_compares_as_the_readme_example_shows
 
   dependencies:

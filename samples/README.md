@@ -152,6 +152,16 @@ it shows under **Rename** too. **Update right from left** keeps `obsolete.txt` a
 `q3-report.txt`. Nothing changes until you choose **Apply changes**. **Stop** attempts to undo completed changes.
 If recovery is incomplete, the recovery journal is kept and the message lists the files that need attention.
 
+## Image rows that moved: `moved-rows`
+
+    cargo run -- samples/moved-rows/left.png samples/moved-rows/right.png
+
+Two pictures of one settings window, of the same width. The right one has a banner below its
+title bar, which moves everything under it down 40 rows, one switch turned on and one label
+reworded. Compared where they are, every row below the banner is marked. Turn on **Line up
+moved rows** under **Comparison options** (or in **Options → Image / Binary**) and only the
+banner, the switch and the label remain.
+
 ## XML tree compare: `xml`
 
     cargo run -- samples/xml/catalog-left.xml samples/xml/catalog-right.xml

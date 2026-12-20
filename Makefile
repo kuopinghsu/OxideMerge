@@ -44,7 +44,7 @@ DIST_DIR    := dist/$(DIST_NAME)
 
 .PHONY: all help build release opt-size run run-release demo demo-text demo-3way demo-3way-merge demo-3way-folder demo-conflict \
         demo-web demo-web-text demo-web-headings demo-web-tables \
-        test gui-smoke ui-smoke ui-baselines ci-baselines bench bench-quick docker-test check check-platforms lint deny release-check fmt fmt-check ci install uninstall shell-register shell-unregister \
+        test docs-check gui-smoke ui-smoke ui-baselines ci-baselines bench bench-quick docker-test check check-platforms lint deny release-check fmt fmt-check ci install uninstall shell-register shell-unregister \
         languages dist appimage user-guide user-guide-pdf update-snapshots clean
 
 # Print through Make so the help text is literal in every shell.
@@ -69,6 +69,8 @@ OxideMerge $(VERSION) - make targets
   demo-web-headings Web page compare of renamed, moved and re-levelled headings
   demo-web-tables   Web page compare of tables: changed cells, rows and columns
   test              Run the unit, window and command line tests
+  docs-check        Document tests only: EN/zh-TW structure, local links,
+                    anchors and pictures, versions, the README job example
   gui-smoke         Open real windows for each primary compare mode
                     (needs a display or Xvfb)
   ui-smoke          Same as gui-smoke
@@ -163,6 +165,16 @@ demo-web-text demo-web-headings demo-web-tables: demo-web-%:
 
 test:
 	$(CARGO) test
+
+# The tests that read the documents, as the CI Documents job runs them. make test (and so
+# make ci) runs them with the others. Nothing is fetched: links to other sites are not checked.
+DOC_TESTS := i18n::tests::english_and_chinese_documents_keep_the_same_structure \
+             i18n::tests::documents_link_to_files_and_anchors_that_exist \
+             i18n::tests::documents_name_the_version_in_cargo_toml \
+             core::job::tests::a_job_without_a_kind_compares_as_the_readme_example_shows
+
+docs-check:
+	$(CARGO) test --locked --bin $(BIN) -- --exact $(DOC_TESTS)
 
 gui-smoke: release
 	"$(HOST_BASH)" scripts/gui-smoke.sh "$(RELEASE_BIN)"

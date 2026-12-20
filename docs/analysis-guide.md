@@ -240,18 +240,80 @@ attributes are unordered and child order, text whitespace and comments count.
 
 Type-aware dependency analysis (a name is matched to what a file imports by name, not
 resolved through types, methods or re-exports), semantic path ignore rules, moving array
-elements or merging conflicting structured changes automatically, and cryptographic reviewer identity
-are not provided. Folder auto merge checks every item before writing, keeps a copy of
-everything it replaces or deletes in a temporary folder, and undoes its changes when one
-fails or it is stopped; a crash or power loss during the merge can still leave it partly
-applied, with per-file atomic saves and backups as before. Git checkout/export
+elements or merging conflicting structured changes automatically, schema validation of a
+merged result, and cryptographic reviewer identity are not provided. Git checkout/export
 cancellation waits for the existing trusted Git provider to return; capture limits are
 checked after export. External Git filters may execute/download as explained in
 SECURITY.md. No native-language dependency graph or API compatibility rules are
-implemented. New controls have Traditional Chinese translations and explicit tested
-English text in the other bundled language packs until native translations are supplied.
-See [benchmarks](benchmarks.md) for comparison-engine measurement methods and recorded
+implemented. Every bundled language pack has every interface string; the translations
+were machine-assisted and have not been reviewed by native speakers. See
+[benchmarks](benchmarks.md) for comparison-engine measurement methods and recorded
 results.
+
+What a check of a merge establishes, from weakest to strongest, and what it does not:
+
+- *Saved* (a draft or a finalized result) means only that the bytes reached the file.
+  A draft may still hold open conflicts or conflict markers, or come from inputs that
+  changed after they were opened.
+- *Finalized* (three-way text merge) means saved with no open conflict, no conflict
+  markers and every input unchanged since it was opened, and, for a result whose
+  extension names JSON (`.json`, `.jsonc`, `.geojson`, `.har`, `.ipynb`), TOML, YAML
+  (`.yaml`, `.yml`) or XML (`.xml`, `.svg`, `.xaml`, `.xsd`, `.xsl`, `.xslt`, `.plist`,
+  `.csproj`, `.vbproj`, `.fsproj`, `.props`, `.targets`, `.resx`, `.config`, `.wsdl`,
+  `.pom`), that it parses (JSON may have comments and trailing commas). When the result
+  has no such extension, as Perforce's temporary `tmp.…` files, an input's extension is
+  used. Only a finalized result gives exit code 0 to Git, Subversion, Mercurial,
+  Perforce or a command-line merge with `-o`; anything else exits 1. P4V does not read
+  the exit code. A parse is a syntax check only: no schema is applied, and nothing
+  builds or runs the result.
+- *Verify* on the merge bar checks the result as it is, unsaved edits included, for open
+  conflicts, markers, changed inputs and the syntax above, and writes nothing. Its
+  *Export evidence…* writes the SHA-256 of each input when it was opened and now, and of
+  the result, with the resolutions and what the check found. It records what was
+  checked, not that the merge is correct.
+- *Merge Verification* and `--validate-merge` compare saved bytes with the automatic
+  in-memory preview (see the first item of this guide): unresolved conflicts always fail,
+  and a result resolved by hand differs from the preview, so it fails the equality check
+  rather than being certified.
+- None of these shows that the merged program builds, that its tests pass, or that a
+  merged configuration means what either side intended.
+
+Folder auto merge is protected in two layers, neither of which is a transaction over
+the whole folder:
+
+- While the program runs, it checks every item before writing (confirmation hashes
+  regular files with SHA-256 as well as checking metadata; see the end of this guide),
+  checks each file again immediately before replacing it, writes through a temporary file
+  renamed into place on the same volume, keeps a copy of everything it replaces or
+  deletes in a `.oxidemerge-undo-…` folder at the top of the middle folder (or the system
+  temporary folder), and undoes its changes, last first, when a step fails or it is
+  stopped. If an undo step fails, the undo folder is kept and its `index.txt` lists the
+  original path of each copy.
+- Before it changes anything, it also starts a journal in the `merge-recovery` folder of
+  the settings folder, never inside a merged folder, and flushes each entry to disk
+  before the change it describes. A merge whose journal cannot be written, or whose
+  destination volume lacks room for the merged files and the copies kept to undo it, does
+  not start (free space is not checked on Windows). The journal records a fingerprint of
+  the plan and its number of steps.
+- A crash, forced quit or power loss can still leave the middle folder partly merged
+  until it is recovered. *Tools → Operation History* lists the unfinished merge, and
+  *Recover* or `oxidemerge --merge-recover` puts back, last change first, only what the
+  journal shows the merge wrote. A file changed by another program since is left as it is
+  and reported. Recovering twice is harmless. Recovery from the journal restores contents
+  and Unix permission bits; access control lists and extended attributes are restored
+  only by the undo done while the merge is still running. `--merge-recover` prints a JSON
+  summary with `status` `recovered` (exit 0, also when there was nothing to undo) or
+  `recovery_required` (exit 5, with `problem: recovery_needed`, the failed paths in
+  `messages` and the kept journals in `journals`).
+- A finished merge, or one undone in full, removes its journal and undo folder. An
+  unfinished one stays until *Recover* or *Discard*; *Discard* forgets the journal and
+  leaves its undo folder for you to delete.
+
+Operation History lists recovery material that is still on disk: unfinished folder
+synchronizations (`sync-recovery`), unfinished automatic folder merges
+(`merge-recovery`) and abandoned session snapshots (`recovery`, unsaved buffers). It is
+not an audit log: completed saves, synchronizations and merges are not listed. The JSON
+evidence a three-way text merge exports is a separate, explicit report.
 
 ## Export and captured comparisons
 
@@ -283,11 +345,14 @@ match-step limit. Cancellation/error clears partial caches.
 
 The Tree-sitter grammars that impact analysis reads code with are compiled into the
 program, and their parse tables are its largest single part outside OxideMerge's own code:
-about 8.1 MB of the 44.2 MB Windows release executable (C++ 3.1 MB, TypeScript and TSX
-2.7 MB, Rust 1.0 MB, C, Python and JavaScript 1.3 MB together). The release profile is
-built for size (`opt-level = "s"`, fat LTO); the engine benchmarks stayed within run-to-run
-variation apart from image compare, but impact analysis itself was not timed under it. See
-[Executable size and the release profile](benchmarks.md#executable-size-and-the-release-profile-2026-11-16).
+measured on November 16, 2026, about 8.1 MB of the 44.2 MB Windows release executable
+(C++ 3.1 MB, TypeScript and TSX 2.7 MB, Rust 1.0 MB, C, Python and JavaScript 1.3 MB
+together). The release profile is built for size (`opt-level = "s"`, fat LTO); the engine
+benchmarks stayed within run-to-run variation apart from image compare, but impact
+analysis itself was not timed under it. The measurement is recorded in
+[Executable size and the release profile](https://github.com/kuopinghsu/OxideMerge/blob/21c6e38/docs/benchmarks.md#executable-size-and-the-release-profile-2026-11-16),
+a section of the benchmarks page before its December 12 rewrite; the current
+[benchmarks](benchmarks.md) do not repeat it.
 
 Actual folder merge confirmation now hashes regular files with SHA-256, in addition to
 checking metadata, so same-size edits with restored timestamps cannot silently pass the

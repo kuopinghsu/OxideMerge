@@ -15,6 +15,10 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
 [Feature comparison](docs/OxideMerge_Feature_Comparison.md) ·
 [Changelog](CHANGELOG.md)
 
+This README and the guides describe the `main` branch. What the [changelog](CHANGELOG.md) lists
+under **0.9.13 (Unreleased)**, such as drafts and finalized merges, two-revision compare, settings
+transfer and undoing interrupted folder merges, is not in the 0.9.12 download yet.
+
 ![OxideMerge start page](images/start.png)
 
 ## Contents
@@ -62,6 +66,11 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   with the same password; a slow-to-compress `.tar.xz` or 7z is written in the background.
   RAR archives are read-only.
 - Compare a file or folder with a Git, Subversion or Mercurial revision.
+- **Compare two revisions** with each other (*File → More comparisons → Compare two
+  revisions...*, or **Compare revisions** on the start page): two tags, branches or commits, a
+  commit with its parent, or what a branch changed since it branched, with Git, Subversion,
+  Mercurial or Perforce. Both sides are read-only copies; **Changed files only** copies just the
+  files that differ. See [Comparing two revisions](docs/user-guide.adoc#two-revisions).
 - **Compare over SFTP and FTP:** download a file or folder from a server and compare it with
   a local path or another remote location. Enter a path or choose from the server's file list.
   Use a password, private key or SSH agent to sign in. *Save* uploads changes and deletes removed
@@ -80,6 +89,12 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   Ctrl+click (⌘-click on macOS) adds a text cursor to edit several places at once.
 - In a three-way comparison, merge all changes that do not conflict
   in one step. The merge bar shows how many conflicts are left.
+- **Drafts and finalized merges:** the save button reads **Save draft** while conflicts are left
+  and **Finalize merge** when none are. Only a result saved with no open conflict, no conflict
+  markers and unchanged inputs (and, for JSON, TOML, YAML or XML, one that parses) is finalized,
+  and only a finalized result tells Git or another version control system that the conflict is
+  resolved. **Verify** checks the unsaved result and **Export evidence...** writes a JSON report.
+  See [Drafts and finalized merges](docs/user-guide.adoc#safe-merge).
 - Open a file with conflict markers from Git or another version
   control system, and resolve the conflicts side by side.
 - **Compare clipboard:** *File → More comparisons → Compare clipboard* opens a text compare
@@ -111,6 +126,8 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   shifted by insertions or deletions. Select a highlighted byte and use **Go to matching
   block** to jump to its counterpart. Detection refreshes in the background after edits.
 - **Images:** compare images side by side, or with the overlay, swipe, blink and difference views.
+  **Line up moved rows** compares two images of the same width row by row, so content that only
+  moved up or down, such as everything below a toolbar that changed height, is not marked.
 - **Documents, spreadsheets and programs:** compare the text extracted from PDF, Word
   (`.docx`, `.docm`, `.dotx`, `.dotm`), PowerPoint (`.pptx`, `.pptm`, `.potx`), OpenDocument text
   (`.odt`), Rich Text (`.rtf`), Excel (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) and OpenDocument
@@ -151,8 +168,15 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   a name, kept in your settings until deleted. *File → Workspaces* then lists every
   saved workspace to reopen all of its tabs at once, alongside whatever is open already.
 - **Crash recovery:** with *Keep unsaved work for recovery* on, OxideMerge can restore
-  unsaved text after a crash. *Tools → Operation History...* lists abandoned snapshots and
-  unfinished folder-sync journals while the program is already open.
+  unsaved text after a crash. *Tools → Operation History...* lists abandoned snapshots,
+  unfinished folder synchronizations and unfinished automatic folder merges, and undoes the
+  last two. It lists recovery material still on disk, not every operation that finished. See
+  [Operation History](docs/user-guide.adoc#operation-history).
+- **Settings transfer:** *File → Settings transfer → Export Settings...* writes your preferences,
+  comparison rules, filters, themes and language packs to one `.oxsettings` file; recent
+  comparisons, server entries and workspaces are optional. *Import Settings...* backs up the
+  current settings first and shows where. See
+  [Settings transfer](docs/user-guide.adoc#settings-transfer).
 - **Shareable change locations:** *Edit → Copy change location* copies an `oxidemerge:v1:…`
   URI; *Go to* opens it in the matching compare.
 
@@ -169,7 +193,9 @@ copy commands can change the text in a pane; those changes reach the file only w
   can choose a key that matches array items. Copy a single value to the other side without
   touching the rest of the file, or compare three files and take the left or right value
   for each conflict. **Preview non-conflicting merge** shows how many changes can be applied
-  together. A folder option counts files with the same structure as identical.
+  together, and **Merge non-conflicting changes** applies them to the middle pane as one undoable
+  edit; conflicts, ambiguous matches and moves are left for you. A folder option counts files with
+  the same structure as identical.
 - **Tree view:** **Tree** shows two JSON, YAML, TOML or XML files as one aligned tree, with matching
   nodes on the same row and placeholders where a node exists on one side only. Object members and
   attributes share a row whatever their order or style, an inserted array element or XML element
@@ -303,7 +329,8 @@ version is the original version that the other two are based on. It appears in t
 1. Choose **Merge → Auto merge** to merge all changes that do not conflict.
 2. The merge bar above the panes shows how many conflicts are left. For each conflict, take
    the left, right or both changes. Or edit the text and mark the conflict as resolved.
-3. Save the result.
+3. Choose **Finalize merge** once no conflict is left. With conflicts left, **Save draft** saves
+   the result after you confirm, but a draft is not a resolved merge.
 
 You can also open one file that contains conflict markers.
 
@@ -318,6 +345,12 @@ OxideMerge checks the inputs and keeps copies so it can undo an interrupted merg
 - If you stop the merge, or a change fails, OxideMerge attempts to undo all changes made so far.
   If a file cannot be restored, it keeps the recovery copies and shows their location for manual
   restoration.
+- Each change is first written to a recovery journal in the settings folder. If OxideMerge ends
+  during the merge (a crash, a forced quit, a power cut), the middle folder can be left partly
+  merged: **Tools → Operation History** lists the merge, and **Recover** (or
+  `oxidemerge --merge-recover`) undoes what it wrote, leaving files changed since as they are.
+  This is not an all-or-nothing transaction. See
+  [How the merge protects your files](docs/user-guide.adoc#folder-merge).
 
 ### Synchronize two folders
 
@@ -374,6 +407,7 @@ oxidemerge -r old-folder new-folder --report report.html --report-diffs
 | `--structured` | In folder comparisons, count JSON, XML, TOML and YAML files with the same structure as identical. |
 | `--rules <name-or-path>` | Use a comparison rules file. |
 | `--rev <revision>` | Compare one file or folder with a Git, Subversion or Mercurial revision (also `--git-rev`). |
+| `--rev-left <rev> --rev-right <rev>` | Compare two revisions of a file or folder; `--commit <rev>` compares a commit with its parent, and `--revision-scope changed` keeps only the changed files. |
 | `-L <title>` | Title the next side, as `diff -L` does (Subversion passes these). |
 | `--report <file>` | Export a report as `.html`, `.pdf` or `.xml`. Folder comparisons can also use `.csv` or `.txt`. |
 | `--report-diffs` | Add text differences to a folder HTML or PDF report. |
@@ -394,6 +428,10 @@ options. For the full reference and script examples, see the [user guide](docs/u
 | `0` | The content is the same. |
 | `1` | The content is different. |
 | `2` | An error happened. |
+
+A three-way merge started by a version control system, or with `-o`, exits with `0` only when the
+result was finalized, and with `1` for a draft or when the window closes without finishing. The
+analysis and synchronization commands below have codes of their own.
 
 ### Review and analysis commands
 
@@ -427,6 +465,8 @@ oxidemerge --sync-plan mirror source destination --report plan.json
 oxidemerge --sync-apply plan.json --yes source destination
 # Undo synchronizations that did not finish
 oxidemerge --sync-recover
+# Undo automatic three-way folder merges that did not finish
+oxidemerge --merge-recover
 ```
 
 `--sync-plan` takes `mirror` or `update`, and `--sync-links` to synchronize symbolic links
@@ -442,6 +482,9 @@ was made for other folders. A file touched without changing its contents still f
 | `2` | An error happened, or the plan was refused and nothing was changed. |
 | `4` | Applying failed or was stopped, and every change was undone. |
 | `5` | Partly applied: some changes could not be undone, also by `--sync-recover`. The recovery journals named in the output are kept. |
+
+`--merge-recover` prints the same kind of JSON summary and exits with `0` when everything was
+undone or there was nothing to undo, or `5` when something could not be undone.
 
 ### Jobs
 
@@ -490,6 +533,14 @@ git config --global mergetool.oxidemerge.cmd \
 git config --global mergetool.oxidemerge.trustExitCode true
 ```
 
+> [!IMPORTANT]
+> Earlier versions of these instructions set `trustExitCode false`. With `false`, Git looks only at
+> whether the merged file changed, so it takes a saved **draft** with conflicts left as resolved.
+> From 0.9.13 OxideMerge exits with `0` only for a finalized result: set `trustExitCode true`
+> as above. 0.9.12 and earlier exit with `0` whenever the merged file changed, conflicts left or
+> not, so with them either setting takes a saved draft as resolved. See
+> [Git](docs/user-guide.adoc#git) in the user guide.
+
 - `git difftool` compares single files. `git difftool --dir-diff` opens a folder comparison.
 - `git mergetool` resolves conflicts. Review the three versions, merge into the middle
   pane, and save. The result goes to Git's merge output file. The base file does not change.
@@ -503,7 +554,9 @@ For more details, see the [user guide](docs/user-guide.adoc).
 and the titles passed with `-L`, so the panes show revision names. Mercurial (`extdiff` and `merge-tools`) and
 Perforce (`P4DIFF`, `P4MERGE`, or P4V's *Diff* and *Merge* preferences) are set up in their own
 configuration. Subversion's `merge-tool-cmd` and Perforce's `P4MERGE` can be `oxidemerge` itself:
-the files are reordered, and an unchanged result exits with code 1 so the conflict stays unresolved.
+the files are reordered, and unless the result was finalized OxideMerge exits with code 1, so the
+conflict stays unresolved. P4V does not read the exit code: choose *Accept Merged* only once the
+merge bar says *Finalized*.
 See [Subversion, Mercurial and Perforce](docs/user-guide.adoc#other-vcs) in the user guide.
 
 ### File managers
@@ -574,8 +627,11 @@ Missing messages, and translations with wrong placeholders, are shown in English
   `main`: [English](docs/dist/oxidemerge-user-guide.pdf) and
   [Traditional Chinese](docs/dist/oxidemerge-user-guide.zh-TW.pdf).
   Each release also has the guides for that version.
+- [Supported formats](docs/supported-formats.md): which file types are compared how, which
+  can be edited and saved, and their limits.
 - [Analysis guide](docs/analysis-guide.md): merge verification, semantic
-  comparison, review workspaces, release summaries and potential impact.
+  comparison, review workspaces, release summaries and potential impact, and what merge
+  checks and folder-merge recovery do and do not guarantee.
 - [Benchmarks](docs/benchmarks.md): performance results and how to measure them.
 - [Feature comparison](docs/OxideMerge_Feature_Comparison.md): OxideMerge's features
   next to those documented for WinMerge, Meld, Beyond Compare and Araxis Merge.
@@ -652,11 +708,12 @@ most shortcuts use Command instead of Ctrl. The app shows the right keys for you
 ### Interface and integration
 
 - WinMerge project files and filter files work. WinMerge plugin DLLs and scripts do not work.
-- Perforce has no *Compare with revision*. On Windows, Mercurial can only open a file name the ANSI
+- Perforce has no *Compare with revision* (one revision against the working copy), but *Compare
+  two revisions* reads Perforce depot and workspace paths. On Windows, Mercurial can only open a file name the ANSI
   code page can spell, which is the same limit `hg` has. A Subversion or Perforce server can still
   ask for a sign-in that OxideMerge cannot give; sign in with `svn` or `p4` first. P4V uses its own
-  argument string. In P4V, save the result in OxideMerge before choosing *Accept Merged*.
-  Closing the comparison window does not confirm that the result was saved.
+  argument string. In P4V, choose *Accept Merged* only once the merge bar says *Finalized*.
+  Closing the comparison window does not confirm that the result was finalized.
 - The translations were made with machine help. Native speakers have not reviewed them yet.
 
 ## Development

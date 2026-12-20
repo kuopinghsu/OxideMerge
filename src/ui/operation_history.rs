@@ -226,7 +226,9 @@ impl OperationHistoryDialog {
                 if visible.is_empty() {
                     widgets::dialog_empty(ui, tr("op_history.empty"));
                 } else {
+                    // As wide as the frame, so the scroll bar is at its right edge.
                     egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
                         .max_height(widgets::list_height(ui.ctx(), LIST_HEIGHT))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = theme::space::XS as f32;
@@ -286,6 +288,7 @@ impl OperationHistoryDialog {
                         widgets::dialog_list(ui).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             egui::ScrollArea::vertical()
+                                .auto_shrink([false, true])
                                 .max_height(widgets::list_height(ui.ctx(), PREVIEW_HEIGHT))
                                 .show(ui, |ui| {
                                     let dim = widgets::pal(ui).text_dim;

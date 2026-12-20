@@ -2121,7 +2121,7 @@
   "op_history.filter_all": "Tout",
   "op_history.filter_failed": "Échec",
   "op_history.filter_recoverable": "Récupérable",
-  "op_history.help": "Synchronisations de dossiers inachevées et instantanés de session abandonnés. Le travail terminé n’apparaît pas — seulement ce qui peut encore être récupéré ou écarté.",
+  "op_history.help": "Synchronisations et fusions automatiques de dossiers inachevées, et instantanés de session abandonnés. Le travail terminé n’apparaît pas — seulement ce qui peut encore être récupéré ou écarté.",
   "op_history.kind_session": "Session",
   "op_history.kind_sync": "Sync. de dossiers",
   "op_history.location": "Journal : {path}",

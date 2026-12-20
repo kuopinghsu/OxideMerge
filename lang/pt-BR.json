@@ -2121,7 +2121,7 @@
   "op_history.filter_all": "Tudo",
   "op_history.filter_failed": "Com falha",
   "op_history.filter_recoverable": "Recuperável",
-  "op_history.help": "Sincronizações de pastas incompletas e instantâneos de sessão abandonados. O trabalho concluído não aparece — só o que ainda pode ser recuperado ou descartado.",
+  "op_history.help": "Sincronizações e mesclagens automáticas de pastas incompletas, e instantâneos de sessão abandonados. O trabalho concluído não aparece — só o que ainda pode ser recuperado ou descartado.",
   "op_history.kind_session": "Sessão",
   "op_history.kind_sync": "Sincronização de pastas",
   "op_history.location": "Diário: {path}",

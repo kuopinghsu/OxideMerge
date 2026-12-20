@@ -2121,7 +2121,7 @@
   "op_history.filter_all": "모두",
   "op_history.filter_failed": "실패",
   "op_history.filter_recoverable": "복구 가능",
-  "op_history.help": "끝나지 않은 폴더 동기화와 비정상 종료로 남은 세션 스냅샷입니다. 완료된 작업은 목록에 없으며, 아직 복구하거나 버릴 수 있는 항목만 보입니다.",
+  "op_history.help": "끝나지 않은 폴더 동기화와 자동 폴더 병합, 비정상 종료로 남은 세션 스냅샷입니다. 완료된 작업은 목록에 없으며, 아직 복구하거나 버릴 수 있는 항목만 보입니다.",
   "op_history.kind_session": "세션",
   "op_history.kind_sync": "폴더 동기화",
   "op_history.location": "저널: {path}",

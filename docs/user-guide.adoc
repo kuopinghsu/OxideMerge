@@ -58,6 +58,7 @@ German, French, Spanish, Russian, Brazilian Portuguese and Italian.
 === How to use this guide
 
 . Install OxideMerge, then follow <<first-comparison>> for a short walkthrough.
+. Find the chapter for your task in <<workflows>>.
 . Open the chapter for the kind of comparison you need
   (<<text-comparison>> through <<remote-sftp>>).
 . Use <<differences-shown>>, <<reports>> and <<analysis>> when you need to focus, share or analyze
@@ -100,6 +101,10 @@ destination and the output path. Make a side read-only if you only need to look 
 
 * {repo-url}#readme[README]: features, download and build.
 * {repo-url}/blob/main/CHANGELOG.md[CHANGELOG]: changes in each release.
+* {repo-url}/blob/main/docs/supported-formats.md[Supported formats]: how each file type is compared,
+  edited and saved.
+* {repo-url}/blob/main/docs/analysis-guide.md[Analysis guide]: the rules and limits of the analysis
+  tools, merge checks and folder-merge recovery.
 * `oxidemerge --help`: command-line options.
 
 === Getting support
@@ -474,6 +479,7 @@ first one that matches:
 To choose the type yourself, use *Compare as* in the dialog, *Compare → Compare as* in an open tab,
 or `-t` on the command line.
 
+[[workflows]]
 === Choosing a workflow
 
 Common tasks and where to start:
@@ -502,6 +508,95 @@ See <<all-differences>>.
 |Save a project (see <<projects>>).
 To keep the text and your review notes as they are now, save the comparison instead
 (see <<saved-comparisons>>).
+|===
+
+For each kind of task, the chapter that walks through it and the sections to read next (the file
+types are listed in the {repo-url}/blob/main/docs/supported-formats.md[supported formats
+reference]):
+
+[cols="2,3,3",options="header"]
+|===
+|Task |Start with |Then read
+
+|Compare two text files
+|<<first-comparison>>, <<text-comparison>>
+|<<compare-options>>, <<compare-rules>>, <<saving-files>>
+
+|Compare two folders
+|<<folder-comparison>>
+|<<filters>>, <<compare-methods>>, <<all-differences>>
+
+|Resolve a Git, Subversion, Mercurial or Perforce conflict
+|<<git>>, <<other-vcs>>
+|<<three-way-merge>>, <<safe-merge>>
+
+|Merge three files
+|<<three-way-merge>>
+|<<safe-merge>>, <<merge-verification>>, <<conflict-files>>
+
+|Compare a file or folder with a revision
+|<<git-revision>>
+|<<two-revisions>> for two revisions, neither the working copy
+
+|Compare two releases, tags or commits
+|<<two-revisions>>
+|<<baselines>>, <<impact>>, <<review-workspace>>
+
+|Merge three folders automatically
+|<<folder-merge>>
+|<<operation-history>> after an interrupted merge
+
+|Synchronize two folders
+|<<folder-sync>>
+|<<operation-history>> after an interrupted synchronization
+
+|Compare JSON, XML, TOML or YAML by structure
+|<<semantic>>
+|<<tree>>, <<limitations>>
+
+|Compare CSV files or measurement tables
+|<<table-compare>>
+|<<table-keys>>, <<compare-rules>>
+
+|Compare Office documents, workbooks, PDF files or ELF programs
+|<<documents>>
+|<<documents-formatted>>, <<documents-limits>>, <<table-compare>> for workbooks
+
+|Compare binary files
+|<<binary-comparison>>
+|<<documents>> for ELF headers, sections and symbols
+
+|Compare images
+|<<image-comparison>>
+|<<compare-options>>
+
+|Compare web pages
+|<<web-comparison>>
+|<<web-formatted>>
+
+|Compare or edit archives
+|<<archives>>
+|<<archives-saving>>, <<archives-read-only>>
+
+|Compare files on an SFTP or FTP server
+|<<remote-sftp>>
+|<<remote-security>>, <<remote-save-files>>, <<remote-command-line>>
+
+|Review the changes of a folder or release
+|<<review-workspace>>
+|<<folder-reviews>>, <<baselines>>, <<impact>>
+
+|Run a repeatable comparison or report
+|<<scripting>>
+|<<jobs>>, <<reports>>, <<command-line>>
+
+|Move settings to another computer
+|<<settings-transfer>>
+|<<configuration>>
+
+|Get unsaved work back after a crash
+|<<recovery>>
+|<<operation-history>>
 |===
 
 === Getting help
@@ -1284,6 +1379,9 @@ default; name one for a working copy nested inside another), then one of:
 * *Commit and parent*: a commit with its first parent, or the parent number given.
 * *Since branch point* (Git): what the right revision changed since it branched from the left one.
 
+.The Compare two revisions dialog with its list of recent commits
+image::two-revisions.png[The Compare two revisions dialog comparing v1.0 with main, with the list of INDEX, WORKTREE and recent commits open]
+
 *Changed files only* (folders, on by default) keeps only the files that differ. With Git a side may also be
 `INDEX`, what is staged, or `WORKTREE`, a snapshot of the working tree with the untracked files
 that are not ignored (both are offered beside each revision field):
@@ -1407,6 +1505,9 @@ A result is _finalized_ only when it is saved with no conflict left open, no con
 them. Anything else you save is a _draft_. Before saving a draft, the bar says why the result
 cannot be finalized and asks you to confirm; a draft is written where you asked, but it is never
 reported to Git, Subversion, Mercurial or Perforce as a resolved merge.
+
+.A draft: *Save draft* with two conflicts left
+image::merge-draft.png[The merge bar with two conflicts left, asking to confirm before it saves a draft]
 
 * *Writing over an input asks first.* When the result would replace one of the merged files, the
   base above all when no separate output was given, the bar asks once per comparison before
@@ -2440,6 +2541,18 @@ view shows:
   color.
 
 These view settings are remembered for the next comparison.
+
+`samples/moved-rows` holds two pictures of one settings window. The right one has a banner below its
+title bar, which moves everything under it down 40 rows, one switch turned on and one label
+reworded. Compared where they are, every row below the banner is marked:
+
+.The moved-rows samples with *Line up moved rows* off
+image::image-rows-off.png[Two settings windows compared where they are: everything below the inserted banner is marked, in 23 regions]
+
+With *Line up moved rows* on, only the banner, the switch and the reworded label are marked:
+
+.The same samples with *Line up moved rows* on
+image::image-rows-on.png[The same windows with their rows lined up: only the banner, the switch and the reworded label are framed, in 6 regions]
 
 To zoom and move:
 
@@ -3726,8 +3839,8 @@ snapshot on, it and its unsaved text are no longer written. Turn the option off 
 unsaved text should not be kept on disk at all.
 
 While OxideMerge is already running, *Tools → Operation History...* lists abandoned session
-snapshots and unfinished folder-synchronization journals so you can restore, undo or discard them
-without waiting for the next start. See <<operation-history>>.
+snapshots, unfinished folder-synchronization journals and unfinished automatic folder merges so you
+can restore, undo or discard them without waiting for the next start. See <<operation-history>>.
 
 [[saved-comparisons]]
 === Saved comparisons
@@ -3954,6 +4067,13 @@ the next startup prompt:
 * unfinished automatic folder merges (journals under `merge-recovery`), which *Recover* undoes and
   *Discard* forgets, leaving the merged folder and the kept copies as they are;
 * abandoned session snapshots from windows that did not close normally.
+
+.Operation History with an unfinished folder merge
+image::operation-history.png[Operation History listing an automatic folder merge that ended partway, with the changes its journal recorded in the preview]
+
+In the preview of a folder merge, `+` marks a path that did not exist before the merge, `~` a file
+the merge changed, `d` a folder the merge changed, and `?` a file whose change was started but not
+recorded as done.
 
 Completed work is not listed. Filter by *All*, *Recoverable* or *Failed*. For a recoverable sync
 journal, *Recover* undoes the recorded changes in reverse (destinations that changed since are
@@ -5106,6 +5226,18 @@ equally likely, as with repeated items that cannot be told apart), these problem
 consistently throughout OxideMerge. Any view that leads with the kind of problem before its details
 uses the same names, so a given situation is called the same thing wherever it appears.
 
+Other commands have exit codes of their own:
+
+* A three-way merge into a separate result, started by Git, Subversion, Mercurial or Perforce or
+  given `-o`, opens a window and exits with `0` only when the result was finalized, and with `1`
+  for a draft, a result written to since, or a window closed without finishing (see
+  <<safe-merge>>). Here `1` means the conflict is still open, not that the files differ.
+* `--merge-recover` prints a JSON result like `--sync-recover`, with `status` `recovered` (exit `0`,
+  also when there was nothing to undo) or `recovery_required` (exit `5`, with the problem
+  `recovery_needed`, the paths that could not be put back in `messages`, and the journals kept in
+  `journals`).
+* The analysis commands use `0` to `3`; see <<analysis-command-line>>.
+
 When you script OxideMerge:
 
 * The command line uses your saved options, unless you override them with options. For runs that
@@ -5410,8 +5542,9 @@ yet; all but yours are p4's temporary files, named like `t1t2t3.tmp` on Windows 
 macOS and Linux. Four or five other files, such as a pattern like `*.txt` that matched them, are
 refused as too many paths, so a save never overwrites one of them. When the command line contains
 only those files, OxideMerge opens mine or yours on the left, the base in the middle and theirs on
-the right, and saves the middle pane to the result. If that file is unchanged when the window
-closes, OxideMerge exits with code 1 and the conflict stays unresolved. Any other option, including
+the right, and saves the middle pane to the result. Unless that result was finalized (see
+<<safe-merge>>) when the window closes, OxideMerge exits with code 1 and the conflict stays
+unresolved: an unchanged result, a draft, and a result written to since all leave it so. Any other option, including
 `-o`, turns this recognition off, and the arguments are used as they were written. A wrapper that
 reorders the files and passes `-o` still works.
 
@@ -6116,6 +6249,7 @@ JSON, that has no `appearance`, that has a key it does not know (for example a m
 name, or a color in the wrong group), or a color that is not `#RRGGBB` or `#RRGGBBAA`. The message
 names the key and the value at fault, and the colors in use stay as they were.
 
+[[settings-transfer]]
 === Moving settings to another machine
 
 Choose *File → Settings transfer → Export Settings…* to save a versioned `.oxsettings` file. The
@@ -6123,6 +6257,9 @@ same commands are in the command palette, and under the *Settings transfer* butt
 the title bar of the Options dialog, which exports the options as currently edited. The file includes saved preferences and custom rules, filters, themes, and
 language packs from their settings folders. Turn on *Include recent comparisons, servers, and
 workspaces* in the same menu to transfer that history as well. Review saved paths after moving to another machine.
+
+.The Settings transfer menu of the Options dialog
+image::settings-transfer.png[The Settings transfer menu in the title bar of the Options dialog, with Import Settings, Export Settings and Include recent comparisons, servers, and workspaces]
 
 On the destination, choose *File → Settings transfer → Import Settings…*, select the file, and review the confirmation.
 The import replaces preferences, updates custom files with matching names, and keeps a
@@ -6463,8 +6600,13 @@ these areas in a workflow.
 * Web page comparison does not support cookies or logins. A page that requires a login shows its
   login page. Page scripts do not run, so content that scripts add is missing. Content inside frames
   is not compared.
-* Semantic comparison copies one value at a time, and only when it can confirm the edit by reading
-  the file again. It does not move array elements or merge all changes at once.
+* Semantic comparison copies a value only when it can confirm the edit by reading the file again.
+  In a three-way comparison, *Merge non-conflicting changes* applies the eligible changes together
+  as one undoable edit (see <<semantic>>). Conflicts, ambiguous matches, moved array elements,
+  insertions and removals at positional paths, and changes that would override edits in the middle
+  pane are not merged automatically; review them yourself. Semantic comparison never moves array
+  elements. A merged result is a text edit: saving it and finalizing it follow
+  <<safe-merge>>, and a result that parses does not prove the configuration is correct.
 * Folder synchronization runs only when you start it; it does not watch for changes. Remote
   synchronization works on downloaded copies and then uploads the result (see
   <<remote-command-line>>). Renames or moves that can be identified by content are listed as

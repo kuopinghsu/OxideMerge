@@ -522,6 +522,10 @@ mod tests {
         for (en, zh) in [
             ("docs/user-guide.adoc", "docs/user-guide.zh-TW.adoc"),
             ("docs/development.md", "docs/development.zh-TW.md"),
+            (
+                "docs/supported-formats.md",
+                "docs/supported-formats.zh-TW.md",
+            ),
             ("README.md", "README_zh-TW.md"),
         ] {
             let (a, b) = (outline(en), outline(zh));
@@ -550,6 +554,288 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The documents checked for links: the READMEs, the changelog, the security policy, the
+    /// notes on the samples and every Markdown and AsciiDoc file directly in `docs/`.
+    fn linked_documents() -> Vec<String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut docs: Vec<String> = [
+            "README.md",
+            "README_zh-TW.md",
+            "CHANGELOG.md",
+            "SECURITY.md",
+            "samples/README.md",
+        ]
+        .map(String::from)
+        .into();
+        let mut in_docs: Vec<String> = std::fs::read_dir(root.join("docs"))
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".md") || n.ends_with(".adoc"))
+            .map(|n| format!("docs/{n}"))
+            .collect();
+        in_docs.sort();
+        docs.extend(in_docs);
+        docs
+    }
+
+    /// Lines of `text` outside fenced code blocks (and in AsciiDoc, listing, literal,
+    /// passthrough and comment blocks and comment lines), with their numbers, as written and
+    /// without inline code spans, so that examples are not read as links.
+    fn prose_lines(text: &str, adoc: bool) -> Vec<(usize, String, String)> {
+        let span = regex::Regex::new(r"`[^`]*`").unwrap();
+        let delims: &[&str] = if adoc {
+            &["```", "----", "....", "////", "++++"]
+        } else {
+            &["```", "~~~"]
+        };
+        let mut fence: Option<&str> = None;
+        let mut out = Vec::new();
+        for (i, l) in text.lines().enumerate() {
+            let t = l.trim();
+            let delim = delims
+                .iter()
+                .copied()
+                .find(|d| t.starts_with(d) && (d.starts_with(['`', '~']) || t == *d));
+            match (fence, delim) {
+                (None, Some(d)) => fence = Some(d),
+                (Some(f), Some(d)) if f == d => fence = None,
+                (None, None) if !(adoc && t.starts_with("//")) => {
+                    out.push((i + 1, l.to_string(), span.replace_all(l, "").into_owned()))
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The fragment GitHub gives a Markdown heading: lower case, spaces as hyphens, and
+    /// punctuation other than `-` and `_` left out.
+    fn heading_slug(heading: &str) -> String {
+        let tags = regex::Regex::new(r"<[^>]*>").unwrap();
+        let links = regex::Regex::new(r"!?\[([^\]]*)\]\([^)]*\)").unwrap();
+        let text = tags.replace_all(heading, "");
+        let text = links.replace_all(&text, "$1");
+        text.trim()
+            .to_lowercase()
+            .chars()
+            .filter_map(|c| match c {
+                ' ' => Some('-'),
+                '-' | '_' => Some(c),
+                c if c.is_alphanumeric() => Some(c),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The fragments a link can name in the document at `path`: explicit anchors in AsciiDoc;
+    /// heading slugs (numbered when repeated, as GitHub does) and `id`/`name` attributes in
+    /// Markdown.
+    fn fragments(path: &std::path::Path) -> Vec<String> {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if path.extension().is_some_and(|e| e == "adoc") {
+            let anchor =
+                regex::Regex::new(r"\[\[([^\],\]]+)(?:,[^\]]*)?\]\]|\[#([^\].,]+)").unwrap();
+            for (_, _, l) in prose_lines(&text, true) {
+                for c in anchor.captures_iter(&l) {
+                    out.push(c.get(1).or(c.get(2)).unwrap().as_str().to_string());
+                }
+            }
+            return out;
+        }
+        let id = regex::Regex::new(r#"<a\s[^>]*(?:id|name)="([^"]+)""#).unwrap();
+        let mut seen = std::collections::HashMap::<String, usize>::new();
+        for (_, l, _) in prose_lines(&text, false) {
+            out.extend(id.captures_iter(&l).map(|c| c[1].to_string()));
+            let level = l.bytes().take_while(|&b| b == b'#').count();
+            if level == 0 || !l[level..].starts_with(' ') {
+                continue;
+            }
+            let slug = heading_slug(&l[level..]);
+            let n = seen.entry(slug.clone()).or_default();
+            out.push(if *n == 0 {
+                slug.clone()
+            } else {
+                format!("{slug}-{n}")
+            });
+            *n += 1;
+        }
+        out
+    }
+
+    /// Whether `rel`, a path below the repository's root, exists with exactly this spelling:
+    /// a link whose letter case differs works on macOS and Windows but not on Linux or GitHub.
+    fn exists_exactly(root: &std::path::Path, rel: &std::path::Path) -> bool {
+        let mut at = root.to_path_buf();
+        for part in rel.components() {
+            let std::path::Component::Normal(name) = part else {
+                return false;
+            };
+            let Ok(entries) = std::fs::read_dir(&at) else {
+                return false;
+            };
+            if !entries
+                .filter_map(Result::ok)
+                .any(|e| e.file_name() == name)
+            {
+                return false;
+            }
+            at.push(name);
+        }
+        true
+    }
+
+    /// `base` joined with `target`, with `.` and `..` resolved, relative to the repository's
+    /// root; `None` when it leaves the repository.
+    fn resolve(base: &std::path::Path, target: &str) -> Option<std::path::PathBuf> {
+        let mut out = std::path::PathBuf::new();
+        let start = if let Some(t) = target.strip_prefix('/') {
+            std::path::Path::new(t).to_path_buf()
+        } else {
+            base.join(target)
+        };
+        for part in start.components() {
+            match part {
+                std::path::Component::Normal(p) => out.push(p),
+                std::path::Component::ParentDir if !out.pop() => return None,
+                _ => {}
+            }
+        }
+        Some(out)
+    }
+
+    /// Every local link, picture and include of the documents leads to a file that exists,
+    /// spelled with the same letter case, and every fragment of such a link, or of a link
+    /// within the same Markdown document, to an anchor or heading there. External addresses
+    /// are not fetched: a link to this repository's own `main` branch is checked as the local
+    /// file it names. An AsciiDoc document names each explicit anchor once.
+    #[test]
+    fn documents_link_to_files_and_anchors_that_exist() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let md_link =
+            regex::Regex::new(r#"!?\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)"#).unwrap();
+        let md_ref = regex::Regex::new(r"^\s*\[[^\]]+\]:\s+(\S+)").unwrap();
+        let html = regex::Regex::new(r#"<(?:img|a)\s[^>]*(?:src|href)="([^"]+)""#).unwrap();
+        let adoc_image = regex::Regex::new(r"image::?([^\s\[:][^\s\[]*)\[").unwrap();
+        let adoc_link = regex::Regex::new(r"(?:xref|link|include)::?([^\s\[]+)\[").unwrap();
+        let repo = regex::Regex::new(
+            r"(?:\{repo-url\}|https://github\.com/kuopinghsu/OxideMerge)/(?:blob|tree)/main/([^\s\[\])>]+)",
+        )
+        .unwrap();
+        let mut problems = Vec::new();
+        for doc in linked_documents() {
+            let path = root.join(&doc);
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{doc}: {e}"));
+            let dir = std::path::Path::new(&doc).parent().unwrap().to_path_buf();
+            let adoc = doc.ends_with(".adoc");
+            let images = text
+                .lines()
+                .find_map(|l| l.strip_prefix(":imagesdir:"))
+                .map(|d| dir.join(d.trim()))
+                .unwrap_or_else(|| dir.clone());
+            if adoc {
+                let mut seen = std::collections::HashSet::new();
+                for a in fragments(&path) {
+                    if !seen.insert(a.clone()) {
+                        problems.push(format!("{doc}: the anchor [[{a}]] is defined twice"));
+                    }
+                }
+            }
+            let own = fragments(&path);
+            for (n, _, line) in prose_lines(&text, adoc) {
+                // (where the target is relative to, the target)
+                let mut targets: Vec<(std::path::PathBuf, String)> = Vec::new();
+                for c in repo.captures_iter(&line) {
+                    let t = c[1].trim_end_matches(['.', ',', ';', ':']);
+                    targets.push((std::path::PathBuf::new(), t.to_string()));
+                }
+                let line = repo.replace_all(&line, "");
+                if adoc {
+                    for c in adoc_image.captures_iter(&line) {
+                        targets.push((images.clone(), c[1].to_string()));
+                    }
+                    for c in adoc_link.captures_iter(&line) {
+                        targets.push((dir.clone(), c[1].to_string()));
+                    }
+                } else {
+                    for re in [&md_link, &md_ref, &html] {
+                        for c in re.captures_iter(&line) {
+                            targets.push((dir.clone(), c[1].to_string()));
+                        }
+                    }
+                }
+                for (base, target) in targets {
+                    if target.contains("://")
+                        || target.starts_with("mailto:")
+                        || target.starts_with('{')
+                        || target.starts_with('<')
+                    {
+                        continue;
+                    }
+                    let (file, fragment) = match target.split_once('#') {
+                        Some((f, a)) => (f, Some(a)),
+                        None => (target.as_str(), None),
+                    };
+                    let resolved = if file.is_empty() {
+                        Some(std::path::PathBuf::from(&doc))
+                    } else {
+                        resolve(&base, file)
+                    };
+                    let Some(resolved) = resolved.filter(|r| exists_exactly(root, r)) else {
+                        problems.push(format!("{doc}:{n}: {target} leads to no file"));
+                        continue;
+                    };
+                    let Some(fragment) = fragment.filter(|a| !a.is_empty()) else {
+                        continue;
+                    };
+                    let anchors = if file.is_empty() {
+                        own.clone()
+                    } else {
+                        fragments(&root.join(&resolved))
+                    };
+                    let checkable = resolved
+                        .extension()
+                        .is_some_and(|e| e == "md" || e == "adoc");
+                    if checkable
+                        && (!file.is_empty() || !adoc)
+                        && !anchors.iter().any(|a| a == fragment)
+                    {
+                        problems.push(format!("{doc}:{n}: {target} names no anchor there"));
+                    }
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// The user guides name the version in Cargo.toml, and the changelog has a section for it.
+    #[test]
+    fn documents_name_the_version_in_cargo_toml() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let version = env!("CARGO_PKG_VERSION");
+        for guide in ["docs/user-guide.adoc", "docs/user-guide.zh-TW.adoc"] {
+            let text = std::fs::read_to_string(root.join(guide)).unwrap();
+            let named = text
+                .lines()
+                .find_map(|l| l.strip_prefix(":revnumber:"))
+                .map(str::trim);
+            assert_eq!(
+                named,
+                Some(version),
+                "{guide}: :revnumber: is not {version}"
+            );
+        }
+        let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+        assert!(
+            changelog
+                .lines()
+                .any(|l| l.starts_with(&format!("## [{version}]"))),
+            "CHANGELOG.md has no section for {version}"
+        );
     }
 
     #[test]

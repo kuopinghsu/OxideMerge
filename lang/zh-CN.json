@@ -2121,7 +2121,7 @@
   "op_history.filter_all": "全部",
   "op_history.filter_failed": "失败",
   "op_history.filter_recoverable": "可恢复",
-  "op_history.help": "未完成的文件夹同步，以及异常结束留下的会话快照。已完成的工作不会列出——只显示仍可恢复或丢弃的项目。",
+  "op_history.help": "未完成的文件夹同步与文件夹自动合并，以及异常结束留下的会话快照。已完成的工作不会列出——只显示仍可恢复或丢弃的项目。",
   "op_history.kind_session": "会话",
   "op_history.kind_sync": "文件夹同步",
   "op_history.location": "日志：{path}",

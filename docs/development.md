@@ -12,6 +12,7 @@ the [README](../README.md) and the [user guide](user-guide.adoc).
 - [How outcomes are named](#how-outcomes-are-named)
 - [Testing](#testing)
 - [Continuous integration](#continuous-integration)
+- [Documentation](#documentation)
 - [Releases](#releases)
 
 ## Build from source
@@ -81,6 +82,7 @@ web page samples, see [samples/web/README.md](../samples/web/README.md).
 | `make check` | Type-checks all targets in the current build configuration. |
 | `make lint` | Runs Clippy and treats warnings as errors. |
 | `make test` | Runs the unit, interface and command-line tests. |
+| `make docs-check` | Runs only the tests that read the documents: structure, local links, anchors and pictures, versions. See [Document checks](#document-checks). |
 | `make deny` | Runs the CI dependency check: licenses, bans, sources and advisories (`cargo deny check`). It first refreshes Cargo's copy of the crates.io index, as cargo-deny finds yanked versions there and never refreshes it. |
 | `make release-check` | Runs the check CI makes before it packages a tag: the tag names the version in `Cargo.toml`, and `CHANGELOG.md` has notes and a release date for it. |
 | `make ci` | Runs `check`, `lint`, `test` and `deny`, and `release-check` when `HEAD` carries the tag of the version in `Cargo.toml`. |
@@ -187,8 +189,9 @@ The `i18n` tests fail the build when a language file in `lang/` lacks a key of `
 key English does not, gives a key twice, drops or adds a `{placeholder}`, names other keys than
 English (`Ctrl+V`, `F5`; German *Strg* counts as *Ctrl*), or leaves a warning about deleting,
 replacing or losing work in English. They also check that `docs/user-guide.zh-TW.adoc`,
-`docs/development.zh-TW.md` and `README_zh-TW.md` have the same headings, at the same levels, and
-the same anchors as their English documents, and that every `<<anchor>>` in a user guide exists. A
+`docs/development.zh-TW.md`, `docs/supported-formats.zh-TW.md` and `README_zh-TW.md` have the same
+headings, at the same levels, and the same anchors as their English documents, and that every
+`<<anchor>>` in a user guide exists (see [Document checks](#document-checks)). A
 window test opens the recovery prompt and the Options dialog in every language on an 800 × 600
 window and fails when a button is outside it or covers another.
 
@@ -197,6 +200,31 @@ cargo test --locked i18n::
 ```
 
 They cannot tell whether a translation reads naturally; that still needs a native speaker.
+
+### Document checks
+
+`make docs-check` runs only the tests that read the documents, the same ones the CI *Documents*
+job runs. They take seconds once the tests are built, and need no network:
+
+- the English and Traditional Chinese pairs keep the same structure (above);
+- every local link, picture and `include::` in the READMEs, `CHANGELOG.md`, `SECURITY.md`,
+  `samples/README.md` and each Markdown and AsciiDoc file directly in `docs/` leads to a file
+  that exists with exactly that letter case, and every `#fragment` to a heading or anchor there
+  (GitHub's heading fragments for Markdown, explicit anchors for AsciiDoc). A link to
+  `{repo-url}/blob/main/…` or `https://github.com/kuopinghsu/OxideMerge/blob/main/…` is checked as
+  the local file it names. An AsciiDoc document defines each anchor once;
+- both user guides name the version in `Cargo.toml` in `:revnumber:`, and `CHANGELOG.md` has a
+  section for it;
+- the README's job example runs as a job.
+
+```sh
+make docs-check
+```
+
+They do not fetch other sites, render the guides, or tell whether a picture is still up to date.
+A failure names the file, the line and the link; fix the link, or the heading or anchor it
+names. When you rename a heading that something links to, add an explicit anchor rather than
+breaking the links.
 
 ### Random tests
 
@@ -438,9 +466,9 @@ files:
 | Changed files | What runs |
 | --- | --- |
 | Code: `src/`, `tests/`, `lang/`, `samples/`, `assets/`, `images/`, `build.rs`, `build_info.rs`, `Cargo.toml`, `Cargo.lock`, `scripts/gui-smoke.sh`, and any file that is not listed in the last row | Clippy, the full test suite, a release build, and the command-line and window checks on Linux x64. |
-| `README.md`, `README_zh-TW.md`, `docs/user-guide*.adoc` or `docs/development*.md`, and no code | Only the two tests that read these files. |
+| `README.md`, `README_zh-TW.md`, `CHANGELOG.md`, `SECURITY.md`, `samples/README.md` or files in `docs/` other than `docs/dist/` and `docs/pdf/`, and no code | Only the tests that read the documents ([Document checks](#document-checks)). |
 | `.github/workflows/ci.yml` | Both of the above. |
-| Other files in `docs/` (the PDFs, for example), `CHANGELOG.md`, `SECURITY.md`, `LICENSE`, `Makefile`, `docker/`, other files in `scripts/` and `.github/`, and the READMEs in `samples/` and `tests/fixtures/` | Nothing besides the dependency checks. |
+| `docs/dist/` and `docs/pdf/` (the PDFs and their theme), `LICENSE`, `Makefile`, `docker/`, other files in `scripts/` and `.github/`, `samples/web/README.md` and the READMEs in `tests/fixtures/` | Nothing besides the dependency checks. |
 
 Without new commits, only the dependency checks run. When the changed files cannot be listed (no
 daily run has passed yet, a force push removed that run's commit, or 300 files or more changed),
@@ -600,6 +628,58 @@ new version:
 If glutin fixes the problem itself, remove the patch, the script and the step that runs it in
 `.github/workflows/ci.yml` and `docker/appimage.Dockerfile`.
 
+## Documentation
+
+### Which document says what
+
+Each fact has one document that owns it. The others give a short summary and link there, so
+that a change is made in one place.
+
+| Document | Owns |
+|---|---|
+| `docs/user-guide.adoc`, `docs/user-guide.zh-TW.adoc` | How to use every view, menu command and option; exit codes; integration with version control systems; known limitations |
+| `docs/supported-formats.md`, `docs/supported-formats.zh-TW.md` | Which file types are compared how, which can be edited and saved, and their limits |
+| `docs/analysis-guide.md` | The exact rules and limits of the analysis tools, merge checks and folder-merge recovery |
+| `docs/OxideMerge_Feature_Comparison.md` | Ratings against other products, with dated evidence for each |
+| `docs/benchmarks.md` | Measured performance, with the machine, build and method of each run |
+| `CHANGELOG.md` | What changed in each version, and what is not released yet |
+| `README.md`, `README_zh-TW.md` | A short overview with links; no detail found nowhere else |
+| `docs/development.md`, `docs/development.zh-TW.md` | Building, testing, continuous integration and releases |
+| `SECURITY.md` | Trusted external programs, credentials and how to report a vulnerability |
+
+### When a feature changes
+
+In the same change as the code:
+
+1. Add the entry under `Unreleased` in `CHANGELOG.md`.
+2. Update the user guide chapter that owns it, in English and Traditional Chinese together, with
+   the menu names as each language's interface shows them (`lang/*.json`).
+3. If a file type, a view or what can be saved changed, update the supported formats pages.
+4. If a guarantee or a limit changed (verification, recovery, analysis rules), update the analysis
+   guide and the limitations in both user guides, and check that the README still agrees.
+5. If a rating could change, add a dated revision note to the feature comparison. Change another
+   product's cell only after checking its current documentation, and record the version checked.
+   A rating describes the published release; describe what is only on `main` in the notes, marked
+   unreleased.
+6. Update the pictures the change makes wrong (see [Window tests](#window-tests) for
+   `make update-snapshots`), with the same file names in `docs/images/en/` and
+   `docs/images/zh-TW/`.
+7. Run `make docs-check`.
+
+The README and the guides describe `main`. Say so where a difference matters, as the README's
+note on the unreleased version does, rather than leaving a claim a user of the last release cannot
+reproduce.
+
+### Style
+
+- Write short, direct sentences, and state each exception where the rule is.
+- Describe what the program does, not that it is better than another.
+- Leave command-line options, paths, file formats, JSON keys and code as they are in every language.
+- Use examples with synthetic files only: no home folders, user names, servers, credentials or
+  private repositories, in text or in pictures.
+- Say what a check does not establish: a merge that parses is not a merge that builds, and an empty
+  impact report is not proof that nothing is affected.
+
 ## Releases
 
 ### Release rules
@@ -646,7 +726,9 @@ These steps use version `0.9.13` as an example. Use the version that you want to
    release date in the form `YYYY-MM-DD`. Set `:revnumber:` and `:revdate:` at the top of both user
    guides to the version and that date, as GitHub shows them there.
 3. Run `make fmt-check ci`. Check the release notes with `scripts/release-notes.sh 0.9.13`. Run
-   `make user-guide-pdf`, so that the guides in `docs/dist/` show the new version.
+   `make user-guide-pdf`, so that the guides in `docs/dist/` show the new version. Check that the
+   README, the feature comparison and the supported formats pages no longer call this version's
+   features unreleased (see [Documentation](#documentation)).
 4. Commit, and push to `main`. Start a manual run of the CI workflow on `main`, which checks all
    platforms and packages, and wait until it passes:
 

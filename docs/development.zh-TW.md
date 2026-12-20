@@ -12,6 +12,7 @@
 - [結果的命名方式](#結果的命名方式)
 - [測試](#測試)
 - [持續整合](#持續整合)
+- [文件維護](#文件維護)
 - [版本發布](#版本發布)
 
 ## 從原始碼建置
@@ -77,6 +78,7 @@ macOS 與 Linux 的程式位於 `target/release/oxidemerge`，Windows 則為
 | `make check` | 依目前的建置設定，對所有目標執行型別檢查。 |
 | `make lint` | 執行 Clippy，並將警告視為錯誤。 |
 | `make test` | 執行單元測試、介面測試與指令列測試。 |
+| `make docs-check` | 只執行讀取文件的測試：結構、本機連結、錨點與圖片、版本。請參閱[文件檢查](#文件檢查)。 |
 | `make deny` | 執行與 CI 相同的相依套件檢查：授權、禁用、來源與安全公告（`cargo deny check`）。它會先更新 Cargo 保存的 crates.io 索引，因為 cargo-deny 從那裡找出已撤回的版本，卻從不更新它。 |
 | `make release-check` | 執行 CI 打包標籤前的檢查：標籤必須與 `Cargo.toml` 中的版本相符，且 `CHANGELOG.md` 有該版本的說明與發行日期。 |
 | `make ci` | 依序執行 `check`、`lint`、`test` 與 `deny`；`HEAD` 有 `Cargo.toml` 中該版本的標籤時，也會執行 `release-check`。 |
@@ -175,8 +177,9 @@ cargo test --release --locked format_regression -- --nocapture
 若 `lang/` 中的語言檔缺少 `lang/en.json` 的鍵、含有英文沒有的鍵、同一個鍵出現兩次、少了或多了
 `{placeholder}`、提到的按鍵與英文不同（`Ctrl+V`、`F5`；德文的 *Strg* 視為 *Ctrl*），或將刪除、
 取代或遺失工作的警告留為英文，`i18n` 測試就會讓建置失敗。這些測試也會確認
-`docs/user-guide.zh-TW.adoc`、`docs/development.zh-TW.md` 與 `README_zh-TW.md` 的標題、
-層級與錨點都與英文文件相同，且使用者指南中的每個 `<<anchor>>` 都存在。另有一個視窗測試會以每種語言，
+`docs/user-guide.zh-TW.adoc`、`docs/development.zh-TW.md`、`docs/supported-formats.zh-TW.md` 與
+`README_zh-TW.md` 的標題、層級與錨點都與英文文件相同，且使用者指南中的每個 `<<anchor>>` 都存在
+（請參閱[文件檢查](#文件檢查)）。另有一個視窗測試會以每種語言，
 在 800 × 600 的視窗中開啟復原提示與「選項」對話方塊，若有按鈕超出視窗或與其他按鈕重疊就會失敗。
 
 ```sh
@@ -184,6 +187,29 @@ cargo test --locked i18n::
 ```
 
 這些測試無法判斷譯文是否自然，仍需由母語人士審閱。
+
+### 文件檢查
+
+`make docs-check` 只執行讀取文件的測試，與持續整合的 *Documents* 工作相同。測試建置完成後只需幾秒，
+也不需要網路：
+
+- 英文與繁體中文的成對文件維持相同的結構（見上文）；
+- 讀我檔案、`CHANGELOG.md`、`SECURITY.md`、`samples/README.md`，以及 `docs/` 中每個 Markdown 與
+  AsciiDoc 檔案（不含子資料夾）裡的本機連結、圖片與 `include::`，都指向確實存在、且大小寫完全相同的
+  檔案；每個 `#fragment` 也都指向該檔案中的標題或錨點（Markdown 依 GitHub 產生標題片段的方式，
+  AsciiDoc 則看明確定義的錨點）。指向 `{repo-url}/blob/main/…` 或
+  `https://github.com/kuopinghsu/OxideMerge/blob/main/…` 的連結，會當作它所指的本機檔案檢查。
+  每份 AsciiDoc 文件中的每個錨點只能定義一次；
+- 兩份使用者指南的 `:revnumber:` 都是 `Cargo.toml` 中的版本，且 `CHANGELOG.md` 有該版本的段落；
+- 讀我檔案中的工作範例可以當作工作執行。
+
+```sh
+make docs-check
+```
+
+這些測試不會連線到其他網站、不會轉譯指南，也無法判斷圖片是否仍是最新的。失敗時會指出檔案、行號與
+連結；請修正連結，或修正它所指向的標題或錨點。若要重新命名有其他地方連結到的標題，請加上明確的錨點，
+而不要讓連結失效。
 
 ### 隨機測試
 
@@ -385,9 +411,9 @@ gh workflow run ci.yml --ref <branch>
 | 變更的檔案 | 執行內容 |
 | --- | --- |
 | 程式碼：`src/`、`tests/`、`lang/`、`samples/`、`assets/`、`images/`、`build.rs`、`build_info.rs`、`Cargo.toml`、`Cargo.lock`、`scripts/gui-smoke.sh`，以及最後一列未列出的任何檔案 | 在 Linux x64 上執行 Clippy、完整測試、建置發行版本，並檢查指令列與視窗行為。 |
-| 只有 `README.md`、`README_zh-TW.md`、`docs/user-guide*.adoc` 或 `docs/development*.md`，沒有程式碼 | 只執行讀取這些檔案的兩項測試。 |
+| 只有 `README.md`、`README_zh-TW.md`、`CHANGELOG.md`、`SECURITY.md`、`samples/README.md`，或 `docs/dist/` 與 `docs/pdf/` 以外的 `docs/` 檔案，沒有程式碼 | 只執行讀取文件的測試（[文件檢查](#文件檢查)）。 |
 | `.github/workflows/ci.yml` | 以上兩者。 |
-| `docs/` 中的其他檔案（例如 PDF）、`CHANGELOG.md`、`SECURITY.md`、`LICENSE`、`Makefile`、`docker/`、`scripts/` 與 `.github/` 中的其他檔案，以及 `samples/` 與 `tests/fixtures/` 中的 README | 除相依套件檢查外不執行任何檢查。 |
+| `docs/dist/` 與 `docs/pdf/`（PDF 及其佈景主題）、`LICENSE`、`Makefile`、`docker/`、`scripts/` 與 `.github/` 中的其他檔案、`samples/web/README.md`，以及 `tests/fixtures/` 中的 README | 除相依套件檢查外不執行任何檢查。 |
 
 沒有新的提交時，只執行相依套件檢查。無法列出變更的檔案時（尚無通過的每日執行、強制推送移除了該次執行的提交，
 或變更了 300 個以上的檔案），會執行每日執行的所有檢查。
@@ -524,6 +550,51 @@ SHA-1，PDF 必須完整。之後會將 `SHA256SUMS` 與套件一併發布。
 若 glutin 本身修正了此問題，請刪除修補檔、指令稿，以及 `.github/workflows/ci.yml` 與
 `docker/appimage.Dockerfile` 中執行它的步驟。
 
+## 文件維護
+
+### 各文件負責的內容
+
+每項事實都由一份文件負責說明，其他文件只做簡短摘要並連結過去，讓變更只需要在一個地方進行。
+
+| 文件 | 負責說明 |
+|---|---|
+| `docs/user-guide.adoc`、`docs/user-guide.zh-TW.adoc` | 每個檢視、選單命令與選項的用法；結束代碼；與版本控制系統的整合；已知限制 |
+| `docs/supported-formats.md`、`docs/supported-formats.zh-TW.md` | 各種檔案類型的比較方式、哪些可以編輯與儲存，以及其限制 |
+| `docs/analysis-guide.md` | 分析工具、合併檢查與資料夾合併復原的確切規則與限制 |
+| `docs/OxideMerge_Feature_Comparison.md` | 與其他產品的比較評等，以及每項評等附上日期的依據 |
+| `docs/benchmarks.md` | 量測到的效能，以及每次執行的機器、建置與方法 |
+| `CHANGELOG.md` | 各版本的變更，以及尚未發行的內容 |
+| `README.md`、`README_zh-TW.md` | 附連結的簡短概覽；不放其他文件沒有的細節 |
+| `docs/development.md`、`docs/development.zh-TW.md` | 建置、測試、持續整合與版本發布 |
+| `SECURITY.md` | 信任的外部程式、憑證，以及如何回報安全性漏洞 |
+
+### 功能變更時
+
+請在修改程式的同一次變更中：
+
+1. 在 `CHANGELOG.md` 的 `Unreleased` 下新增項目。
+2. 同時更新英文與繁體中文使用者指南中負責該功能的章節，選單名稱請依各語言介面的顯示（`lang/*.json`）。
+3. 若檔案類型、檢視或可儲存的內容有所變更，請更新支援的格式頁面。
+4. 若保證或限制有所變更（驗證、復原、分析規則），請更新分析指南與兩份使用者指南的限制，並確認讀我檔案
+   仍然一致。
+5. 若評等可能改變，請在功能比較中新增附日期的修訂說明。只有在查閱其他產品目前的文件後，才能修改該產品
+   的欄位，並記錄所查閱的版本。評等描述的是已發布的版本；只在 `main` 上的內容請寫在說明中，並標示為
+   尚未發行。
+6. 更新因這次變更而不再正確的圖片（`make update-snapshots` 請參閱[視窗測試](#視窗測試)），
+   `docs/images/en/` 與 `docs/images/zh-TW/` 中的檔名要相同。
+7. 執行 `make docs-check`。
+
+讀我檔案與使用者指南描述的是 `main`。差異會造成影響時，請明確說明（如讀我檔案中關於尚未發行版本的提示），
+而不要留下使用最新發行版本的使用者無法重現的說法。
+
+### 寫作風格
+
+- 句子簡短直接，並在規則所在之處說明每個例外。
+- 描述程式做了什麼，而不是說它比其他產品好。
+- 命令列選項、路徑、檔案格式、JSON 鍵與程式碼在各語言中都保持原樣。
+- 範例只使用虛構的檔案：文字與圖片中都不要出現家目錄、使用者名稱、伺服器、憑證或私人儲存庫。
+- 說明檢查無法確認的事項：能解析的合併結果不代表能建置，空白的影響報告也不能證明沒有任何影響。
+
 ## 版本發布
 
 ### 發布規則
@@ -567,7 +638,8 @@ AppImage 一律用於 Linux，所以依 AppImage 的命名慣例，檔名只標�
 2. 檢查 `CHANGELOG.md` 中 `0.9.13` 的段落，將標題中的 `Unreleased` 改為 `YYYY-MM-DD`
    格式的發行日期。將兩份使用指南開頭的 `:revnumber:` 與 `:revdate:` 改為該版本與日期，GitHub 會顯示這兩項。
 3. 執行 `make fmt-check ci`，並以 `scripts/release-notes.sh 0.9.13` 檢查發行說明。執行
-   `make user-guide-pdf`，讓 `docs/dist/` 中的指南顯示新版本。
+   `make user-guide-pdf`，讓 `docs/dist/` 中的指南顯示新版本。確認讀我檔案、功能比較與支援的格式頁面
+   已不再將此版本的功能標示為尚未發行（請參閱[文件維護](#文件維護)）。
 4. 提交並推送到 `main`。在 `main` 上手動執行持續整合工作流程（會檢查所有平台與套件），並等待它通過：
 
    ```sh

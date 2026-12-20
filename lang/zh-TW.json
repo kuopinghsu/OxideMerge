@@ -2121,7 +2121,7 @@
   "op_history.filter_all": "全部",
   "op_history.filter_failed": "失敗",
   "op_history.filter_recoverable": "可復原",
-  "op_history.help": "未完成的資料夾同步，以及異常結束留下的工作階段快照。已完成的工作不會列出——只顯示仍可復原或捨棄的項目。",
+  "op_history.help": "未完成的資料夾同步與資料夾自動合併，以及異常結束留下的工作階段快照。已完成的工作不會列出——只顯示仍可復原或捨棄的項目。",
   "op_history.kind_session": "工作階段",
   "op_history.kind_sync": "資料夾同步",
   "op_history.location": "日誌：{path}",
