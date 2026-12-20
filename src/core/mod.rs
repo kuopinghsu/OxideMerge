@@ -10,6 +10,7 @@ pub mod conflict;
 pub mod diagnostics;
 pub mod diff;
 pub mod edit;
+pub(crate) mod export_cache;
 pub mod extract;
 pub mod filter;
 pub mod folder;

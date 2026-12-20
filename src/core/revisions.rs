@@ -886,30 +886,50 @@ fn capture_git(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
         ([l, r], Some(export.unchanged_omitted), export.skipped)
     } else {
         let mut paths = Vec::new();
-        for (i, info) in [&left, &Some(right.clone())].into_iter().enumerate() {
-            let (temp, copy, missing) = match info {
-                Some(info) => {
-                    // A path not in that commit: empty side, as INDEX / WORKTREE / Perforce do.
-                    let absent = if folder {
-                        !git::tree_in_rev(path, &info.id, cancel)?
-                    } else {
-                        !git::path_in_rev(path, &info.id, cancel)?
-                    };
-                    if absent {
+        let export_side =
+            |info: &Option<git::CommitInfo>| -> Result<(tempfile::TempDir, PathBuf, bool)> {
+                match info {
+                    Some(info) => {
+                        // A path not in that commit: empty side, as INDEX / WORKTREE / Perforce do.
+                        let absent = if folder {
+                            !git::tree_in_rev(path, &info.id, cancel)?
+                        } else {
+                            !git::path_in_rev(path, &info.id, cancel)?
+                        };
+                        if absent {
+                            let (temp, copy) = empty_side(path, folder)?;
+                            Ok((temp, copy, true))
+                        } else {
+                            let (temp, copy) =
+                                vcs::copy_revision(Vcs::Git, path, &info.id, folder, cancel)
+                                    .with_context(|| format!("revision {}", info.short()))?;
+                            Ok((temp, copy, false))
+                        }
+                    }
+                    None => {
                         let (temp, copy) = empty_side(path, folder)?;
-                        (temp, copy, true)
-                    } else {
-                        let (temp, copy) =
-                            vcs::copy_revision(Vcs::Git, path, &info.id, folder, cancel)
-                                .with_context(|| format!("revision {}", info.short()))?;
-                        (temp, copy, false)
+                        Ok((temp, copy, true))
                     }
                 }
-                None => {
-                    let (temp, copy) = empty_side(path, folder)?;
-                    (temp, copy, true)
-                }
             };
+        // Both sides at once: each is written into a folder of its own, and most of the time
+        // goes into waiting on Git and on creating files.
+        let infos = [left.clone(), Some(right.clone())];
+        let exported: Vec<Result<(tempfile::TempDir, PathBuf, bool)>> = std::thread::scope(|s| {
+            let started: Vec<_> = infos
+                .iter()
+                .map(|info| s.spawn(|| export_side(info)))
+                .collect();
+            started
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("the export of a revision failed")))
+                })
+                .collect()
+        });
+        for (i, side) in exported.into_iter().enumerate() {
+            let (temp, copy, missing) = side?;
             if missing {
                 sides[i].empty = true;
                 if !sides[i].label.contains("empty") && !sides[i].label.contains("not there") {

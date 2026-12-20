@@ -262,6 +262,10 @@ fn wait(
     program: &str,
     cancel: &AtomicBool,
 ) -> Result<std::process::ExitStatus> {
+    // Looked at often at first: most commands end within milliseconds, and a compare of a
+    // revision runs several in a row, each waited for. Then every 20 ms, as quickly as a stop
+    // is noticed.
+    let mut pause = std::time::Duration::from_millis(1);
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -271,7 +275,8 @@ fn wait(
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(std::time::Duration::from_millis(20));
     }
 }
 
@@ -306,7 +311,51 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
 /// The repository holding `path` and the path relative to its top folder, with `/`
 /// separators (empty for the top folder itself).
 pub fn locate(path: &Path) -> Result<(PathBuf, String)> {
-    locate_with(path, |dir| git(dir, &["rev-parse", "--show-toplevel"]))
+    locate_with(path, top_folder)
+}
+
+/// What `git rev-parse --show-toplevel` prints in `dir`. One compare of a revision asks this
+/// several times for the same folder, and each start of Git costs tens of milliseconds on
+/// Windows, so an answer is kept for a short while: as long as the top folder still holds its
+/// `.git` and no `.git` has appeared in a folder between `dir` and it, a new repository there.
+fn top_folder(dir: &Path) -> Result<Vec<u8>> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    const KEEP: Duration = Duration::from_secs(30);
+    static TOPS: Mutex<Vec<(PathBuf, Vec<u8>, Instant)>> = Mutex::new(Vec::new());
+    let still_true = |top: &[u8]| {
+        let top = Path::new(
+            std::str::from_utf8(top)
+                .unwrap_or_default()
+                .trim_end_matches(['\n', '\r']),
+        );
+        if top.as_os_str().is_empty() || !top.join(".git").exists() {
+            return false;
+        }
+        for folder in dir.ancestors() {
+            if folder == top {
+                return true;
+            }
+            if folder.join(".git").exists() {
+                return false;
+            }
+        }
+        false
+    };
+    {
+        let mut tops = TOPS.lock().unwrap_or_else(|e| e.into_inner());
+        tops.retain(|(_, _, at)| at.elapsed() < KEEP);
+        if let Some((_, top, _)) = tops.iter().find(|(d, _, _)| d == dir) {
+            if still_true(top) {
+                return Ok(top.clone());
+            }
+        }
+    }
+    let top = git(dir, &["rev-parse", "--show-toplevel"])?;
+    let mut tops = TOPS.lock().unwrap_or_else(|e| e.into_inner());
+    tops.retain(|(d, _, _)| d != dir);
+    tops.push((dir.to_path_buf(), top.clone(), Instant::now()));
+    Ok(top)
 }
 
 /// The top folder that `top` prints when run in the folder of `path`, and the path relative
@@ -805,7 +854,10 @@ fn checkout_into(
         cmd
     };
     run_until(with_index(&["read-tree", rev]), None, cancel)?;
-    let mut ls = vec!["ls-files", "--stage", "-z"];
+    // One listing with the modes, objects and sizes, instead of `ls-files` and then
+    // `cat-file --batch-check` for the sizes: every start of Git costs tens of milliseconds on
+    // Windows. It lists what `read-tree` above put in the scratch index.
+    let mut ls = vec!["ls-tree", "-r", "-z", "-l", "--full-tree", rev];
     if !rel.is_empty() {
         ls.extend(["--", rel]);
     }
@@ -816,16 +868,25 @@ fn checkout_into(
         /// UTF-8 form when the name is valid; fold keys and the left-out list use this.
         path: Option<String>,
         hash: Vec<u8>,
+        mode: Vec<u8>,
+        /// The size of the object as stored; none for a submodule.
+        size: Option<u64>,
         submodule: bool,
     }
     let mut entries = Vec::new();
-    // entries are "mode hash stage<TAB>path"
+    // entries are "mode type object size<TAB>path", the size padded with spaces
     for entry in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
         let Some(tab) = entry.iter().position(|&b| b == b'\t') else {
             continue;
         };
         let (meta, path) = (&entry[..tab], &entry[tab + 1..]);
-        let hash = meta.split(|&b| b == b' ').nth(1).unwrap_or_default();
+        let mut fields = meta.split(|&b| b == b' ').filter(|f| !f.is_empty());
+        let mode = fields.next().unwrap_or_default();
+        let hash = fields.nth(1).unwrap_or_default();
+        let size = fields
+            .next()
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .and_then(|s| s.parse::<u64>().ok());
         // A submodule entry counts towards the budget too, even though its own content is
         // only bounded once it is recursed into below: otherwise a tree of countless submodule
         // entries, each needing only an empty folder here, would not be bounded at all.
@@ -833,7 +894,9 @@ fn checkout_into(
             path_bytes: path.to_vec(),
             path: std::str::from_utf8(path).ok().map(str::to_owned),
             hash: hash.to_vec(),
-            submodule: meta.starts_with(b"160000 "),
+            mode: mode.to_vec(),
+            size,
+            submodule: mode == b"160000",
         });
     }
     budget.take_files(entries.len())?;
@@ -898,7 +961,8 @@ fn checkout_into(
     }
 
     let mut files = Vec::new();
-    let mut hashes = Vec::new();
+    let mut blobs = Vec::new();
+    let mut total = 0u64;
     let mut submodules = Vec::new();
     for (i, e) in entries.into_iter().enumerate() {
         if skip[i] {
@@ -910,55 +974,84 @@ fn checkout_into(
                 .unwrap_or_else(|| String::from_utf8_lossy(&e.path_bytes).into_owned());
             submodules.push((path, String::from_utf8_lossy(&e.hash).into_owned()));
         } else {
-            hashes.extend_from_slice(&e.hash);
-            hashes.push(b'\n');
+            // A size Git did not give is counted as too large, so the export is refused.
+            total = e
+                .size
+                .and_then(|s| total.checked_add(s))
+                .unwrap_or(u64::MAX);
             files.extend_from_slice(&e.path_bytes);
             files.push(0);
+            blobs.push(Blob {
+                path: e.path_bytes,
+                hash: e.hash,
+                mode: e.mode,
+                size: e.size.unwrap_or(u64::MAX),
+            });
         }
     }
-    if !hashes.is_empty() {
-        // sizes come back one per line, in the order the hashes were sent, before anything
-        // is written to `dest`: a mistaken or huge revision is refused rather than filling
-        // the disk.
-        let sizes = run_until(
-            with_index(&["cat-file", "--batch-check=%(objectsize)"]),
-            Some(hashes),
-            cancel,
-        )?;
-        let total = String::from_utf8_lossy(&sizes)
-            .lines()
-            .filter_map(|l| l.trim().parse::<u64>().ok())
-            .try_fold(0u64, u64::checked_add)
-            .unwrap_or(u64::MAX);
+    // The sizes are counted before anything is written to `dest`: a mistaken or huge
+    // revision is refused rather than filling the disk.
+    if !blobs.is_empty() {
         budget.take_bytes(total)?;
     }
     if !files.is_empty() {
-        let to = format!("--prefix={}/", dest.display());
-        let checkout = |skip_lfs: bool| {
-            let mut cmd = with_index(&["checkout-index", "--stdin", "-z", "-f", &to]);
-            if skip_lfs {
-                // LFS files of old revisions may not have been downloaded: show their pointers
-                cmd.env("GIT_LFS_SKIP_SMUDGE", "1");
-            }
-            run_until(cmd, Some(files.clone()), cancel)
-        };
-        checkout(false).or_else(|e| {
-            if cancel.load(Ordering::Relaxed) {
-                Err(e)
-            } else {
-                checkout(true)
-            }
-        })?;
         // A file of the Git LFS filter is written whole, larger than the pointer counted
         // above: the export is measured again once written (see `export_folder`). Git says
-        // which files the filter is for, from every place it reads rules the checkout above
-        // used: the revision's own `.gitattributes`, in any folder above the one exported too
+        // which files the filter is for, from every place it reads rules the checkout below
+        // uses: the revision's own `.gitattributes`, in any folder above the one exported too
         // (`--cached` reads them from the index of the revision), `.git/info/attributes` and
-        // the user's own attributes file. When it cannot say, the export is measured anyway.
-        // Without the filter set up, the pointers are written as they are and nothing grew,
-        // so Git is not asked.
-        if lfs_set_up(root, cancel) {
-            budget.lfs |= lfs_filtered(&with_index, files, cancel).unwrap_or(true);
+        // the user's own attributes file. When it cannot say, the export is measured anyway,
+        // and every file is checked out by Git. Without the filter set up, the pointers are
+        // written as they are and nothing grew, so Git is not asked.
+        let lfs = if lfs_set_up(root, cancel) {
+            lfs_paths(&with_index, files.clone(), cancel).ok()
+        } else {
+            Some(HashSet::new())
+        };
+        budget.lfs |= lfs.as_ref().is_none_or(|paths| !paths.is_empty());
+        // Regular files are streamed from one `git cat-file`, written here and kept for the
+        // compare that follows (see `export_cache`); symbolic links, LFS files and very large
+        // files are left to `checkout-index`, as is everything when the stream fails.
+        let (streamed, rest): (Vec<Blob>, Vec<Blob>) = blobs.into_iter().partition(|b| {
+            lfs.as_ref()
+                .is_some_and(|lfs| b.streamable() && !lfs.contains(&b.path))
+        });
+        let mut left = Vec::new();
+        let streamed_ok = streamed.is_empty()
+            || match stream_files(&with_index, dest, &streamed, cancel) {
+                Ok(()) => true,
+                Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+                Err(_) => {
+                    super::export_cache::forget_under(dest);
+                    false
+                }
+            };
+        for b in rest.iter().chain(if streamed_ok {
+            [].iter()
+        } else {
+            streamed.iter()
+        }) {
+            left.extend_from_slice(&b.path);
+            left.push(0);
+        }
+        if !left.is_empty() {
+            let to = format!("--prefix={}/", dest.display());
+            let checkout = |skip_lfs: bool| {
+                let mut cmd = with_index(&["checkout-index", "--stdin", "-z", "-f", &to]);
+                if skip_lfs {
+                    // LFS files of old revisions may not have been downloaded: show their
+                    // pointers
+                    cmd.env("GIT_LFS_SKIP_SMUDGE", "1");
+                }
+                run_until(cmd, Some(left.clone()), cancel)
+            };
+            checkout(false).or_else(|e| {
+                if cancel.load(Ordering::Relaxed) {
+                    Err(e)
+                } else {
+                    checkout(true)
+                }
+            })?;
         }
     }
     // Do not call `remove_links_outside` here: submodules are not filled in yet, so a link
@@ -1046,20 +1139,27 @@ fn filter_drivers(out: &[u8]) -> Result<Vec<String>, ()> {
 /// Whether `git-lfs` can be started. Export pins the LFS filter to it when it can; otherwise
 /// the filter is cleared so checkout writes pointers and never runs a repository-named program.
 fn git_lfs_on_path() -> bool {
-    Command::new("git-lfs")
-        .arg("version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    // Asked once a run: `git-lfs version` starts Git itself three times, which costs about
+    // 150 ms on Windows, and what is on PATH does not change while OxideMerge runs.
+    static ON_PATH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON_PATH.get_or_init(|| {
+        tool("git-lfs", Path::new("."))
+            .arg("version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    })
 }
 
 /// `-c` arguments that pin `lfs` to `git-lfs` when that binary is available, and clear every
-/// other listed filter driver (and LFS itself when `git-lfs` is missing).
+/// other listed filter driver (and LFS itself when `git-lfs` is missing). `git-lfs` is looked
+/// for only when the repository names an `lfs` driver.
 fn filter_override_args(names: &[String]) -> Vec<String> {
-    filter_override_args_with(names, git_lfs_on_path())
+    let pin_lfs = names.iter().any(|n| n == "lfs") && git_lfs_on_path();
+    filter_override_args_with(names, pin_lfs)
 }
 
 fn filter_override_args_with(names: &[String], pin_lfs: bool) -> Vec<String> {
@@ -1147,7 +1247,14 @@ fn config_keys(out: &[u8]) -> Result<Vec<String>, ()> {
 /// export. Baseline disarming (`core.fsmonitor`, `core.askPass`, protocols, …) is applied by
 /// [`command`] to every git invocation.
 fn filter_overrides(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
-    let out = config_regexp(root, r"^filter\.", cancel)?;
+    // One `git config` for the filter drivers and the LFS settings below, not three: each
+    // start of Git costs tens of milliseconds on Windows.
+    let all = config_regexp(
+        root,
+        r"^filter\.|^lfs\.customtransfer\..+\.path$|^lfs\.extension\..+\.(smudge|clean)$",
+        cancel,
+    )?;
+    let (out, lfs_listed) = split_filter_records(&all);
     let names = filter_drivers(&out).map_err(|()| {
         anyhow::anyhow!("a Git filter in this repository has a name that cannot be overridden")
     })?;
@@ -1161,42 +1268,82 @@ fn filter_overrides(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
     args.push("lfs.fetchexclude=*".into());
     // `lfs.url=` and `lfs.fetchexclude=*` already stop downloads; do not list
     // `remote.*.lfsurl` (a remote name may contain `/`, which we cannot put in `-c`).
-    for pattern in [
-        r"^lfs\.customtransfer\..+\.path$",
-        r"^lfs\.extension\..+\.(smudge|clean)$",
-    ] {
-        let listed = config_regexp(root, pattern, cancel)?;
-        let keys = config_keys(&listed).map_err(|()| {
-            anyhow::anyhow!("a Git LFS setting in this repository cannot be overridden")
-        })?;
-        for key in keys {
-            args.push("-c".into());
-            args.push(format!("{key}="));
-        }
+    let keys = config_keys(&lfs_listed).map_err(|()| {
+        anyhow::anyhow!("a Git LFS setting in this repository cannot be overridden")
+    })?;
+    for key in keys {
+        args.push("-c".into());
+        args.push(format!("{key}="));
     }
     Ok(args)
 }
 
-/// Whether the repository at `root` has the Git LFS filter set up, so that a checkout writes
-/// LFS files whole: Git runs it as a long-running `process`, as a `smudge` command, or as
-/// either one alone, so both are looked at.
-fn lfs_set_up(root: &Path, cancel: &AtomicBool) -> bool {
-    ["filter.lfs.process", "filter.lfs.smudge"]
-        .iter()
-        .any(|key| {
-            let mut get = command(root);
-            get.args(["config", "--get", key]);
-            run_until(get, None, cancel).is_ok_and(|out| !out.trim_ascii().is_empty())
-        })
+/// The records of a null-separated `git config --get-regexp` listing split in two: those of
+/// `filter.*` keys, and the rest. Each part is again a null-separated listing.
+fn split_filter_records(out: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (mut filters, mut rest) = (Vec::new(), Vec::new());
+    for rec in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let part = if rec.starts_with(b"filter.") {
+            &mut filters
+        } else {
+            &mut rest
+        };
+        part.extend_from_slice(rec);
+        part.push(0);
+    }
+    (filters, rest)
 }
 
-/// Whether any of `files` (paths ending in a zero byte, as `checkout-index` takes them) has the
-/// Git LFS filter, as `git check-attr` reads the attributes of the index `with_index` uses.
-fn lfs_filtered(
+/// Whether the repository at `root` has the Git LFS filter set up, so that a checkout writes
+/// LFS files whole: Git runs it as a long-running `process`, as a `smudge` command, or as
+/// either one alone, so both are looked at, with one `git config`.
+fn lfs_set_up(root: &Path, cancel: &AtomicBool) -> bool {
+    let mut get = command(root);
+    get.args([
+        "config",
+        "--null",
+        "--get-regexp",
+        r"^filter\.lfs\.(process|smudge)$",
+    ]);
+    // Each record is "key\nvalue"; a key set to nothing does not count.
+    run_until(get, None, cancel).is_ok_and(|out| {
+        out.split(|b| *b == 0).any(|rec| {
+            rec.splitn(2, |b| *b == b'\n')
+                .nth(1)
+                .is_some_and(|value| !value.trim_ascii().is_empty())
+        })
+    })
+}
+
+/// A file of a revision to write into an export.
+struct Blob {
+    /// Slash-separated, as Git listed it.
+    path: Vec<u8>,
+    hash: Vec<u8>,
+    mode: Vec<u8>,
+    /// The size of the object as stored, before any filter.
+    size: u64,
+}
+
+/// The largest file [`stream_files`] writes; larger ones are left to `checkout-index`, which
+/// does not hold a file in memory.
+const STREAM_MAX: u64 = 64 << 20;
+
+impl Blob {
+    /// Whether this is a regular file small enough for [`stream_files`]: not a symbolic link,
+    /// which `checkout-index` writes as one where links are possible.
+    fn streamable(&self) -> bool {
+        (self.mode == b"100644" || self.mode == b"100755") && self.size <= STREAM_MAX
+    }
+}
+
+/// Which of `files` (paths ending in a zero byte) have the Git LFS filter, as `git check-attr`
+/// reads the attributes of the index `with_index` uses.
+fn lfs_paths(
     with_index: &dyn Fn(&[&str]) -> Command,
     files: Vec<u8>,
     cancel: &AtomicBool,
-) -> Result<bool> {
+) -> Result<HashSet<Vec<u8>>> {
     let cmd = with_index(&["check-attr", "--cached", "-z", "--stdin", "filter"]);
     let out = run_until(cmd, Some(files), cancel)?;
     // Each answer is "path NUL attribute NUL value NUL".
@@ -1204,7 +1351,257 @@ fn lfs_filtered(
         .split(|&b| b == 0)
         .collect::<Vec<_>>()
         .chunks(3)
-        .any(|answer| answer.get(2) == Some(&&b"lfs"[..])))
+        .filter(|answer| answer.get(2) == Some(&&b"lfs"[..]))
+        .map(|answer| answer[0].to_vec())
+        .collect())
+}
+
+/// A name no object of the repository has, unguessable to it, so the answer `<name> missing`
+/// can end each file in a `cat-file --batch` stream (see [`stream_files`]).
+fn stream_sentinel() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let keys = std::collections::hash_map::RandomState::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let part = |n: u64| {
+        let mut h = keys.build_hasher();
+        h.write_u64(n);
+        h.write_u128(now);
+        h.write_u32(std::process::id());
+        h.finish()
+    };
+    // 40 hex digits, the length of a SHA-1 name.
+    format!("{:016x}{:016x}{:08x}", part(1), part(2), part(3) as u32)
+}
+
+/// The output of `git cat-file --batch -Z`, read as far as each mark.
+struct BatchReader<R> {
+    from: R,
+    buf: Vec<u8>,
+    at: usize,
+}
+
+impl<R: Read> BatchReader<R> {
+    /// Reads more of the output; false at its end.
+    fn fill(&mut self) -> Result<bool> {
+        if self.at > 0 {
+            self.buf.drain(..self.at);
+            self.at = 0;
+        }
+        let had = self.buf.len();
+        self.buf.resize(had + (256 << 10), 0);
+        let n = loop {
+            match self.from.read(&mut self.buf[had..]) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                other => break other?,
+            }
+        };
+        self.buf.truncate(had + n);
+        Ok(n > 0)
+    }
+
+    /// What comes before the next `mark`, which is passed over. Where Git printed the size it
+    /// will write, `likely` is that size, and the mark is looked for there first. More than
+    /// `max` bytes before the mark is an error.
+    fn until(&mut self, mark: &[u8], likely: Option<usize>, max: usize) -> Result<Vec<u8>> {
+        let finder = memchr::memmem::Finder::new(mark);
+        let mut searched = 0;
+        loop {
+            let ahead = &self.buf[self.at..];
+            let found = likely
+                .filter(|&n| ahead.get(n..n + mark.len()) == Some(mark))
+                .or_else(|| finder.find(&ahead[searched..]).map(|i| searched + i));
+            if let Some(n) = found {
+                let got = ahead[..n].to_vec();
+                self.at += n + mark.len();
+                return Ok(got);
+            }
+            if ahead.len() > max.saturating_add(mark.len()) {
+                bail!("git cat-file printed more than expected");
+            }
+            searched = ahead.len().saturating_sub(mark.len() - 1);
+            if !self.fill()? {
+                bail!("git cat-file ended early");
+            }
+        }
+    }
+}
+
+/// Writes `blobs` into folder `dest` as `checkout-index` would, from one `git cat-file --batch
+/// --filters` of the index `with_index` uses, so line endings and the revision's filters are
+/// applied the same way. The files are written by several threads and their bytes kept in
+/// [`super::export_cache`], so the compare that follows reads them from memory: on Windows a
+/// file opened just after it was written is first scanned by the antivirus.
+///
+/// With `--filters` Git prints the size of the object before it is filtered, not of what it
+/// writes, so each file is followed by a request for a name no object has: Git answers
+/// `<name> missing`, which marks where the file ends, whatever bytes it holds.
+fn stream_files(
+    with_index: &dyn Fn(&[&str]) -> Command,
+    dest: &Path,
+    blobs: &[Blob],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let sentinel = stream_sentinel();
+    let mut input = Vec::new();
+    for b in blobs {
+        input.extend_from_slice(&b.hash);
+        input.push(b' ');
+        input.extend_from_slice(&b.path);
+        input.push(0);
+        input.extend_from_slice(sentinel.as_bytes());
+        input.extend_from_slice(b" -\0");
+    }
+    let mut cmd = with_index(&["cat-file", "--batch", "-Z", "--filters"]);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().context("git could not be started")?;
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
+    let stderr = drain(child.stderr.take());
+    let stdout = child.stdout.take().context("no output from git cat-file")?;
+
+    // Each folder once, before the files: most of the time goes into creating files, which
+    // more threads than processors still speeds up on Windows, where creating one waits on
+    // the antivirus.
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for b in blobs {
+        let mut path = dest.to_path_buf();
+        let mut parts = b.path.split(|&c| c == b'/').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_some() {
+                path.push(path_part(part)?);
+            }
+        }
+        if folders.last() != Some(&path) {
+            folders.push(path);
+        }
+    }
+    folders.sort();
+    folders.dedup();
+    for folder in &folders {
+        std::fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
+    }
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(2, 16);
+    let failed: std::sync::Mutex<Option<anyhow::Error>> = std::sync::Mutex::new(None);
+    let fail = |e: anyhow::Error| {
+        let mut slot = failed.lock().unwrap_or_else(|p| p.into_inner());
+        slot.get_or_insert(e);
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(PathBuf, Vec<u8>, bool)>(threads * 4);
+    let rx = std::sync::Mutex::new(rx);
+    let read = std::thread::scope(|scope| -> Result<()> {
+        // Moved in, so it is dropped however this ends and the writers stop.
+        let tx = tx;
+        for _ in 0..threads {
+            let (rx, fail) = (&rx, &fail);
+            scope.spawn(move || loop {
+                let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
+                let Ok((path, bytes, executable)) = next else {
+                    return;
+                };
+                if let Err(e) = write_exported(dest, &path, bytes, executable) {
+                    fail(e.context(path.display().to_string()));
+                }
+            });
+        }
+        let mut out = BatchReader {
+            from: stdout,
+            buf: Vec::new(),
+            at: 0,
+        };
+        let end = format!("\0{sentinel} missing\0").into_bytes();
+        for b in blobs {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("git was stopped");
+            }
+            if failed.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+                break;
+            }
+            let header = out.until(b"\0", None, 512)?;
+            let mut want = b.hash.clone();
+            want.extend_from_slice(b" blob ");
+            if !header.starts_with(&want) {
+                bail!(
+                    "git cat-file: {}",
+                    String::from_utf8_lossy(&header).trim_end()
+                );
+            }
+            let size = b.size as usize;
+            // A filter may make a file larger: line ends written as CR LF are at most twice
+            // as many bytes, another encoding at most four times.
+            let bytes = out.until(
+                &end,
+                Some(size),
+                size.saturating_mul(4).saturating_add(4096),
+            )?;
+            let mut path = dest.to_path_buf();
+            for part in b.path.split(|&c| c == b'/') {
+                path.push(path_part(part)?);
+            }
+            if tx.send((path, bytes, b.mode == b"100755")).is_err() {
+                break;
+            }
+        }
+        drop(tx);
+        Ok(())
+    });
+    let read = read.and_then(
+        |()| match failed.into_inner().unwrap_or_else(|p| p.into_inner()) {
+            Some(e) => Err(e),
+            None => Ok(()),
+        },
+    );
+    if read.is_err() {
+        let _ = child.kill();
+    }
+    let status = wait(&mut child, "git", cancel)?;
+    let stderr = stderr.join().unwrap_or_default();
+    read?;
+    finish("git", status, Vec::new(), &stderr).map(|_| ())
+}
+
+/// One part of a path as Git listed it, for this system.
+fn path_part(part: &[u8]) -> Result<&std::ffi::OsStr> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Ok(std::ffi::OsStr::from_bytes(part))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(part)
+            .map(std::ffi::OsStr::new)
+            .context("the name is not valid UTF-8")
+    }
+}
+
+/// Writes the new file `path` of an export with `bytes`, as `checkout-index` would (with the
+/// executable bit where Git's mode has it), and keeps its bytes for the compare, as part of
+/// the export in folder `root`. Its folder is already there.
+fn write_exported(root: &Path, path: &Path, bytes: Vec<u8>, executable: bool) -> Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(if executable { 0o777 } else { 0o666 });
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    let mut file = options.open(path)?;
+    file.write_all(&bytes)?;
+    drop(file);
+    let mtime = std::fs::symlink_metadata(path)?.modified()?;
+    super::export_cache::insert(root, path.to_path_buf(), bytes.into(), mtime);
+    Ok(())
 }
 
 /// What Git ignores in folder `path`: the untracked files and folders its ignore rules match,

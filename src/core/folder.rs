@@ -1547,7 +1547,7 @@ pub fn aggregate(items: &mut [DirItem], panes: usize) {
 /// Reads a whole file; `size` from the scan saves asking the file system for it again.
 fn read_file(path: &Path, size: Option<u64>) -> Result<Vec<u8>> {
     let read = || -> std::io::Result<Vec<u8>> {
-        let mut f = super::fsutil::open_regular(path)?;
+        let mut f = super::export_cache::open(path)?;
         let mut bytes = Vec::with_capacity(size.map_or(0, |s| s as usize + 1));
         f.read_to_end(&mut bytes)?;
         Ok(bytes)
@@ -1561,7 +1561,7 @@ fn same_bytes(a: &Path, b: &Path, size_a: Option<u64>, size_b: Option<u64>) -> R
         return Ok(false);
     }
     let open = |p: &Path| {
-        super::fsutil::open_regular(p).with_context(|| format!("cannot read {}", p.display()))
+        super::export_cache::open(p).with_context(|| format!("cannot read {}", p.display()))
     };
     let (mut fa, mut fb) = (open(a)?, open(b)?);
     // One spare byte, so a small file is done after a single read.
@@ -1581,7 +1581,7 @@ fn same_bytes(a: &Path, b: &Path, size_a: Option<u64>, size_b: Option<u64>) -> R
 
 /// Binary detection from the start of a file, without reading all of it.
 fn head_is_binary(path: &Path) -> Result<bool> {
-    let mut f = super::fsutil::open_regular(path)
+    let mut f = super::export_cache::open(path)
         .with_context(|| format!("cannot read {}", path.display()))?;
     let mut head = vec![0u8; 8192];
     let n = read_full(&mut f, &mut head)?;
@@ -2279,7 +2279,7 @@ pub fn calculate_statistics(
             loaded.push(None);
             continue;
         }
-        let mut file = super::fsutil::open_regular(path).map_err(|_| Read)?;
+        let mut file = super::export_cache::open(path).map_err(|_| Read)?;
         let mut bytes = Vec::with_capacity(item.size[side].unwrap_or(0) as usize);
         // A file growing after enumeration never causes an unbounded allocation.
         std::io::Read::take(&mut file, cap as u64 + 1)
