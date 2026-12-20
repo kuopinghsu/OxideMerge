@@ -76,6 +76,9 @@ pub fn compare(images: &[&RgbaImage], threshold: u8, block_size: u32) -> ImageDi
     let first = images[0];
     let last = images[images.len() - 1];
     let mut diff_image = RgbaImage::new(width.max(1), height.max(1));
+    // Marked as the pixels are compared: going over the mask again for them takes as long as
+    // a sixth of the comparison of two large images.
+    let mut blocks = Blocks::new(width, height, finest_block(block_size));
     for y in 0..height {
         for x in 0..width {
             let p0 = pixel(first, x, y);
@@ -112,10 +115,11 @@ pub fn compare(images: &[&RgbaImage], threshold: u8, block_size: u32) -> ImageDi
             mask.push(d);
             if d {
                 diff_pixels += 1;
+                blocks.mark(x, y);
             }
         }
     }
-    let regions = group(&mask, width, height, block_size);
+    let regions = group_blocks(blocks, width, height, block_size);
     ImageDiff {
         width,
         height,
@@ -325,26 +329,83 @@ const AUTO_MAX_REGIONS: usize = 150;
 /// changes that lie close together, as controls on a screenshot, but where changes are
 /// everywhere, as text drawn again, they make too many regions to tell apart.
 fn group(mask: &[bool], w: u32, h: u32, block_size: u32) -> Vec<[u32; 4]> {
-    let by_size = |bs: u32| {
-        let (bx, by) = (w.div_ceil(bs).max(1), h.div_ceil(bs).max(1));
-        let mut blocks = vec![false; (bx * by) as usize];
-        for (i, _) in mask.iter().enumerate().filter(|(_, d)| **d) {
-            let (x, y) = (i as u32 % w.max(1), i as u32 / w.max(1));
-            blocks[((y / bs) * bx + x / bs) as usize] = true;
+    let mut blocks = Blocks::new(w, h, finest_block(block_size));
+    for (y, row) in mask.chunks(w.max(1) as usize).enumerate() {
+        for (x, _) in row.iter().enumerate().filter(|(_, d)| **d) {
+            blocks.mark(x as u32, y as u32);
         }
-        regions(&blocks, bx, by, bs, w, h)
-    };
-    if block_size != AUTO_BLOCK {
-        return by_size(block_size);
     }
-    let mut found = Vec::new();
-    for bs in AUTO_BLOCKS {
-        found = by_size(bs);
-        if found.len() <= AUTO_MAX_REGIONS {
-            break;
+    group_blocks(blocks, w, h, block_size)
+}
+
+/// The size of the blocks marked first: `block_size`, or the smallest [`AUTO_BLOCK`] tries.
+fn finest_block(block_size: u32) -> u32 {
+    if block_size == AUTO_BLOCK {
+        AUTO_BLOCKS[0]
+    } else {
+        block_size.max(1)
+    }
+}
+
+// Each size [`AUTO_BLOCK`] tries is made of blocks of the one before, two by two.
+const _: () = {
+    let mut i = 1;
+    while i < AUTO_BLOCKS.len() {
+        assert!(AUTO_BLOCKS[i] == 2 * AUTO_BLOCKS[i - 1]);
+        i += 1;
+    }
+};
+
+/// [`group`] of blocks already marked at [`finest_block`]: each larger size [`AUTO_BLOCK`]
+/// tries is made from the one before, without going over the pixels again.
+fn group_blocks(mut blocks: Blocks, w: u32, h: u32, block_size: u32) -> Vec<[u32; 4]> {
+    let mut found = regions(&blocks.set, blocks.bx, blocks.by, blocks.bs, w, h);
+    if block_size == AUTO_BLOCK {
+        for _ in &AUTO_BLOCKS[1..] {
+            if found.len() <= AUTO_MAX_REGIONS {
+                break;
+            }
+            blocks = blocks.doubled(w, h);
+            found = regions(&blocks.set, blocks.bx, blocks.by, blocks.bs, w, h);
         }
     }
     found
+}
+
+/// Which blocks of `bs` × `bs` pixels of a `w` × `h` image hold a pixel set: `bx` × `by` of
+/// them, row by row.
+struct Blocks {
+    bs: u32,
+    bx: u32,
+    by: u32,
+    set: Vec<bool>,
+}
+
+impl Blocks {
+    fn new(w: u32, h: u32, bs: u32) -> Self {
+        let (bx, by) = (w.div_ceil(bs).max(1), h.div_ceil(bs).max(1));
+        Blocks {
+            bs,
+            bx,
+            by,
+            set: vec![false; (bx * by) as usize],
+        }
+    }
+
+    /// Marks the block of pixel (`x`, `y`).
+    fn mark(&mut self, x: u32, y: u32) {
+        self.set[((y / self.bs) * self.bx + x / self.bs) as usize] = true;
+    }
+
+    /// The same pixels in blocks twice as wide and as tall, each of four of these.
+    fn doubled(&self, w: u32, h: u32) -> Self {
+        let mut out = Blocks::new(w, h, self.bs * 2);
+        for (i, _) in self.set.iter().enumerate().filter(|(_, s)| **s) {
+            let (x, y) = (i as u32 % self.bx, i as u32 / self.bx);
+            out.set[((y / 2) * out.bx + x / 2) as usize] = true;
+        }
+        out
+    }
 }
 
 fn regions(blocks: &[bool], bx: u32, by: u32, bs: u32, w: u32, h: u32) -> Vec<[u32; 4]> {
@@ -536,6 +597,96 @@ mod tests {
         // Images that are the same have no difference at all.
         let d = compare(&[&a, &a], 0, 8);
         assert_eq!((d.diff_pixels, d.regions), (0, vec![]));
+    }
+
+    /// [`group`] as it was, going over the mask again for each block size: what it must match.
+    fn group_by_rescanning(mask: &[bool], w: u32, h: u32, block_size: u32) -> Vec<[u32; 4]> {
+        let by_size = |bs: u32| {
+            let (bx, by) = (w.div_ceil(bs).max(1), h.div_ceil(bs).max(1));
+            let mut blocks = vec![false; (bx * by) as usize];
+            for (i, _) in mask.iter().enumerate().filter(|(_, d)| **d) {
+                let (x, y) = (i as u32 % w.max(1), i as u32 / w.max(1));
+                blocks[((y / bs) * bx + x / bs) as usize] = true;
+            }
+            regions(&blocks, bx, by, bs, w, h)
+        };
+        if block_size != AUTO_BLOCK {
+            return by_size(block_size);
+        }
+        let mut found = Vec::new();
+        for bs in AUTO_BLOCKS {
+            found = by_size(bs);
+            if found.len() <= AUTO_MAX_REGIONS {
+                break;
+            }
+        }
+        found
+    }
+
+    /// The blocks marked as the pixels are compared, and those made larger from them for
+    /// [`AUTO_BLOCK`], make the same regions as going over the mask again for each size, at
+    /// any size of image, block and density of changes.
+    #[test]
+    fn blocks_marked_while_comparing_make_the_regions_of_the_mask() {
+        let mut seed = 7u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as u32
+        };
+        // Cases where the automatic size had to go past 4 and past 8 pixels.
+        let mut stepped = [0; 2];
+        for (w, h) in [
+            (1, 1),
+            (7, 5),
+            (33, 17),
+            (100, 64),
+            (257, 129),
+            (513, 40),
+            (1200, 800),
+        ] {
+            // Out of 1000: none, a few, some, many, all; then a cluster and the far edges.
+            for density in [0, 2, 10, 300, 1000, 1001, 1002] {
+                // A large image only sparsely changed, which goes past 8-pixel blocks.
+                if w > 600 && density != 2 {
+                    continue;
+                }
+                let a = RgbaImage::from_pixel(w, h, image::Rgba([10, 20, 30, 255]));
+                let mut b = a.clone();
+                for y in 0..h {
+                    for x in 0..w {
+                        let set = match density {
+                            1001 => {
+                                (w / 3..w / 3 + 5).contains(&x) && (h / 2..h / 2 + 3).contains(&y)
+                            }
+                            1002 => x == w - 1 || y == h - 1,
+                            d => next() % 1000 < d,
+                        };
+                        if set {
+                            b.put_pixel(x, y, image::Rgba([200, 20, 30, 255]));
+                        }
+                    }
+                }
+                for bs in [1, 3, 4, 8, 16, 32, AUTO_BLOCK] {
+                    let d = compare(&[&a, &b], 0, bs);
+                    let want = group_by_rescanning(&d.mask, w, h, bs);
+                    assert_eq!(d.regions, want, "{w}x{h}, {density}/1000, blocks {bs}");
+                    assert_eq!(
+                        group(&d.mask, w, h, bs),
+                        want,
+                        "{w}x{h}, {density}/1000, {bs}"
+                    );
+                    if bs == AUTO_BLOCK {
+                        for (i, small) in [4, 8].into_iter().enumerate() {
+                            let n = group_by_rescanning(&d.mask, w, h, small).len();
+                            stepped[i] += usize::from(n > AUTO_MAX_REGIONS);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(stepped.iter().all(|&n| n > 0), "{stepped:?}");
     }
 
     /// A striped image, each row its own shade with a white mark at its own place, so that

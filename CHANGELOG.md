@@ -199,6 +199,17 @@ release on GitHub uses its section of this file as the release notes.
   from one open of that directory. A symbolic link is still read on its own, and on Windows a
   junction is too. On the Intel Core i9-12900KF, the packaged build previews a sync of two
   trees of 20,000 files in 0.65 s instead of 1.55 s.
+- A folder sync plan keeps what it read by each path's bytes, not by path components, and on
+  Linux it lists the names of every folder ahead, in parallel, instead of one folder at a time
+  while it checks spellings. Planning a mirror of two trees of 20,000 files takes 59 ms instead
+  of 95 ms in a 4-core Linux virtual machine, and 126 ms instead of 152 ms on an Apple M5 Max.
+- An image comparison marks the blocks that differ as it compares the pixels again, instead of
+  going over every pixel a second time for them, once for each block size it tries when the
+  size is automatic, as the image view's is by default. On an Apple M5 Max, comparing two
+  3840 × 2160 images takes 38–42 ms instead of about 56 ms with the automatic size, and the
+  image-4k benchmark, at a fixed size, 0.079–0.080 s instead of 0.082–0.084 s.
+- `--help` wraps its descriptions to the console's width, at spaces, up to 100 columns, instead
+  of writing each on one line for the console to break wherever the line reaches its edge.
 - A table row's key is written directly, rather than by turning the row into JSON, and an
   unquoted CSV field is copied in one piece. On that machine, 100,000 rows compared by position
   take 0.27 s instead of 0.35 s, and stopping a comparison of about two million records takes

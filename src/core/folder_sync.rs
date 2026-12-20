@@ -8645,10 +8645,7 @@ mod tests {
             assert_eq!(names.exact(path), fresh.exact(path), "{shown}");
             assert_eq!(names.spelling(path), fresh.spelling(path), "{shown}");
         }
-        let missing = meta
-            .iter()
-            .filter(|(_, p)| p.kind == Kind::Missing)
-            .count();
+        let missing = meta.iter().filter(|(_, p)| p.kind == Kind::Missing).count();
         assert!(missing >= 2, "only-left.txt and only-right.txt");
     }
 }

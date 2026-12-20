@@ -115,7 +115,10 @@ enum PatchArg {
     name = "oxidemerge",
     version = concat!(env!("CARGO_PKG_VERSION"), " (build ", env!("OXIDEMERGE_BUILD_ID"), ")"),
     about,
-    long_about = None
+    long_about = None,
+    // Help wraps to the console's width, but no wider than this: longer lines are hard to
+    // read. Where the width is unknown, as written to a file, clap takes 100.
+    max_term_width = 100
 )]
 struct Cli {
     /// Files, folders or http(s) URLs to compare (2 or 3; a single conflict file is opened for
@@ -2559,6 +2562,25 @@ fn wslg_event_loop_builder() -> Option<eframe::EventLoopBuilderHook> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On an 80-column console, -h and --help wrap their descriptions themselves, at
+    /// spaces, so the console never breaks a line in the middle of a word.
+    #[test]
+    fn help_fits_an_80_column_console() {
+        let command = <Cli as clap::CommandFactory>::command().term_width(80);
+        for (name, help) in [
+            ("-h", command.clone().render_help()),
+            ("--help", command.clone().render_long_help()),
+        ] {
+            let help = help.to_string();
+            let wide: Vec<&str> = help.lines().filter(|l| l.chars().count() > 80).collect();
+            assert!(wide.is_empty(), "{name} lines over 80 columns: {wide:#?}");
+            assert!(
+                help.contains("OXIDEMERGE_REMOTE_PASSWORD"),
+                "{name}: {help}"
+            );
+        }
+    }
 
     #[test]
     fn geometry_flag_accepts_one_dash_and_an_equals_value() {
