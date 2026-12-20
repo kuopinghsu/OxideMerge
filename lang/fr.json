@@ -1466,6 +1466,7 @@
   "tip.table_tolerance": "Les nombres aussi proches sont égaux : 0.01 est un écart, 1% une fraction du plus grand. Vide compare exactement.",
   "view.compare_menu": "Options de comparaison",
   "view.dark_mode": "Mode sombre",
+  "view.dark_mode_kde": "Le jeu de couleurs de KDE Plasma décide du mode clair ou sombre. Changez-le dans les paramètres de Plasma, ou désactivez-le dans Options → Général.",
   "view.different": "Différents",
   "view.edit_markers": "Marques de modification",
   "view.change_signs": "Signes de modification",

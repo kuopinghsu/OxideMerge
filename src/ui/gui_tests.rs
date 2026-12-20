@@ -10282,6 +10282,42 @@ fn kde_plasma_colors_set_the_appearance_and_loading_them_gives_a_copy_to_edit() 
     assert_eq!(gui.ctx.global_style().visuals.panel_fill, built_in);
 }
 
+/// While the KDE Plasma color scheme decides light or dark, the toolbar's dark mode button is
+/// off (its tooltip says why): a click would only change a setting not seen until the scheme is
+/// no longer used.
+#[test]
+fn the_dark_mode_button_is_off_while_kde_plasma_decides() {
+    let mut gui = Gui::start("kde_dark_button", None);
+    let scheme = crate::ui::theme_import::kde(
+        "[Colors:Window]\nBackgroundNormal=239,240,241\nForegroundNormal=35,38,41\n",
+    )
+    .unwrap();
+    gui.app.cfg.kde_colors = true;
+    gui.app.kde = Some((None, Some(scheme)));
+    gui.settle();
+    let button = gui.widget(tr("view.dark_mode"));
+    assert!(!button.enabled);
+    let at = button.rect.center();
+    let theme = gui.app.cfg.theme;
+    for pressed in [true, false] {
+        gui.events.push(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        gui.frame();
+    }
+    gui.settle();
+    assert_eq!(gui.app.cfg.theme, theme);
+    assert!(!gui.ctx.global_style().visuals.dark_mode);
+    // With the scheme no longer used, the button switches the appearance again.
+    gui.app.cfg.kde_colors = false;
+    gui.settle();
+    gui.click(tr("view.dark_mode"));
+    assert!(gui.ctx.global_style().visuals.dark_mode);
+}
+
 #[test]
 fn patches_are_generated_and_applied_for_review() {
     let dir = tempfile::tempdir().unwrap();
@@ -17667,6 +17703,57 @@ fn the_folder_lists_columns_follow_the_view_settings() {
     gui.frames(4);
     assert!(!gui.shows("4.9 KB"));
     assert!(!gui.shows(&heading(0, "col.side_size")));
+}
+
+/// A button at the right end of the headings opens the same menu of columns, for those who
+/// would not think to right-click a heading; the last heading stops short of it.
+#[test]
+fn a_button_at_the_end_of_the_headings_picks_the_folder_lists_columns() {
+    let mut cfg = config();
+    cfg.folder_file_pane = false;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("left/a.txt", "one"), ("right/a.txt", "two")]);
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::with_config("folder_columns_button", cfg, compare_folders(&roots));
+    gui.settle();
+    for width in [1400.0, 640.0] {
+        gui.screen.x = width;
+        gui.settle();
+        let name = gui
+            .widgets
+            .iter()
+            .find(|w| w.label.starts_with(tr("col.name")))
+            .unwrap_or_else(|| panic!("no Name heading\n{}", gui.describe()))
+            .rect;
+        let button = gui.widget(tr("view.columns")).rect;
+        let ext = gui.widget(tr("col.ext")).rect;
+        assert!(
+            name.y_range().contains(button.center().y),
+            "{button:?} not by {name:?}"
+        );
+        assert!(
+            button.right() <= width,
+            "{button:?} past the window at {width}"
+        );
+        assert!(
+            ext.right() <= button.left(),
+            "{ext:?} under {button:?} at {width}"
+        );
+    }
+    gui.click(tr("view.columns"));
+    gui.settle();
+    gui.click(tr("col.ext"));
+    assert!(!gui.app.cfg.folder_columns.ext);
+    gui.frames(4);
+    assert!(!gui.shows(tr("col.ext")));
+    // Without the extension, an empty column takes the rest, and the button stays at its end.
+    let button = gui.widget(tr("view.columns")).rect;
+    assert!(button.right() <= gui.screen.x && button.right() > gui.screen.x - 60.0);
+    gui.click(tr("view.columns"));
+    gui.settle();
+    gui.click(tr("view.col_sizes"));
+    assert!(!gui.app.cfg.folder_columns.sizes);
 }
 
 #[test]

@@ -1466,6 +1466,7 @@
   "tip.table_tolerance": "Numbers this close count as equal: 0.01 is a difference, 1% a fraction of the larger number. Empty compares exactly.",
   "view.compare_menu": "Compare options",
   "view.dark_mode": "Dark mode",
+  "view.dark_mode_kde": "The KDE Plasma color scheme decides light or dark. Change it in Plasma's settings, or turn it off in Options → General.",
   "view.different": "Different",
   "view.edit_markers": "Edit markers",
   "view.change_signs": "Change signs",

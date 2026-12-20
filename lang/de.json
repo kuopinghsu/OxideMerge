@@ -1466,6 +1466,7 @@
   "tip.table_tolerance": "So nahe Zahlen gelten als gleich: 0.01 ist ein Abstand, 1 % ein Anteil der größeren Zahl. Leer vergleicht exakt.",
   "view.compare_menu": "Vergleichsoptionen",
   "view.dark_mode": "Dunkler Modus",
+  "view.dark_mode_kde": "Das Farbschema von KDE Plasma bestimmt, ob hell oder dunkel. Ändern Sie es in den Einstellungen von Plasma, oder schalten Sie es unter Optionen → Allgemein aus.",
   "view.different": "Unterschiedlich",
   "view.edit_markers": "Bearbeitungsmarkierungen",
   "view.change_signs": "Änderungszeichen",

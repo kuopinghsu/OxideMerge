@@ -745,6 +745,23 @@ pub fn columns_menu(ui: &mut Ui, c: &mut crate::config::FolderColumns) {
     }
 }
 
+/// Keeps the right end of a heading cell for the columns' menu button and returns where it
+/// goes: the cell's own heading and sort mark stop short of it.
+fn reserve_columns_button(ui: &mut Ui) -> egui::Rect {
+    let cell = ui.max_rect();
+    let side = theme::icon_px(16.0);
+    let rect = egui::Rect::from_center_size(
+        egui::pos2(cell.right() - 0.5 * side - 2.0, cell.center().y),
+        egui::Vec2::splat(side),
+    );
+    let left = (rect.left() - 2.0 - cell.left()).max(0.0);
+    ui.set_max_width(left);
+    let mut clip = ui.clip_rect();
+    clip.max.x = clip.max.x.min(cell.left() + left);
+    ui.set_clip_rect(clip);
+    rect
+}
+
 use crate::core::folder::CompareMethod;
 use crate::core::folder_statistics::{
     label_value, Basis, ChangeStats, FileStatistics, Measured, Origin, Provenance, Unit,
@@ -8300,11 +8317,17 @@ impl FolderView {
         let expanded = &self.expanded;
         let searching = !self.search.trim().is_empty();
         let tree = cfg.tree_mode;
+        // Where the columns' menu button goes: the right end of the last heading.
+        let mut columns_button = None;
+        let last_col = cols.last().map(|(c, _)| *c).filter(|_| !filler);
         table
             .header(row_h, |mut header| {
                 for (col, label) in &cols {
                     header.col(|ui| {
                         head = head.union(ui.max_rect());
+                        if last_col == Some(*col) {
+                            columns_button = Some(reserve_columns_button(ui));
+                        }
                         let sorted = sort.0 == *col
                             || (*col == Col::Changes
                                 && matches!(
@@ -8439,6 +8462,7 @@ impl FolderView {
                 if filler {
                     header.col(|ui| {
                         head = head.union(ui.max_rect());
+                        columns_button = Some(reserve_columns_button(ui));
                     });
                 }
             })
@@ -8965,6 +8989,22 @@ impl FolderView {
                 ]),
             );
         }
+        // The headings' menu, for those who would not think to right-click a heading. Added
+        // after the table, so it is the one under the pointer, not the heading's cell.
+        if let Some(rect) = columns_button {
+            let button = ui.put(rect, |ui: &mut Ui| {
+                widgets::mini_icon_button(ui, Icon::ChevronDown, tr("view.columns"))
+            });
+            egui::Popup::menu(&button).show(|ui| {
+                widgets::menu(ui, |ui| {
+                    let mut c = fc;
+                    columns_menu(ui, &mut c);
+                    if c != fc {
+                        new_cols = Some(c);
+                    }
+                })
+            });
+        }
 
         match statistics_cmd {
             Some(StatisticsCmd::CalculateAll) => {
@@ -9316,9 +9356,46 @@ pub(crate) enum StatisticsBench {
     All,
 }
 
+/// The statistics work of a tab: a batch running, rows queued, or results to take in.
+#[cfg(test)]
+fn statistics_busy(v: &FolderView) -> bool {
+    v.statistics_job.is_some()
+        || !v.statistics_queue.rows.is_empty()
+        || v.statistics_publish.is_some()
+}
+
+/// Frame times as `count, median, p95`.
+#[cfg(test)]
+fn frame_times(frames: &mut [Duration]) -> String {
+    if frames.is_empty() {
+        return "none".into();
+    }
+    frames.sort();
+    let at = |q: f64| frames[((frames.len() - 1) as f64 * q).round() as usize];
+    format!(
+        "{}, median {:.2} ms, p95 {:.2} ms",
+        frames.len(),
+        at(0.5).as_secs_f64() * 1000.0,
+        at(0.95).as_secs_f64() * 1000.0
+    )
+}
+
+/// The window the statistics benchmarks draw into, 1400 × 900.
+#[cfg(test)]
+fn bench_input() -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(1400.0, 900.0),
+        )),
+        ..Default::default()
+    }
+}
+
 /// The folders of `roots` compared and drawn in a 1400 × 900 window frame after frame, with
 /// the Changes column as `mode` has it, until no statistics work is left. Reports how many
-/// files were measured, how long that took, and the median and 95th percentile frame times.
+/// files were measured, how long that took, the median and 95th percentile frame times, and
+/// the most rows queued and workers busy at once.
 #[cfg(test)]
 pub(crate) fn statistics_bench(roots: &[PathBuf], mode: StatisticsBench) -> String {
     let mut cfg = Config::default();
@@ -9337,16 +9414,14 @@ pub(crate) fn statistics_bench(roots: &[PathBuf], mode: StatisticsBench) -> Stri
     let compared = started.elapsed();
     let ctx = egui::Context::default();
     let colors = theme::colors(false);
+    // The most rows waiting in the queue, and statistics workers busy, at any frame. A request
+    // queues its rows at once and starts a batch: the queue is at its longest just before.
+    let (mut queue_peak, mut workers_peak) = (0, 0);
     if mode == StatisticsBench::All {
-        v.request_statistics(v.statistics_candidates(), &ctx);
+        let rows = v.statistics_candidates();
+        queue_peak = rows.len();
+        v.request_statistics(rows, &ctx);
     }
-    let input = || egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            vec2(1400.0, 900.0),
-        )),
-        ..Default::default()
-    };
     // Frames while statistics work runs, and after it until 20 frames in a row have none:
     // the busy ones say what the work costs a frame, the idle ones what the list costs.
     let (mut busy_frames, mut idle_frames, mut idle) = (Vec::new(), Vec::new(), 0);
@@ -9354,17 +9429,16 @@ pub(crate) fn statistics_bench(roots: &[PathBuf], mode: StatisticsBench) -> Stri
     let mut worked = Duration::ZERO;
     while idle < 20 && started.elapsed() < Duration::from_secs(300) {
         let frame = Instant::now();
-        let mut output = ctx.run_ui(input(), |ui| {
+        let mut output = ctx.run_ui(bench_input(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 v.ui(ui, &cfg, &colors, &[]);
             });
         });
         output.textures_delta.clear();
         let took = frame.elapsed();
-        let busy = v.statistics_job.is_some()
-            || !v.statistics_queue.rows.is_empty()
-            || v.statistics_publish.is_some();
-        if busy {
+        queue_peak = queue_peak.max(v.statistics_queue.rows.len());
+        workers_peak = workers_peak.max(STATISTICS_IN_FLIGHT.load(Ordering::Relaxed));
+        if statistics_busy(&v) {
             busy_frames.push(took);
             worked = started.elapsed();
             idle = 0;
@@ -9383,25 +9457,95 @@ pub(crate) fn statistics_bench(roots: &[PathBuf], mode: StatisticsBench) -> Stri
         .iter()
         .filter(|it| it.change_stats.is_some())
         .count();
-    let describe = |frames: &mut Vec<Duration>| -> String {
-        if frames.is_empty() {
-            return "none".into();
-        }
-        frames.sort();
-        let at = |q: f64| frames[((frames.len() - 1) as f64 * q).round() as usize];
-        format!(
-            "{}, median {:.2} ms, p95 {:.2} ms",
-            frames.len(),
-            at(0.5).as_secs_f64() * 1000.0,
-            at(0.95).as_secs_f64() * 1000.0
-        )
-    };
     format!(
-        "{measured} of {} changed files measured in {} ms; busy frames {}; idle frames {}; compare {} ms",
+        "{measured} of {} changed files measured in {} ms; busy frames {}; idle frames {}; \
+         queue peak {queue_peak}, workers peak {workers_peak}; compare {} ms",
         changed.len(),
         worked.as_millis(),
-        describe(&mut busy_frames),
-        describe(&mut idle_frames),
+        frame_times(&mut busy_frames),
+        frame_times(&mut idle_frames),
+        compared.as_millis()
+    )
+}
+
+/// The folders of `roots` open in `tabs` tabs at once, each asked to measure every changed
+/// file, as Calculate all in each would; the front tab is drawn frame after frame and every
+/// tab polled, as the window does, until no tab has statistics work left. The tabs share
+/// [`STATISTICS_WORKERS`] workers. Reports how many files were measured, how long that took,
+/// the front tab's frame times while the work ran, and the most rows queued in all tabs and
+/// workers busy at once.
+#[cfg(test)]
+pub(crate) fn statistics_tabs_bench(roots: &[PathBuf], tabs: usize) -> String {
+    let mut cfg = Config::default();
+    cfg.folder_columns.changes = true;
+    cfg.folder_columns.statistics_policy = StatisticsPolicy::Manual;
+    let display: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+    let started = Instant::now();
+    let mut views: Vec<FolderView> = (0..tabs)
+        .map(|_| FolderView::new(roots.to_vec(), display.clone(), Vec::new(), "", &[], &cfg))
+        .collect();
+    while views.iter().any(|v| v.running.is_some()) {
+        std::thread::sleep(Duration::from_millis(2));
+        for v in &mut views {
+            v.poll();
+        }
+    }
+    let compared = started.elapsed();
+    let ctx = egui::Context::default();
+    let colors = theme::colors(false);
+    let mut queue_peak = 0;
+    for v in &mut views {
+        let rows = v.statistics_candidates();
+        queue_peak += rows.len();
+        v.request_statistics(rows, &ctx);
+    }
+    let (mut busy_frames, mut workers_peak) = (Vec::new(), 0);
+    let started = Instant::now();
+    let mut worked = Duration::ZERO;
+    let mut idle = 0;
+    while idle < 20 && started.elapsed() < Duration::from_secs(300) {
+        let frame = Instant::now();
+        let mut output = ctx.run_ui(bench_input(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                views[0].ui(ui, &cfg, &colors, &[]);
+            });
+        });
+        output.textures_delta.clear();
+        for v in &mut views {
+            v.poll_background();
+        }
+        let took = frame.elapsed();
+        queue_peak = queue_peak.max(views.iter().map(|v| v.statistics_queue.rows.len()).sum());
+        workers_peak = workers_peak.max(STATISTICS_IN_FLIGHT.load(Ordering::Relaxed));
+        // A background tab takes in its results when it is next shown, so only its batches
+        // and queue are work left; the front tab also takes them in as they land.
+        let background =
+            |v: &FolderView| v.statistics_job.is_some() || !v.statistics_queue.rows.is_empty();
+        if statistics_busy(&views[0]) || views[1..].iter().any(background) {
+            busy_frames.push(took);
+            worked = started.elapsed();
+            idle = 0;
+            std::thread::sleep(Duration::from_millis(1));
+        } else {
+            idle += 1;
+        }
+    }
+    let (mut changed, mut measured) = (0, 0);
+    for v in &views {
+        for it in v
+            .items
+            .iter()
+            .filter(|it| !it.is_dir && it.status == CmpStatus::Different)
+        {
+            changed += 1;
+            measured += usize::from(it.change_stats.is_some());
+        }
+    }
+    format!(
+        "{measured} of {changed} changed files in {tabs} tabs measured in {} ms; front tab frames {}; \
+         queue peak {queue_peak}, workers peak {workers_peak} of {STATISTICS_WORKERS}; compare {} ms",
+        worked.as_millis(),
+        frame_times(&mut busy_frames),
         compared.as_millis()
     )
 }

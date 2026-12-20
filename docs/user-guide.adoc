@@ -1695,7 +1695,8 @@ Columns:: Shows or hides the *Comparison result*, *Changes*, *Modified*, *Modifi
 *Extension* columns. The *Name* column is always shown. *Modified on each side* adds a date column
 for each side, such as *Left Date*; the newer side's date is shown in that side's color. *Short
 sizes* writes sizes as `1.2 KB` or `3.4 MB`; to see the exact number of bytes, move the pointer
-over a size. You can also right-click a column heading to choose the columns.
+over a size. You can also choose the columns from the *▾* button at the right end of the
+column headings, or by right-clicking any column heading.
 Show:: Hides or shows *Identical*, *Different*, *Left only*, *Base only* and *Right only* items.
 File compare below the folder list:: Shows the differences of the selected file below the list,
 without opening a tab. To show or hide this pane, click the pane button on the toolbar or press
@@ -6097,7 +6098,14 @@ theme colors are kept, and are used again when you turn the option off.
 
 The scheme's window, view, button, header and selection colors give the interface colors, and its
 positive, negative, neutral and focus colors give the added, removed, conflict, search and change
-colors, as light tints over the view background.
+colors, as light tints over the view background. The focus color is the accent color chosen in the
+Plasma settings. When it is a grey, or close to the added, removed or search colors (as a red,
+green or orange accent is), changes keep Breeze's blue instead, so that a changed line never looks
+added, removed or unchanged; the accent still colors the rest.
+
+While the option is on, the color scheme decides whether OxideMerge is light or dark, so the
+toolbar's *Dark mode* button is turned off; hold the pointer over it to see why. Choose a light or
+dark color scheme in the Plasma settings instead.
 
 *Load KDE colors* in the theme editor copies the color scheme in use into the editor, for that
 scheme's appearance, so that you can change it or export it as a theme file. Because the colors

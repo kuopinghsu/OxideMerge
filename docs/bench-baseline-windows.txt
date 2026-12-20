@@ -1,30 +1,34 @@
-# OxideMerge compare-engine baseline: 12th Gen Intel Core i9-12900KF, windows x86_64, 24 threads, 32 GB memory, release-size, 2026-12-13.
-# OxideMerge 0.9.13 (commit 7b12d7d; rustc 1.100.1; LARGE=0, RUNS=5, WARMUP=1).
+# OxideMerge compare-engine baseline: 12th Gen Intel Core i9-12900KF, windows x86_64, 24 threads, 32 GB memory, release-size, 2026-12-20.
+# OxideMerge 0.9.13 (commit 69f8ba9; rustc 1.100.1; LARGE=0, RUNS=5, WARMUP=1).
 # Compare: make bench BASELINE=docs/bench-baseline-windows.txt
 # That reads this file and does not rewrite it. To replace it: make bench SAVE=docs/bench-baseline-windows.txt
-text-10mb 0.0586
-text-repeated 0.0240
-text-view-10mb 0.5916
-table-10k 0.0121
-table-10k-position 0.0124
-table-100k 0.1738
-table-100k-position 0.1958
-table-cancel-1m 0.4322
-xml-tree-12k 0.1500
-xml-tree-12k-keyed 0.1702
-xml-tree-view-12k 0.4799
-xml-semantic-12k 0.1077
-merge3-10mb 0.1726
-binary-10mb 0.0061
-binary-moved-unrelated 0.0421
-binary-moved-swap 0.0129
-binary-moved-large 0.1804
-binary-moved-short-shift 0.0071
+text-10mb 0.0781
+text-repeated 0.0263
+text-view-10mb 0.6739
+table-10k 0.0138
+table-10k-position 0.0122
+table-100k 0.1943
+table-100k-position 0.2095
+table-cancel-1m 0.4380
+xml-tree-12k 0.1608
+xml-tree-12k-keyed 0.1846
+xml-tree-view-12k 0.5634
+xml-semantic-12k 0.1114
+merge3-10mb 0.1965
+binary-10mb 0.0075
+binary-moved-unrelated 0.0506
+binary-moved-swap 0.0142
+binary-moved-large 0.1986
+binary-moved-short-shift 0.0076
 binary-moved-wide-shift 0.0024
 binary-moved-firmware 0.0011
-image-4k 0.1149
-folder-small-files 0.2999
-sync-preview-20k 0.6286
-folder-navigation-20k 0.3329
-folder-large-files 0.0241
-folder-mixed 0.0441
+image-4k 0.1253
+folder-small-files 0.2888
+sync-preview-20k 0.6296
+folder-navigation-20k 0.3333
+folder-large-files 0.0308
+folder-mixed 0.0551
+folder-stats-scan-20k 0.3419
+folder-stats-hidden-20k 0.3173
+folder-stats-visible-20k 0.4769
+folder-stats-all-20k 0.3827

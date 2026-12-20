@@ -1200,15 +1200,70 @@ pub fn check_roots(roots: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+/// A map by path that hashes and compares the path's bytes. `Path` hashes and compares one
+/// component at a time, which was nearly half of a plan's own time over a tree of small files.
+/// A plan looks up only paths built as its keys were, a root joined with a relative path from
+/// the compare or the parent of one, so the bytes match wherever the paths do.
+struct ByPath<T>(HashMap<OsString, T>);
+
+impl<T> Default for ByPath<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<T> ByPath<T> {
+    fn with_capacity(capacity: usize) -> Self {
+        Self(HashMap::with_capacity(capacity))
+    }
+
+    fn get(&self, path: &Path) -> Option<&T> {
+        self.0.get(path.as_os_str())
+    }
+
+    fn contains_key(&self, path: &Path) -> bool {
+        self.0.contains_key(path.as_os_str())
+    }
+
+    fn insert(&mut self, path: PathBuf, value: T) {
+        self.0.insert(path.into_os_string(), value);
+    }
+
+    fn remove(&mut self, path: &Path) -> Option<T> {
+        self.0.remove(path.as_os_str())
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[cfg(test)]
+    fn iter(&self) -> impl Iterator<Item = (&Path, &T)> {
+        self.0.iter().map(|(path, value)| (Path::new(path), value))
+    }
+}
+
+impl<T> FromIterator<(PathBuf, T)> for ByPath<T> {
+    fn from_iter<I: IntoIterator<Item = (PathBuf, T)>>(entries: I) -> Self {
+        Self(
+            entries
+                .into_iter()
+                .map(|(path, value)| (path.into_os_string(), value))
+                .collect(),
+        )
+    }
+}
+
 /// The names in each folder, to tell whether a path names its entry exactly or only reaches
 /// it through a file system that ignores case or Unicode form.
 #[derive(Default)]
 struct Names {
-    listed: HashMap<PathBuf, Option<HashSet<OsString>>>,
+    listed: ByPath<Option<HashSet<OsString>>>,
     /// Folded name to the one spelling that folds to it, or `None` when several do.
     /// Built once per folder: a mirror asks this for every file, and folding every sibling
     /// each time is most of the cost on a wide directory.
-    folded: HashMap<PathBuf, HashMap<String, Option<String>>>,
+    folded: ByPath<HashMap<String, Option<String>>>,
 }
 
 impl Names {
@@ -1217,7 +1272,7 @@ impl Names {
     #[cfg(any(windows, target_os = "macos"))]
     fn with_cache(
         listed: HashMap<PathBuf, HashSet<OsString>>,
-        folded: HashMap<PathBuf, HashMap<String, Option<String>>>,
+        folded: ByPath<HashMap<String, Option<String>>>,
     ) -> Self {
         Self {
             listed: listed
@@ -1228,12 +1283,35 @@ impl Names {
         }
     }
 
+    /// The names in the folders `paths` are in, each folder listed and folded once, the
+    /// folders in parallel. A mirror asks for every folder, and listing them one at a time in
+    /// the plan's loop was a fifth of a plan's time on Linux.
+    fn of_parents(paths: &[PathBuf]) -> Self {
+        let mut seen = HashSet::new();
+        let parents: Vec<&Path> = paths
+            .iter()
+            .filter_map(|p| p.parent())
+            .filter(|dir| seen.insert(dir.as_os_str()))
+            .collect();
+        let listed = par_map(&parents, &|dir| {
+            let names = list_names(dir);
+            let folded = fold_spellings(names.as_ref());
+            (names, folded)
+        });
+        let mut all = Self {
+            listed: ByPath::with_capacity(parents.len()),
+            folded: ByPath::with_capacity(parents.len()),
+        };
+        for (dir, (names, folded)) in parents.into_iter().zip(listed) {
+            all.listed.insert(dir.to_path_buf(), names);
+            all.folded.insert(dir.to_path_buf(), folded);
+        }
+        all
+    }
+
     fn of(&mut self, dir: &Path) -> Option<&HashSet<OsString>> {
         if !self.listed.contains_key(dir) {
-            let names = std::fs::read_dir(dir)
-                .ok()
-                .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect());
-            self.listed.insert(dir.to_path_buf(), names);
+            self.listed.insert(dir.to_path_buf(), list_names(dir));
         }
         self.listed.get(dir).and_then(Option::as_ref)
     }
@@ -1251,7 +1329,7 @@ impl Names {
         let dir = path.parent()?;
         let name = path.file_name()?.to_str()?;
         if !self.folded.contains_key(dir) {
-            let map = fold_spellings(self.of(dir).cloned());
+            let map = fold_spellings(self.of(dir));
             self.folded.insert(dir.to_path_buf(), map);
         }
         let key = fold(name);
@@ -1259,8 +1337,15 @@ impl Names {
     }
 }
 
+/// The names in `dir`; `None` when it cannot be listed.
+fn list_names(dir: &Path) -> Option<HashSet<OsString>> {
+    std::fs::read_dir(dir)
+        .ok()
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect())
+}
+
 /// Folded name to the one spelling that folds to it, or `None` when several do.
-fn fold_spellings(names: Option<HashSet<OsString>>) -> HashMap<String, Option<String>> {
+fn fold_spellings(names: Option<&HashSet<OsString>>) -> HashMap<String, Option<String>> {
     let Some(names) = names else {
         return HashMap::new();
     };
@@ -1408,7 +1493,7 @@ where
     })
 }
 
-fn kind_at(meta: &HashMap<PathBuf, Precondition>, path: &Path) -> Kind {
+fn kind_at(meta: &ByPath<Precondition>, path: &Path) -> Kind {
     meta.get(path)
         .map(|found| found.kind)
         .unwrap_or_else(|| Precondition::read(path, false).kind)
@@ -1420,7 +1505,7 @@ fn prefetch_meta(
     roots: &[PathBuf],
     source: usize,
     dest: usize,
-) -> (HashMap<PathBuf, Precondition>, Names) {
+) -> (ByPath<Precondition>, Names) {
     let paths: Vec<PathBuf> = items
         .iter()
         .flat_map(|it| {
@@ -1435,8 +1520,11 @@ fn prefetch_meta(
     if let Some((found, names)) = meta_from_listings(&paths) {
         return (paths.into_iter().zip(found).collect(), names);
     }
+    // On Linux a stat costs less than finding the file in a listing, so only the names are
+    // listed.
     let found = par_map(&paths, &|path| Precondition::read(path, false));
-    (paths.into_iter().zip(found).collect(), Names::default())
+    let names = Names::of_parents(&paths);
+    (paths.into_iter().zip(found).collect(), names)
 }
 
 /// One directory as a plan needs it: metadata by name, and the spellings of those names.
@@ -1482,10 +1570,10 @@ fn meta_from_listings(paths: &[PathBuf]) -> Option<(Vec<Precondition>, Names)> {
     if !parents.is_empty() && listed.iter().all(Option::is_none) {
         return None;
     }
-    let mut by_dir: HashMap<PathBuf, Option<HashMap<String, super::folder::PlanEntry>>> =
-        HashMap::with_capacity(parents.len());
+    let mut by_dir: ByPath<Option<HashMap<String, super::folder::PlanEntry>>> =
+        ByPath::with_capacity(parents.len());
     let mut name_sets = HashMap::with_capacity(parents.len());
-    let mut folded = HashMap::with_capacity(parents.len());
+    let mut folded = ByPath::with_capacity(parents.len());
     for (dir, entries) in parents.into_iter().zip(listed) {
         match entries {
             Some(listed) => {
@@ -1508,7 +1596,7 @@ fn meta_from_listings(paths: &[PathBuf]) -> Option<(Vec<Precondition>, Names)> {
 #[cfg(any(windows, target_os = "macos"))]
 fn precondition_listed(
     path: &Path,
-    by_dir: &HashMap<PathBuf, Option<HashMap<String, super::folder::PlanEntry>>>,
+    by_dir: &ByPath<Option<HashMap<String, super::folder::PlanEntry>>>,
 ) -> Precondition {
     let Some((parent, name)) = path.parent().zip(path.file_name().and_then(|n| n.to_str())) else {
         return Precondition::read(path, false);
@@ -1544,7 +1632,7 @@ struct TrustCtx<'a> {
     compared_at: Option<SystemTime>,
     side_clock: [Option<SystemTime>; 2],
     root_dev: [Option<u64>; 2],
-    meta: &'a HashMap<PathBuf, Precondition>,
+    meta: &'a ByPath<Precondition>,
 }
 
 /// Whether the compare already proved matching bytes for this pair and both files are still
@@ -1735,12 +1823,12 @@ fn prefetch_hashes(
     policy: SyncPolicy,
     trust: &TrustCtx<'_>,
     stop: &AtomicBool,
-) -> HashMap<PathBuf, Precondition> {
+) -> ByPath<Precondition> {
     let mut paths = Vec::new();
-    let mut hashed = HashMap::new();
+    let mut hashed = ByPath::default();
     // Compare digest for a file that can no longer be opened, but whose size and modification
     // time still match. A permission change moves the change time without changing the bytes.
-    let mut unread = HashMap::new();
+    let mut unread = ByPath::default();
     let mut take = |it: &DirItem, side: usize, path: PathBuf, clock: usize| {
         let Some(saved) = held_hash(it, side, &path, trust, clock) else {
             paths.push(path);
@@ -8516,5 +8604,51 @@ mod tests {
             .unwrap();
         assert_eq!(replaced.path, "same.txt");
         assert_ne!(replaced.source.sha256, replaced.destination.sha256);
+    }
+
+    /// A plan reads every path's metadata and every folder's names ahead, the folders in
+    /// parallel (from one listing each on macOS and Windows). What it reads has to be what it
+    /// would read path by path: the same precondition for every path, missing ones and links
+    /// included, and the same names and spellings.
+    #[test]
+    fn a_plan_reads_ahead_what_it_would_read_path_by_path() {
+        let f = folders();
+        let (l, r) = (&f.roots[0], &f.roots[1]);
+        for root in [l, r] {
+            write(root, "same.txt", "same");
+            write(root, ".hidden", "h");
+        }
+        write(l, "changed.txt", "left");
+        write(r, "changed.txt", "the right side");
+        write(l, "only-left.txt", "l");
+        write(r, "only-right.txt", "r");
+        write(l, "d/e/deep.txt", "deep");
+        write(r, "d/e/deep.txt", "deeper");
+        write(l, "Case.txt", "c");
+        write(r, "case.txt", "c");
+        #[cfg(unix)]
+        for root in [l, r] {
+            std::os::unix::fs::symlink("same.txt", root.join("link.txt")).unwrap();
+        }
+        let items = scan(&f.roots);
+        let (meta, mut names) = prefetch_meta(&items, &f.roots, 0, 1);
+        assert!(
+            names.listed.contains_key(&l.join("d").join("e")),
+            "the folders were listed ahead"
+        );
+        assert_eq!(meta.len(), 2 * items.len());
+        let mut fresh = Names::default();
+        for (path, before) in meta.iter() {
+            let shown = path.display();
+            let now = Precondition::read(path, false);
+            assert_eq!(format!("{before:?}"), format!("{now:?}"), "{shown}");
+            assert_eq!(names.exact(path), fresh.exact(path), "{shown}");
+            assert_eq!(names.spelling(path), fresh.spelling(path), "{shown}");
+        }
+        let missing = meta
+            .iter()
+            .filter(|(_, p)| p.kind == Kind::Missing)
+            .count();
+        assert!(missing >= 2, "only-left.txt and only-right.txt");
     }
 }

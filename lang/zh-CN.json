@@ -1466,6 +1466,7 @@
   "tip.table_tolerance": "相差在此范围内的数字视为相等：0.01 表示差值，1% 表示较大数字的比例。留空则精确比较。",
   "view.compare_menu": "比较选项",
   "view.dark_mode": "深色模式",
+  "view.dark_mode_kde": "浅色或深色由 KDE Plasma 配色方案决定。请在 Plasma 的设置中更改，或在“选项 → 常规”中关闭它。",
   "view.different": "不同",
   "view.edit_markers": "编辑标记",
   "view.change_signs": "变更符号",

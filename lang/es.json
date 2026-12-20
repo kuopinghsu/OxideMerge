@@ -1466,6 +1466,7 @@
   "tip.table_tolerance": "Los números así de cercanos cuentan como iguales: 0.01 es una diferencia; 1%, una fracción del mayor. Vacío compara exactamente.",
   "view.compare_menu": "Opciones de comparación",
   "view.dark_mode": "Modo oscuro",
+  "view.dark_mode_kde": "El esquema de colores de KDE Plasma decide si es claro u oscuro. Cámbialo en la configuración de Plasma, o desactívalo en Opciones → General.",
   "view.different": "Diferentes",
   "view.edit_markers": "Marcas de edición",
   "view.change_signs": "Signos de cambio",

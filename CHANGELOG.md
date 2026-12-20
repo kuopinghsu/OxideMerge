@@ -42,11 +42,18 @@ release on GitHub uses its section of this file as the release notes.
   what measured it; a value from the preview or All Differences is kept only when they match the
   listing. Tooltips name the source, and XML reports give each value's origin, options digest
   and completeness. Benchmarks of the column, hidden and shown on 20,000 and 100,000 files, on
-  macOS, Linux and Windows (Windows at 20,000 files only), are in `docs/benchmarks.md`.
+  macOS, Linux and Windows (Windows at 20,000 files only), are in `docs/benchmarks.md`. They
+  also cover ten very large changed files, six tabs measuring at once, and the most rows queued
+  and workers busy at once.
   In Korean and Chinese the column's options submenu no longer has the column's own name, which
   stands above it in the same menu. The statistics' words join a label and its value with each
   language's own colon, as "對齊行數：50%" in Chinese and "Lignes alignées : 50%" in French, in
   tooltips, the status bar and reports.
+- A **▾** button at the right end of the folder list's headings opens the menu that picks its
+  columns, which until now only right-clicking a heading or *View → Folder → Columns* opened.
+  The pictures of the folder list in the user guides and the README show it.
+- The benchmarks report each workload's processor time, and how many cores it kept busy on
+  average, in a *CPU time (cores)* column.
 - `OXIDEMERGE_SCREENSHOT_COMMAND` has a `hover:<name>` step: the pointer rests on the named
   control or text until the picture is taken, so that its tooltip, or a menu item's submenu, is
   in it. A `right-click:<name>` step opens a context menu. The user guides gain pictures of a
@@ -212,6 +219,14 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Fixed
 
+- With *Use the KDE Plasma color scheme* on, a red, green or orange Plasma accent color no longer
+  makes changed lines look removed, added or like search matches, and a grey accent no longer
+  makes them look unchanged: changes keep Breeze's blue then, while the accent still colors the
+  rest. The shipped *Oxygen*, *Oxygen Cold* and *Zion* themes, made from those schemes, gain the
+  same blue for changes where their pale or grey focus color made changed lines nearly invisible.
+- While the KDE Plasma color scheme decides light or dark, the toolbar's *Dark mode* button is
+  turned off and its tooltip says why. A click changed the saved *Theme* without anything
+  changing on screen, so the app was unexpectedly dark or light once the option was turned off.
 - Folder merges on Windows no longer stop at the first file they change with *Access is
   denied* and undo themselves. Before writing a file, a merge keeps a copy for undo and flushes
   it to the disk, and Windows flushes a file only through a handle that may write to it, where

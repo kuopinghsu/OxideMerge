@@ -40,6 +40,51 @@ fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     [ch(a[0], b[0]), ch(a[1], b[1]), ch(a[2], b[2]), 255]
 }
 
+/// The hue of `c` in degrees (0–360) and its saturation (0–1), as HSV has them.
+fn hue_saturation(c: Rgba) -> (f32, f32) {
+    let [r, g, b] = [c[0], c[1], c[2]].map(|v| v as f32 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let range = max - min;
+    if range <= f32::EPSILON {
+        return (0.0, 0.0);
+    }
+    let hue = if max == r {
+        60.0 * ((g - b) / range).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / range + 2.0)
+    } else {
+        60.0 * ((r - g) / range + 4.0)
+    };
+    (hue, range / max)
+}
+
+/// How far apart the hues of `a` and `b` are on the color wheel, in degrees (0–180).
+fn hue_apart(a: Rgba, b: Rgba) -> f32 {
+    let d = (hue_saturation(a).0 - hue_saturation(b).0).abs();
+    d.min(360.0 - d)
+}
+
+/// Breeze's own focus blue, the color of changes when a scheme's focus color can't be.
+const BREEZE_FOCUS: Rgba = [61, 174, 233, 255];
+/// The least hue between the color of changes and those of added and removed lines and of
+/// search matches.
+const CHANGE_HUE_APART: f32 = 40.0;
+/// The least saturation of the color of changes: a grey would read as unchanged lines.
+const CHANGE_SATURATION_MIN: f32 = 0.25;
+
+/// The color of changed lines: the scheme's focus color, which Plasma's accent color sets,
+/// unless it is a grey or close in hue to one of `taken`, the colors of added and removed lines
+/// and search matches, as a red, green or orange accent is. A change would then read as one of
+/// those, or as nothing; Breeze's blue stands in.
+fn change_color(focus: Rgba, taken: &[Option<Rgba>]) -> Rgba {
+    let near = |c: &Option<Rgba>| c.is_some_and(|c| hue_apart(focus, c) < CHANGE_HUE_APART);
+    if hue_saturation(focus).1 < CHANGE_SATURATION_MIN || taken.iter().any(near) {
+        BREEZE_FOCUS
+    } else {
+        focus
+    }
+}
+
 /// `c` at `strength` (0–1) opacity: a tint over whatever it is drawn on.
 fn tint(c: Rgba, strength: f32) -> Rgba {
     let alpha = (strength * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -499,6 +544,7 @@ pub fn kde(text: &str) -> Option<Imported> {
     let positive = get("View", "ForegroundPositive");
     let negative = get("View", "ForegroundNegative");
     let neutral = get("View", "ForegroundNeutral");
+    let change = focus.map(|c| change_color(c, &[positive, negative, neutral]));
     let frame_contrast = kde_frame_contrast(text);
     let mut d = Draft::default();
     use Section::{Diff, Ui};
@@ -584,7 +630,7 @@ pub fn kde(text: &str) -> Option<Imported> {
             d.set(Ui, key, readable_on(window, over(c, window), 4.5));
         }
     }
-    // Line colors: the scheme's own colors for good, bad and focus, faint over the view.
+    // Line colors: the scheme's own colors for good, bad and changes, faint over the view.
     d.set(Diff, "text_background", view);
     d.set(Diff, "text", readable_on(view, over(view_text, view), 4.5));
     d.set(Diff, "overview_background", view);
@@ -599,9 +645,9 @@ pub fn kde(text: &str) -> Option<Imported> {
         ("removed_line", negative, LINE_TINT),
         ("removed_text", negative, 0.35),
         ("conflict_line", negative, 0.22),
-        ("changed_line", focus, LINE_TINT),
-        ("changed_text", focus, 0.35),
-        ("moved_line", focus, 0.08),
+        ("changed_line", change, LINE_TINT),
+        ("changed_text", change, 0.35),
+        ("moved_line", change, 0.08),
         ("search_match", neutral, 0.4),
     ] {
         if let Some(c) = tint(color, t) {
@@ -618,15 +664,20 @@ pub fn kde(text: &str) -> Option<Imported> {
         d.set(Diff, "conflict_marker", c);
         d.set(Diff, "removed_marker", c);
     }
+    // Bars and overview chrome: mark contrast. Status labels read as body text: AA text.
     if let Some(c) = focus {
-        // Bars and overview chrome: mark contrast. Status labels read as body text: AA text.
-        let mark = readable_on(view, over(c, view), 3.0);
-        d.set(Diff, "change_marker", mark);
-        d.set(Diff, "overview_viewport", mark);
+        d.set(
+            Diff,
+            "overview_viewport",
+            readable_on(view, over(c, view), 3.0),
+        );
+    }
+    if let Some(c) = change {
+        d.set(Diff, "change_marker", readable_on(view, over(c, view), 3.0));
         d.set(Diff, "modified", readable_on(view, over(c, view), 4.5));
     }
-    // Moved is distinct from modified: a purple tint of the focus color when available.
-    if let Some(c) = focus {
+    // Moved is distinct from modified: a purple tint of the color of changes when available.
+    if let Some(c) = change {
         let purple = mix(c, [0x96, 0x65, 0xCE, 255], 0.55);
         d.set(Diff, "moved", readable_on(view, over(purple, view), 4.5));
     }
@@ -856,6 +907,50 @@ Name=Breeze Dark
 [KDE]
 LookAndFeelPackage=org.kde.breezedark.desktop
 ";
+
+    #[test]
+    fn a_red_green_or_grey_accent_leaves_changes_in_breeze_blue() {
+        let with_accent = |rgb: &str| {
+            let text = BREEZE_DARK
+                .replace(
+                    "DecorationFocus=61,174,233",
+                    &format!("DecorationFocus={rgb}"),
+                )
+                .replace(
+                    "[Colors:Selection]\nBackgroundNormal=61,174,233",
+                    &format!("[Colors:Selection]\nBackgroundNormal={rgb}"),
+                );
+            theme(&kde(&text).unwrap()).clone()
+        };
+        let breeze = with_accent("61,174,233");
+        // Pink, green, orange and grey accents, as `plasma-apply-colorscheme --accent-color`
+        // writes them: the accent follows, changed lines stay Breeze's.
+        for rgb in ["233,30,99", "39,174,96", "246,116,0", "128,128,128"] {
+            let t = with_accent(rgb);
+            assert_ne!(t.ui["accent"], breeze.ui["accent"], "{rgb}");
+            for key in [
+                "changed_line",
+                "changed_text",
+                "moved_line",
+                "change_marker",
+                "modified",
+            ] {
+                assert_eq!(t.diff[key], breeze.diff[key], "{rgb} {key}");
+            }
+        }
+        // An accent apart from them all, as purple or indigo, colors the changes as before.
+        for rgb in ["155,89,182", "63,81,181"] {
+            let t = with_accent(rgb);
+            assert_ne!(t.diff["changed_line"], breeze.diff["changed_line"], "{rgb}");
+            assert_eq!(
+                t.diff["overview_viewport"], t.diff["change_marker"],
+                "{rgb}"
+            );
+        }
+        assert!(hue_apart([233, 30, 99, 255], [218, 68, 83, 255]) < CHANGE_HUE_APART);
+        assert!((hue_apart([255, 0, 0, 255], [0, 0, 255, 255]) - 120.0).abs() < 0.01);
+        assert!((hue_apart([255, 0, 10, 255], [255, 10, 0, 255]) - 4.7).abs() < 0.1);
+    }
 
     #[test]
     fn the_kde_color_scheme_becomes_a_theme_of_its_appearance() {

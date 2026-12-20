@@ -1466,6 +1466,7 @@
   "tip.table_tolerance": "この範囲内の数値は等しいとみなします。0.01 は差、1% は大きいほうの数値に対する割合です。空欄なら完全一致で比較します。",
   "view.compare_menu": "比較オプション",
   "view.dark_mode": "ダーク モード",
+  "view.dark_mode_kde": "明るいか暗いかは KDE Plasma の配色で決まります。Plasma の設定で変更するか、「オプション → 一般」でオフにしてください。",
   "view.different": "相違",
   "view.edit_markers": "編集マーカー",
   "view.change_signs": "変更記号",

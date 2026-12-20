@@ -15430,8 +15430,17 @@ impl OxideMergeApp {
                 } else {
                     Icon::Moon
                 };
+                // While the KDE Plasma color scheme decides light or dark, the button would only
+                // change a setting not seen until the scheme is no longer used: it says so instead.
+                let kde_decides = matches!(self.kde, Some((_, Some(_))));
                 if fits_before_search(ui)
-                    && widgets::bar_icon_button(ui, theme_icon, tr("view.dark_mode")).clicked()
+                    && ui
+                        .add_enabled_ui(!kde_decides, |ui| {
+                            widgets::bar_icon_button(ui, theme_icon, tr("view.dark_mode"))
+                        })
+                        .inner
+                        .on_disabled_hover_text(tr("view.dark_mode_kde"))
+                        .clicked()
                 {
                     self.cfg.theme = if self.cfg.dark_mode {
                         ThemeMode::Light

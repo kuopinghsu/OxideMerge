@@ -6,8 +6,9 @@
 //!
 //! Each workload runs several times, each time in a test process of its own, so that its peak
 //! memory can be measured (with `/usr/bin/time` where there is one). The median is reported,
-//! with the fastest and slowest run beside it. Inputs are generated once into `target/bench-data`;
-//! results are printed and written to `target/bench/results.md`.
+//! with the fastest and slowest run beside it, and the median processor time the workload used
+//! on all its threads, with how many cores that kept busy on average. Inputs are generated once
+//! into `target/bench-data`; results are printed and written to `target/bench/results.md`.
 //!
 //! - `OXIDEMERGE_BENCH_LARGE=1` adds 100 MB inputs, `=2` also a 1 GB binary compare and a
 //!   synchronization of 2 GB files, `=3` 500 MB and 1 GB text compares.
@@ -361,6 +362,36 @@ const WORKLOADS: &[Workload] = &[
         run: |d| statistics_view(d, StatisticsBench::All),
     },
     Workload {
+        name: "folder-stats-tabs-20k",
+        what: "folder-small-files open in 6 tabs, every changed file of each measured at once, the front tab drawn",
+        level: 0,
+        make: small_files,
+        run: |d| {
+            crate::ui::folder_view::statistics_tabs_bench(&[d.join("left"), d.join("right")], 6)
+        },
+    },
+    Workload {
+        name: "folder-stats-hidden-large",
+        what: "2 folders of 10 changed files: 4 texts of 1 MB, 4 binaries of 15 MiB, 2 texts of 32 MiB; the Changes column hidden",
+        level: 0,
+        make: stats_large_files,
+        run: |d| statistics_view(d, StatisticsBench::Hidden),
+    },
+    Workload {
+        name: "folder-stats-visible-large",
+        what: "the folders of folder-stats-hidden-large compared and drawn until idle, the rows on screen measured",
+        level: 0,
+        make: stats_large_files,
+        run: |d| statistics_view(d, StatisticsBench::Visible),
+    },
+    Workload {
+        name: "folder-stats-all-large",
+        what: "the folders of folder-stats-hidden-large, every changed file measured while drawn",
+        level: 0,
+        make: stats_large_files,
+        run: |d| statistics_view(d, StatisticsBench::All),
+    },
+    Workload {
         name: "folder-small-files-100k",
         what: "2 folders of 100,000 files of about 400 bytes, 8 levels deep, 1% changed",
         level: 1,
@@ -435,10 +466,18 @@ fn write(path: &Path, bytes: &[u8]) {
 
 /// Two files of about `size` bytes; one line in `every` is changed, inserted or deleted.
 fn text_pair(dir: &Path, size: usize, every: usize) {
-    let mut rng = Rng(7);
+    text_pair_at(&dir.join("a.txt"), &dir.join("b.txt"), size, every, 7);
+}
+
+/// [`text_pair`] written to `a` and `b`, from the random sequence `seed` starts.
+fn text_pair_at(a: &Path, b: &Path, size: usize, every: usize, seed: u64) {
+    let mut rng = Rng(seed);
     use std::io::Write;
-    let mut a = std::io::BufWriter::new(std::fs::File::create(dir.join("a.txt")).unwrap());
-    let mut b = std::io::BufWriter::new(std::fs::File::create(dir.join("b.txt")).unwrap());
+    for path in [a, b] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    let mut a = std::io::BufWriter::new(std::fs::File::create(a).unwrap());
+    let mut b = std::io::BufWriter::new(std::fs::File::create(b).unwrap());
     let mut written = 0;
     while written < size {
         let line = source_line(&mut rng);
@@ -691,6 +730,35 @@ fn large_files(dir: &Path) {
     }
 }
 
+/// Two folders of 10 large files, each changed: 4 texts of about 1 MB, under the 1 MiB that
+/// change statistics align as text, 4 binaries of 15 MiB, under the 16 MiB they count byte by
+/// byte on request (1 MiB automatically), and 2 texts of 32 MiB over every limit.
+fn stats_large_files(dir: &Path) {
+    let side = |name: &str| [dir.join("left").join(name), dir.join("right").join(name)];
+    for i in 0..4 {
+        let [a, b] = side(&format!("t{i}.txt"));
+        text_pair_at(&a, &b, 1_000_000, 50, 41 + i);
+    }
+    let mut rng = Rng(47);
+    for i in 0..4 {
+        let mut data = vec![0u8; 15 * MB];
+        for chunk in data.chunks_mut(8) {
+            chunk.copy_from_slice(&rng.next().to_le_bytes());
+        }
+        let [a, b] = side(&format!("b{i}.bin"));
+        write(&a, &data);
+        // A byte in every 64 KiB: 240 changed bytes at fixed offsets.
+        for at in (0..data.len()).step_by(64 * 1024) {
+            data[at] = !data[at];
+        }
+        write(&b, &data);
+    }
+    for i in 0..2 {
+        let [a, b] = side(&format!("h{i}.txt"));
+        text_pair_at(&a, &b, 32 * MB, 100, 53 + i);
+    }
+}
+
 /// Three random 2 GiB files on the left; on the right one is equal, one differs in its last
 /// byte and one is missing: 10 GiB in all.
 fn huge_files(dir: &Path) {
@@ -759,8 +827,8 @@ pub fn rss_mib() -> Option<f64> {
     Some(kib / 1024.0)
 }
 
-/// User + system CPU time of this process in milliseconds (`getrusage`); `None` where that
-/// call is unavailable.
+/// User + system CPU time of this process in milliseconds, all its threads (`getrusage`,
+/// `GetProcessTimes` on Windows); `None` where that call is unavailable.
 pub fn process_cpu_ms() -> Option<f64> {
     #[cfg(unix)]
     {
@@ -775,7 +843,35 @@ pub fn process_cpu_ms() -> Option<f64> {
         let tv = |t: libc::timeval| t.tv_sec as f64 * 1_000.0 + t.tv_usec as f64 / 1_000.0;
         Some(tv(usage.ru_utime) + tv(usage.ru_stime))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: the pseudo handle of this process, and four FILETIMEs to write to.
+        let ok = unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        // In 100-nanosecond units.
+        let ms = |t: FILETIME| {
+            ((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) as f64 / 10_000.0
+        };
+        Some(ms(kernel) + ms(user))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         None
     }
@@ -1107,9 +1203,16 @@ fn workload() {
         return;
     };
     let w = WORKLOADS.iter().find(|w| w.name == name).unwrap();
+    let cpu = process_cpu_ms();
     let started = Instant::now();
     let detail = (w.run)(&data_dir(w));
-    println!("BENCH {:.4} {detail}", started.elapsed().as_secs_f64());
+    let secs = started.elapsed().as_secs_f64();
+    // The processor time of the workload alone, every thread it ran: not the test harness's.
+    let cpu = match (cpu, process_cpu_ms()) {
+        (Some(before), Some(after)) => format!("{:.4}", (after - before) / 1000.0),
+        _ => "-".into(),
+    };
+    println!("BENCH {secs:.4} {cpu} {detail}");
 }
 
 struct Measured {
@@ -1120,6 +1223,8 @@ struct Measured {
     /// Fastest and slowest measured run. Equal to `seconds` when there is one run.
     low: f64,
     high: f64,
+    /// Median processor time of the measured runs, in seconds, where it can be read.
+    cpu: Option<f64>,
     peak_mb: Option<f64>,
     detail: String,
 }
@@ -1136,8 +1241,9 @@ fn peak_mb(stderr: &str) -> Option<f64> {
     })
 }
 
-/// One measured process. Warmup runs use the same path and are discarded by the caller.
-fn run_once(w: &Workload) -> (f64, Option<f64>, String) {
+/// One measured process: its time, processor time and peak memory, and what it reported.
+/// Warmup runs use the same path and are discarded by the caller.
+fn run_once(w: &Workload) -> (f64, Option<f64>, Option<f64>, String) {
     let exe = std::env::current_exe().unwrap();
     let args = [
         "core::bench::workload",
@@ -1170,8 +1276,10 @@ fn run_once(w: &Workload) -> (f64, Option<f64>, String) {
         .find_map(|l| Some(l.split_once("BENCH ")?.1))
         .unwrap_or_else(|| panic!("{}: no result\n{stdout}\n{stderr}", w.name));
     let (secs, rest) = line.split_once(' ').unwrap();
+    let (cpu, rest) = rest.split_once(' ').unwrap_or((rest, ""));
     (
         secs.parse::<f64>().unwrap(),
+        cpu.parse::<f64>().ok(),
         peak_mb(&stderr),
         rest.to_string(),
     )
@@ -1182,24 +1290,37 @@ fn measure(w: &Workload, runs: usize, warmup: usize) -> Measured {
         let _ = run_once(w);
     }
     let mut times = Vec::with_capacity(runs);
+    let mut cpus = Vec::with_capacity(runs);
     let (mut peak, mut detail) = (None::<f64>, String::new());
     for _ in 0..runs.max(1) {
-        let (secs, mb, rest) = run_once(w);
+        let (secs, cpu, mb, rest) = run_once(w);
         times.push(secs);
+        cpus.extend(cpu);
         detail = rest;
         if let Some(mb) = mb {
             peak = Some(peak.map_or(mb, |p| p.max(mb)));
         }
     }
     times.sort_by(f64::total_cmp);
+    cpus.sort_by(f64::total_cmp);
     Measured {
         name: w.name,
         what: w.what,
         seconds: times[times.len() / 2],
         low: times[0],
         high: *times.last().unwrap(),
+        cpu: cpus.get(cpus.len() / 2).copied(),
         peak_mb: peak,
         detail,
+    }
+}
+
+/// Processor time, and the cores it kept busy on average over the median time: `0.412 s (2.9×)`.
+fn format_cpu(m: &Measured) -> String {
+    match m.cpu {
+        Some(cpu) if m.seconds > 0.0 => format!("{cpu:.3} s ({:.1}×)", cpu / m.seconds),
+        Some(cpu) => format!("{cpu:.3} s"),
+        None => "-".into(),
     }
 }
 
@@ -1469,7 +1590,13 @@ fn benchmarks() {
             std::fs::write(&done, "").unwrap();
         }
         let m = measure(w, runs, warmup);
-        eprintln!("bench: {} {}, {}", m.name, format_time(&m, runs), m.detail);
+        eprintln!(
+            "bench: {} {}, CPU {}, {}",
+            m.name,
+            format_time(&m, runs),
+            format_cpu(&m),
+            m.detail
+        );
         results.push(m);
     }
 
@@ -1489,16 +1616,19 @@ fn benchmarks() {
         }
     );
     md.push('\n');
-    md.push_str("| Workload | Input | Time (median, min–max) | Peak memory | Result |\n");
-    md.push_str("| --- | --- | ---: | ---: | --- |\n");
+    md.push_str(
+        "| Workload | Input | Time (median, min–max) | CPU time (cores) | Peak memory | Result |\n",
+    );
+    md.push_str("| --- | --- | ---: | ---: | ---: | --- |\n");
     for m in &results {
         let peak = m.peak_mb.map_or("-".into(), |mb| format!("{mb:.0} MB"));
         let _ = writeln!(
             md,
-            "| {} | {} | {} | {peak} | {} |",
+            "| {} | {} | {} | {} | {peak} | {} |",
             m.name,
             m.what,
             format_time(m, runs),
+            format_cpu(m),
             m.detail
         );
     }

@@ -14,21 +14,22 @@ the profile the packages use. These files record times only.
 | | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | Machine | 12th Gen Intel Core i9-12900KF, 24 threads, 32 GB | aarch64, CPU model unrecorded, 12 threads, 11 GB | Apple M5 Max, 18 threads, 64 GB |
-| When | 2026-12-13 | 2026-12-13 | 2026-12-13 |
-| Build | OxideMerge 0.9.13 at `7b12d7d`; rustc 1.100.1 | OxideMerge 0.9.13 at `7b12d7d`; rustc 1.100.1 | OxideMerge 0.9.13 at `033779b`, dirty tree; rustc 1.100.1 |
+| When | 2026-12-20 | 2026-12-13 | 2026-12-13 |
+| Build | OxideMerge 0.9.13 at `69f8ba9`; rustc 1.100.1 | OxideMerge 0.9.13 at `7b12d7d`; rustc 1.100.1 | OxideMerge 0.9.13 at `033779b`, dirty tree; rustc 1.100.1 |
 
 Windows is a 12th Gen Intel Core i9-12900KF. The Linux file records an unknown CPU, aarch64,
-12 threads and 11 GB. macOS is an Apple M5 Max. Windows and Linux are commit `7b12d7d`. macOS
-is `033779b`, and that tree had uncommitted changes. Compare a later run with the file from
+12 threads and 11 GB. macOS is an Apple M5 Max. Windows is commit `69f8ba9`, run a week after
+the other two. Linux is `7b12d7d`. macOS is `033779b`, and that tree had uncommitted changes. Compare a later run with the file from
 the same machine. The chart and table below put the three saved runs next to each other.
 
 ## Comparison
 
 ![Grouped bars of median seconds for workloads of 0.1 s or more, Windows in blue, Linux in vermilion, macOS in green](images/bench-baseline-comparison.svg)
 
-The chart is every workload that took at least 0.1 s on one machine, longest first. Shorter
-workloads are in the table, on the same scale they would be a sliver. The table is every line
-in the three files, in file order. *Slowest / fastest* divides the slower median by the faster
+The chart is every workload of all three files that took at least 0.1 s on one machine,
+longest first. Shorter workloads are in the table, on the same scale they would be a sliver.
+The table is every line in the three files, in file order. The four folder-stats workloads are
+newer than the Linux and macOS files, so only Windows has them. *Slowest / fastest* divides the slower median by the faster
 one. The time gate below ignores a workload that was under 50 ms in the baseline, so a large
 ratio on a few-millisecond row is outside that check.
 
@@ -37,45 +38,49 @@ binary-moved-firmware, and the i9-12900KF run is the slowest. On the text, table
 merge workloads Linux is fastest, except text-repeated, text-view-10mb, and table-10k-position,
 where macOS is fastest. Windows is the slowest on every one of those workloads. Among workloads of 0.1 s or more, the
 widest gaps are folder-small-files (0.1363 s on Linux, 0.3768 s on macOS) and sync-preview-20k
-(0.2318 s and 0.6286 s).
+(0.2318 s and 0.6296 s).
 
 sync-preview-20k, folder-small-files, and folder-navigation-20k are fastest on Linux.
-sync-preview-20k is 0.2318 s there, 0.5248 s on macOS, and 0.6286 s on Windows.
+sync-preview-20k is 0.2318 s there, 0.5248 s on macOS, and 0.6296 s on Windows.
 folder-small-files and folder-navigation-20k are slowest on macOS (0.3768 s and 0.4114 s).
 folder-large-files, twenty 8 MB files, is fastest on macOS (0.0077 s). folder-mixed is fastest
-on Windows (0.0441 s).
+on Windows (0.0551 s).
 
 text-view-10mb sleeps 250 ms after the frames to sample idle CPU, on every machine. That sleep
 is part of the median.
 
 | Workload | Windows (s) | Linux (s) | macOS (s) | Fastest | Slowest / fastest |
 | --- | ---: | ---: | ---: | --- | ---: |
-| text-10mb | 0.0586 | 0.0414 | 0.0475 | Linux | 1.42 |
-| text-repeated | 0.0240 | 0.0167 | 0.0162 | macOS | 1.48 |
-| text-view-10mb | 0.5916 | 0.5498 | 0.4716 | macOS | 1.25 |
-| table-10k | 0.0121 | 0.0072 | 0.0075 | Linux | 1.68 |
-| table-10k-position | 0.0124 | 0.0081 | 0.0079 | macOS | 1.57 |
-| table-100k | 0.1738 | 0.0983 | 0.1079 | Linux | 1.77 |
-| table-100k-position | 0.1958 | 0.1143 | 0.1215 | Linux | 1.71 |
-| table-cancel-1m | 0.4322 | 0.2298 | 0.3327 | Linux | 1.88 |
-| xml-tree-12k | 0.1500 | 0.0885 | 0.1008 | Linux | 1.69 |
-| xml-tree-12k-keyed | 0.1702 | 0.1026 | 0.1178 | Linux | 1.66 |
-| xml-tree-view-12k | 0.4799 | 0.3229 | 0.3325 | Linux | 1.49 |
-| xml-semantic-12k | 0.1077 | 0.0902 | 0.1051 | Linux | 1.19 |
-| merge3-10mb | 0.1726 | 0.1286 | 0.1467 | Linux | 1.34 |
-| binary-10mb | 0.0061 | 0.0026 | 0.0021 | macOS | 2.90 |
-| binary-moved-unrelated | 0.0421 | 0.0336 | 0.0289 | macOS | 1.46 |
-| binary-moved-swap | 0.0129 | 0.0102 | 0.0085 | macOS | 1.52 |
-| binary-moved-large | 0.1804 | 0.1369 | 0.1256 | macOS | 1.44 |
-| binary-moved-short-shift | 0.0071 | 0.0055 | 0.0047 | macOS | 1.51 |
+| text-10mb | 0.0781 | 0.0414 | 0.0475 | Linux | 1.89 |
+| text-repeated | 0.0263 | 0.0167 | 0.0162 | macOS | 1.62 |
+| text-view-10mb | 0.6739 | 0.5498 | 0.4716 | macOS | 1.43 |
+| table-10k | 0.0138 | 0.0072 | 0.0075 | Linux | 1.92 |
+| table-10k-position | 0.0122 | 0.0081 | 0.0079 | macOS | 1.54 |
+| table-100k | 0.1943 | 0.0983 | 0.1079 | Linux | 1.98 |
+| table-100k-position | 0.2095 | 0.1143 | 0.1215 | Linux | 1.83 |
+| table-cancel-1m | 0.4380 | 0.2298 | 0.3327 | Linux | 1.91 |
+| xml-tree-12k | 0.1608 | 0.0885 | 0.1008 | Linux | 1.82 |
+| xml-tree-12k-keyed | 0.1846 | 0.1026 | 0.1178 | Linux | 1.80 |
+| xml-tree-view-12k | 0.5634 | 0.3229 | 0.3325 | Linux | 1.74 |
+| xml-semantic-12k | 0.1114 | 0.0902 | 0.1051 | Linux | 1.24 |
+| merge3-10mb | 0.1965 | 0.1286 | 0.1467 | Linux | 1.53 |
+| binary-10mb | 0.0075 | 0.0026 | 0.0021 | macOS | 3.57 |
+| binary-moved-unrelated | 0.0506 | 0.0336 | 0.0289 | macOS | 1.75 |
+| binary-moved-swap | 0.0142 | 0.0102 | 0.0085 | macOS | 1.67 |
+| binary-moved-large | 0.1986 | 0.1369 | 0.1256 | macOS | 1.58 |
+| binary-moved-short-shift | 0.0076 | 0.0055 | 0.0047 | macOS | 1.62 |
 | binary-moved-wide-shift | 0.0024 | 0.0017 | 0.0016 | macOS | 1.50 |
 | binary-moved-firmware | 0.0011 | 0.0008 | 0.0008 | Linux, macOS | 1.38 |
-| image-4k | 0.1149 | 0.0825 | 0.0787 | macOS | 1.46 |
-| folder-small-files | 0.2999 | 0.1363 | 0.3768 | Linux | 2.76 |
-| sync-preview-20k | 0.6286 | 0.2318 | 0.5248 | Linux | 2.71 |
-| folder-navigation-20k | 0.3329 | 0.1840 | 0.4114 | Linux | 2.24 |
-| folder-large-files | 0.0241 | 0.0095 | 0.0077 | macOS | 3.13 |
-| folder-mixed | 0.0441 | 0.0594 | 0.0683 | Windows | 1.55 |
+| image-4k | 0.1253 | 0.0825 | 0.0787 | macOS | 1.59 |
+| folder-small-files | 0.2888 | 0.1363 | 0.3768 | Linux | 2.76 |
+| sync-preview-20k | 0.6296 | 0.2318 | 0.5248 | Linux | 2.72 |
+| folder-navigation-20k | 0.3333 | 0.1840 | 0.4114 | Linux | 2.24 |
+| folder-large-files | 0.0308 | 0.0095 | 0.0077 | macOS | 4.00 |
+| folder-mixed | 0.0551 | 0.0594 | 0.0683 | Windows | 1.24 |
+| folder-stats-scan-20k | 0.3419 | — | — | — | — |
+| folder-stats-hidden-20k | 0.3173 | — | — | — | — |
+| folder-stats-visible-20k | 0.4769 | — | — | — | — |
+| folder-stats-all-20k | 0.3827 | — | — | — | — |
 
 ## Time gate
 
@@ -125,11 +130,16 @@ cargo test --release --locked --bin oxidemerge bench -- --ignored --nocapture --
 
 `make bench` runs each workload once to warm the file cache, then five times, and reports the
 median with the fastest and slowest run. `cargo test` without the variables uses three measured
-runs and no warmup. Results go to `target/bench/results.md`. The script also copies a stamped
+runs and no warmup. The *CPU time (cores)* column is the median processor time a workload used
+on all its threads, and in parentheses how many cores that kept busy on average: that median
+divided by the median time. The measured process reads it with `getrusage`, or
+`GetProcessTimes` on Windows, just before and just after the workload, so the test harness's own
+start is not counted. Results go to `target/bench/results.md`. The script also copies a stamped
 `results-*.md` and `host-*.txt` under `target/bench/`.
 
-The inputs are written once into `target/bench-data`: about 1 GB on disk, 1.3 GB with
-`OXIDEMERGE_BENCH_LARGE=1`, and about 14 GB with `=2` (the five 2 GB files of sync-apply-large,
+The inputs are written once into `target/bench-data`: about 2.9 GB on disk on macOS, where each
+of the small-file trees takes about 155 MB. `OXIDEMERGE_BENCH_LARGE=1` adds about 3 GB for the
+100,000-file trees and 0.8 GB for the 100 MB inputs, and `=2` about 14 GB (the five 2 GB files of sync-apply-large,
 which also needs about 10 GB free while it runs). `=3` adds the 500 MB and 1 GB text pairs.
 
 | Variable | Effect |
@@ -189,8 +199,14 @@ The names in the table, as the harness builds them:
 - **folder-stats-scan-20k**: the small-file tree compared with the scan measuring every
   changed file. **folder-stats-hidden-20k**, **-visible-20k** and **-all-20k** open it in the
   folder view with the Changes column hidden, shown with the default Visible policy, or shown
-  with every changed file requested, and draw frames until the statistics work is done. See
-  [Folder change statistics](#folder-change-statistics).
+  with every changed file requested, and draw frames until the statistics work is done.
+  **folder-stats-tabs-20k** opens the tree in six tabs at once, requests every changed file in
+  each, and draws the front tab. **folder-stats-hidden-large**, **-visible-large** and
+  **-all-large** do what the 20k three do with 10 large changed files: four texts of about 1 MB,
+  under the 1 MiB that statistics align as text; four binaries of 15 MiB, under the 16 MiB
+  counted byte by byte on request (1 MiB automatically); and two texts of 32 MiB, over every
+  limit. The statistics workloads also report the most rows queued and statistics workers busy
+  at once. See [Folder change statistics](#folder-change-statistics).
 
 `OXIDEMERGE_BENCH_LARGE=1` adds text-100mb, text-view-100mb, text-cancel-100mb,
 binary-100mb, folder-small-files-100k (100,000 small files, level one), and the three
@@ -263,9 +279,74 @@ What the runs show:
 - **Navigation:** stepping from file to file is faster than at HEAD, 0.10–0.11 ms against
   0.15 ms, because a step reorders the list without recounting it.
 
-Not measured here: a few very large files, several folder tabs measuring at once (the four
-workers are shared app-wide), CPU time and the request queue's length. Windows and Linux are
-below.
+### Processor time, the queue, large files and several tabs
+
+The same day, on top of `69f8ba9` with the processor-time column and the workloads with large
+files and six tabs added, `make bench-quick` on the macOS machine above and on the Linux virtual
+machine described under [Windows and Linux](#windows-and-linux) below. Each figure is the
+median of five runs after one warmup. Peak memory on Linux is about twice the macOS figure for
+the same workload, so compare it within one system. Windows is left to native hardware.
+
+```sh
+make bench-quick ONLY=folder-small-files,folder-navigation,folder-stats LARGE=1
+```
+
+| Workload | macOS time | macOS CPU (cores) | macOS peak | Linux time | Linux CPU (cores) | Linux peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| folder-small-files | 0.445 s | 3.20 s (7.2×) | 49 MB | 0.075 s | 0.271 s (3.6×) | 109 MB |
+| folder-stats-hidden-20k | 0.511 s | 3.71 s (7.3×) | 62 MB | 0.080 s | 0.275 s (3.5×) | 125 MB |
+| folder-stats-visible-20k | 0.487 s | 3.56 s (7.3×) | 68 MB | 0.111 s | 0.299 s (2.7×) | 126 MB |
+| folder-stats-all-20k | 0.477 s | 3.52 s (7.4×) | 63 MB | 0.101 s | 0.282 s (2.8×) | 124 MB |
+| folder-stats-tabs-20k (6 tabs) | 1.946 s | 30.59 s (15.7×) | 230 MB | 0.461 s | 1.646 s (3.6×) | 465 MB |
+| folder-stats-hidden-large | 0.032 s | 0.082 s (2.6×) | 270 MB | 0.031 s | 0.060 s (1.9×) | 271 MB |
+| folder-stats-visible-large | 0.056 s | 0.105 s (1.9×) | 277 MB | 0.049 s | 0.084 s (1.7×) | 284 MB |
+| folder-stats-all-large | 0.095 s | 0.151 s (1.6×) | 277 MB | 0.089 s | 0.127 s (1.4×) | 282 MB |
+| folder-small-files-100k | 1.765 s | 14.21 s (8.1×) | 174 MB | 0.377 s | 1.376 s (3.6×) | 290 MB |
+| folder-stats-hidden-100k | 2.029 s | 16.36 s (8.1×) | 218 MB | 0.342 s | 1.241 s (3.6×) | 332 MB |
+| folder-stats-visible-100k | 2.143 s | 15.94 s (7.4×) | 247 MB | 0.609 s | 1.540 s (2.5×) | 342 MB |
+| folder-stats-all-100k | 1.826 s | 14.16 s (7.8×) | 229 MB | 0.456 s | 1.350 s (3.0×) | 353 MB |
+
+| Statistics work | Files measured | Measuring took, macOS / Linux | Queue peak | Workers peak |
+| --- | ---: | ---: | ---: | ---: |
+| folder-stats-visible-20k | 220 of 220 | 29 / 28 ms | 0 | 1 |
+| folder-stats-all-20k | 220 of 220 | 23 / 22 ms | 220 | 1 |
+| folder-stats-tabs-20k | 1,320 of 1,320 | 54 / 42 ms | 1,320 | 4 of 4 |
+| folder-stats-visible-large | 4 of 10 | 22 / 16 ms | 0 | 1 |
+| folder-stats-all-large | 8 of 10 | 64 / 58 ms | 8 | 1 |
+| folder-stats-visible-100k | 1,015 of 1,015 | 214 / 214 ms | 0 | 1 |
+| folder-stats-all-100k | 1,015 of 1,015 | 107 / 101 ms | 1,015 | 1 |
+
+What the runs show:
+
+- **Processor time:** on Linux, measuring adds under 0.03 s at 20,000 files and 0.1–0.3 s at
+  100,000: 1.35 s with every changed file and 1.54 s with the Visible policy, against 1.24 s
+  with the column hidden. The Visible policy costs more because each frame walks the visible
+  folders' files for the next ones to measure. On macOS the scan's own processor time varies
+  more than that between workloads, so no difference shows.
+- **The queue:** an explicit request queues the rows it asks for, and they run 16 at a time
+  in one background batch per tab. The Visible policy's automatic batches are not queued.
+- **Several tabs:** one tab never uses more than one worker. Six tabs measuring at once are held
+  to the four workers the application shares, and measure 1,320 files in 54 ms on macOS and
+  42 ms on Linux. The front tab's frames stay at a 0.62 ms median and 1.82 ms p95 on macOS
+  (0.43 and 1.27 ms on Linux). Most of the six-tab time is the six comparisons themselves:
+  1.83 s on macOS and 0.39 s on Linux.
+- **Very large files:** statistics read only files within their limits. The Visible policy
+  measures the four 1 MB texts; requesting every changed file adds the 15 MiB binaries, counted
+  byte by byte. The 32 MiB texts are never read for statistics. Peak memory is 7 MB above the
+  column hidden on macOS and 11–13 MB on Linux.
+- **macOS:** the folder scan's processor time is mostly the kernel's. Over the whole run, the
+  processes used 38 s of user time and 10 minutes 19 s of system time. That is why six
+  comparisons at once kept 15.7 cores busy for under 2 s. It concerns the scan, not the
+  statistics.
+- **The page cache, again:** each 100,000-file workload has its own copy of the input (see
+  [the page cache](#windows-and-linux) below). In the first Linux pass, folder-stats-all-100k's
+  copy was not cached: its scan took 2.8 s, against 0.35–0.37 s for the other 100,000-file
+  workloads, and a run of it alone was no faster. With the machine's file cache dropped, it and
+  folder-stats-hidden-100k were run alone one after the other, and the table gives those two
+  runs: 0.33 s and 0.32 s to the end of the scan. The first pass gave hidden-100k 0.380 s and
+  1.33 s of processor time.
+
+The earlier runs on Windows and Linux, against HEAD `ecd7c9b`, are below.
 
 ### Windows and Linux
 

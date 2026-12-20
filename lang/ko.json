@@ -1466,6 +1466,7 @@
   "tip.table_tolerance": "이만큼 가까운 숫자는 같다고 봅니다. 0.01은 차이, 1%는 큰 숫자에 대한 비율입니다. 비우면 정확히 비교합니다.",
   "view.compare_menu": "비교 옵션",
   "view.dark_mode": "어두운 모드",
+  "view.dark_mode_kde": "밝은 모드와 어두운 모드는 KDE Plasma 색 구성표가 정합니다. Plasma 설정에서 바꾸거나, 옵션 → 일반에서 끄세요.",
   "view.different": "다름",
   "view.edit_markers": "편집 표시",
   "view.change_signs": "변경 기호",
