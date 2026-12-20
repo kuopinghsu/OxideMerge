@@ -43,6 +43,7 @@ Use it to review changes, synchronize folders and resolve merge conflicts.
   by name, and copy items from one folder to the other.
 - Select one left-only file and one right-only file in a local folder comparison, then choose
   **Pair selected files** to compare them. Save the project to keep the pair.
+- In folder comparisons, show a sortable **Changes** column with measured content-change percentages and aggregate directory content-change percentages. Each value records the method, options and files it was measured from, and what measured it; XML reports include them.
 - See all changed text files of a folder comparison in one list with **All differences**.
 - **Next difference** and **Previous difference** go through the file shown below the folder list
   (a read-only preview of text, binary or image) and then on to the next changed file. The status

@@ -26,6 +26,7 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 
 **December 11, 2026**
 
+- OxideMerge 0.9.13 (unreleased): the optional folder Changes column reports supported measured content-change percentages, separate difference-block counts, aggregate directory content-change percentages, and independent three-way side-to-base metrics. Unsupported or metadata-only magnitudes remain unavailable; no competitor rating is changed by this note.
 - OxideMerge 0.9.12 (unreleased): *Comparison diagnostics*, *Operation History*, All Differences kind filters, shareable `oxidemerge:v1:` change locations, job `${input:NAME}` placeholders, and RuleSet `schema_version` / compare presets are documented. No competitor cell changed (depth on existing ✅ rows such as reports, jobs and recovery).
 
 **December 10, 2026**

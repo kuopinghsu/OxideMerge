@@ -694,7 +694,7 @@ fn pseudo(spec: &str) -> Option<&'static str> {
 }
 
 /// With Git, when a side is the index or the working tree: each side captured in full (a
-/// commit with `git` itself, a state with [`git::export_index`] or [`git::export_worktree`]).
+/// commit with `git` itself, a state with [`git::export_index`] or [`git::export_worktree_as`]).
 fn capture_git_states(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
     anyhow::ensure!(
         !req.merge_base,
@@ -1014,6 +1014,11 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        if args.first() == Some(&"init") {
+            // Revisions are captured as git checks them out: as committed here, rather than
+            // with the line endings a `core.autocrlf` of the machine's own settings gives them.
+            run(dir, &["config", "core.autocrlf", "false"]);
+        }
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -1697,7 +1702,13 @@ mod tests {
             return;
         }
         let outer = tempfile::tempdir().unwrap();
-        let d = outer.path().join("it's a \"repo\" $HOME `x` ; -n");
+        // Windows allows no double quote in a name; the shell's other characters it does.
+        let name = if cfg!(windows) {
+            "it's a repo $HOME `x` ; -n"
+        } else {
+            "it's a \"repo\" $HOME `x` ; -n"
+        };
+        let d = outer.path().join(name);
         std::fs::create_dir(&d).unwrap();
         run(&d, &["init", "-q"]);
         std::fs::write(d.join("-dash file.txt"), "one\n").unwrap();

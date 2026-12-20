@@ -63,6 +63,8 @@ struct Gui {
     close_asked: bool,
     /// Every title sent to the window, in order.
     titles: Vec<String>,
+    /// Pixels per point of the display, as a scaled desktop sets it.
+    scale: f32,
 }
 
 fn config() -> Config {
@@ -108,6 +110,7 @@ impl Gui {
             closed: false,
             close_asked: false,
             titles: Vec::new(),
+            scale: 1.0,
         };
         gui.settle();
         gui
@@ -136,6 +139,12 @@ impl Gui {
             focused: self.focused,
             ..Default::default()
         };
+        if self.scale != 1.0 {
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(self.scale);
+        }
         let close_asked = std::mem::take(&mut self.close_asked);
         if close_asked {
             let root = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
@@ -293,18 +302,27 @@ impl Gui {
     fn menu(&mut self, path: &[&str]) {
         let mut anchor = self.click_menu(path[0]);
         for (depth, item) in path.iter().enumerate().skip(1) {
-            let found = self.widgets.iter().rev().find(|w| {
-                let r = w.rect;
-                let beside = r.left() >= anchor.right() - 4.0 && r.left() <= anchor.right() + 24.0;
-                named(w, item)
-                    && if depth == 1 {
-                        ((anchor.left() - 2.0..=anchor.left() + 12.0).contains(&r.left())
-                            && r.top() >= anchor.bottom())
-                            || (beside && r.top() > anchor.top())
-                    } else {
-                        beside
-                    }
-            });
+            let find = |fits: &dyn Fn(egui::Rect) -> bool| {
+                self.widgets
+                    .iter()
+                    .rev()
+                    .find(|w| named(w, item) && fits(w.rect))
+            };
+            let below = |r: egui::Rect| {
+                (anchor.left() - 2.0..=anchor.left() + 12.0).contains(&r.left())
+                    && r.top() >= anchor.bottom()
+            };
+            let beside = |r: egui::Rect| {
+                r.left() >= anchor.right() - 4.0 && r.left() <= anchor.right() + 24.0
+            };
+            // A menu of the bar drops below its title, and is looked for there first: a
+            // toolbar button of the same name can start just beside the title, as Auto merge
+            // folders does beside Merge in the font of Windows.
+            let found = if depth == 1 {
+                find(&below).or_else(|| find(&|r| beside(r) && r.top() > anchor.top()))
+            } else {
+                find(&beside)
+            };
             let Some(w) = found else {
                 panic!("{}: no item {item:?} in the menu", self.name);
             };
@@ -13460,6 +13478,38 @@ fn the_menu_bar_does_not_repeat_the_app_name() {
 }
 
 #[test]
+fn a_screenshot_starts_the_menu_bar_with_the_logo_on_every_system() {
+    // A picture leaves out the title bar that names the app on Windows and Linux, so the
+    // logo names it there, as macOS's bar always does.
+    let dir = tempfile::tempdir().unwrap();
+    let mut gui = Gui::start("screenshot_logo", None);
+    gui.frames(3);
+    let shown = |gui: &Gui| bar_labels(gui).iter().any(|l| l == tr("menu.about"));
+    assert_eq!(shown(&gui), cfg!(target_os = "macos"));
+    gui.app.screenshot = Some(Screenshot {
+        path: dir.path().join("shot.png"),
+        width: None,
+        steps: Default::default(),
+        stepped_at: 0.0,
+        started: std::time::Instant::now(),
+        frames: 0,
+        tried: 0,
+        taken: None,
+    });
+    gui.frames(2);
+    assert!(shown(&gui), "{:?}", bar_labels(&gui));
+    let logo = gui.widget(tr("menu.about")).rect;
+    let file = gui.widget(tr("menu.file")).rect;
+    assert!(logo.width() <= 24.0, "{logo:?}");
+    assert!(logo.right() < file.left(), "{logo:?} {file:?}");
+    // Narrow windows still give its room to the menus.
+    gui.screen = crate::ui::theme::MIN_WINDOW;
+    gui.frames(4);
+    assert!(!shown(&gui), "{:?}", bar_labels(&gui));
+    gui.app.screenshot = None;
+}
+
+#[test]
 fn the_logo_goes_before_any_command_at_the_minimum_width() {
     use crate::ui::commands::Cmd;
     let mut gui = Gui::start("bar_min_width", None);
@@ -17297,7 +17347,9 @@ fn folder_modified_badge_uses_room_without_crowding_the_narrow_layout() {
             )
             .unwrap();
     }
-    let mut gui = Gui::start("folder_modified_badge", None);
+    let mut cfg = config();
+    cfg.folder_columns.modified = true;
+    let mut gui = Gui::with_config("folder_modified_badge", cfg, None);
     gui.screen.x = 950.0;
     gui.app.open(compare_folders(&roots).unwrap());
     gui.settle();
@@ -17321,6 +17373,233 @@ fn folder_modified_badge_uses_room_without_crowding_the_narrow_layout() {
 }
 
 #[test]
+fn folder_change_statistics_show_measured_percent_and_hide_with_column() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        &[
+            ("left/a.txt", "same\nold\n"),
+            ("right/a.txt", "same\nnew\n"),
+            ("left/b.txt", "same\n"),
+            ("right/b.txt", "same\n"),
+        ],
+    );
+    let roots = [dir.path().join("left"), dir.path().join("right")];
+    let mut cfg = config();
+    cfg.folder_file_pane = false;
+    let mut gui = Gui::with_config("folder_change_statistics", cfg, compare_folders(&roots));
+    gui.settle();
+    assert!(gui.shows(tr("col.changes")));
+    assert!(gui.shows("50%"), "{}", gui.describe());
+    gui.app.cfg.folder_columns.changes = false;
+    gui.frames(4);
+    assert!(!gui.shows(tr("col.changes")));
+    assert!(!gui.shows("50%"));
+}
+
+#[test]
+fn folder_statistics_numeric_filter_calculates_hidden_unknown_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        &[
+            ("left/half.txt", "same\nold\n"),
+            ("right/half.txt", "same\nnew\n"),
+            ("left/full.txt", "old\n"),
+            ("right/full.txt", "new\n"),
+        ],
+    );
+    let roots = [dir.path().join("left"), dir.path().join("right")];
+    let mut cfg = config();
+    cfg.folder_file_pane = false;
+    cfg.folder_columns.change_filter = crate::config::ChangeFilter::Range { min: 40, max: 60 };
+    let mut gui = Gui::with_config("folder_stats_numeric_filter", cfg, compare_folders(&roots));
+    gui.wait_until("50% match", |gui| gui.shows("50%"));
+    assert!(gui.shows("half.txt"));
+    assert!(!gui.shows("full.txt"));
+}
+
+#[test]
+fn folder_statistics_folder_percentage_uses_total_changed_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = format!("old\n{}", "same\n".repeat(7));
+    let right = format!("new\n{}", "same\n".repeat(7));
+    let unchanged = "identical\n".repeat(11);
+    write(
+        dir.path(),
+        &[
+            ("left/sub/large.txt", &left),
+            ("right/sub/large.txt", &right),
+            ("left/sub/small.txt", "old\n"),
+            ("right/sub/small.txt", "new\n"),
+            ("left/sub/equal.txt", &unchanged),
+            ("right/sub/equal.txt", &unchanged),
+        ],
+    );
+    let roots = [dir.path().join("left"), dir.path().join("right")];
+    let mut cfg = config();
+    cfg.folder_file_pane = false;
+    cfg.show_identical = false;
+    cfg.tree_mode = true;
+    let mut gui = Gui::with_config(
+        "folder_statistics_total_lines",
+        cfg,
+        compare_folders(&roots),
+    );
+    gui.wait_until("folder 2/20 changed lines (10%)", |gui| gui.shows("10%"));
+}
+
+#[test]
+fn folder_statistics_three_way_folder_shows_both_aggregate_percentages() {
+    let dir = tempfile::tempdir().unwrap();
+    for (file, left, right) in [("a.txt", 2, 6), ("b.txt", 4, 8)] {
+        for (side, changed) in [("base", 0), ("left", left), ("right", right)] {
+            let path = dir.path().join(side).join("sub").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text: String = (0..10)
+                .map(|i| format!("{}{i}\n", if i < changed { side } else { "same" }))
+                .collect();
+            std::fs::write(path, text).unwrap();
+        }
+    }
+    let roots = [
+        dir.path().join("left"),
+        dir.path().join("base"),
+        dir.path().join("right"),
+    ];
+    let mut cfg = config();
+    cfg.folder_file_pane = false;
+    cfg.tree_mode = true;
+    let mut gui = Gui::with_config(
+        "folder_statistics_three_way_totals",
+        cfg,
+        compare_folders(&roots),
+    );
+    // Each file's left and right edits overlap in one conflict: the folder sums them.
+    gui.wait_until("folder 6/20 and 14/20 changed lines, 2 conflicts", |gui| {
+        gui.shows("30% / 70% · !2")
+    });
+    assert!(gui.shows("sub"));
+}
+
+#[test]
+fn folder_statistics_manual_policy_calculates_from_row_context_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        &[
+            ("left/a.txt", "same\nold\n"),
+            ("right/a.txt", "same\nnew\n"),
+        ],
+    );
+    let roots = [dir.path().join("left"), dir.path().join("right")];
+    let mut cfg = config();
+    cfg.folder_file_pane = false;
+    cfg.folder_columns.statistics_policy = crate::config::StatisticsPolicy::Manual;
+    let mut gui = Gui::with_config("folder_statistics_manual", cfg, compare_folders(&roots));
+    gui.settle();
+    assert!(!gui.shows("50%"), "{}", gui.describe());
+    let right_click = |gui: &mut Gui, label: &str| {
+        let pos = gui.widget(label).rect.center();
+        gui.events.push(Event::PointerMoved(pos));
+        gui.frame();
+        for pressed in [true, false] {
+            gui.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            gui.frame();
+        }
+        gui.settle();
+    };
+    right_click(&mut gui, "a.txt");
+    gui.click(tr("folder.stats_calculate"));
+    gui.settle();
+    assert!(gui.shows("50%"), "{}", gui.describe());
+    right_click(&mut gui, "a.txt");
+    assert!(gui.shows(tr("folder.stats_recalculate")));
+}
+
+#[test]
+fn folder_statistics_manual_requests_cover_folders_and_the_whole_list() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        &[
+            ("left/sub/a.txt", "same\nold\n"),
+            ("right/sub/a.txt", "same\nnew\n"),
+            ("left/sub/b.txt", "same\nold\n"),
+            ("right/sub/b.txt", "same\nnew\n"),
+            ("left/top.txt", "old\n"),
+            ("right/top.txt", "new\n"),
+        ],
+    );
+    let roots = [dir.path().join("left"), dir.path().join("right")];
+    let mut cfg = config();
+    cfg.folder_file_pane = false;
+    cfg.tree_mode = true;
+    cfg.folder_columns.statistics_policy = crate::config::StatisticsPolicy::Manual;
+    let mut gui = Gui::with_config("folder_statistics_requests", cfg, compare_folders(&roots));
+    gui.settle();
+    let right_click = |gui: &mut Gui, label: &str| {
+        let pos = gui.widget(label).rect.center();
+        gui.events.push(Event::PointerMoved(pos));
+        gui.frame();
+        for pressed in [true, false] {
+            gui.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            gui.frame();
+        }
+        gui.settle();
+    };
+    let percent = |gui: &Gui, label: &str| gui.widgets.iter().filter(|w| w.label == label).count();
+    assert_eq!(percent(&gui, "50%"), 0, "{}", gui.describe());
+    // A folder's Calculate measures every changed file under it.
+    right_click(&mut gui, "sub");
+    gui.click(&trf("folder.stats_calculate_n", &[("n", "2".into())]));
+    // Collapsed, the folder shows the total of both: 2 of 4 aligned lines.
+    gui.wait_until("both files in sub measured", |gui| {
+        percent(gui, "50%") == 1 && percent(gui, "2/4") == 1
+    });
+    assert_eq!(percent(&gui, "100%"), 0, "top.txt is not under sub");
+    // The heading measures the rest of the list.
+    right_click(&mut gui, tr("col.changes"));
+    gui.click(tr("folder.stats_calculate_all"));
+    gui.wait_until("top.txt measured", |gui| percent(gui, "100%") >= 1);
+}
+
+#[test]
+fn folder_statistics_visible_policy_populates_larger_changed_file_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let same = "a".repeat(1024);
+    let left = (0..300)
+        .map(|i| format!("{i} {same}\n"))
+        .collect::<String>();
+    let right = left.replacen("150 ", "changed ", 1);
+    write(
+        dir.path(),
+        &[("left/big.txt", &left), ("right/big.txt", &right)],
+    );
+    let roots = [dir.path().join("left"), dir.path().join("right")];
+    let mut cfg = config();
+    cfg.folder_file_pane = false;
+    cfg.show_identical = false;
+    let mut gui = Gui::with_config(
+        "folder_statistics_visible_large",
+        cfg,
+        compare_folders(&roots),
+    );
+    gui.settle();
+    assert!(gui.shows("<1%"), "{}", gui.describe());
+}
+
+#[test]
 fn the_folder_lists_columns_follow_the_view_settings() {
     let mut cfg = config();
     cfg.folder_file_pane = false;
@@ -17335,7 +17614,22 @@ fn the_folder_lists_columns_follow_the_view_settings() {
     };
     gui.settle();
     let heading = |s: usize, key: &'static str| trf(key, &[("side", side_name(s, 2).to_string())]);
-    assert!(gui.shows(tr("col.ext")));
+    for label in [
+        tr("col.name"),
+        tr("col.result"),
+        tr("col.changes"),
+        &heading(0, "col.side_size"),
+        &heading(1, "col.side_size"),
+        tr("col.ext"),
+    ] {
+        assert!(
+            gui.widgets
+                .iter()
+                .any(|w| w.label == label || w.label.starts_with(&format!("{label}, sorted"))),
+            "missing default column {label}"
+        );
+    }
+    assert!(!gui.shows(tr("col.modified")));
     assert!(!gui.shows(&heading(0, "col.side_date")));
     assert!(gui.shows("5,000"));
     // Each side's time in a column of its own, sizes written short, no extension.
@@ -17683,13 +17977,7 @@ fn open_all_in_tabs_retries_a_file_whose_password_was_cancelled() {
         "right\n",
         SimpleFileOptions::default().with_aes_encryption(AesMode::Aes256, "sesame"),
     );
-    write(
-        d,
-        &[
-            ("left/plain.txt", "1"),
-            ("right/plain.txt", "2"),
-        ],
-    );
+    write(d, &[("left/plain.txt", "1"), ("right/plain.txt", "2")]);
     let roots = [d.join("left"), d.join("right")];
     let mut cfg = config();
     cfg.open_diff_tabs_limit = 0;
@@ -18222,6 +18510,145 @@ fn screenshot_steps_select_click_and_type_before_the_picture() {
         .is_some_and(|s| s.taken.is_some()));
 }
 
+/// `hover:` rests the pointer on a value of the Changes column until its tooltip shows, and
+/// keeps it there for the picture, whatever the real mouse does and however fast frames come.
+#[test]
+fn screenshot_hover_holds_the_pointer_on_a_value_for_its_tooltip() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/sub/c.txt", "a\nsame\n"),
+            ("right/sub/c.txt", "b\nsame\n"),
+            ("left/sub/e.txt", "x\nx\nx\nx\n"),
+            ("right/sub/e.txt", "x\nx\nx\nx\n"),
+        ],
+    );
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::start("screenshot_hover", compare_folders(&roots));
+    gui.settle();
+    assert!(gui.app.cfg.folder_columns.changes);
+    let steps = "select:sub/c.txt;hover:50%";
+    // c.txt is measured once its row is drawn: half its lines changed.
+    gui.app.screenshot = Some(Screenshot {
+        path: d.join("shot.png"),
+        width: None,
+        steps: crate::ui::screenshot_steps::parse("select:sub/c.txt").unwrap(),
+        stepped_at: 0.0,
+        started: std::time::Instant::now(),
+        frames: 0,
+        tried: 0,
+        taken: None,
+    });
+    gui.wait_until("c.txt measured", |gui| {
+        let Content::Folder(v) = gui.app.tabs[0].content.view() else {
+            return false;
+        };
+        v.items
+            .iter()
+            .any(|it| it.name == "c.txt" && it.change_stats.is_some())
+    });
+    let parked = gui.widget(tr("drawer.toggle")).rect.center();
+    if let Some(shot) = &mut gui.app.screenshot {
+        shot.steps = crate::ui::screenshot_steps::parse(steps).unwrap();
+        shot.frames = 0;
+    }
+    let mut n = 0;
+    while gui
+        .app
+        .screenshot
+        .as_ref()
+        .is_some_and(|s| !s.steps.is_empty())
+    {
+        n += 1;
+        assert!(
+            n < 3000,
+            "steps left: {:?}",
+            gui.app.screenshot.as_ref().map(|s| &s.steps)
+        );
+        gui.events.push(Event::PointerMoved(parked));
+        gui.frame();
+        // A millisecond a frame, as a window without vsync may draw: the rest for the tooltip
+        // spans hundreds of frames, more than a stuck step is allowed.
+        gui.time -= 1.0 / 60.0 - 0.001;
+    }
+    assert!(n > 500, "{n} frames");
+    let value = gui.widget("50%").rect.center();
+    let tooltip = |gui: &Gui| {
+        gui.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Text(t)
+                if t.galley.text().starts_with("c.txt — ")
+                    && t.galley.text().contains(tr("folder.stats_origin_calculation")))
+        })
+    };
+    // Through to the picture, the pointer stays on the value and its tooltip stays open.
+    for _ in 0..50 {
+        gui.events.push(Event::PointerMoved(parked));
+        gui.frame();
+        assert_eq!(gui.ctx.input(|i| i.pointer.hover_pos()), Some(value));
+        assert!(tooltip(&gui), "no tooltip");
+    }
+    assert!(gui
+        .app
+        .screenshot
+        .as_ref()
+        .is_some_and(|s| s.taken.is_some()));
+}
+
+/// `right-click:` opens the Changes heading's menu, and a `hover:` on its options opens their
+/// submenu, which stays open for the picture.
+#[test]
+fn screenshot_right_click_and_hover_open_a_headings_submenu() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("left/a.txt", "a\n"), ("right/a.txt", "b\n")]);
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::start("screenshot_right_click", compare_folders(&roots));
+    gui.settle();
+    let totals = tr("folder.stats_folder_totals");
+    assert!(!gui.shows(totals));
+    gui.app.screenshot = Some(Screenshot {
+        path: d.join("shot.png"),
+        width: None,
+        steps: crate::ui::screenshot_steps::parse(
+            "right-click:col.changes;hover:folder.stats_options",
+        )
+        .unwrap(),
+        stepped_at: 0.0,
+        started: std::time::Instant::now(),
+        frames: 0,
+        tried: 0,
+        taken: None,
+    });
+    let mut n = 0;
+    while gui
+        .app
+        .screenshot
+        .as_ref()
+        .is_some_and(|s| !s.steps.is_empty())
+    {
+        n += 1;
+        assert!(
+            n < 3000,
+            "steps left: {:?}",
+            gui.app.screenshot.as_ref().map(|s| &s.steps)
+        );
+        gui.frame();
+    }
+    // The heading's menu is open, with the column's options beside it, through to the picture.
+    for _ in 0..50 {
+        gui.frame();
+        assert!(gui.shows(tr("folder.stats_sort_count")));
+        assert!(gui.shows(totals), "the options submenu closed");
+    }
+    assert!(gui
+        .app
+        .screenshot
+        .as_ref()
+        .is_some_and(|s| s.taken.is_some()));
+}
+
 /// A click needs several frames to finish. Time spent settling or waiting for a load is
 /// counted in `frames`, not in the per-step timeout: otherwise the first click after a long
 /// wait would fail before it was ever tried.
@@ -18497,4 +18924,306 @@ fn the_search_box_leaves_hex_typing_to_a_binary_compare() {
     gui.type_text("4");
     gui.settle();
     assert!(gui.app.palette.is_none(), "{}", gui.describe());
+}
+
+/// A two-way and a three-way folder for the Changes column: values from 20% to every line
+/// changed, a conflict in each changed three-way file. Returns the two-way and three-way roots.
+fn change_statistics_fixture(d: &Path) -> ([PathBuf; 2], [PathBuf; 3]) {
+    let lines = |n: usize, side: &str| -> String {
+        (0..10)
+            .map(|i| format!("{}{i}\n", if i < n { side } else { "same" }))
+            .collect()
+    };
+    for (name, left, right) in [
+        ("sub/a.txt", 2, 6),
+        ("sub/b.txt", 4, 8),
+        ("all/c.txt", 10, 10),
+    ] {
+        for (side, n) in [("base", 0), ("left", left), ("right", right)] {
+            write(d, &[(&format!("{side}/{name}"), &lines(n, side))]);
+        }
+    }
+    write(
+        d,
+        &[
+            ("two/l/x.txt", &lines(5, "l")),
+            ("two/r/x.txt", &lines(0, "r")),
+            ("two/l/y.txt", &lines(10, "l")),
+            ("two/r/y.txt", &lines(0, "r")),
+        ],
+    );
+    (
+        [d.join("two/l"), d.join("two/r")],
+        [d.join("left"), d.join("base"), d.join("right")],
+    )
+}
+
+/// Opens the fixture's folders in two tabs and checks the Changes column of each: every value
+/// drawn whole and inside its cell, the title too unless `title_may_shorten`, the widest
+/// value among them, and the Extension column inside the window.
+fn assert_change_statistics_fit(gui: &mut Gui, case: &str, tree: bool, title_may_shorten: bool) {
+    // A value of the column: a percentage, alone or as the three-way pair.
+    let value = |text: &str| text.contains('%') && !text.contains(':') && text.len() < 24;
+    let title = tr("col.changes");
+    // The three-way label may narrow, never below its first value: the folder's total in
+    // the tree; a.txt's 2 and 6 of 10 lines in the flat list.
+    let three_way = if tree { "30%" } else { "20%" };
+    for (tab, expected) in [(1, three_way), (0, "50%")] {
+        gui.app.active = tab;
+        gui.wait_until(&format!("{case}: {expected}"), |gui| {
+            gui.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(t)
+                    if t.galley.text().starts_with(expected))
+            })
+        });
+        let mut seen = Vec::new();
+        for shape in &gui.shapes {
+            let egui::Shape::Text(t) = &shape.shape else {
+                continue;
+            };
+            let text = t.galley.text();
+            if !(value(text) || text == title) {
+                continue;
+            }
+            let rect = t.galley.rect.translate(t.pos.to_vec2());
+            assert!(
+                !t.galley.elided || text == title && title_may_shorten,
+                "{case}: {text:?} is cut"
+            );
+            assert!(
+                shape.clip_rect.expand(0.5).contains_rect(rect),
+                "{case}: {text:?} at {rect:?} overruns {:?}",
+                shape.clip_rect
+            );
+            seen.push(text.to_owned());
+        }
+        assert!(seen.iter().any(|t| t == title), "{case}: {seen:?}");
+        assert!(
+            seen.iter().any(|t| t.starts_with(expected)),
+            "{case}: {expected} not in {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|t| t.starts_with("100%")),
+            "{case}: 100% not in {seen:?}"
+        );
+        // The columns after it still fit in the window.
+        let ext = gui.widget(tr("col.ext")).rect;
+        assert!(ext.right() <= gui.screen.x, "{case}: Extension at {ext:?}");
+    }
+}
+
+/// The Changes column in every built-in language, light, dark and high contrast, the smallest
+/// and largest interface fonts, horizontal and vertical tabs, tree and flat lists, with and
+/// without the preview, in a wide and a narrow window, across two tabs and a three-way
+/// folder: every value is drawn whole, inside the column. So is the title, unless the window
+/// is too narrow for every heading, which all shorten alike.
+#[test]
+fn folder_change_statistics_fit_across_languages_themes_scales_and_tabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (two, three) = change_statistics_fixture(dir.path());
+    let largest = *crate::config::FontChoice::UI_SIZES.end();
+    use crate::config::TabLayoutMode::{Horizontal, Vertical};
+    let looks = [
+        (
+            ThemeMode::Light,
+            false,
+            Horizontal,
+            true,
+            false,
+            1280.0,
+            10.0,
+        ),
+        (ThemeMode::Dark, true, Vertical, true, true, 1280.0, largest),
+        (
+            ThemeMode::Light,
+            false,
+            Vertical,
+            false,
+            false,
+            900.0,
+            largest,
+        ),
+        (ThemeMode::Dark, false, Horizontal, false, true, 900.0, 10.0),
+    ];
+    for lang in i18n::languages().iter().map(|l| l.code.clone()) {
+        for (theme, high_contrast, tabs, tree, preview, width, size) in looks {
+            let mut cfg = config();
+            cfg.language = lang.clone();
+            cfg.theme = theme;
+            cfg.high_contrast = high_contrast;
+            cfg.tab_layout = tabs;
+            cfg.ui_font.size = size;
+            cfg.folder_file_pane = preview;
+            cfg.tree_mode = tree;
+            let mut gui = Gui::with_config("folder_statistics_matrix", cfg, None);
+            gui.screen.x = width;
+            gui.app.open(compare_folders(&two).unwrap());
+            gui.app.open(compare_folders(&three).unwrap());
+            let case = format!(
+                "{lang} {theme:?} contrast {high_contrast} {tabs:?} tree {tree} \
+                 preview {preview} {width}px {size}pt"
+            );
+            assert_change_statistics_fit(&mut gui, &case, tree, width < 1280.0);
+        }
+    }
+}
+
+/// Across window widths, at the largest font with the tabs down the side and the preview
+/// shown, a heading of the Changes or Size columns is cut only when the last column,
+/// Extension, has no room left to give it. The fit narrows the columns in steps of an eighth,
+/// and the room a step leaves over goes to the headings first: Linux's font once cut the
+/// German Changes heading at 1280 pixels while Extension held more than 200 to spare, and the
+/// Mac's cut the French one.
+#[test]
+fn headings_take_the_room_the_last_column_would_have() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, three) = change_statistics_fixture(dir.path());
+    for lang in ["fr", "de", "it"] {
+        let mut cfg = config();
+        cfg.language = lang.into();
+        cfg.tab_layout = crate::config::TabLayoutMode::Vertical;
+        cfg.ui_font.size = *crate::config::FontChoice::UI_SIZES.end();
+        cfg.folder_file_pane = true;
+        cfg.tree_mode = true;
+        let mut gui = Gui::with_config("headings_take_the_room", cfg, None);
+        gui.screen.x = 1600.0;
+        gui.app.open(compare_folders(&three).unwrap());
+        gui.wait_until("30%", |gui| {
+            gui.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().starts_with("30%")),
+            )
+        });
+        let mut cut = Vec::new();
+        let mut width = 1600.0;
+        while width >= 900.0 {
+            gui.screen.x = width;
+            gui.settle();
+            // The last column keeps 40 points; what it holds beyond them was there to give.
+            let ext = gui.widget(tr("col.ext")).rect;
+            let spare = gui.screen.x - ext.left() - 40.0;
+            // The headings from Changes up to Extension: Changes and the three sizes.
+            let row = gui.widget(tr("col.changes")).rect;
+            for shape in &gui.shapes {
+                let egui::Shape::Text(t) = &shape.shape else {
+                    continue;
+                };
+                let at = t.galley.rect.translate(t.pos.to_vec2()).center();
+                if !t.galley.elided
+                    || !row.y_range().contains(at.y)
+                    || !(row.left()..ext.left()).contains(&at.x)
+                {
+                    continue;
+                }
+                // A cut heading lacks at most its whole width with its padding and sort mark,
+                // which the room left over would have covered.
+                let heading = t.galley.text().to_owned();
+                let whole = gui
+                    .ctx
+                    .fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            heading.clone(),
+                            theme::semibold(theme::size::small()),
+                            egui::Color32::PLACEHOLDER,
+                        )
+                    })
+                    .size()
+                    .x
+                    + 2.0 * gui.ctx.global_style().spacing.button_padding.x
+                    + theme::icon_px(14.0)
+                    + 12.0;
+                if spare >= whole {
+                    cut.push(format!(
+                        "{lang} {width}px: {heading:?}, {spare:.0} to spare"
+                    ));
+                }
+            }
+            width -= 20.0;
+        }
+        assert!(cut.is_empty(), "headings cut with room left: {cut:#?}");
+    }
+}
+
+/// The folder list's last column, which takes what the others leave, fits the window on the
+/// very frame the list narrows. egui_extras keeps a resizable column's width until the frame
+/// ends, so it once ran out of the window for that frame, its heading uncut: with the tabs'
+/// sidebar settling, the Extension heading overran a 900-pixel window on Linux.
+#[test]
+fn the_folder_lists_last_column_fits_on_the_frame_the_list_narrows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (two, _) = change_statistics_fixture(dir.path());
+    let mut gui = Gui::start("last_column_narrows", compare_folders(&two));
+    gui.settle();
+    // A striped row paints each cell's background half a gap wider than the cell: the last
+    // one ends where the last column does.
+    let rows = |gui: &Gui| {
+        let top = gui.widget("x.txt").rect.top();
+        let bottom = gui.widget("y.txt").rect.bottom();
+        gui.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect.top() < bottom && r.rect.bottom() > top => {
+                    Some(r.rect.right())
+                }
+                _ => None,
+            })
+            .fold(0.0, f32::max)
+    };
+    assert!(rows(&gui) > 0.0, "no row backgrounds");
+    for _ in 0..8 {
+        gui.screen.x -= 16.0;
+        gui.frame();
+        let right = rows(&gui);
+        assert!(
+            right <= gui.screen.x + 0.5,
+            "{} wide: a row runs to {right}",
+            gui.screen.x
+        );
+    }
+}
+
+/// The smallest window, displays scaled to 125, 150 and 200%, and both color-blind themes in
+/// light and dark: the Changes column keeps its values whole and inside the list.
+#[test]
+fn folder_change_statistics_fit_the_smallest_window_scaled_displays_and_color_blind_themes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (two, three) = change_statistics_fixture(dir.path());
+    let presets = [
+        include_str!("../../assets/themes/colorblind-blue-orange.json"),
+        include_str!("../../assets/themes/colorblind-teal-rose.json"),
+    ];
+    // (window in pixels, display scale, color-blind preset, dark)
+    let mut cases = vec![(crate::ui::theme::MIN_WINDOW, 1.0, None, false)];
+    for scale in [1.25, 1.5, 2.0] {
+        cases.push((SCREEN, scale, None, false));
+    }
+    for preset in 0..presets.len() {
+        for dark in [false, true] {
+            cases.push((SCREEN, 1.0, Some(preset), dark));
+        }
+    }
+    for (pixels, scale, preset, dark) in cases {
+        let mut cfg = config();
+        cfg.theme = if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        if let Some(preset) = preset {
+            let theme = crate::ui::theme_file::import(presets[preset]).unwrap();
+            cfg.light_colors = theme.light.unwrap();
+            cfg.dark_colors = theme.dark.unwrap();
+        }
+        cfg.folder_file_pane = false;
+        cfg.tree_mode = true;
+        let mut gui = Gui::with_config("folder_statistics_scaled", cfg, None);
+        gui.scale = scale;
+        // The window keeps its size in pixels: a scaled display has fewer points.
+        gui.screen = pixels / scale;
+        gui.app.open(compare_folders(&two).unwrap());
+        gui.app.open(compare_folders(&three).unwrap());
+        let case = format!("{pixels:?} px at {scale}x, preset {preset:?}, dark {dark}");
+        let narrow = gui.screen.x < 1280.0;
+        assert_change_statistics_fit(&mut gui, &case, true, narrow);
+        assert_eq!(gui.ctx.pixels_per_point(), scale, "{case}");
+    }
 }

@@ -57,6 +57,12 @@ fn current() -> Current {
     return CURRENT.get();
 }
 
+/// Tells the language tables loaded apart: it changes whenever the language does, so text
+/// kept from one frame to the next knows to be written again.
+pub fn language_id() -> usize {
+    current().map_or(0, |(_, table)| table as *const Table as usize)
+}
+
 fn set_current(c: Current) {
     #[cfg(not(test))]
     {
@@ -321,6 +327,22 @@ mod tests {
     }
 
     #[test]
+    fn statistics_join_a_label_and_its_value_with_the_languages_own_colon() {
+        for (code, text) in EMBEDDED {
+            let table = parse(text);
+            let blocks = table["folder.stats_blocks"].strip_suffix("{n}").unwrap();
+            let words = blocks.trim_end_matches([' ', ':', '：']);
+            let colon = &blocks[words.len()..];
+            assert!(colon.contains([':', '：']), "{code}: {blocks}");
+            assert_eq!(
+                table["folder.stats_label_value"],
+                format!("{{label}}{colon}{{value}}"),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
     fn all_languages_have_all_keys() {
         let en = english();
         for (code, text) in EMBEDDED {
@@ -333,6 +355,18 @@ mod tests {
 
     /// Tab strip placement and compact/aligned line layout must keep distinct titles: Options
     /// search and the View menu list both, and a shared label would mix them up.
+    #[test]
+    fn the_changes_column_and_its_options_submenu_differ_in_every_language() {
+        // Both are in the folder list's columns menu, one under the other.
+        for (code, text) in EMBEDDED {
+            let t = parse(text);
+            assert_ne!(
+                t["col.changes"], t["folder.stats_options"],
+                "{code}: the column and its options read alike"
+            );
+        }
+    }
+
     #[test]
     fn tab_layout_and_view_layout_titles_differ_in_every_language() {
         for (code, text) in EMBEDDED {

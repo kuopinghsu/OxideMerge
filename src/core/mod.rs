@@ -14,6 +14,7 @@ pub mod extract;
 pub mod filter;
 pub mod folder;
 pub mod folder_merge;
+pub mod folder_statistics;
 pub mod folder_sync;
 pub mod fsutil;
 pub mod ftp;

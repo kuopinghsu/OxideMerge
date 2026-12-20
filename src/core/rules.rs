@@ -808,10 +808,7 @@ mod tests {
             "resolved {got} from {saved}"
         );
         // A rules path saved earlier as `..` from the real folder still opens.
-        let earlier = crate::core::project::resolve_beside(
-            &alias,
-            Path::new("../../team.oxrules"),
-        );
+        let earlier = crate::core::project::resolve_beside(&alias, Path::new("../../team.oxrules"));
         assert_eq!(std::fs::read_to_string(&earlier).unwrap(), "{}");
     }
 

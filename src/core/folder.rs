@@ -2,6 +2,7 @@
 
 use super::diff::{DiffOptions, Normalizer};
 use super::filter::FileFilter;
+use super::folder_statistics::{ChangeStats, FileStatistics, Measured, ThreeWayStats, Unit};
 use super::{comments, prettify, text};
 use crate::i18n::tr;
 use anyhow::{bail, Context, Result};
@@ -11,7 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::SystemTime;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -126,9 +127,16 @@ pub struct DirItem {
     /// change time still match, instead of reading the file again. Empty when this side was
     /// not read in full.
     pub byte_sha256: [Option<String>; 3],
+    /// The file's change statistics and their provenance, once measured.
+    pub change_stats: Option<Arc<Measured>>,
 }
 
 impl DirItem {
+    /// The file's change statistics, once measured.
+    pub fn statistics(&self) -> Option<&FileStatistics> {
+        self.change_stats.as_deref().map(|m| &m.stats)
+    }
+
     pub fn rel_path(&self) -> String {
         if self.rel_dir.is_empty() {
             self.name.clone()
@@ -165,6 +173,10 @@ pub struct Progress {
     /// Collects every item and result for `take_updates`, so a view can show them while the
     /// comparison runs.
     pub live: bool,
+    /// Compute bounded magnitude summaries as part of this scan.
+    pub statistics: bool,
+    /// Reuse already-computed extracted text results without extra alignment.
+    pub statistics_reuse_only: bool,
     updates: Mutex<Updates>,
 }
 
@@ -207,6 +219,7 @@ pub struct Outcome {
     pub error: Option<String>,
     /// See [`DirItem::byte_sha256`].
     pub byte_sha256: [Option<String>; 3],
+    pub change_stats: Option<Arc<Measured>>,
 }
 
 impl Outcome {
@@ -217,6 +230,7 @@ impl Outcome {
         it.binary = self.binary;
         it.error = self.error;
         it.byte_sha256 = self.byte_sha256;
+        it.change_stats = self.change_stats;
     }
 }
 
@@ -1202,18 +1216,25 @@ impl<'a> Scanner<'a> {
     }
 
     fn compare_worker(&self, queue: &Queue, results: &Mutex<Vec<Outcome>>, norm: &Normalizer) {
+        let basis = self
+            .progress
+            .statistics
+            .then(|| super::folder_statistics::Basis::of(self.fopts, self.dopts));
         while let Some((index, it)) = queue.pop() {
             if self.progress.abort.load(Ordering::Relaxed) {
                 break;
             }
             let paths: Vec<PathBuf> = self.roots.iter().map(|r| it.path(r)).collect();
-            let o = match compare_files_with_cancel(
+            let mut change_stats = None;
+            let o = match compare_files_with_statistics(
                 &paths,
                 &it,
                 self.fopts,
                 self.dopts,
                 norm,
                 Some(&self.progress.abort),
+                self.progress.statistics.then_some(&mut change_stats),
+                self.progress.statistics_reuse_only,
             ) {
                 Ok((status, diff_side, binary, byte_sha256)) => Outcome {
                     index,
@@ -1221,6 +1242,16 @@ impl<'a> Scanner<'a> {
                     diff_side,
                     binary,
                     error: None,
+                    // Measured from the listed sides and the bytes just hashed, which the
+                    // row takes with it.
+                    change_stats: change_stats.zip(basis).map(|(stats, basis)| {
+                        let source = super::folder_statistics::source_digest(&it, &byte_sha256);
+                        Arc::new(basis.measured_from(
+                            stats,
+                            source,
+                            super::folder_statistics::Origin::Scan,
+                        ))
+                    }),
                     byte_sha256,
                 },
                 Err(e) => Outcome {
@@ -1230,6 +1261,7 @@ impl<'a> Scanner<'a> {
                     binary: false,
                     error: Some(format!("{e:#}")),
                     byte_sha256: [None, None, None],
+                    change_stats: None,
                 },
             };
             if self.progress.live {
@@ -1292,6 +1324,7 @@ impl<'a> Scanner<'a> {
                             parent: None,
                             children: Vec::new(),
                             byte_sha256: [None, None, None],
+                            change_stats: None,
                         };
                         if self.progress.live {
                             self.progress
@@ -1312,6 +1345,7 @@ impl<'a> Scanner<'a> {
                             binary: false,
                             error: Some(error),
                             byte_sha256: [None, None, None],
+                            change_stats: None,
                         });
                     }
                     return;
@@ -1349,6 +1383,7 @@ impl<'a> Scanner<'a> {
                     parent,
                     children: Vec::new(),
                     byte_sha256: [None, None, None],
+                    change_stats: None,
                 });
                 item.exists[side] = true;
                 if !e.is_dir {
@@ -1457,6 +1492,7 @@ impl<'a> Scanner<'a> {
                 binary: false,
                 error: None,
                 byte_sha256: [None, None, None],
+                change_stats: None,
             };
             self.progress.updates.lock().unwrap().results.push(o);
         }
@@ -1731,6 +1767,8 @@ fn full_contents(
     norm: &Normalizer,
     (dopts, structured): (&DiffOptions, bool),
     load_limit: u64,
+    statistics: Option<&mut Option<FileStatistics>>,
+    reuse_only: bool,
 ) -> FileCompare {
     let equal = |a: &Loaded, b: &Loaded, path: &Path| {
         text_equal(a, b, norm, dopts, path) || structured && same_structure(a, b, path)
@@ -1753,6 +1791,49 @@ fn full_contents(
         let (status, diff_side, binary) = pairwise(n, any_bin, |a, b| {
             Ok(equal(&loaded[a], &loaded[b], &paths[a]))
         })?;
+        if let Some(out) = statistics {
+            *out = if status == CmpStatus::Identical {
+                // Raw equal inputs have an exact denominator without diff alignment.
+                // Keep this bounded even under the reuse-only policy.
+                if n == 2
+                    && loaded[0].bytes == loaded[1].bytes
+                    && loaded[0].bytes.len() <= MANUAL_STAT_BYTES
+                    && !text::is_image_path(&paths[0])
+                    && !dopts.prettify
+                    && !(structured
+                        && super::semantic::Format::of_extension(&text::extension(&paths[0]))
+                            .is_some())
+                {
+                    let (unit, total) = if any_bin {
+                        (Unit::Bytes, loaded[0].bytes.len() as u64)
+                    } else {
+                        (Unit::Lines, text::count_lines(&loaded[0].bytes) as u64)
+                    };
+                    Some(FileStatistics::TwoWay(ChangeStats {
+                        unit,
+                        changed: 0,
+                        total,
+                        blocks: Some(0),
+                        breakdown: None,
+                    }))
+                } else {
+                    None
+                }
+            } else if reuse_only {
+                None
+            } else if n == 2 {
+                loaded_statistics(&loaded[0], &loaded[1], dopts, &paths[0], structured)
+                    .map(FileStatistics::TwoWay)
+            } else {
+                three_way_statistics(&loaded, dopts, &paths[0], structured, diff_side).ok()
+            };
+            // The captured bytes must still describe the listing. Never publish stale magnitude.
+            // A zero is the verdict itself, read from the same bytes: it is never staler than
+            // the Identical it goes with, and saves two lookups for each equal file.
+            if out.is_some() && status != CmpStatus::Identical && !statistics_fresh(paths, item) {
+                *out = None;
+            }
+        }
         return Ok((status, diff_side, binary, sha));
     }
     let binary: Vec<bool> = paths
@@ -1779,6 +1860,530 @@ fn full_contents(
     Ok((compared.0, compared.1, compared.2, [None, None, None]))
 }
 
+// Keep the optional extra alignment bounded even when the regular folder compare can handle
+// much larger files. No extra read, parser, or external converter is needed. The byte limits
+// bind first for ordinary text; the line limits stop a file of very short lines. The diff
+// engine bounds the time of each alignment as well, and one that reached its deadline is
+// coarser than the file tab's, so it is not published (see [`StatisticsFailure::Slow`]).
+const STAT_BYTES: usize = 256 * 1024;
+const STAT_LINES: usize = 12_000;
+
+fn loaded_statistics(
+    a: &Loaded,
+    b: &Loaded,
+    options: &DiffOptions,
+    path: &Path,
+    structured: bool,
+) -> Option<ChangeStats> {
+    loaded_statistics_with_limits(a, b, options, path, structured, STAT_BYTES, STAT_LINES).ok()
+}
+
+/// The more useful of two reasons a measure failed, for a cell that has neither side: a limit
+/// says what to do about it, where "unsupported" does not.
+fn worse_failure(a: StatisticsFailure, b: StatisticsFailure) -> StatisticsFailure {
+    use StatisticsFailure::*;
+    match (a, b) {
+        (Limit, _) | (_, Limit) => Limit,
+        (Slow, _) | (_, Slow) => Slow,
+        _ => a,
+    }
+}
+
+fn loaded_statistics_with_limits(
+    a: &Loaded,
+    b: &Loaded,
+    options: &DiffOptions,
+    path: &Path,
+    structured: bool,
+    max_bytes: usize,
+    max_lines: usize,
+) -> std::result::Result<ChangeStats, StatisticsFailure> {
+    use StatisticsFailure::*;
+    if a.bytes.len().max(b.bytes.len()) > max_bytes {
+        return Err(Limit);
+    }
+    if a.binary || b.binary {
+        // Images have a different comparison unit in their dedicated view.
+        if text::is_image_path(path) || a.binary != b.binary {
+            return Err(Unsupported);
+        }
+        return Ok(ChangeStats::from_bytes(&a.bytes, &b.bytes));
+    }
+    // These modes have their own logical representation; do not report a raw line metric.
+    if options.prettify
+        || structured && super::semantic::Format::of_extension(&text::extension(path)).is_some()
+    {
+        return Err(Unsupported);
+    }
+    let a = text::doc_from_bytes(None, &a.bytes, None);
+    let b = text::doc_from_bytes(None, &b.bytes, None);
+    if a.lines.len().max(b.lines.len()) > max_lines {
+        return Err(Limit);
+    }
+    // Moves are looked for as the comparison does: they are counted apart, never as more
+    // changed rows.
+    let opts = options.clone();
+    let started = std::time::Instant::now();
+    let mut result =
+        super::diff::compute_with(&[&a.lines, &b.lines], &opts, comments::for_path(path));
+    // Every deadline of the alignment is at least this far from its start: a quicker one
+    // reached none, and is the exact alignment the file tab shows.
+    if started.elapsed() >= super::diff::GAP_DEADLINE {
+        return Err(Slow);
+    }
+    super::diff::include_doc_formats(&mut result, &[&a, &b], &opts);
+    let metric = ChangeStats::from_diff(&result, Unit::Lines).ok_or(Unsupported)?;
+    // Folder equality and line alignment are not interchangeable (e.g. format-only changes).
+    if metric.changed > 0 {
+        Ok(metric)
+    } else {
+        Err(Unsupported)
+    }
+}
+
+fn three_way_statistics(
+    loaded: &[Loaded],
+    options: &DiffOptions,
+    path: &Path,
+    structured: bool,
+    diff_side: Option<usize>,
+) -> std::result::Result<FileStatistics, StatisticsFailure> {
+    if loaded.len() != 3 {
+        return Err(StatisticsFailure::Unsupported);
+    }
+    if loaded.iter().any(|file| file.bytes.len() > STAT_BYTES) {
+        return Err(StatisticsFailure::Limit);
+    }
+    let side = |other: usize, equal: bool| {
+        if equal {
+            Ok(ChangeStats::verified_equal())
+        } else {
+            loaded_statistics_with_limits(
+                &loaded[1],
+                &loaded[other],
+                options,
+                path,
+                structured,
+                STAT_BYTES,
+                STAT_LINES,
+            )
+        }
+    };
+    // Pairwise verdicts already establish whether each original side matches Base.
+    let (left, right) = (side(0, diff_side == Some(2)), side(2, diff_side == Some(0)));
+    // The actual three-pane text engine determines conflicts. Independent pair counts
+    // never imply conflicts. Other representations retain unknown conflict state.
+    let conflicts = if loaded.iter().any(|l| l.binary)
+        || options.prettify
+        || structured && super::semantic::Format::of_extension(&text::extension(path)).is_some()
+    {
+        None
+    } else {
+        let docs: Vec<_> = loaded
+            .iter()
+            .map(|l| text::doc_from_bytes(None, &l.bytes, None))
+            .collect();
+        if docs.iter().any(|d| d.lines.len() > STAT_LINES) {
+            None
+        } else {
+            let refs: Vec<_> = docs.iter().map(|d| d.lines.as_slice()).collect();
+            let opts = DiffOptions {
+                detect_moved: false,
+                ..options.clone()
+            };
+            let started = std::time::Instant::now();
+            let mut result = super::diff::compute_with(&refs, &opts, comments::for_path(path));
+            // A coarser alignment past the engine's deadline may count other conflicts.
+            (started.elapsed() < super::diff::GAP_DEADLINE).then(|| {
+                super::diff::include_doc_formats(
+                    &mut result,
+                    &docs.iter().collect::<Vec<_>>(),
+                    &opts,
+                );
+                result.conflicts() as u64
+            })
+        }
+    };
+    match (left, right) {
+        (Err(a), Err(b)) if conflicts.is_none() => Err(worse_failure(a, b)),
+        (left, right) => Ok(FileStatistics::ThreeWay(Box::new(ThreeWayStats {
+            left: left.ok(),
+            right: right.ok(),
+            conflicts,
+        }))),
+    }
+}
+
+/// Each listed side still has the listed size and times; a side listed as missing is
+/// still missing.
+pub(crate) fn statistics_fresh(paths: &[PathBuf], item: &DirItem) -> bool {
+    paths.iter().enumerate().all(|(i, path)| {
+        let md = std::fs::symlink_metadata(path);
+        if !item.exists[i] {
+            // A folder of the same name is another row; only a file appearing is a change.
+            return md.map_or(true, |md| !md.is_file());
+        }
+        md.is_ok_and(|md| {
+            md.is_file()
+                && Some(md.len()) == item.size[i]
+                && md.modified().ok() == item.mtime[i]
+                && item.ctime[i].is_none_or(|ctime| change_time(&md) == Some(ctime))
+        })
+    })
+}
+
+/// A three-way file present on Base and only one other side: unlisted in the scan, its
+/// Base-to-side pair can still be measured, and the missing side is a whole deletion.
+pub(crate) fn three_way_partial(item: &DirItem, panes: usize) -> bool {
+    panes == 3
+        && item.status == CmpStatus::Unique
+        && item.exists[1]
+        && item.exists[0] != item.exists[2]
+}
+
+/// The result of a separate, read-only statistics job. No comparison verdict is changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatisticsFailure {
+    /// No line, byte or pixel measure for this format or these options.
+    Unsupported,
+    /// Over the bytes, lines or pixels statistics read; see [`statistics_limits`].
+    Limit,
+    /// The alignment reached the diff engine's deadline, so it is coarser than the file
+    /// tab's and is not published.
+    Slow,
+    Stale,
+    Canceled,
+    Read,
+}
+
+impl StatisticsFailure {
+    /// The message's key; [`Self::Limit`] and [`Self::Slow`] also have values to fill in,
+    /// which [`statistics_failure_text`] gives.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Unsupported => "folder.stats_unsupported",
+            Self::Limit => "folder.stats_limit",
+            Self::Slow => "folder.stats_slow",
+            Self::Stale => "folder.stats_stale",
+            Self::Canceled => "msg.aborted",
+            Self::Read => "folder.stats_read_failed",
+        }
+    }
+}
+
+const MANUAL_STAT_BYTES: usize = 1024 * 1024;
+const MANUAL_STAT_LINES: usize = 50_000;
+const MANUAL_BINARY_BYTES: usize = 16 * 1024 * 1024;
+/// The widest and tallest image measured pixel by pixel.
+const STAT_IMAGE_SIDE: u32 = 2048;
+
+/// How much of each side statistics read: bytes, then lines where the file is aligned as
+/// text, or pixels per edge where it is an image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatisticsLimits {
+    pub bytes: usize,
+    pub lines: Option<usize>,
+    pub image_side: Option<u32>,
+}
+
+/// What statistics of `item` may read, calculated on request (`manual`) or automatically;
+/// `None` when this method gives none.
+pub fn statistics_limits(
+    item: &DirItem,
+    panes: usize,
+    method: CompareMethod,
+    manual: bool,
+) -> Option<StatisticsLimits> {
+    let image = text::is_image_path(Path::new(&item.name));
+    let limits = |bytes, lines| StatisticsLimits {
+        bytes,
+        lines: (!item.binary && !image).then_some(lines),
+        image_side: image.then_some(STAT_IMAGE_SIDE),
+    };
+    let bytes = |bytes| StatisticsLimits {
+        bytes,
+        lines: None,
+        image_side: None,
+    };
+    Some(match (method, manual) {
+        (CompareMethod::FullContents, _) if panes == 3 => limits(STAT_BYTES, STAT_LINES),
+        (CompareMethod::FullContents, true) if item.binary => {
+            limits(MANUAL_BINARY_BYTES, MANUAL_STAT_LINES)
+        }
+        (CompareMethod::FullContents, _) => limits(MANUAL_STAT_BYTES, MANUAL_STAT_LINES),
+        (CompareMethod::QuickContents | CompareMethod::BinaryContents, true) => {
+            bytes(MANUAL_BINARY_BYTES)
+        }
+        _ => return None,
+    })
+}
+
+/// Why a calculation of `item` failed, in words: a limit names what statistics read.
+pub fn statistics_failure_text(
+    failure: StatisticsFailure,
+    item: &DirItem,
+    panes: usize,
+    method: CompareMethod,
+) -> String {
+    use crate::i18n::{tr, trf};
+    match failure {
+        StatisticsFailure::Limit => statistics_limits(item, panes, method, true)
+            .map_or_else(|| tr("folder.stats_limit").to_string(), limits_text),
+        StatisticsFailure::Slow => trf(
+            "folder.stats_slow",
+            &[("s", super::diff::GAP_DEADLINE.as_secs().to_string())],
+        ),
+        _ => tr(failure.key()).to_string(),
+    }
+}
+
+/// The limits a file is over, in words.
+fn limits_text(limits: StatisticsLimits) -> String {
+    use crate::i18n::trf;
+    let size = super::report::fmt_size_compact(Some(limits.bytes as u64));
+    if let Some(side) = limits.image_side {
+        trf(
+            "folder.stats_image_too_large",
+            &[("size", size), ("px", side.to_string())],
+        )
+    } else if let Some(lines) = limits.lines {
+        trf(
+            "folder.stats_too_large",
+            &[("size", size), ("lines", lines.to_string())],
+        )
+    } else {
+        trf("folder.stats_too_large_bytes", &[("size", size)])
+    }
+}
+
+/// Cheap eligibility check: no converter, filesystem read, or network request here.
+/// The explicit operation may compare quick/binary results at fixed byte offsets, but
+/// never silently upgrades a date/size verdict or invokes a document converter.
+pub fn statistics_candidate(
+    item: &DirItem,
+    panes: usize,
+    method: CompareMethod,
+    manual: bool,
+) -> bool {
+    if !(2..=3).contains(&panes)
+        || item.is_dir
+        || !(item.status == CmpStatus::Different
+            && item.exists[..panes].iter().all(|&exists| exists)
+            || three_way_partial(item, panes))
+    {
+        return false;
+    }
+    let Some(limit) = statistics_limits(item, panes, method, manual).map(|l| l.bytes) else {
+        return false;
+    };
+    item.size[..panes]
+        .iter()
+        .zip(&item.exists)
+        .filter(|(_, &exists)| exists)
+        .all(|(s, _)| s.is_some_and(|n| n <= limit as u64))
+}
+
+/// Exact image comparison at threshold zero over the same rectangular canvas as the
+/// existing pixel comparison. Decode limits prevent a tiny compressed input expanding
+/// into a huge allocation; regions are deliberately omitted (view-dependent grouping).
+fn exact_image_statistics(
+    a: &[u8],
+    b: &[u8],
+    cancel: &AtomicBool,
+) -> std::result::Result<ChangeStats, StatisticsFailure> {
+    use StatisticsFailure::*;
+    let decode = |bytes: &[u8]| {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|_| Unsupported)?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(STAT_IMAGE_SIDE);
+        limits.max_image_height = Some(STAT_IMAGE_SIDE);
+        limits.max_alloc = Some(64 << 20);
+        reader.limits(limits);
+        let img = reader.decode().map_err(|err| match err {
+            image::ImageError::Limits(_) => Limit,
+            _ => Unsupported,
+        })?;
+        if img.width() > STAT_IMAGE_SIDE || img.height() > STAT_IMAGE_SIDE {
+            return Err(Limit);
+        }
+        Ok(img.to_rgba8())
+    };
+    let (a, b) = (decode(a), decode(b));
+    let (a, b) = match (a, b) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(a), Err(b)) => return Err(worse_failure(a, b)),
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
+    let (changed, total) = super::image_cmp::exact_pixel_counts(&a, &b, cancel).ok_or(Canceled)?;
+    // Equal pixels in files that differ (metadata, encoding) are not a measured change of
+    // this file: as with text, a "Different" row never shows a 0% it cannot explain.
+    if changed == 0 {
+        return Err(Unsupported);
+    }
+    Ok(ChangeStats {
+        unit: Unit::Pixels,
+        changed,
+        total,
+        blocks: None,
+        breakdown: None,
+    })
+}
+
+/// Calculates a compact magnitude from the original listing, with bounded reads and
+/// before/after metadata checks. Only called by a background worker.
+pub fn calculate_statistics(
+    roots: &[PathBuf],
+    item: &DirItem,
+    fopts: &FolderOptions,
+    dopts: &DiffOptions,
+    manual: bool,
+    cancel: &AtomicBool,
+) -> std::result::Result<FileStatistics, StatisticsFailure> {
+    use StatisticsFailure::*;
+    let panes = roots.len();
+    if !statistics_candidate(item, panes, fopts.method, manual) {
+        return Err(Limit);
+    }
+    let paths: Vec<_> = roots.iter().map(|r| item.path(r)).collect();
+    if paths
+        .iter()
+        .any(|p| super::unpacker::find(dopts, p).is_some_and(|c| c.compares_by_text()))
+    {
+        return Err(Unsupported);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Canceled);
+    }
+    if !statistics_fresh(&paths, item) {
+        return Err(Stale);
+    }
+    let byte_mode = matches!(
+        fopts.method,
+        CompareMethod::QuickContents | CompareMethod::BinaryContents
+    );
+    let cap = if panes == 3 && !byte_mode {
+        STAT_BYTES
+    } else if manual && (byte_mode || item.binary) {
+        MANUAL_BINARY_BYTES
+    } else {
+        MANUAL_STAT_BYTES
+    };
+    let mut loaded: Vec<Option<Loaded>> = Vec::with_capacity(panes);
+    for (side, path) in paths.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Canceled);
+        }
+        if !item.exists[side] {
+            loaded.push(None);
+            continue;
+        }
+        let mut file = super::fsutil::open_regular(path).map_err(|_| Read)?;
+        let mut bytes = Vec::with_capacity(item.size[side].unwrap_or(0) as usize);
+        // A file growing after enumeration never causes an unbounded allocation.
+        std::io::Read::take(&mut file, cap as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Read)?;
+        if bytes.len() > cap {
+            return Err(Limit);
+        }
+        if item.size[side] != Some(bytes.len() as u64) {
+            return Err(Stale);
+        }
+        if let Some(expected) = &item.byte_sha256[side] {
+            use sha2::{Digest, Sha256};
+            if format!("{:x}", Sha256::digest(&bytes)) != *expected {
+                return Err(Stale);
+            }
+        }
+        loaded.push(Some(Loaded {
+            binary: text::looks_binary(&bytes),
+            bytes,
+        }));
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Canceled);
+    }
+    let line_cap = if panes == 3 {
+        STAT_LINES
+    } else {
+        MANUAL_STAT_LINES
+    };
+    let pair = |a: usize, b: usize| {
+        let (Some(a), Some(b)) = (loaded[a].as_ref(), loaded[b].as_ref()) else {
+            return Err(Unsupported);
+        };
+        // Identical bytes are an exact zero in any unit. A three-way deletion's surviving
+        // copy has no scan verdict, so this is where its unchanged pair is established.
+        if a.bytes == b.bytes {
+            // In the unit the pair would be measured in, so folder totals stay exact.
+            let native_text = !a.binary
+                && !dopts.prettify
+                && !(fopts.structured
+                    && super::semantic::Format::of_extension(&text::extension(&paths[0]))
+                        .is_some());
+            let total = if byte_mode || a.binary && !text::is_image_path(&paths[0]) {
+                Some((Unit::Bytes, a.bytes.len() as u64))
+            } else if native_text && !text::is_image_path(&paths[0]) {
+                let lines = text::doc_from_bytes(None, &a.bytes, None).lines.len();
+                Some((Unit::Lines, lines as u64))
+            } else {
+                None
+            };
+            return Ok(
+                total.map_or_else(ChangeStats::verified_equal, |(unit, total)| ChangeStats {
+                    unit,
+                    changed: 0,
+                    total,
+                    blocks: Some(0),
+                    breakdown: None,
+                }),
+            );
+        }
+        if byte_mode {
+            Ok(ChangeStats::from_bytes(&a.bytes, &b.bytes))
+        } else if text::is_image_path(&paths[0]) {
+            exact_image_statistics(&a.bytes, &b.bytes, cancel)
+        } else if a.binary && b.binary && manual {
+            Ok(ChangeStats::from_bytes(&a.bytes, &b.bytes))
+        } else {
+            loaded_statistics_with_limits(
+                a,
+                b,
+                dopts,
+                &paths[0],
+                fopts.structured,
+                cap.min(MANUAL_STAT_BYTES),
+                line_cap,
+            )
+        }
+    };
+    let metric = if panes == 2 {
+        pair(0, 1).map(FileStatistics::TwoWay)
+    } else if byte_mode || text::is_image_path(&paths[0]) || three_way_partial(item, panes) {
+        // A deletion has no conflict count of its own: that needs the merge engine.
+        match (pair(1, 0), pair(1, 2)) {
+            (Err(a), Err(b)) => Err(worse_failure(a, b)),
+            (left, right) => Ok(FileStatistics::ThreeWay(Box::new(ThreeWayStats {
+                left: left.ok(),
+                right: right.ok(),
+                conflicts: None,
+            }))),
+        }
+    } else {
+        let all: Vec<Loaded> = loaded.into_iter().flatten().collect();
+        three_way_statistics(&all, dopts, &paths[0], fopts.structured, item.diff_side)
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Canceled);
+    }
+    if !statistics_fresh(&paths, item) {
+        return Err(Stale);
+    }
+    metric
+}
+
 /// A comparison that did not read the raw bytes, so it has no digest to hand to a sync plan.
 fn without_hash(compared: Result<(CmpStatus, Option<usize>, bool)>) -> FileCompare {
     compared.map(|(status, diff_side, binary)| (status, diff_side, binary, [None, None, None]))
@@ -1791,6 +2396,20 @@ pub(super) fn compare_files_with_cancel(
     dopts: &DiffOptions,
     norm: &Normalizer,
     cancel: Option<&AtomicBool>,
+) -> FileCompare {
+    compare_files_with_statistics(paths, item, fopts, dopts, norm, cancel, None, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare_files_with_statistics(
+    paths: &[PathBuf],
+    item: &DirItem,
+    fopts: &FolderOptions,
+    dopts: &DiffOptions,
+    norm: &Normalizer,
+    cancel: Option<&AtomicBool>,
+    statistics: Option<&mut Option<FileStatistics>>,
+    reuse_only: bool,
 ) -> FileCompare {
     let mut perf = crate::perf_monitor::op("folder.compare.file").total();
     if perf.active() {
@@ -1824,10 +2443,19 @@ pub(super) fn compare_files_with_cancel(
             .iter()
             .map(|p| super::unpacker::load_compare_doc(p, dopts, cancel))
             .collect::<Result<Vec<_>>>()?;
+        let mut statistics = statistics;
         return without_hash(pairwise(n, false, |a, b| {
             let refs = [docs[a].lines.as_slice(), docs[b].lines.as_slice()];
             let mut result = super::diff::compute_with(&refs, dopts, comments::for_path(&paths[a]));
             super::diff::include_doc_formats(&mut result, &[&docs[a], &docs[b]], dopts);
+            if n == 2 {
+                if let Some(out) = statistics.as_deref_mut() {
+                    if statistics_fresh(paths, item) {
+                        *out = ChangeStats::from_diff(&result, Unit::ExtractedLines)
+                            .map(FileStatistics::TwoWay);
+                    }
+                }
+            }
             Ok(result.is_identical())
         }));
     }
@@ -1847,9 +2475,15 @@ pub(super) fn compare_files_with_cancel(
                 same_bytes(&paths[a], &paths[b], size[a], size[b])
             }))
         }
-        CompareMethod::FullContents => {
-            full_contents(paths, item, norm, (dopts, fopts.structured), LOAD_LIMIT)
-        }
+        CompareMethod::FullContents => full_contents(
+            paths,
+            item,
+            norm,
+            (dopts, fopts.structured),
+            LOAD_LIMIT,
+            statistics,
+            reuse_only,
+        ),
     }
 }
 
@@ -1894,6 +2528,7 @@ pub fn refresh_file_item(
     let n = roots.len();
     {
         let it = &mut items[idx];
+        it.change_stats = None;
         for (side, root) in roots.iter().enumerate().take(n) {
             let p = it.path(root);
             match std::fs::metadata(&p) {
@@ -2307,6 +2942,7 @@ mod tests {
                 parent: None,
                 children: Vec::new(),
                 byte_sha256: [None, None, None],
+                change_stats: None,
             };
             for (side, path) in paths.iter().enumerate() {
                 item.size[side] = Some(std::fs::metadata(path).unwrap().len());
@@ -2360,6 +2996,7 @@ mod tests {
             parent: None,
             children: Vec::new(),
             byte_sha256: [None, None, None],
+            change_stats: None,
         }];
         let (fopts, dopts) = (FolderOptions::default(), DiffOptions::default());
         refresh_file_item(&mut items, 0, &roots, &fopts, &dopts);
@@ -2411,6 +3048,7 @@ mod tests {
             parent: None,
             children: Vec::new(),
             byte_sha256: [None, None, None],
+            change_stats: None,
         };
         let fopts = FolderOptions::default();
         assert_eq!(fopts.method, CompareMethod::FullContents);
@@ -3030,6 +3668,7 @@ mod tests {
                 parent: None,
                 children: Vec::new(),
                 byte_sha256: [None, None, None],
+                change_stats: None,
             };
             let expected = if equal {
                 CmpStatus::Identical
@@ -3038,7 +3677,8 @@ mod tests {
             };
             for limit in [0, LOAD_LIMIT] {
                 let (status, _, _, _) =
-                    full_contents(&paths, &item, &norm, (&dopts, false), limit).unwrap();
+                    full_contents(&paths, &item, &norm, (&dopts, false), limit, None, false)
+                        .unwrap();
                 assert_eq!(status, expected, "{name} with load limit {limit}");
             }
             item.size[1] = item.size[0];
@@ -3065,6 +3705,7 @@ mod tests {
             parent: None,
             children: Vec::new(),
             byte_sha256: [None, None, None],
+            change_stats: None,
         }];
         aggregate(&mut items, 2);
         assert_eq!(items[0].status, CmpStatus::Pending);

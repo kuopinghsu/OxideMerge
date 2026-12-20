@@ -7,6 +7,54 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Added
 
+- **Folder change statistics.** An optional **Changes** column shows measured line or fixed-offset
+  byte changes for supported two-way full-content comparisons, with an aggregate directory content-change
+  percentage, tooltips, percentage/count sorting, magnitude filters and stacked bars. Existing
+  scan workers reuse existing summaries, and the default calculation policy populates selected and
+  visible changed files in bounded background batches. The column menu offers all-files scan-time
+  and manual policies; right-click a file to calculate or recalculate. Supported images show
+  exact RGBA pixel changes, and manual quick/binary calculations use fixed-offset bytes. Unavailable
+  magnitudes remain unknown. Supported three-way text comparisons show independent side-to-base
+  percentages with two side-colored visual bars and original-input conflicts. Folder rows independently
+  aggregate both side magnitudes. Docked preview, All Differences and detailed HTML/PDF/slideshow
+  reports reuse eligible native-text alignments when the original scan digests and options match;
+  summary exports do not trigger additional file reads. Custom inclusive percentage filters include eligible
+  initially hidden rows; independent statistics jobs are limited to four across tabs. New layouts
+  show Name, Comparison result, Changes, side sizes and Extension; date columns are optional.
+  Column options are grouped under **Change statistics**. Each dash explains why no value is
+  shown (one-sided, metadata method, remote, size limit, not calculated, or how many of a
+  folder's files are measured). Explicit requests for a folder, a selection or every changed file
+  are queued rather than refused, with progress and Cancel above the list; Cancel keeps measured
+  values and pauses automatic work until resumed. Automatic batches report in the status bar
+  without shifting the list. Statistics always use the listed comparison's method and rules.
+  Three-way folders sum conflict counts when every file's count is known; XML reports include the
+  aligned-row breakdown. Folder totals can be turned off. The status bar repeats the cursor row's
+  statistics for keyboard users, three-way labels drop the conflict count and spacing before a
+  narrow column cuts them, and HTML, PDF, text and XML reports state how many changed files were
+  measured. Text files up to 50,000 lines (1 MiB) are measured, up from 4,000 lines, and a file
+  over a limit says which one in its tooltip. With moved-line detection on, the tooltip and XML
+  report say how many changed rows hold a moved line, without counting them twice. Rows sorted
+  by Changes hold still under the pointer while results land, for up to a second. A file added
+  on both sides of a three-way folder says it has no Base to measure against. However narrow
+  the window, the Changes column keeps its values whole. A large listing re-sorts at most four
+  times a second while results land, and stepping from file to file no longer recounts the
+  listing. Every value keeps the method, options and file identity it was measured under, and
+  what measured it; a value from the preview or All Differences is kept only when they match the
+  listing. Tooltips name the source, and XML reports give each value's origin, options digest
+  and completeness. Benchmarks of the column, hidden and shown on 20,000 and 100,000 files, on
+  macOS, Linux and Windows (Windows at 20,000 files only), are in `docs/benchmarks.md`.
+  In Korean and Chinese the column's options submenu no longer has the column's own name, which
+  stands above it in the same menu. The statistics' words join a label and its value with each
+  language's own colon, as "對齊行數：50%" in Chinese and "Lignes alignées : 50%" in French, in
+  tooltips, the status bar and reports.
+- `OXIDEMERGE_SCREENSHOT_COMMAND` has a `hover:<name>` step: the pointer rests on the named
+  control or text until the picture is taken, so that its tooltip, or a menu item's submenu, is
+  in it. A `right-click:<name>` step opens a context menu. The user guides gain pictures of a
+  *Changes* tooltip, of the column's options in its heading's menu, of the folder list in the
+  narrowest window, and of the column in a three-way folder comparison (`changes-tooltip`,
+  `changes-options`, `folder-narrow` and `folder-three` in `make update-snapshots`, whose
+  recipes can now set their window's size).
+
 - **Drafts and finalized merges.** In a three-way merge the save button reads **Save draft** while
   conflicts are left and **Finalize merge** when none are. A result is finalized only when it is
   saved with no open conflict, no conflict markers, and the left, base and right files unchanged
@@ -106,6 +154,8 @@ release on GitHub uses its section of this file as the release notes.
 - Windows and Linux no longer repeat the logo and the name OxideMerge in the menu bar beside the
   native title: File starts the row. macOS keeps a compact logo there while every command fits,
   and leaves it out before any menu or icon. **Help → About OxideMerge** stays in every menu bar.
+  Screenshots leave out the native title bar, so while one is taken (`--screenshot`,
+  `OXIDEMERGE_SCREENSHOT`) Windows and Linux start the menu bar with that logo as well.
 - Typing into the title bar's **Search commands** box, with the keyboard or the pointer on it,
   opens the command palette with what you typed, and typing goes on there; before, it took a
   click or Enter first. A text pane or field that has the keyboard keeps its typing. In a narrow
@@ -162,6 +212,19 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Fixed
 
+- Folder merges on Windows no longer stop at the first file they change with *Access is
+  denied* and undo themselves. Before writing a file, a merge keeps a copy for undo and flushes
+  it to the disk, and Windows flushes a file only through a handle that may write to it, where
+  the copy was opened only to read.
+- The folder list's last column, usually Extension, no longer runs past the window, its heading
+  uncut, on the frame after the list narrows: when the window gets narrower or the tabs' sidebar
+  settles. It kept the width it had the frame before; it now takes what the other columns leave
+  in the same frame, and so no longer has a resize handle at the window's edge.
+- The folder list no longer cuts the Changes, Size or side Modified headings short while its
+  last column has room to spare, as for *Änderungen* in German on Linux or *Modifications* in
+  French at the larger fonts. The columns narrow in steps of an eighth, and the room a step left
+  over all went to the last column; it now goes first to the headings that would be cut, Changes
+  first and then the others from the left, the step staying as it was.
 - An image compare region that covers a quarter of the image or more, as when everything below a
   change moved with it, is no longer framed from edge to edge, which marked nothing: side by side,
   its changed pixels are tinted, and the other regions keep their frames.

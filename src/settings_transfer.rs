@@ -491,6 +491,56 @@ mod tests {
     }
 
     #[test]
+    fn change_statistics_preferences_round_trip_and_default_when_missing() {
+        use crate::config::{ChangeFilter, StatisticsPolicy};
+        let mut cfg = Config::default();
+        let c = &mut cfg.folder_columns;
+        c.changes = true;
+        c.change_counts = false;
+        c.stacked_changes = true;
+        c.directory_changes = false;
+        c.statistics_policy = StatisticsPolicy::Manual;
+        c.change_filter = ChangeFilter::Range { min: 5, max: 40 };
+        let bundle = Bundle {
+            version: 1,
+            history: false,
+            settings: serde_json::to_value(&cfg).unwrap(),
+            files: vec![],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.oxsettings");
+        fs::write(&path, serde_json::to_vec(&bundle).unwrap()).unwrap();
+        let loaded = Bundle::open(&path).unwrap();
+        let prefs = Config::parse(&loaded.settings.to_string()).unwrap();
+        assert_eq!(prefs.folder_columns, cfg.folder_columns);
+        // A bundle from before the statistics options keeps their defaults.
+        let mut older = serde_json::to_value(&cfg).unwrap();
+        let columns = older["folder_columns"].as_object_mut().unwrap();
+        for key in [
+            "change_counts",
+            "stacked_changes",
+            "directory_changes",
+            "statistics_policy",
+            "change_filter",
+        ] {
+            columns.remove(key).unwrap();
+        }
+        let prefs = Config::parse(&older.to_string()).unwrap();
+        let defaults = Config::default().folder_columns;
+        assert!(prefs.folder_columns.directory_changes);
+        assert_eq!(prefs.folder_columns.change_counts, defaults.change_counts);
+        assert_eq!(
+            prefs.folder_columns.statistics_policy,
+            defaults.statistics_policy
+        );
+        assert_eq!(prefs.folder_columns.change_filter, defaults.change_filter);
+        assert_eq!(
+            prefs.folder_columns.stacked_changes,
+            defaults.stacked_changes
+        );
+    }
+
+    #[test]
     fn asset_bytes_round_trip_as_base64_and_accept_legacy_arrays() {
         let asset = Asset {
             folder: Folder::Filters,

@@ -174,6 +174,17 @@ fn set_mode(path: &Path, mode: Option<u32>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Makes the file at `path` last through a power failure. Windows flushes a file only through
+/// a handle that may write to it, and refuses a read-only one as access denied; elsewhere a
+/// handle to read is enough, which a read-only file allows too.
+pub fn sync_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(path)?;
+    file.sync_all()
+}
+
 /// Makes the names just created in `dir` last through a power failure.
 pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -735,6 +746,17 @@ mod tests {
         let dirs: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
         let roots = dirs.iter().map(|d| d.path().to_path_buf()).collect();
         (dirs, roots)
+    }
+
+    #[test]
+    fn a_closed_file_is_flushed_and_kept_as_it_was() {
+        // Windows flushes only through a handle that may write: one opened to read is
+        // refused, which stopped every merge there at the first copy it kept.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("copy");
+        std::fs::write(&file, b"kept\n").unwrap();
+        sync_file(&file).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"kept\n");
     }
 
     #[test]

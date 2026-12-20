@@ -8,13 +8,13 @@
 # With names (start, text, folder, ...) only those pictures are taken. Run it from the project
 # folder on macOS, Linux, or on Windows after `cargo build --release` using Git Bash or WSL.
 # On Windows `make update-snapshots` uses Git Bash. The program captures the window and saves it at
-# 1600 pixels wide. On Linux without a display, an Xvfb session is started (install `xvfb` /
-# `xorg-x11-server-Xvfb`) with Mesa software rendering. A Windows build launched from WSL is
+# 1600 pixels wide (narrower for a narrower window). On Linux without a display, an Xvfb session
+# is started (install `xvfb` / `xorg-x11-server-Xvfb`) with Mesa software rendering. A Windows build launched from WSL is
 # given Windows paths and the OXIDEMERGE_* variables via WSLENV; otherwise the window opens as
 # a normal session and never takes the picture or closes.
 # Each run copies samples/ into a fixed-name private tree with stamped mtimes (repo fixtures are
-# never written), clears hover via OXIDEMERGE_SCREENSHOT, and uses --geometry so captures stay
-# identical across runs. The steps of OXIDEMERGE_SCREENSHOT_COMMAND set up what each picture
+# never written), clears hover via OXIDEMERGE_SCREENSHOT (a `hover:` step rests the pointer on
+# one widget instead, for its tooltip), and uses --geometry so captures stay identical across runs. The steps of OXIDEMERGE_SCREENSHOT_COMMAND set up what each picture
 # shows; see "Window tests" in docs/development.md. The three P4V pictures are of Perforce's
 # own program and are not taken here.
 set -euo pipefail
@@ -213,8 +213,11 @@ failed=0
 
 # shot NAME SETTINGS STEPS [ARGS...]: SETTINGS are extra config.json fields, STEPS the steps of
 # OXIDEMERGE_SCREENSHOT_COMMAND ("" for none). RULES=1 adds the Build logs rules file.
+# GEOMETRY=WxH sizes the window (1280x820 by default); the picture keeps the others' scale, so a
+# narrower window gives a narrower picture.
 shot() {
-  local name=$1 extra=$2 steps=$3
+  local name=$1 extra=$2 steps=$3 size=${GEOMETRY:-1280x820}
+  local width=$((1600 * ${size%x*} / 1280))
   shift 3
   contains_name "$name" "${selected[@]}" || return 0
   local lang
@@ -229,8 +232,8 @@ shot() {
       > "$cfg/config.json"
     # A merge closed without saving ends with 1, as p4 expects: the picture says how it went.
     OXIDEMERGE_CONFIG_DIR="$native_work/$name-$lang" \
-      OXIDEMERGE_SCREENSHOT="$native_work/$name-$lang.png" OXIDEMERGE_SCREENSHOT_WIDTH=1600 \
-      OXIDEMERGE_SCREENSHOT_COMMAND="$steps" "$bin" --geometry 1280x820+100+100 "$@" >/dev/null 2>"$log" &
+      OXIDEMERGE_SCREENSHOT="$native_work/$name-$lang.png" OXIDEMERGE_SCREENSHOT_WIDTH="$width" \
+      OXIDEMERGE_SCREENSHOT_COMMAND="$steps" "$bin" --geometry "$size+100+100" "$@" >/dev/null 2>"$log" &
     local pid=$! deadline=$((SECONDS + 120))
     while pid_alive "$pid" && [ "$SECONDS" -lt "$deadline" ]; do
       sleep 0.25
@@ -276,6 +279,11 @@ guide_shots() {
     "$p4/yours.txt" "$p4/tmp.4821.result.txt"
   "$recipe" folder "" "" "$L" "$R"
   "$recipe" docked '"folder_file_pane":true' "select:src/main.rs" "$L" "$R"
+  "$recipe" changes-tooltip "" "select:src/main.rs;hover:50%" "$L" "$R"
+  "$recipe" changes-options "" "right-click:col.changes;hover:folder.stats_options" "$L" "$R"
+  GEOMETRY=640x820 "$recipe" folder-narrow "" "select:src/main.rs" "$L" "$R"
+  "$recipe" folder-three "" "select:conflict.txt" "$three/folders/left" "$three/folders/base" \
+    "$three/folders/right"
   "$recipe" review "" "select:src/main.rs;click:drawer.toggle" "$L" "$R"
   "$recipe" baseline "" "select:src/main.rs;click:drawer.toggle;click:baseline.title;click:impact.title;click:baseline.important;type:config;click:baseline.compare" "$L" "$R"
   "$recipe" alldiffs "" "cmd.all_diffs" -r "$L" "$R"

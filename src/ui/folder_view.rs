@@ -1,6 +1,6 @@
 //! Folder compare view.
 
-use crate::config::Config;
+use crate::config::{ChangeFilter, Config, StatisticsPolicy};
 use crate::core::archive;
 use crate::core::diff::DiffOptions;
 use crate::core::filter::{FileFilter, FltFilter};
@@ -27,7 +27,7 @@ use egui::{vec2, Align, Color32, FontId, Key, Layout, Margin, Modifiers, Sense, 
 use egui_extras::{Column, TableBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -115,6 +115,10 @@ enum Col {
     Name,
     Folder,
     Result,
+    Changes,
+    ChangeCount,
+    ChangeRight,
+    ChangeConflicts,
     /// The newest modification time of the sides.
     Modified,
     /// The modification time of one side.
@@ -317,8 +321,17 @@ struct PendingOp {
     targets: Vec<usize>,
 }
 
+/// What the Changes heading's menu asks of the statistics work.
+#[derive(Clone, Copy)]
+enum StatisticsCmd {
+    CalculateAll,
+    Resume,
+}
+
 enum MenuCmd {
     Open(usize, Option<FileKind>),
+    /// Measure these rows: the one clicked, or the selection it is part of.
+    CalculateStatistics(Vec<usize>),
     Pair([String; 2]),
     OpenPair([String; 2]),
     RemovePair([String; 2]),
@@ -340,6 +353,108 @@ type OpResult = (usize, Vec<String>);
 
 /// How often a running comparison refreshes the list with what it has found so far, at most.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Also bound independent folder-tab jobs app-wide. The RAII permit is held until the
+/// worker exits, including on cancellation or panic (not merely until a tab closes).
+const STATISTICS_WORKERS: usize = 4;
+static STATISTICS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+struct StatisticsPermit<'a>(&'a AtomicUsize);
+impl<'a> StatisticsPermit<'a> {
+    fn try_acquire(count: &'a AtomicUsize, limit: usize) -> Option<Self> {
+        let mut n = count.load(Ordering::Acquire);
+        while n < limit {
+            match count.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Self(count)),
+                Err(current) => n = current,
+            }
+        }
+        None
+    }
+}
+impl Drop for StatisticsPermit<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// At most one small batch per view. Dropping the view cancels any outstanding work.
+type StatisticsResult = (
+    usize,
+    DirItem,
+    Result<Arc<Measured>, folder::StatisticsFailure>,
+);
+struct StatisticsJob {
+    rows: Vec<usize>,
+    /// Explicitly requested by the user: shown with its progress and Cancel button.
+    manual: bool,
+    /// The listing this batch measured. A batch of an older listing is never published.
+    generation: u64,
+    /// The explicit request it belongs to; see [`StatisticsQueue::request`].
+    request: u64,
+    ctx: egui::Context,
+    abort: Arc<AtomicBool>,
+    done: Arc<std::sync::atomic::AtomicUsize>,
+    handle: Option<JoinHandle<Vec<StatisticsResult>>>,
+}
+
+/// Rows the user asked to measure, run a bounded batch at a time after any automatic batch.
+/// A manual request is queued rather than refused while other statistics work is running.
+#[derive(Default)]
+struct StatisticsQueue {
+    rows: std::collections::VecDeque<usize>,
+    /// The same rows, for the list to mark queued ones without a walk of the queue per frame.
+    queued: HashSet<usize>,
+    /// Progress of the whole request, not only of the batch running now.
+    done: usize,
+    total: usize,
+    /// To start the next batch while the tab is in the background.
+    ctx: Option<egui::Context>,
+    /// Which request this is: a batch of a canceled one never counts toward the next.
+    request: u64,
+}
+
+impl StatisticsQueue {
+    /// Ends the request: what is queued is dropped, and a later one counts afresh.
+    fn reset(&mut self) {
+        *self = Self {
+            request: self.request.wrapping_add(1),
+            ..Self::default()
+        };
+    }
+}
+
+/// At most this many rows of one explicit request: a large folder is measured in the
+/// background without an unbounded index list.
+const STATISTICS_QUEUE_MAX: usize = 100_000;
+/// Rows measured per background batch.
+const STATISTICS_BATCH: usize = 16;
+/// How long a list sorted by the statistics, under the pointer, waits for results to stop
+/// coming before it is re-sorted.
+const STATISTICS_SETTLE: Duration = Duration::from_secs(1);
+/// How often the listing takes in landed results while more are coming. Re-sorting and
+/// re-totalling are proportional to the whole listing; the values themselves show at once.
+const STATISTICS_PUBLISH_EVERY: Duration = Duration::from_millis(250);
+
+/// What the listing depends on: tree mode, the shown statuses, the Changes column and its
+/// folder totals, and its display filter.
+type ViewKey = (bool, bool, bool, [bool; 3], [bool; 2], ChangeFilter);
+
+/// What the status bar's account of the cursor row's statistics depends on: the row, the
+/// listing, the column's settings and the statistics work under way.
+type CursorStatsKey = (
+    Option<usize>,
+    [u64; 4],
+    [bool; 3],
+    StatisticsPolicy,
+    Option<(u64, Option<usize>, usize)>,
+    (u64, usize),
+);
+
+impl Drop for StatisticsJob {
+    fn drop(&mut self) {
+        self.abort.store(true, Ordering::Relaxed);
+    }
+}
 
 struct Running {
     progress: Arc<Progress>,
@@ -395,7 +510,7 @@ pub struct FolderView {
     pub file_pairs: Vec<[String; 2]>,
     pub notes: BTreeMap<String, String>,
     note_edit: Option<(String, String)>,
-    snapshot_options: Option<DiffOptions>,
+    snapshot_options: Option<Box<DiffOptions>>,
     pub display_roots: Vec<String>,
     /// Extracted archives, shared with the tabs that show their files.
     temps: Vec<std::sync::Arc<tempfile::TempDir>>,
@@ -424,6 +539,18 @@ pub struct FolderView {
     /// comparison it started is done.
     op_note: Option<String>,
     fopts: FolderOptions,
+    collect_statistics: bool,
+    statistics_policy: StatisticsPolicy,
+    statistics_job: Option<Box<StatisticsJob>>,
+    statistics_failures: Vec<Option<folder::StatisticsFailure>>,
+    statistics_descendant_exhausted: HashSet<usize>,
+    statistics_filter_work: Option<(ChangeFilter, usize)>,
+    statistics_paused: bool,
+    statistics_queue: Box<StatisticsQueue>,
+    /// Bumped whenever the listing is replaced or its rows are invalidated.
+    statistics_generation: u64,
+    /// The options of the comparison whose rows are listed; see `statistics_options`.
+    statistics_scan: Option<Box<(FolderOptions, DiffOptions)>>,
     dopts: DiffOptions,
     running: Option<Running>,
     elapsed: Option<Duration>,
@@ -437,8 +564,11 @@ pub struct FolderView {
     visible: Vec<usize>,
     /// Each item's files by how they compare, and every file's, as of the last rebuild.
     tallies: Vec<Tally>,
+    directory_stats: Vec<Option<ChangeStats>>,
+    directory_stats_right: Vec<Option<ChangeStats>>,
+    directory_conflicts: Vec<Option<u64>>,
     total: Tally,
-    view_key: Option<(bool, bool, bool, [bool; 3])>,
+    view_key: Option<ViewKey>,
     /// Time spent on the last list refresh; a running comparison refreshes less often when the
     /// list is expensive to rebuild.
     view_cost: Duration,
@@ -469,6 +599,21 @@ pub struct FolderView {
     list_gen: u64,
     /// The file and difference under the cursor among those next and previous stop at.
     nav_text: Option<String>,
+    /// What the Changes column says of the row under the cursor, and what it depends on.
+    cursor_stats: Option<Box<(CursorStatsKey, Option<String>)>>,
+    /// When the last statistics results landed that the listing has yet to show in its order.
+    statistics_publish: Option<Instant>,
+    /// When the listing last took in landed results.
+    statistics_published: Option<Instant>,
+    /// The last results to land were a full automatic batch: more are likely to follow, from
+    /// the rows drawn this frame or the next, whose batch starts after the listing is updated.
+    statistics_more: bool,
+    /// Counts the statistics results that landed.
+    statistics_epoch: u64,
+    /// The [`Self::statistics_epoch`] the folder totals were last worked out at.
+    totals_epoch: u64,
+    /// The pointer was over the list in the last frame.
+    list_hovered: bool,
     /// The way the last step went, for skipping a file that cannot be shown.
     dock_forward: bool,
     /// The last step went through open conflicts only.
@@ -575,6 +720,7 @@ const PEEK_MAX_LINES: usize = 5000;
 pub fn columns_menu(ui: &mut Ui, c: &mut crate::config::FolderColumns) {
     for (on, key) in [
         (&mut c.result, "col.result"),
+        (&mut c.changes, "col.changes"),
         (&mut c.modified, "col.modified"),
         (&mut c.side_modified, "view.col_side_modified"),
         (&mut c.sizes, "view.col_sizes"),
@@ -585,6 +731,12 @@ pub fn columns_menu(ui: &mut Ui, c: &mut crate::config::FolderColumns) {
         }
     }
     ui.separator();
+    // The Changes column's own options, together, and only while it is shown.
+    ui.add_enabled_ui(c.changes, |ui| {
+        widgets::submenu(ui, tr("folder.stats_options"), |ui| {
+            change_statistics_menu(ui, c)
+        });
+    });
     if widgets::menu_check(ui, c.compact_sizes, tr("view.compact_sizes"), "")
         .on_hover_text(tr("view.compact_sizes_tip"))
         .clicked()
@@ -593,12 +745,768 @@ pub fn columns_menu(ui: &mut Ui, c: &mut crate::config::FolderColumns) {
     }
 }
 
+use crate::core::folder::CompareMethod;
+use crate::core::folder_statistics::{
+    label_value, Basis, ChangeStats, FileStatistics, Measured, Origin, Provenance, Unit,
+};
+
+/// The options of the Changes column: what it draws, when it measures, what it shows.
+fn change_statistics_menu(ui: &mut Ui, c: &mut crate::config::FolderColumns) {
+    if widgets::menu_check(ui, c.change_counts, tr("folder.change_counts"), "").clicked() {
+        c.change_counts = !c.change_counts;
+    }
+    if widgets::menu_check(ui, c.stacked_changes, tr("folder.stats_stacked"), "")
+        .on_hover_text(tr("folder.stats_stacked_tip"))
+        .clicked()
+    {
+        c.stacked_changes = !c.stacked_changes;
+    }
+    if widgets::menu_check(
+        ui,
+        c.directory_changes,
+        tr("folder.stats_folder_totals"),
+        "",
+    )
+    .on_hover_text(tr("folder.stats_folder_totals_tip"))
+    .clicked()
+    {
+        c.directory_changes = !c.directory_changes;
+    }
+    ui.separator();
+    widgets::submenu(ui, tr("folder.stats_policy"), |ui| {
+        for policy in StatisticsPolicy::ALL {
+            if widgets::menu_check(ui, c.statistics_policy == policy, tr(policy.key()), "")
+                .on_hover_text(tr(policy.tip_key()))
+                .clicked()
+            {
+                c.statistics_policy = policy;
+            }
+        }
+    });
+    widgets::submenu(ui, tr("folder.stats_filter"), |ui| {
+        for filter in ChangeFilter::ALL {
+            if widgets::menu_check(ui, c.change_filter == filter, &filter.label(), "").clicked() {
+                c.change_filter = filter;
+            }
+        }
+        ui.separator();
+        let custom = matches!(c.change_filter, ChangeFilter::Range { .. });
+        let (mut min, mut max) = match c.change_filter {
+            ChangeFilter::Range { min, max } => (min.min(max).min(100), max.max(min).min(100)),
+            _ => (0, 100),
+        };
+        if widgets::menu_check(ui, custom, tr("folder.stats_filter_range"), "").clicked() {
+            c.change_filter = ChangeFilter::Range { min, max };
+        }
+        // Editing a bound applies the range at once; the menu stays open to adjust both.
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.add_space(MENU_INDENT);
+            ui.label(tr("folder.stats_filter_min"));
+            changed |= ui
+                .add(egui::DragValue::new(&mut min).range(0..=max).suffix("%"))
+                .changed();
+            ui.label(tr("folder.stats_filter_max"));
+            changed |= ui
+                .add(egui::DragValue::new(&mut max).range(min..=100).suffix("%"))
+                .changed();
+        });
+        if changed {
+            c.change_filter = ChangeFilter::Range { min, max };
+        }
+    });
+}
+
+/// How far the custom range's fields are indented, to line up with the labels above.
+const MENU_INDENT: f32 = 20.0;
+
+/// Aggregate measured changes, not the number of different file identities. Unlike
+/// units (or files without an exact denominator) use file-size-weighted magnitudes.
+#[derive(Clone, Copy, Default)]
+struct DirectoryMagnitude {
+    unit: Option<Unit>,
+    changed: u64,
+    total: u64,
+    weight: f64,
+    weighted_changes: f64,
+    estimated: bool,
+    incomplete: bool,
+}
+
+impl DirectoryMagnitude {
+    fn add(&mut self, metric: Option<ChangeStats>, fraction: f64, weight: u64) {
+        let weight = weight.max(1) as f64;
+        self.weight += weight;
+        self.weighted_changes += weight * fraction;
+        if let Some(m) = metric.filter(|m| m.unit != Unit::VerifiedEqual) {
+            self.merge(Self {
+                unit: Some(m.unit),
+                changed: m.changed,
+                total: m.total,
+                ..Self::default()
+            });
+        } else {
+            self.estimated = true;
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.incomplete |= other.incomplete;
+        self.estimated |= other.estimated;
+        self.weight += other.weight;
+        self.weighted_changes += other.weighted_changes;
+        if let Some(unit) = other.unit {
+            self.estimated |= self.unit.is_some_and(|u| u != unit);
+            self.unit = Some(unit);
+            match (
+                self.changed.checked_add(other.changed),
+                self.total.checked_add(other.total),
+            ) {
+                (Some(changed), Some(total)) => {
+                    self.changed = changed;
+                    self.total = total;
+                }
+                _ => self.estimated = true,
+            }
+        }
+    }
+
+    fn metric(self) -> Option<ChangeStats> {
+        if self.incomplete || self.weight == 0.0 {
+            return None;
+        }
+        if let Some(unit) = self.unit.filter(|_| !self.estimated) {
+            return Some(ChangeStats {
+                unit,
+                changed: self.changed,
+                total: self.total,
+                blocks: None,
+                breakdown: None,
+            });
+        }
+        // Normalized ratio only: these integers are not actual byte or line counts.
+        let total = 1_000_000;
+        let ratio = (self.weighted_changes / self.weight).clamp(0.0, 1.0);
+        let mut changed = (ratio * total as f64).round() as u64;
+        if ratio > 0.0 && ratio < 1.0 {
+            changed = changed.clamp(1, total - 1);
+        }
+        Some(ChangeStats {
+            unit: Unit::FolderMagnitude,
+            changed,
+            total,
+            blocks: None,
+            breakdown: None,
+        })
+    }
+}
+
+/// In a three-way comparison, each base-to-side pair has its own denominator and
+/// completeness. A missing right-side measurement must not erase a known left ratio.
+fn directory_statistics(
+    items: &[DirItem],
+    complete: bool,
+    method: CompareMethod,
+    panes: usize,
+    right: bool,
+) -> Vec<Option<ChangeStats>> {
+    let mut result = vec![None; items.len()];
+    if !complete
+        || !matches!(
+            method,
+            CompareMethod::FullContents
+                | CompareMethod::QuickContents
+                | CompareMethod::BinaryContents
+        )
+    {
+        return result;
+    }
+    let (a, b) = if panes == 2 {
+        (0, 1)
+    } else if right {
+        (1, 2)
+    } else {
+        (1, 0)
+    };
+    let mut counts = vec![DirectoryMagnitude::default(); items.len()];
+    for (i, it) in items.iter().enumerate().rev() {
+        let mut aggregate = counts[i];
+        let unfinished = matches!(
+            it.status,
+            CmpStatus::Error | CmpStatus::Pending | CmpStatus::NotCompared
+        );
+        // A file outside this pair (an unreadable Right-only file, say) does not make the
+        // Base-to-Left total incomplete; a folder that could not be listed does.
+        aggregate.incomplete |= unfinished && (it.is_dir || it.exists[a] || it.exists[b]);
+        if !it.is_dir && !aggregate.incomplete {
+            match (it.exists[a], it.exists[b]) {
+                (false, false) => {}
+                (true, false) | (false, true) => {
+                    let weight = it.size[a].or(it.size[b]);
+                    if let Some(weight) = weight {
+                        aggregate.add(None, 1.0, weight);
+                    } else {
+                        aggregate.incomplete = true;
+                    }
+                }
+                (true, true) => {
+                    let metric = if panes == 2 {
+                        match it.statistics() {
+                            Some(FileStatistics::TwoWay(m)) => Some(*m),
+                            _ => (it.status == CmpStatus::Identical)
+                                .then(ChangeStats::verified_equal),
+                        }
+                    } else {
+                        let (left, r, _) = three_way_metrics(it, method);
+                        if right {
+                            r
+                        } else {
+                            left
+                        }
+                    };
+                    if let (Some(metric), Some(a), Some(b)) = (metric, it.size[a], it.size[b]) {
+                        aggregate.add(Some(metric), metric.fraction(), a.max(b));
+                    } else {
+                        aggregate.incomplete = true;
+                    }
+                }
+            }
+        }
+        if it.is_dir {
+            result[i] = aggregate.metric();
+        }
+        if let Some(p) = it.parent.filter(|&p| p < i) {
+            counts[p].merge(aggregate);
+        }
+    }
+    result
+}
+
+fn displayed_metric(
+    it: &DirItem,
+    directory: Option<ChangeStats>,
+    method: CompareMethod,
+    panes: usize,
+) -> Option<ChangeStats> {
+    if it.is_dir {
+        return directory;
+    }
+    if panes != 2 || !it.exists[..panes].iter().all(|&e| e) {
+        return None;
+    }
+    if it.status == CmpStatus::Identical
+        && matches!(
+            method,
+            CompareMethod::FullContents
+                | CompareMethod::QuickContents
+                | CompareMethod::BinaryContents
+        )
+    {
+        return it
+            .statistics()
+            .and_then(FileStatistics::two_way)
+            .or(Some(ChangeStats::verified_equal()));
+    }
+    if it.status == CmpStatus::Different {
+        return it.statistics().and_then(FileStatistics::two_way);
+    }
+    None
+}
+
+fn three_way_metrics(
+    it: &DirItem,
+    method: CompareMethod,
+) -> (Option<ChangeStats>, Option<ChangeStats>, Option<u64>) {
+    if it.is_dir || !content_method(method) {
+        return (None, None, None);
+    }
+    let all = it.exists.iter().all(|&e| e);
+    let measured = match it.statistics() {
+        Some(FileStatistics::ThreeWay(t)) => (t.left, t.right, t.conflicts),
+        _ => (None, None, None),
+    };
+    match it.status {
+        CmpStatus::Identical if all => (
+            Some(ChangeStats::verified_equal()),
+            Some(ChangeStats::verified_equal()),
+            Some(0),
+        ),
+        CmpStatus::Different if all => {
+            // The scan's pairwise verdicts prove which side, if any, still equals Base.
+            let equal = |side| (it.diff_side == Some(side)).then(ChangeStats::verified_equal);
+            (
+                measured.0.or_else(|| equal(2)),
+                measured.1.or_else(|| equal(0)),
+                measured.2,
+            )
+        }
+        // Base and one side: that pair was measured on request; the other is a deletion.
+        CmpStatus::Unique if it.exists[1] => (measured.0, measured.1, None),
+        _ => (None, None, None),
+    }
+}
+
+fn metric_description(metric: Option<ChangeStats>) -> String {
+    metric.map_or_else(|| "—".into(), ChangeStats::description)
+}
+
+/// Whether a comparison method read the contents, so that equality is a content result.
+fn content_method(method: CompareMethod) -> bool {
+    matches!(
+        method,
+        CompareMethod::FullContents | CompareMethod::QuickContents | CompareMethod::BinaryContents
+    )
+}
+
+/// Why a folder shows no aggregate. Walks its subtree, so it is asked only on hover.
+fn directory_reason(
+    items: &[DirItem],
+    idx: usize,
+    panes: usize,
+    method: CompareMethod,
+    complete: bool,
+) -> String {
+    if !content_method(method) {
+        return trf(
+            "folder.stats_method",
+            &[("method", tr(method.key()).into())],
+        );
+    }
+    if !complete {
+        return tr("folder.stats_dir_incomplete").into();
+    }
+    let (mut files, mut changed, mut measured, mut failed) = (0usize, 0usize, 0usize, 0usize);
+    let mut pending = items[idx].children.clone();
+    while let Some(i) = pending.pop() {
+        let it = &items[i];
+        if it.is_dir {
+            pending.extend(it.children.iter().copied());
+            continue;
+        }
+        files += 1;
+        match it.status {
+            CmpStatus::Error | CmpStatus::Pending | CmpStatus::NotCompared => failed += 1,
+            CmpStatus::Different | CmpStatus::Unique
+                if it.exists[..panes].iter().all(|&e| e)
+                    || folder::three_way_partial(it, panes) =>
+            {
+                changed += 1;
+                measured += usize::from(it.change_stats.is_some());
+            }
+            _ => {}
+        }
+    }
+    if files == 0 {
+        return tr("folder.stats_no_files").into();
+    }
+    if changed == 0 && failed == 0 {
+        return tr("folder.stats_unavailable").into();
+    }
+    let mut text = trf(
+        "folder.stats_partial",
+        &[
+            ("done", measured.to_string()),
+            ("total", changed.to_string()),
+        ],
+    );
+    if failed > 0 {
+        text.push('\n');
+        text.push_str(&trf(
+            "folder.stats_partial_failed",
+            &[("n", failed.to_string())],
+        ));
+    }
+    text
+}
+
+/// Conflict blocks of a folder's three-way files: unknown unless every file's is known.
+/// A file added on one side only cannot conflict; any other partial presence is unknown.
+fn directory_conflicts(items: &[DirItem], complete: bool) -> Vec<Option<u64>> {
+    let mut sums: Vec<Option<u64>> = vec![Some(0); items.len()];
+    let mut result = vec![None; items.len()];
+    if !complete {
+        return result;
+    }
+    for (i, it) in items.iter().enumerate().rev() {
+        let mut sum = sums[i];
+        if !it.is_dir {
+            let own = match (it.status, it.exists) {
+                (CmpStatus::Identical, [true, true, true]) => Some(0),
+                (CmpStatus::Different, [true, true, true]) => match it.statistics() {
+                    Some(FileStatistics::ThreeWay(t)) => t.conflicts,
+                    _ => None,
+                },
+                (
+                    CmpStatus::Different | CmpStatus::Unique,
+                    [true, false, false] | [false, false, true],
+                ) => Some(0),
+                _ => None,
+            };
+            sum = sum.zip(own).and_then(|(a, b)| a.checked_add(b));
+        } else {
+            result[i] = sum;
+        }
+        if let Some(p) = it.parent.filter(|&p| p < i) {
+            sums[p] = sums[p].zip(sum).and_then(|(a, b)| a.checked_add(b));
+        }
+    }
+    result
+}
+
+/// The bar widths of a measured change, at least one point for each nonzero part so a
+/// tiny change stays visible; the label and tooltip carry the exact value.
+fn bar_widths(parts: &[u64], total: u64, width: f32) -> Vec<f32> {
+    let mut widths: Vec<f32> = parts
+        .iter()
+        .map(|&count| {
+            if count == 0 || total == 0 {
+                0.0
+            } else {
+                (width * (count as f64 / total as f64) as f32).max(1.0)
+            }
+        })
+        .collect();
+    // The minimums can overflow the track: take the excess from the largest parts first,
+    // never below their own minimum, so the order and the smallest marks stay.
+    let mut excess = widths.iter().sum::<f32>() - width;
+    let mut order: Vec<usize> = (0..widths.len()).collect();
+    order.sort_by(|&a, &b| widths[b].total_cmp(&widths[a]));
+    for i in order {
+        if excess <= 0.0 {
+            break;
+        }
+        let cut = (widths[i] - 1.0).clamp(0.0, excess);
+        widths[i] -= cut;
+        excess -= cut;
+    }
+    widths
+}
+
+/// How the folder list draws the Changes cells.
+#[derive(Clone, Copy)]
+struct StatsStyle<'a> {
+    method: CompareMethod,
+    show_counts: bool,
+    stacked: bool,
+    colors: &'a Colors,
+    selected: bool,
+}
+
+impl StatsStyle<'_> {
+    fn text_color(&self, ui: &Ui) -> Color32 {
+        let pal = widgets::pal(ui);
+        if self.selected {
+            pal.text_selected
+        } else {
+            pal.text
+        }
+    }
+}
+
+/// The marker of a cell without a measurement: pending work, a failure, or nothing known.
+fn unmeasured_marker(it: &DirItem) -> &'static str {
+    match it.status {
+        CmpStatus::Pending => "…",
+        CmpStatus::Error => "!",
+        _ => "—",
+    }
+}
+
+/// An unmeasured cell: a short marker, never a number, and why on hover.
+fn draw_unmeasured(ui: &mut Ui, marker: &str, style: &StatsStyle, reason: impl FnOnce() -> String) {
+    let color = style.text_color(ui);
+    // Right-aligned where a percentage would be, so the column reads as one.
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.add(
+            egui::Label::new(egui::RichText::new(marker).color(color.gamma_multiply(0.7)))
+                .selectable(false),
+        )
+        .on_hover_ui(|ui| {
+            ui.label(reason());
+        });
+    });
+}
+
+fn draw_three_way_stats(
+    ui: &mut Ui,
+    (left, right, conflicts): (Option<ChangeStats>, Option<ChangeStats>, Option<u64>),
+    provenance: Option<Provenance>,
+    style: &StatsStyle,
+    reason: impl FnOnce() -> String,
+) {
+    let percent = |m: Option<ChangeStats>| m.map_or_else(|| "—".into(), ChangeStats::percent);
+    let (l, r) = (percent(left), percent(right));
+    let mut labels = Vec::with_capacity(3);
+    if let Some(n) = conflicts.filter(|&n| n > 0) {
+        labels.push(format!("{l} / {r} · !{n}"));
+    }
+    labels.push(format!("{l} / {r}"));
+    labels.push(format!("{l}/{r}"));
+    let pal = widgets::pal(ui);
+    let color = style.text_color(ui);
+    let width = ui.available_width();
+    let unknown = left.is_none() || right.is_none();
+    // The widest form that fits, at the normal size and then the small one; the tooltip
+    // keeps everything a narrow column leaves out.
+    let font = |small: bool| {
+        let mut font = egui::TextStyle::Body.resolve(ui.style());
+        if small {
+            font.size = theme::size::small();
+        }
+        font
+    };
+    let (label, small) = fit_label(&labels, |text, small| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font(small), Color32::PLACEHOLDER)
+            .size()
+            .x
+            <= width - 2.0
+    });
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let mut text = egui::RichText::new(label).color(color);
+        if small {
+            text = text.size(theme::size::small());
+        }
+        ui.add(egui::Label::new(text).truncate().selectable(false));
+        let remaining = ui.available_width();
+        let bar_width = remaining.min(64.0 * theme::ui_scale());
+        if bar_width >= 12.0 && (left.is_some() || right.is_some()) {
+            // Independent magnitudes, sharing the same left edge and full track width.
+            // Unknown is not a zero-length measurement: leave its track absent.
+            let (space, _) = ui.allocate_exact_size(vec2(remaining, 12.0), Sense::hover());
+            for (index, (metric, side)) in [(left, 0), (right, 2)].into_iter().enumerate() {
+                let Some(metric) = metric else {
+                    continue;
+                };
+                let start = space.min + vec2(0.0, index as f32 * 7.0);
+                let track = egui::Rect::from_min_size(start, vec2(bar_width, 5.0));
+                ui.painter().rect_filled(track, 2.0, pal.border);
+                let fill = bar_widths(&[metric.changed], metric.total, bar_width)[0];
+                if fill > 0.0 {
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(start, vec2(fill, track.height())),
+                        2.0,
+                        widgets::side_color(ui, side, 3),
+                    );
+                }
+            }
+        }
+    })
+    .response
+    .on_hover_ui(|ui| {
+        let side = |to: usize, metric: Option<ChangeStats>| {
+            label_value(
+                &format!("{} → {}", side_name(1, 3), side_name(to, 3)),
+                &metric_description(metric),
+            )
+        };
+        ui.label(
+            [
+                side(0, left),
+                side(2, right),
+                label_value(
+                    tr("folder.stats_conflicts"),
+                    &conflicts.map_or_else(|| "—".into(), |n| n.to_string()),
+                ),
+                provenance_line(provenance, style.method),
+            ]
+            .join("\n"),
+        );
+        if unknown {
+            ui.label(egui::RichText::new(reason()).small());
+        }
+    });
+}
+
+/// The first of `labels`, widest first, that `fits` at the normal size, else the first that
+/// fits small; the last, small and truncated, when none does.
+fn fit_label(labels: &[String], fits: impl Fn(&str, bool) -> bool) -> (String, bool) {
+    for small in [false, true] {
+        if let Some(label) = labels.iter().find(|l| fits(l, small)) {
+            return (label.clone(), small);
+        }
+    }
+    (labels.last().cloned().unwrap_or_default(), true)
+}
+
+/// The tooltip of a measured cell: what was compared, the exact ratio and its breakdown.
+fn change_tooltip(it: &DirItem, stats: ChangeStats, method: CompareMethod) -> String {
+    let mut lines = Vec::new();
+    if !it.is_dir {
+        lines.push(format!(
+            "{} — {} → {}",
+            it.name,
+            side_name(0, 2),
+            side_name(1, 2)
+        ));
+    }
+    lines.extend(change_details(stats));
+    lines.push(provenance_line(
+        it.change_stats.as_deref().map(|m| m.provenance),
+        method,
+    ));
+    lines.join("\n")
+}
+
+/// The method a value was measured with and, for a file's own value, what measured it. A
+/// folder's total, or the zero of a file the comparison found equal, has only the method.
+fn provenance_line(provenance: Option<Provenance>, method: CompareMethod) -> String {
+    match provenance {
+        Some(p) => format!("{} · {}", tr(p.method.key()), tr(p.origin.label_key())),
+        None => tr(method.key()).into(),
+    }
+}
+
+/// A measured value in words: its unit and ratio, then its blocks and breakdown where known.
+fn change_details(stats: ChangeStats) -> Vec<String> {
+    let unit = stats.unit_label();
+    let mut lines = Vec::new();
+    match stats.unit {
+        Unit::VerifiedEqual => lines.push(unit.into()),
+        Unit::FolderMagnitude => lines.push(label_value(unit, &stats.percent())),
+        _ => {
+            lines.push(label_value(
+                unit,
+                &format!("{} ({}/{})", stats.percent(), stats.changed, stats.total),
+            ));
+            if let Some(blocks) = stats.blocks {
+                lines.push(trf("folder.stats_blocks", &[("n", blocks.to_string())]));
+            }
+            if let Some(b) = stats.breakdown {
+                lines.push(trf(
+                    "folder.stats_breakdown",
+                    &[
+                        ("u", b.unchanged.to_string()),
+                        ("m", b.modified.to_string()),
+                        ("a", b.added.to_string()),
+                        ("d", b.removed.to_string()),
+                        ("i", b.ignored.to_string()),
+                    ],
+                ));
+                if let Some(n) = b.moved {
+                    lines.push(trf("folder.stats_moved", &[("n", n.to_string())]));
+                }
+            }
+        }
+    }
+    lines
+}
+
+fn draw_change_stats(ui: &mut Ui, it: &DirItem, stats: ChangeStats, style: &StatsStyle) {
+    let pal = widgets::pal(ui);
+    let color = style.text_color(ui);
+    let colors = style.colors;
+    let width = ui.available_width();
+    let response = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.add(
+            egui::Label::new(egui::RichText::new(stats.percent()).color(color)).selectable(false),
+        );
+        if style.show_counts && width >= 135.0 * theme::ui_scale() {
+            let text = if it.is_dir && stats.unit != Unit::FolderMagnitude {
+                Some(format!("{}/{}", stats.changed, stats.total))
+            } else {
+                stats
+                    .blocks
+                    .filter(|&n| n > 0)
+                    .map(|n| trf("folder.stats_short_count", &[("n", n.to_string())]))
+            };
+            if let Some(text) = text {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(text)
+                            .size(theme::size::small())
+                            .color(color),
+                    )
+                    .truncate()
+                    .selectable(false),
+                );
+            }
+        }
+        let remaining = ui.available_width();
+        let bar_width = remaining.min(64.0 * theme::ui_scale());
+        if bar_width >= 12.0 {
+            // Reserve the entire remaining cell so the bar begins at the left edge,
+            // regardless of the width of the right-aligned percentage or count.
+            let (space, _) = ui.allocate_exact_size(vec2(remaining, 7.0), Sense::hover());
+            let rect = egui::Rect::from_min_size(space.min, vec2(bar_width, space.height()));
+            ui.painter().rect_filled(rect, 2.0, pal.border);
+            if let Some(b) = stats.breakdown.filter(|_| style.stacked && stats.total > 0) {
+                let parts = [
+                    (b.added, colors.added_marker),
+                    (b.modified, colors.change_marker),
+                    (b.removed, colors.removed_marker),
+                ];
+                let widths = bar_widths(&parts.map(|(n, _)| n), stats.total, bar_width);
+                let mut x = rect.min.x;
+                for ((_, color), w) in parts.into_iter().zip(widths) {
+                    if w > 0.0 {
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(x, rect.top()),
+                                egui::pos2((x + w).min(rect.right()), rect.bottom()),
+                            ),
+                            0.0,
+                            color,
+                        );
+                    }
+                    x += w;
+                }
+            } else {
+                let fill = bar_widths(&[stats.changed], stats.total, bar_width)[0];
+                if fill > 0.0 {
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(rect.min, vec2(fill, rect.height())),
+                        2.0,
+                        colors.change_marker,
+                    );
+                }
+            }
+        }
+    });
+    response.response.on_hover_ui(|ui| {
+        ui.label(change_tooltip(it, stats, style.method));
+    });
+}
+
+/// The starting widths of the folder list's columns at the step the fit chose (`at_step`),
+/// with the headings that would be cut widened to what they need (`needs`, zero for one not
+/// measured) while `budget` holds: the Changes column's first (`changes`), then the others
+/// from the left. The room is what the last column, which takes the rest, would otherwise
+/// have had, so the step stays as chosen and a heading never costs another column its width.
+/// Returns which columns were widened, one bit each, with the widths.
+fn whole_headings(
+    at_step: &[f32],
+    needs: &[f32],
+    changes: &[bool],
+    budget: f32,
+) -> (u64, Vec<f32>) {
+    let mut widths = at_step.to_vec();
+    let mut room = budget - widths.iter().sum::<f32>();
+    let mut widened = 0_u64;
+    let first = changes.iter().position(|&c| c);
+    for i in first
+        .into_iter()
+        .chain((0..widths.len()).filter(|&i| Some(i) != first))
+    {
+        let more = needs[i] - widths[i];
+        if more > 0.0 && more <= room {
+            widths[i] += more;
+            room -= more;
+            widened |= 1 << i.min(63);
+        }
+    }
+    (widened, widths)
+}
+
 /// The heading of a column of the folder list.
 fn column_heading(col: Col, n: usize) -> String {
     match col {
         Col::Name => tr("col.name").into(),
         Col::Folder => tr("col.folder").into(),
         Col::Result => tr("col.result").into(),
+        Col::Changes | Col::ChangeCount | Col::ChangeRight | Col::ChangeConflicts => {
+            tr("col.changes").into()
+        }
         Col::Modified => tr("col.modified").into(),
         Col::SideModified(s) => trf("col.side_date", &[("side", side_name(s, n).to_string())]),
         Col::Size(s) => trf("col.side_size", &[("side", side_name(s, n).to_string())]),
@@ -839,7 +1747,7 @@ enum Dock {
 }
 
 /// The docked compare of a file, `None` when it cannot be previewed, or why it failed.
-type DockLoad = Result<Option<DockView>, String>;
+type DockLoad = Result<(Option<DockView>, Option<Arc<Measured>>), String>;
 
 /// Where the docked compare of the item it is loading opens: at its first or last difference,
 /// or the difference it showed before it was loaded again, then moved on by the next (+1) and
@@ -981,16 +1889,23 @@ fn load_dock_docs(
 
 /// The read-only compare of `it` for the docked file compare. It reads and diffs the files, so
 /// it runs on another thread.
-fn load_dock_view(it: &DirItem, roots: &[PathBuf], cfg: &Config, dopts: &DiffOptions) -> DockLoad {
+fn load_dock_view(
+    it: &DirItem,
+    roots: &[PathBuf],
+    cfg: &Config,
+    dopts: &DiffOptions,
+    reuse_statistics: Option<CompareMethod>,
+) -> DockLoad {
     let n = roots.len();
     if !may_dock(it, n) {
-        return Ok(None);
+        return Ok((None, None));
     }
     let paths: Vec<PathBuf> = roots.iter().map(|r| it.path(r)).collect();
     let cfg = Config {
         diff: dopts.clone(),
         ..cfg.clone()
     };
+    let mut statistics = None;
     let mut view = match dock_kind(it, roots, dopts) {
         FileKind::Image => {
             let v = ImageView::load(paths, &cfg).map_err(|e| e.to_string())?;
@@ -1002,8 +1917,25 @@ fn load_dock_view(it: &DirItem, roots: &[PathBuf], cfg: &Config, dopts: &DiffOpt
         }
         // Local HTML and other text stay a text preview; web URL compares are opened in a tab.
         FileKind::Text | FileKind::Web => {
-            let docs = load_dock_docs(it, roots, dopts)?;
+            let verified = (reuse_statistics.is_some() && cfg.comparison_options() == *dopts)
+                .then(|| crate::core::folder_statistics::verified_plain_docs(it, roots, dopts))
+                .flatten();
+            let reuse = verified.is_some();
+            let docs = if let Some(mut docs) = verified {
+                for doc in &mut docs {
+                    doc.read_only = true;
+                }
+                docs
+            } else {
+                load_dock_docs(it, roots, dopts)?
+            };
             let mut v = TextView::new(docs, &cfg);
+            if let Some(method) = reuse_statistics.filter(|_| reuse) {
+                // Under the options this preview compared with, which the listing checks.
+                let basis = Basis::of_text(method, dopts);
+                statistics = crate::core::folder_statistics::reused_plain_metric(&v.diff)
+                    .map(|stats| Arc::new(basis.measured(stats, it, Origin::Preview)));
+            }
             v.keys_enabled = false;
             v.preview = true;
             // Its drawer, in a shorter pane, is remembered apart from the text tabs'.
@@ -1012,7 +1944,7 @@ fn load_dock_view(it: &DirItem, roots: &[PathBuf], cfg: &Config, dopts: &DiffOpt
         }
     };
     view.lock_preview();
-    Ok(Some(view))
+    Ok((Some(view), statistics))
 }
 
 /// Case-insensitive ordering without allocating lowercase copies.
@@ -1255,7 +2187,7 @@ impl FolderView {
             roots,
             notes: BTreeMap::new(),
             note_edit: None,
-            snapshot_options,
+            snapshot_options: snapshot_options.map(Box::new),
             display_roots,
             temps: temps.into_iter().map(std::sync::Arc::new).collect(),
             items: Vec::new(),
@@ -1269,6 +2201,16 @@ impl FolderView {
             shallow_sides: Vec::new(),
             op_note: None,
             fopts: cfg.folder.clone(),
+            collect_statistics: cfg.folder_columns.changes,
+            statistics_policy: cfg.folder_columns.statistics_policy,
+            statistics_job: None,
+            statistics_failures: Vec::new(),
+            statistics_descendant_exhausted: HashSet::new(),
+            statistics_filter_work: None,
+            statistics_paused: false,
+            statistics_queue: Box::default(),
+            statistics_generation: 0,
+            statistics_scan: None,
             dopts: cfg.comparison_options(),
             running: None,
             elapsed: None,
@@ -1279,6 +2221,9 @@ impl FolderView {
             sort: (Col::Name, true),
             visible: Vec::new(),
             tallies: Vec::new(),
+            directory_stats: Vec::new(),
+            directory_stats_right: Vec::new(),
+            directory_conflicts: Vec::new(),
             total: Tally::default(),
             view_key: None,
             view_cost: Duration::ZERO,
@@ -1305,6 +2250,13 @@ impl FolderView {
             columns_request: None,
             list_gen: 0,
             nav_text: None,
+            cursor_stats: None,
+            statistics_publish: None,
+            statistics_published: None,
+            statistics_more: false,
+            statistics_epoch: 0,
+            totals_epoch: 0,
+            list_hovered: false,
             stops: Default::default(),
             notice: None,
             select_pattern: None,
@@ -1614,7 +2566,7 @@ impl FolderView {
     /// Uses the compare rules file `rules` ("" = none) from the next comparison on.
     pub fn set_rules(&mut self, cfg: &Config, rules: String) {
         if let Some(options) = &self.snapshot_options {
-            self.dopts = options.clone();
+            self.dopts = (**options).clone();
             return;
         }
         self.rules = rules;
@@ -1729,6 +2681,8 @@ impl FolderView {
     }
 
     pub fn start_compare(&mut self) {
+        self.invalidate_statistics();
+        self.statistics_paused = false;
         self.baseline_panel.invalidate();
         self.merge_verification.clear_validation();
         self.review_checked = false;
@@ -1736,7 +2690,11 @@ impl FolderView {
         if let Some(r) = &self.running {
             r.progress.abort.store(true, Ordering::Relaxed);
         }
-        let progress = Arc::new(Progress::live());
+        let mut progress = Progress::live();
+        progress.statistics =
+            self.collect_statistics && self.statistics_policy != StatisticsPolicy::Manual;
+        progress.statistics_reuse_only = self.statistics_policy == StatisticsPolicy::Visible;
+        let progress = Arc::new(progress);
         // A side fetched without subfolders has them empty: they are not compared, and the
         // comparison is not whole, so nothing that needs a whole one (a sync, say) runs on it.
         let recursive = self.fopts.recursive && self.shallow_sides.is_empty();
@@ -1749,6 +2707,7 @@ impl FolderView {
             progress.clone(),
         );
         fopts.recursive = recursive;
+        self.statistics_scan = Some(Box::new((fopts.clone(), dopts.clone())));
         let work = self.revision.as_ref().map(|(work, _)| work.clone());
         let only = self.only.clone();
         let fetched_filter = self.fetched_filter.clone();
@@ -1854,6 +2813,8 @@ impl FolderView {
         let recursive = self.fopts.recursive;
         let method = self.fopts.method;
         self.fopts = cfg.folder.clone();
+        self.collect_statistics = cfg.folder_columns.changes;
+        self.statistics_policy = cfg.folder_columns.statistics_policy;
         self.fopts.recursive = recursive;
         self.fopts.method = method;
         self.set_rules(cfg, self.rules.clone());
@@ -2036,6 +2997,7 @@ impl FolderView {
     #[cfg(test)]
     pub fn busy(&self) -> bool {
         self.running.is_some()
+            || self.statistics_job.is_some()
             || self.merge_job.is_some()
             || self.file_job.is_some()
             || self.review_fingerprints.is_some()
@@ -2053,6 +3015,10 @@ impl FolderView {
 
     /// Notices a comparison finishing while the tab is in the background.
     pub fn poll_background(&mut self) {
+        self.poll_statistics();
+        if let Some(ctx) = self.statistics_queue.ctx.clone() {
+            self.pump_statistics(&ctx);
+        }
         if self
             .running
             .as_ref()
@@ -2070,6 +3036,7 @@ impl FolderView {
     }
 
     pub fn stop(&mut self) {
+        self.cancel_statistics_request();
         if let Some(r) = &self.running {
             r.progress.abort.store(true, Ordering::Relaxed);
         }
@@ -2088,6 +3055,483 @@ impl FolderView {
         if let Some((_, Dock::Ready(Some(view), ..))) = &mut self.dock {
             view.release_recomputable_caches();
         }
+    }
+
+    fn cancel_statistics(&mut self) {
+        if let Some(job) = &self.statistics_job {
+            job.abort.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Every queued, running or failed measurement of the listing is forgotten: the rows
+    /// it refers to by index are replaced or no longer describe the files.
+    fn invalidate_statistics(&mut self) {
+        self.cancel_statistics();
+        self.statistics_generation = self.statistics_generation.wrapping_add(1);
+        self.statistics_queue.reset();
+        self.statistics_failures.clear();
+        self.statistics_descendant_exhausted.clear();
+        self.statistics_filter_work = None;
+        // A new listing shows its first results at once.
+        self.statistics_publish = None;
+        self.statistics_published = None;
+        self.statistics_more = false;
+    }
+
+    /// The user's Cancel: stops the running batch and the rest of any request, keeps what
+    /// was already measured, and pauses automatic work until resumed or compared again.
+    fn cancel_statistics_request(&mut self) {
+        self.cancel_statistics();
+        self.statistics_queue.reset();
+        self.statistics_paused = true;
+    }
+
+    fn resume_statistics(&mut self) {
+        self.statistics_paused = false;
+        self.statistics_descendant_exhausted.clear();
+        self.statistics_filter_work = None;
+    }
+
+    /// The options the listed results were compared with. Statistics always describe the
+    /// listing, even when the method or rules were changed for the next comparison.
+    fn statistics_options(&self) -> (&FolderOptions, &DiffOptions) {
+        self.statistics_scan
+            .as_ref()
+            .map_or((&self.fopts, &self.dopts), |scan| (&scan.0, &scan.1))
+    }
+
+    /// The method and options digest of [`Self::statistics_options`]: what a value must
+    /// have been measured under to be kept on a row.
+    fn statistics_basis(&self) -> Basis {
+        let (fopts, dopts) = self.statistics_options();
+        Basis::of(fopts, dopts)
+    }
+
+    fn statistics_method(&self) -> CompareMethod {
+        self.statistics_options().0.method
+    }
+
+    /// Folder totals need every descendant listed and compared.
+    fn statistics_complete(&self) -> bool {
+        self.running.is_none() && !self.stopped && !self.failed && self.whole_tree
+    }
+
+    fn statistics_local(&self) -> bool {
+        !self.remote_sides.iter().any(|&remote| remote)
+    }
+
+    fn can_reuse_statistics(&self) -> bool {
+        let (fopts, dopts) = self.statistics_options();
+        self.collect_statistics
+            && self.statistics_policy != StatisticsPolicy::Manual
+            && !self.statistics_paused
+            && self.statistics_local()
+            && fopts.method == CompareMethod::FullContents
+            && !fopts.structured
+            && *dopts == self.dopts
+            && self.running.is_none()
+            && !self.stopped
+            && !self.failed
+    }
+
+    /// Whether the listing may be measured at all; a batch may still be running.
+    fn can_start_statistics(&self) -> bool {
+        self.statistics_local()
+            && self.running.is_none()
+            && !self.stopped
+            && !self.failed
+            && self.file_job.is_none()
+            && self.merge_job.is_none()
+            && self.sync.is_none()
+    }
+
+    fn statistics_idle(&self) -> bool {
+        self.can_start_statistics() && self.statistics_job.is_none()
+    }
+
+    /// Why a row shows no measurement, for its tooltip. Only cheap checks: no file reads.
+    fn statistics_reason(&self, it: &DirItem, idx: usize, policy: StatisticsPolicy) -> String {
+        let n = self.n();
+        let method = self.statistics_method();
+        if let Some(reason) = self.statistics_failures.get(idx).copied().flatten() {
+            return folder::statistics_failure_text(reason, it, n, method);
+        }
+        if it.is_dir {
+            return directory_reason(&self.items, idx, n, method, self.statistics_complete());
+        }
+        let candidate = folder::statistics_candidate(it, n, method, true);
+        let key = match it.status {
+            CmpStatus::Pending => "folder.stats_pending",
+            CmpStatus::Error => "folder.stats_read_failed",
+            // Added on both sides: there is no Base to measure a change from.
+            _ if n == 3 && !it.exists[1] && it.exists[0] && it.exists[2] => "folder.stats_no_base",
+            // A three-way deletion: its remaining Base pair may be measured, the other not.
+            _ if !it.exists[..n].iter().all(|&e| e)
+                && (!candidate || it.change_stats.is_some()) =>
+            {
+                "folder.stats_one_sided"
+            }
+            _ if !matches!(
+                method,
+                CompareMethod::FullContents
+                    | CompareMethod::QuickContents
+                    | CompareMethod::BinaryContents
+            ) =>
+            {
+                return trf(
+                    "folder.stats_method",
+                    &[("method", tr(method.key()).into())],
+                );
+            }
+            _ if !self.statistics_local() => "folder.stats_remote",
+            // Over what statistics read: named, with what to do about it.
+            CmpStatus::Different | CmpStatus::Unique
+                if !candidate
+                    && folder::statistics_limits(it, n, method, true).is_some_and(|limits| {
+                        it.size[..n]
+                            .iter()
+                            .any(|s| s.is_some_and(|s| s > limits.bytes as u64))
+                    }) =>
+            {
+                return folder::statistics_failure_text(
+                    folder::StatisticsFailure::Limit,
+                    it,
+                    n,
+                    method,
+                );
+            }
+            CmpStatus::Different if !candidate => "folder.stats_limit",
+            CmpStatus::Different | CmpStatus::Unique
+                if policy == StatisticsPolicy::Manual
+                    || self.statistics_paused
+                    || !folder::statistics_candidate(it, n, method, false) =>
+            {
+                "folder.stats_not_calculated"
+            }
+            CmpStatus::Different | CmpStatus::Unique => "folder.stats_queued",
+            _ => "folder.stats_unavailable",
+        };
+        tr(key).into()
+    }
+
+    /// Queues an explicit request: never refused while other statistics work is running.
+    fn request_statistics(&mut self, rows: impl IntoIterator<Item = usize>, ctx: &egui::Context) {
+        if !self.can_start_statistics() {
+            return;
+        }
+        let (n, method) = (self.n(), self.statistics_method());
+        let mut queued = self.statistics_queue.queued.clone();
+        // Rows the running batch of this request measures; a canceled batch's are asked again.
+        if let Some(job) = self
+            .statistics_job
+            .as_ref()
+            .filter(|job| self.own_batch(job))
+        {
+            queued.extend(job.rows.iter().copied());
+        }
+        for i in rows {
+            if self.statistics_queue.rows.len() >= STATISTICS_QUEUE_MAX {
+                break;
+            }
+            if self
+                .items
+                .get(i)
+                .is_some_and(|it| folder::statistics_candidate(it, n, method, true))
+                && queued.insert(i)
+            {
+                self.statistics_queue.rows.push_back(i);
+                self.statistics_queue.queued.insert(i);
+                self.statistics_queue.total += 1;
+            }
+        }
+        if self.statistics_queue.total > 0 {
+            self.statistics_queue.ctx = Some(ctx.clone());
+        }
+        self.pump_statistics(ctx);
+    }
+
+    /// The rows a row's Calculate measures: the selection it is part of, or the row alone,
+    /// with every file under a folder. Only rows that may be measured.
+    fn statistics_targets(&self, idx: usize) -> Vec<usize> {
+        let (n, method) = (self.n(), self.statistics_method());
+        let mut roots: Vec<usize> = if self.selected.contains(&idx) {
+            self.selected.iter().copied().collect()
+        } else {
+            vec![idx]
+        };
+        roots.sort_unstable();
+        let mut seen = HashSet::new();
+        let mut rows = Vec::new();
+        while let Some(i) = roots.pop() {
+            let Some(it) = self.items.get(i).filter(|_| seen.insert(i)) else {
+                continue;
+            };
+            if it.is_dir {
+                roots.extend(it.children.iter().rev().copied());
+            } else if folder::statistics_candidate(it, n, method, true) {
+                rows.push(i);
+            }
+        }
+        rows
+    }
+
+    /// Whether a batch measures rows of the explicit request now queued.
+    fn own_batch(&self, job: &StatisticsJob) -> bool {
+        job.manual
+            && job.request == self.statistics_queue.request
+            && !job.abort.load(Ordering::Relaxed)
+    }
+
+    /// Every changed file of the listing that may be measured, in list order.
+    fn statistics_candidates(&self) -> Vec<usize> {
+        let (n, method) = (self.n(), self.statistics_method());
+        (0..self.items.len())
+            .filter(|&i| folder::statistics_candidate(&self.items[i], n, method, true))
+            .collect()
+    }
+
+    /// Starts the next batch of an explicit request once no other batch runs.
+    fn pump_statistics(&mut self, ctx: &egui::Context) {
+        if !self.statistics_idle() || self.statistics_queue.rows.is_empty() {
+            if self.statistics_queue.rows.is_empty()
+                && self.statistics_queue.total > 0
+                && !self
+                    .statistics_job
+                    .as_ref()
+                    .is_some_and(|job| self.own_batch(job))
+            {
+                self.statistics_queue.reset();
+            }
+            return;
+        }
+        let take = self.statistics_queue.rows.len().min(STATISTICS_BATCH);
+        let batch: Vec<usize> = self
+            .statistics_queue
+            .rows
+            .iter()
+            .take(take)
+            .copied()
+            .collect();
+        if let Some(started) = self.start_statistics(batch, true, ctx) {
+            for i in self.statistics_queue.rows.drain(..take) {
+                self.statistics_queue.queued.remove(&i);
+            }
+            // Rows that are no longer eligible (refreshed meanwhile, say) count as done.
+            self.statistics_queue.done += take - started;
+        }
+    }
+
+    /// Starts one bounded batch; returns how many rows it measures, or `None` when no
+    /// worker was free. Automatic batches skip rows already measured or failed.
+    fn start_statistics(
+        &mut self,
+        rows: impl IntoIterator<Item = usize>,
+        manual: bool,
+        ctx: &egui::Context,
+    ) -> Option<usize> {
+        if !self.statistics_idle() || (!manual && self.statistics_paused) {
+            return None;
+        }
+        let n = self.n();
+        let method = self.statistics_method();
+        let mut seen = HashSet::new();
+        let candidates: Vec<_> = rows
+            .into_iter()
+            .filter(|&i| {
+                seen.insert(i)
+                    && self.items.get(i).is_some_and(|it| {
+                        folder::statistics_candidate(it, n, method, manual)
+                            && (manual
+                                || (it.change_stats.is_none()
+                                    && self
+                                        .statistics_failures
+                                        .get(i)
+                                        .copied()
+                                        .flatten()
+                                        .is_none()))
+                    })
+            })
+            .take(STATISTICS_BATCH)
+            .map(|i| (i, self.items[i].clone()))
+            .collect();
+        if candidates.is_empty() {
+            return Some(0);
+        }
+        let Some(permit) = StatisticsPermit::try_acquire(&STATISTICS_IN_FLIGHT, STATISTICS_WORKERS)
+        else {
+            // Other tabs hold every worker: try again shortly, without a busy loop.
+            ctx.request_repaint_after(Duration::from_millis(250));
+            return None;
+        };
+        let count = candidates.len();
+        let roots = self.roots.clone();
+        let (fopts, dopts) = self.statistics_options();
+        let basis = Basis::of(fopts, dopts);
+        let (fopts, dopts) = (fopts.clone(), dopts.clone());
+        let temps = self.temps.clone();
+        let abort = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rows = candidates.iter().map(|(i, _)| *i).collect();
+        let (stop, completed, repaint) = (abort.clone(), done.clone(), ctx.clone());
+        let handle = std::thread::spawn(move || {
+            let _permit = permit;
+            let _temps = temps;
+            let mut output = Vec::with_capacity(candidates.len());
+            for (index, item) in candidates {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let result =
+                    folder::calculate_statistics(&roots, &item, &fopts, &dopts, manual, &stop)
+                        .map(|stats| Arc::new(basis.measured(stats, &item, Origin::Calculation)));
+                output.push((index, item, result));
+                completed.fetch_add(1, Ordering::Relaxed);
+            }
+            repaint.request_repaint();
+            output
+        });
+        self.statistics_job = Some(Box::new(StatisticsJob {
+            rows,
+            manual,
+            generation: self.statistics_generation,
+            request: self.statistics_queue.request,
+            ctx: ctx.clone(),
+            abort,
+            done,
+            handle: Some(handle),
+        }));
+        Some(count)
+    }
+
+    /// A numeric filter explicitly requests measurements of the rows it may hide.
+    fn start_filtered_statistics(&mut self, filter: ChangeFilter, ctx: &egui::Context) {
+        if !filter.numeric() {
+            self.statistics_filter_work = None;
+            return;
+        }
+        if !self.statistics_idle()
+            || self.statistics_paused
+            || !self.statistics_queue.rows.is_empty()
+        {
+            return;
+        }
+        let mut cursor = self
+            .statistics_filter_work
+            .filter(|(previous, _)| *previous == filter)
+            .map_or(0, |(_, cursor)| cursor);
+        let (n, method) = (self.n(), self.statistics_method());
+        let mut hidden = Vec::new();
+        while cursor < self.items.len() && hidden.len() < STATISTICS_BATCH {
+            let i = cursor;
+            cursor += 1;
+            if self.items[i].change_stats.is_none()
+                && self.statistics_failures.get(i).copied().flatten().is_none()
+                && folder::statistics_candidate(&self.items[i], n, method, false)
+            {
+                hidden.push(i);
+            }
+        }
+        let empty = hidden.is_empty();
+        let started = self.start_statistics(hidden, false, ctx);
+        if empty || started.is_some() {
+            self.statistics_filter_work = Some((filter, cursor));
+        }
+    }
+
+    /// The progress of an explicit request, as (done, total), while it runs.
+    fn statistics_request_progress(&self) -> Option<(usize, usize)> {
+        let queue = &self.statistics_queue;
+        let running = self
+            .statistics_job
+            .as_ref()
+            .filter(|job| self.own_batch(job))
+            .map_or(0, |job| job.done.load(Ordering::Relaxed));
+        (queue.total > 0).then(|| ((queue.done + running).min(queue.total), queue.total))
+    }
+
+    fn poll_statistics(&mut self) {
+        if !self
+            .statistics_job
+            .as_ref()
+            .is_some_and(|job| job.handle.as_ref().is_some_and(|h| h.is_finished()))
+        {
+            return;
+        }
+        let mut job = self.statistics_job.take().unwrap();
+        let ctx = job.ctx.clone();
+        let result = job.handle.take().unwrap().join();
+        if job.manual && job.request == self.statistics_queue.request {
+            self.statistics_queue.done += job.rows.len();
+        }
+        // A batch of a replaced or invalidated listing describes other rows: dropped whole.
+        // One the user canceled keeps what it measured; each result is checked below.
+        if job.generation != self.statistics_generation || self.running.is_some() {
+            self.pump_statistics(&ctx);
+            return;
+        }
+        let Ok(result) = result else {
+            self.statistics_paused = true;
+            self.statistics_queue.reset();
+            self.status = tr("folder.stats_read_failed").into();
+            return;
+        };
+        self.statistics_failures.resize(self.items.len(), None);
+        let basis = self.statistics_basis();
+        for (idx, snapshot, result) in result {
+            // Canceled is not a property of the file: it stays eligible for a later attempt.
+            if result == Err(folder::StatisticsFailure::Canceled) {
+                continue;
+            }
+            let Some(item) = self.items.get_mut(idx) else {
+                continue;
+            };
+            if item.rel_path() != snapshot.rel_path()
+                || item.exists != snapshot.exists
+                || item.size != snapshot.size
+                || item.mtime != snapshot.mtime
+                || item.ctime != snapshot.ctime
+                || item.status != snapshot.status
+                || item.byte_sha256 != snapshot.byte_sha256
+            {
+                continue;
+            }
+            // A value measured under other options than the listing's says nothing of it: it is
+            // dropped, and whatever the row had stays. The generation check above keeps this
+            // from happening; this keeps it from being shown if it ever does.
+            if result.as_ref().is_ok_and(|m| !m.holds_for(item, basis)) {
+                continue;
+            }
+            // The worker validated its read, but the file may have changed before publication.
+            let paths: Vec<_> = self.roots.iter().map(|root| item.path(root)).collect();
+            let result = if folder::statistics_fresh(&paths, item) {
+                result
+            } else {
+                Err(folder::StatisticsFailure::Stale)
+            };
+            match result {
+                Ok(metric) => {
+                    item.change_stats = Some(metric);
+                    self.statistics_failures[idx] = None;
+                }
+                Err(folder::StatisticsFailure::Stale) => {
+                    item.change_stats = None;
+                    self.statistics_failures[idx] = Some(folder::StatisticsFailure::Stale);
+                }
+                // A value the scan, a preview or an earlier calculation measured of these
+                // same, still fresh files stays valid when a recalculation cannot run: a
+                // converted document, say, or one over the explicit size limit.
+                Err(reason) if item.change_stats.is_none() => {
+                    self.statistics_failures[idx] = Some(reason);
+                }
+                Err(_) => {}
+            }
+        }
+        // One publication per bounded batch, rather than re-sorting on every file; see
+        // `update_visible`, which holds a list sorted by them still under the pointer.
+        self.statistics_more = !job.manual && job.rows.len() >= STATISTICS_BATCH;
+        self.statistics_publish = Some(Instant::now());
+        self.statistics_epoch += 1;
+        self.pump_statistics(&ctx);
     }
 
     fn poll(&mut self) {
@@ -2208,6 +3652,32 @@ impl FolderView {
         v.sort_by(|&a, &b| first(a, b).then_with(|| self.cmp_items(a, b, &shown)));
     }
 
+    fn row_three_way_metrics(
+        &self,
+        index: usize,
+    ) -> (Option<ChangeStats>, Option<ChangeStats>, Option<u64>) {
+        let it = &self.items[index];
+        if it.is_dir {
+            (
+                self.directory_stats.get(index).copied().flatten(),
+                self.directory_stats_right.get(index).copied().flatten(),
+                self.directory_conflicts.get(index).copied().flatten(),
+            )
+        } else {
+            three_way_metrics(it, self.statistics_method())
+        }
+    }
+
+    /// The single metric a two-way row shows, its folder's aggregate for a folder.
+    fn row_metric(&self, index: usize) -> Option<ChangeStats> {
+        displayed_metric(
+            &self.items[index],
+            self.directory_stats.get(index).copied().flatten(),
+            self.statistics_method(),
+            self.n(),
+        )
+    }
+
     /// `shown`: the result shown for each item, when sorting by it.
     fn cmp_items(&self, a: usize, b: usize, shown: &BTreeMap<usize, String>) -> std::cmp::Ordering {
         let (ia, ib) = (&self.items[a], &self.items[b]);
@@ -2219,6 +3689,50 @@ impl FolderView {
             Col::Result => {
                 let shown = |i: usize| shown.get(&i).map_or("", String::as_str);
                 cmp_numeric(shown(a), shown(b)).then_with(name)
+            }
+            Col::Changes | Col::ChangeCount | Col::ChangeRight | Col::ChangeConflicts => {
+                let metric = |_: &DirItem, index: usize| {
+                    if self.n() == 3 {
+                        let (left, right, _) = self.row_three_way_metrics(index);
+                        if col == Col::ChangeRight {
+                            right
+                        } else {
+                            left
+                        }
+                    } else {
+                        self.row_metric(index)
+                    }
+                };
+                let (ma, mb) = (metric(ia, a), metric(ib, b));
+                let count_sort = col == Col::ChangeCount || col == Col::ChangeConflicts;
+                if count_sort {
+                    let count = |index: usize, m: Option<ChangeStats>| {
+                        if col == Col::ChangeConflicts {
+                            self.row_three_way_metrics(index).2
+                        } else {
+                            m.and_then(|m| m.blocks)
+                        }
+                    };
+                    let (a, b) = (count(a, ma), count(b, mb));
+                    return match (a, b) {
+                        (Some(a), Some(b)) => {
+                            (if asc { a.cmp(&b) } else { b.cmp(&a) }).then_with(name)
+                        }
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => ib.is_dir.cmp(&ia.is_dir).then_with(name),
+                    };
+                }
+                return match (ma, mb) {
+                    (Some(a), Some(b)) => {
+                        let order = a.cmp_ratio(b);
+                        (if asc { order } else { order.reverse() }).then_with(name)
+                    }
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    // Folders without a total (Folder totals off) come before unknown files.
+                    (None, None) => ib.is_dir.cmp(&ia.is_dir).then_with(name),
+                };
             }
             Col::Modified => newest(ia).cmp(&newest(ib)).then_with(name),
             Col::SideModified(s) => ia.mtime[s].cmp(&ib.mtime[s]).then_with(name),
@@ -2234,19 +3748,35 @@ impl FolderView {
 
     fn visibility(&self, cfg: &Config) -> Vec<bool> {
         let query = self.search.trim().to_lowercase();
+        let filter = if cfg.folder_columns.changes {
+            cfg.folder_columns.change_filter
+        } else {
+            ChangeFilter::All
+        };
         let matches = |it: &DirItem| it.name.to_lowercase().contains(&query);
         let mut vis = vec![false; self.items.len()];
         for i in (0..self.items.len()).rev() {
             let it = &self.items[i];
+            let magnitude = if filter == ChangeFilter::All {
+                true
+            } else if it.is_dir && !cfg.folder_columns.directory_changes {
+                // Without folder totals, a folder is shown for the files it holds only.
+                false
+            } else if self.n() == 3 {
+                let (left, right, _) = self.row_three_way_metrics(i);
+                filter.matches(left) || filter.matches(right)
+            } else {
+                filter.matches(self.row_metric(i))
+            };
             vis[i] = if it.is_dir && !it.children.is_empty() {
                 it.children.iter().any(|&c| vis[c])
                     || if query.is_empty() {
-                        self.shown(it, cfg) && it.status != CmpStatus::Identical
+                        self.shown(it, cfg) && magnitude && it.status != CmpStatus::Identical
                     } else {
-                        self.shown(it, cfg) && matches(it)
+                        self.shown(it, cfg) && magnitude && matches(it)
                     }
             } else {
-                self.shown(it, cfg) && (query.is_empty() || matches(it))
+                self.shown(it, cfg) && magnitude && (query.is_empty() || matches(it))
             };
         }
         vis
@@ -2273,9 +3803,65 @@ impl FolderView {
         // The tree has no Folder column to show the sort on.
         // Nor a hidden column.
         let fc = cfg.folder_columns;
+        if let Some(landed) = self.statistics_publish {
+            // Sorted by the statistics, the rows would move under the pointer as each batch
+            // lands: they are re-sorted once it leaves the list, or the results stop coming.
+            let by_changes = matches!(
+                self.sort.0,
+                Col::Changes | Col::ChangeCount | Col::ChangeRight | Col::ChangeConflicts
+            );
+            let quiet = landed.elapsed();
+            // The first results and the last are taken in at once, the rest at most every
+            // STATISTICS_PUBLISH_EVERY.
+            let working = self.statistics_job.is_some()
+                || !self.statistics_queue.rows.is_empty()
+                || self.statistics_more;
+            let since = self.statistics_published.map(|t| t.elapsed());
+            let due = !working || since.is_none_or(|t| t >= STATISTICS_PUBLISH_EVERY);
+            // An empty list has no rows to hold still, only ones to show.
+            let held = by_changes
+                && self.list_hovered
+                && !self.visible.is_empty()
+                && quiet < STATISTICS_SETTLE;
+            if due && !held {
+                self.statistics_publish = None;
+                self.statistics_published = Some(Instant::now());
+                self.view_key = None;
+            } else {
+                // Folder totals follow the results; only the order waits for the pointer.
+                if due && self.totals_epoch != self.statistics_epoch {
+                    self.refresh_folder_totals(cfg);
+                    self.statistics_published = Some(Instant::now());
+                }
+                // Back when the hold ends or the next results are due, whichever is first.
+                let next = STATISTICS_PUBLISH_EVERY
+                    .saturating_sub(since.unwrap_or_default())
+                    .max(Duration::from_millis(1));
+                let wait = if held {
+                    next.min(STATISTICS_SETTLE - quiet)
+                } else {
+                    next
+                };
+                ctx.request_repaint_after(wait);
+            }
+        }
+        if self.collect_statistics != fc.changes || self.statistics_policy != fc.statistics_policy {
+            self.cancel_statistics();
+            // The running batch is dropped unfinished: the request it belongs to ends with it,
+            // rather than finishing its progress over rows it never measured.
+            self.statistics_queue.reset();
+            self.statistics_descendant_exhausted.clear();
+            self.statistics_filter_work = None;
+            self.statistics_paused = false;
+        }
+        self.collect_statistics = fc.changes;
+        self.statistics_policy = fc.statistics_policy;
         let hidden = match self.sort.0 {
             Col::Name | Col::Folder => false,
             Col::Result => !fc.result,
+            Col::Changes | Col::ChangeCount | Col::ChangeRight | Col::ChangeConflicts => {
+                !fc.changes
+            }
             Col::Modified => !fc.modified,
             Col::SideModified(_) => !fc.side_modified,
             Col::Size(_) => !fc.sizes,
@@ -2291,6 +3877,12 @@ impl FolderView {
             cfg.show_identical,
             cfg.show_different,
             cfg.show_unique,
+            [fc.changes, fc.directory_changes],
+            if fc.changes {
+                fc.change_filter
+            } else {
+                ChangeFilter::All
+            },
         );
         if self.view_key != Some(key) {
             self.view_key = Some(key);
@@ -2302,8 +3894,16 @@ impl FolderView {
     }
 
     fn rebuild_visible(&mut self, cfg: &Config) {
-        self.list_gen += 1;
         (self.tallies, self.total) = Tally::of(&self.items, self.n());
+        self.refresh_folder_totals(cfg);
+        self.reorder_visible(cfg);
+    }
+
+    /// Lists the items again, for a change of which folders are expanded alone: the counts and
+    /// folder totals depend on the items, not on the expansion, and walk all of them, so
+    /// stepping from file to file keeps them.
+    fn reorder_visible(&mut self, cfg: &Config) {
+        self.list_gen += 1;
         let item = |at: Option<usize>| at.and_then(|v| self.visible.get(v).copied());
         let (cursor, anchor) = (item(self.cursor), item(self.anchor));
         self.visible = if self.review_filtering() {
@@ -2319,6 +3919,34 @@ impl FolderView {
         };
         self.cursor = place(self.cursor, cursor);
         self.anchor = place(self.anchor, anchor);
+    }
+
+    /// Works out the folders' aggregate statistics again, leaving the listing's order alone.
+    fn refresh_folder_totals(&mut self, cfg: &Config) {
+        let complete = self.statistics_complete();
+        let method = self.statistics_method();
+        // Folder totals walk the whole listing: skipped when they are not shown.
+        let changes = cfg.folder_columns.changes && cfg.folder_columns.directory_changes;
+        let three = changes && self.n() == 3;
+        self.directory_stats = if changes {
+            directory_statistics(&self.items, complete, method, self.n(), false)
+        } else {
+            Vec::new()
+        };
+        self.directory_stats_right = if three {
+            directory_statistics(&self.items, complete, method, 3, true)
+        } else {
+            Vec::new()
+        };
+        self.directory_conflicts = if three {
+            directory_conflicts(
+                &self.items,
+                complete && method == CompareMethod::FullContents,
+            )
+        } else {
+            Vec::new()
+        };
+        self.totals_epoch = self.statistics_epoch;
     }
 
     fn review_filtering(&self) -> bool {
@@ -2542,6 +4170,82 @@ impl FolderView {
             }
         }
         Some(label)
+    }
+
+    /// Keeps the status bar's account of the cursor row's change statistics current: the
+    /// keyboard's way to what the cell's tooltip tells the pointer. Worked out again only
+    /// when the row, the list or the statistics work changes, as a folder's reason walks it.
+    fn update_cursor_statistics(&mut self, cfg: &Config) {
+        let fc = cfg.folder_columns;
+        let key = (
+            self.cursor_item(),
+            [
+                self.list_gen,
+                self.statistics_epoch,
+                self.totals_epoch,
+                crate::i18n::language_id() as u64,
+            ],
+            [fc.changes, fc.directory_changes, self.statistics_paused],
+            fc.statistics_policy,
+            self.statistics_job
+                .as_ref()
+                .map(|job| (job.request, job.rows.first().copied(), job.rows.len())),
+            (
+                self.statistics_queue.request,
+                self.statistics_queue.rows.len(),
+            ),
+        );
+        if self
+            .cursor_stats
+            .as_ref()
+            .is_some_and(|known| known.0 == key)
+        {
+            return;
+        }
+        let text = self.cursor_statistics(cfg);
+        self.cursor_stats = Some(Box::new((key, text)));
+    }
+
+    /// What the Changes column says of the row under the cursor, in words.
+    fn cursor_statistics(&self, cfg: &Config) -> Option<String> {
+        let fc = cfg.folder_columns;
+        let idx = self.cursor_item()?;
+        let it = self.items.get(idx)?;
+        if !fc.changes || self.running.is_some() || it.is_dir && !fc.directory_changes {
+            return None;
+        }
+        let in_job = self
+            .statistics_job
+            .as_ref()
+            .is_some_and(|job| job.rows.contains(&idx));
+        let text = if in_job {
+            tr("folder.stats_calculating").to_string()
+        } else if self.statistics_queue.queued.contains(&idx) {
+            tr("folder.stats_queued").to_string()
+        } else if self.n() == 3 {
+            match self.row_three_way_metrics(idx) {
+                (None, None, _) => self.statistics_reason(it, idx, fc.statistics_policy),
+                (left, right, conflicts) => {
+                    let side = |to: usize, metric: Option<ChangeStats>| {
+                        label_value(
+                            &format!("{} → {}", side_name(1, 3), side_name(to, 3)),
+                            &metric_description(metric),
+                        )
+                    };
+                    let mut parts = vec![side(0, left), side(2, right)];
+                    if let Some(n) = conflicts {
+                        parts.push(label_value(tr("folder.stats_conflicts"), &n.to_string()));
+                    }
+                    parts.join(" · ")
+                }
+            }
+        } else {
+            match self.row_metric(idx) {
+                Some(stats) => change_details(stats).join(" · "),
+                None => self.statistics_reason(it, idx, fc.statistics_policy),
+            }
+        };
+        Some(label_value(tr("col.changes"), &text))
     }
 
     /// The item under the cursor.
@@ -2810,7 +4514,7 @@ impl FolderView {
         if expanded || !self.visible.contains(&i) {
             // the files stopped at are in order as if every folder were expanded
             let kept = self.stops.take().filter(|(k, _)| k.0 == self.list_gen);
-            self.rebuild_visible(cfg);
+            self.reorder_visible(cfg);
             if let Some((k, stops)) = kept {
                 *self.stops.borrow_mut() = Some(((self.list_gen, k.1, k.2, k.3, k.4), stops));
             }
@@ -2904,6 +4608,7 @@ impl FolderView {
     }
 
     fn execute(&mut self, op: PendingOp, cfg: &Config) {
+        self.invalidate_statistics();
         self.dock = None;
         self.dock_land = None;
         self.merge_job = None;
@@ -3029,7 +4734,7 @@ impl FolderView {
             kind,
             rel: it.rel_path(),
             rules: self.rules.clone(),
-            snapshot_options: self.snapshot_options.clone().map(Box::new),
+            snapshot_options: self.snapshot_options.clone(),
         })
     }
 
@@ -3893,9 +5598,9 @@ impl FolderView {
 
     #[cfg(test)]
     fn dock_view(&self, i: usize, cfg: &Config) -> Option<DockView> {
-        load_dock_view(&self.items[i], &self.roots, cfg, &self.dopts)
+        load_dock_view(&self.items[i], &self.roots, cfg, &self.dopts, None)
             .ok()
-            .flatten()
+            .and_then(|(view, _)| view)
     }
 
     /// The item the docked file compare shows once loaded, and its current difference.
@@ -3949,15 +5654,32 @@ impl FolderView {
                 if since.elapsed() >= DOCK_DELAY || self.dock_land.is_some_and(|l| l.item == i) =>
             {
                 let (it, roots) = (self.items[i].clone(), self.roots.clone());
+                let reuse = (self.can_reuse_statistics() && it.change_stats.is_none())
+                    .then(|| self.statistics_method());
                 let (cfg, dopts) = (cfg.clone(), self.dopts.clone());
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = tx.send(load_dock_view(&it, &roots, &cfg, &dopts));
+                    let _ = tx.send(load_dock_view(&it, &roots, &cfg, &dopts, reuse));
                 });
                 Some(Dock::Loading(rx))
             }
             Dock::Loading(rx) => match rx.try_recv() {
-                Ok(Ok(mut view)) => {
+                Ok(Ok((mut view, statistics))) => {
+                    if let Some(statistics) = statistics.filter(|_| {
+                        self.can_reuse_statistics() && self.items[i].change_stats.is_none()
+                    }) {
+                        let item = &self.items[i];
+                        let paths: Vec<_> = self.roots.iter().map(|root| item.path(root)).collect();
+                        if statistics.holds_for(item, self.statistics_basis())
+                            && folder::statistics_fresh(&paths, item)
+                        {
+                            self.items[i].change_stats = Some(statistics);
+                            if let Some(failure) = self.statistics_failures.get_mut(i) {
+                                *failure = None;
+                            }
+                            self.view_key = None;
+                        }
+                    }
                     let land = self.dock_land.take().filter(|l| l.item == i);
                     if let Some(land) = land {
                         let first = !matches!(land.at, LandAt::Last);
@@ -4137,7 +5859,7 @@ impl FolderView {
                     // Snapshot reviews keep the saved options; lock the docked chip too.
                     if let Some(opts) = &self.snapshot_options {
                         if !v.is_frozen() {
-                            v.freeze_options(opts.clone());
+                            v.freeze_options((**opts).clone());
                         }
                     } else {
                         match v.options_for(&self.dopts) {
@@ -4311,12 +6033,15 @@ impl FolderView {
                 &self.report_info(cfg),
             )
         } else {
-            report::generate(
+            report::generate_with_statistics(
                 &items,
                 &self.report_roots(cfg),
                 format,
                 self.used_rules(),
                 &self.report_redact(cfg),
+                cfg.folder_columns
+                    .changes
+                    .then_some(self.statistics_method()),
             )
         };
         self.report_notes(text, format, cfg)
@@ -4353,8 +6078,16 @@ impl FolderView {
         if !query.is_empty() {
             scope.push(trf("report.scope_search", &[("q", query.to_string())]));
         }
+        if cfg.folder_columns.changes && cfg.folder_columns.change_filter != ChangeFilter::All {
+            scope.push(label_value(
+                tr("folder.stats_filter"),
+                &cfg.folder_columns.change_filter.label(),
+            ));
+        }
         report::FolderReportInfo {
-            method: Some(self.fopts.method),
+            change_statistics: cfg.folder_columns.changes,
+            reuse_statistics: self.can_reuse_statistics(),
+            method: Some(self.statistics_method()),
             filter: self.filter_spec.clone(),
             scope: (!scope.is_empty()).then(|| scope.join(" · ")),
             hide_paths: cfg.report_hide_paths,
@@ -4478,7 +6211,10 @@ impl FolderView {
             display_roots: self.display_roots.clone(),
             read_only: self.read_only.clone(),
             dopts: self.dopts.clone(),
-            snapshot_options: self.snapshot_options.clone(),
+            reuse_statistics: self
+                .can_reuse_statistics()
+                .then(|| self.statistics_method()),
+            snapshot_options: self.snapshot_options.as_deref().cloned(),
             rules: self.rules.clone(),
             title: self.title(),
             items: self
@@ -4488,6 +6224,49 @@ impl FolderView {
                 .collect(),
             stopped: self.stopped,
             temps: self.temps.clone(),
+        }
+    }
+
+    pub(crate) fn accept_reused_statistics(&mut self, roots: &[PathBuf], items: Vec<DirItem>) {
+        if !self.can_reuse_statistics() || self.roots != roots {
+            return;
+        }
+        let basis = self.statistics_basis();
+        let mut by_path: HashMap<_, _> = items
+            .iter()
+            .map(|it| ((it.rel_dir.as_str(), it.name.as_str()), it))
+            .collect();
+        let mut updated = false;
+        for (i, item) in self.items.iter_mut().enumerate() {
+            let Some(snapshot) = by_path.remove(&(item.rel_dir.as_str(), item.name.as_str()))
+            else {
+                continue;
+            };
+            if item.change_stats.is_some() {
+                continue;
+            }
+            // Measured under this listing's method and options, from the sides it lists.
+            let Some(measured) = snapshot
+                .change_stats
+                .as_ref()
+                .filter(|m| item.status == snapshot.status && m.holds_for(item, basis))
+            else {
+                continue;
+            };
+            let paths: Vec<_> = roots.iter().map(|root| item.path(root)).collect();
+            if folder::statistics_fresh(&paths, item) {
+                item.change_stats = Some(measured.clone());
+                if let Some(failure) = self.statistics_failures.get_mut(i) {
+                    *failure = None;
+                }
+                updated = true;
+            }
+            if by_path.is_empty() {
+                break;
+            }
+        }
+        if updated {
+            self.view_key = None;
         }
     }
 
@@ -4502,6 +6281,24 @@ impl FolderView {
             Outcome::Different
         } else {
             Outcome::Identical
+        }
+    }
+
+    /// Background statistics work, for the status bar: running or paused by the user.
+    fn statistics_state(&self) -> Option<String> {
+        if !self.collect_statistics {
+            return None;
+        }
+        if self.statistics_job.as_ref().is_some_and(|job| !job.manual) {
+            Some(tr("folder.stats_calculating").into())
+        } else if self.statistics_paused
+            && self.statistics_policy != StatisticsPolicy::Manual
+            && self.running.is_none()
+            && !self.stopped
+        {
+            Some(tr("folder.stats_paused").into())
+        } else {
+            None
         }
     }
 
@@ -4538,6 +6335,10 @@ impl FolderView {
             s.push_str("  |  ");
             s.push_str(&self.status);
         }
+        if let Some(state) = self.statistics_state() {
+            s.push_str("  |  ");
+            s.push_str(&state);
+        }
         s
     }
 
@@ -4550,6 +6351,9 @@ impl FolderView {
             };
         }
         let mut parts: Vec<String> = self.nav_text.iter().cloned().collect();
+        if let Some(text) = self.cursor_stats.as_ref().and_then(|known| known.1.clone()) {
+            parts.push(text);
+        }
         if let Some(e) = self.elapsed {
             let secs = format!("{:.2}", e.as_secs_f32());
             parts.push(trf("folder.compared_in", &[("s", secs)]));
@@ -4559,6 +6363,9 @@ impl FolderView {
         }
         if !self.status.is_empty() {
             parts.push(self.status.clone());
+        }
+        if let Some(state) = self.statistics_state() {
+            parts.push(state);
         }
         if parts.is_empty() {
             return self.status_line();
@@ -5432,6 +7239,14 @@ impl FolderView {
             |ui| {
                 // One button above the next, so each stays centered whatever its width.
                 if hidden {
+                    if cfg.folder_columns.changes
+                        && cfg.folder_columns.change_filter != ChangeFilter::All
+                        && widgets::secondary_button(ui, tr("folder.stats_filter_all")).clicked()
+                    {
+                        let mut cols = cfg.folder_columns;
+                        cols.change_filter = ChangeFilter::All;
+                        action = Some(FolderAction::Columns(cols));
+                    }
                     if widgets::secondary_button(ui, tr("folder.empty_filters")).clicked() {
                         action = Some(FolderAction::ShowAll);
                     }
@@ -5892,11 +7707,14 @@ impl FolderView {
         named: &[FltFilter],
     ) -> Option<FolderAction> {
         self.note_window(ui);
+        self.poll_statistics();
+        self.pump_statistics(ui.ctx());
         let was_running = self.running.is_some();
         self.poll();
         // Before the header, whose chips show the counts worked out with the list.
         self.update_visible(ui.ctx(), cfg);
         self.nav_text = self.nav_label(cfg);
+        self.update_cursor_statistics(cfg);
         widgets::remember_open(
             ui,
             "folder_drawer",
@@ -5904,6 +7722,24 @@ impl FolderView {
             &mut self.drawer_seen,
         );
         let (refresh, header_action) = self.header_bar(ui, cfg, named);
+        // Only an explicit request shows its progress here. Small automatic batches of the
+        // visible rows say so in the status bar, so the list does not jump as they start.
+        if let Some((done, total)) = self.statistics_request_progress() {
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                ui.label(trf(
+                    "folder.stats_progress",
+                    &[("done", done.to_string()), ("total", total.to_string())],
+                ));
+                if widgets::secondary_button(ui, tr("btn.cancel")).clicked() {
+                    cancel = true;
+                }
+            });
+            if cancel {
+                self.cancel_statistics_request();
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
         // Another filter chosen than the one the server's side was fetched with: what that one
         // left out is still not shown, and this says why.
         if let Some(spec) = self
@@ -5982,6 +7818,12 @@ impl FolderView {
             self.update_visible(ui.ctx(), cfg);
         }
         if self.running.is_none() && self.visible.is_empty() {
+            self.list_hovered = false;
+            if cfg.folder_columns.changes
+                && cfg.folder_columns.statistics_policy != StatisticsPolicy::Manual
+            {
+                self.start_filtered_statistics(cfg.folder_columns.change_filter, ui.ctx());
+            }
             self.finish_pending_goto(cfg);
             self.select_pattern_dialog(ui, cfg);
             self.goto_location_dialog(ui, cfg);
@@ -6178,6 +8020,9 @@ impl FolderView {
         if fc.result {
             shown.push(Col::Result);
         }
+        if fc.changes {
+            shown.push(Col::Changes);
+        }
         if fc.modified {
             shown.push(Col::Modified);
         }
@@ -6201,6 +8046,9 @@ impl FolderView {
                 Col::Name => (280.0, 80.0),
                 Col::Folder => (160.0, 40.0),
                 Col::Result => (230.0, 60.0),
+                Col::Changes | Col::ChangeCount | Col::ChangeRight | Col::ChangeConflicts => {
+                    (180.0, 55.0)
+                }
                 Col::Modified => (210.0, 60.0),
                 Col::SideModified(_) => (170.0, 60.0),
                 Col::Size(_) => (90.0, 30.0),
@@ -6248,9 +8096,11 @@ impl FolderView {
         // A column of a side starts wide enough for its heading, which names the side and is
         // longer in some languages, with room for the sort mark; one of times, for a time.
         let pad = 2.0 * ui.spacing().button_padding.x + theme::icon_px(14.0) + 12.0;
+        // What each of those headings needs to show whole, for a narrowed list to give it.
+        let mut heading_needs = vec![0.0_f32; sized];
         for (k, col) in shown[..sized].iter().enumerate() {
             let heading = match col {
-                Col::Size(_) | Col::SideModified(_) => column_heading(*col, n),
+                Col::Changes | Col::Size(_) | Col::SideModified(_) => column_heading(*col, n),
                 _ => continue,
             };
             let heading = ui
@@ -6262,54 +8112,118 @@ impl FolderView {
                 )
                 .size()
                 .x;
+            heading_needs[k] = (heading + pad).ceil();
             let w = &mut widths[k].0;
-            *w = w.max((heading + pad).ceil());
+            *w = w.max(heading_needs[k]);
             if matches!(col, Col::SideModified(_)) {
                 *w = w.max(time_w);
             }
         }
+        // The Changes column never narrows past its narrowest value at this font: a cut
+        // percentage misstates it, where a cut heading keeps its name on hover.
+        let changes_floor = {
+            let probe = |text: &str, small: bool| {
+                let mut font = egui::TextStyle::Body.resolve(ui.style());
+                if small {
+                    font.size = theme::size::small();
+                }
+                ui.painter()
+                    .layout_no_wrap(text.into(), font, Color32::PLACEHOLDER)
+                    .size()
+                    .x
+            };
+            let (probes, small) = if n == 3 {
+                (["100%/100%", ">99%/>99%"], true)
+            } else {
+                (["100%", ">99%"], false)
+            };
+            // The cell keeps two points beside its label.
+            (probes
+                .map(|t| probe(t, small))
+                .into_iter()
+                .fold(0.0, f32::max)
+                + 3.0)
+                .ceil()
+        };
+        let floors: Vec<f32> = shown[..sized]
+            .iter()
+            .map(|c| match c {
+                Col::Changes | Col::ChangeCount | Col::ChangeRight | Col::ChangeConflicts => {
+                    changes_floor
+                }
+                _ => 0.0,
+            })
+            .collect();
         // A list too narrow for them starts them narrower, in steps of an eighth, each step
         // keeping its own column state, so every column stays in view. Modified prefers to keep
         // the "newer" badge: other columns shrink first; only a tight list drops the badge.
-        let need = widths.iter().map(|w| w.0).sum::<f32>();
+        // The columns at `scale`, each at least its floor, but for `skip`.
+        let need_at = |scale: f32, skip: Option<usize>| -> f32 {
+            widths
+                .iter()
+                .zip(&floors)
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != skip)
+                .map(|(_, ((w, _), floor))| (w * scale).max(*floor))
+                .sum()
+        };
         let fixed = 40.0
             + ui.spacing().scroll.allocated_width()
             + ui.spacing().item_spacing.x * (widths.len() + 2) as f32;
-        let budget = list_rect.width() - fixed;
+        // Reserve a little extra for the compact Changes column: long translated
+        // final headers must remain inside the minimum-size window.
+        let budget = list_rect.width() - fixed - if fc.changes { 8.0 } else { 0.0 };
+        // With the Changes column, whose values must stay whole, the others may narrow to an
+        // eighth before anything runs out of the window.
+        let min_step = if fc.changes { 1_u8 } else { 3_u8 };
         let mod_preferred = modified.map(|i| widths[i].0).unwrap_or(0.0);
-        let others = need - mod_preferred;
         let (eighths, modified_width) = if let Some(_i) = modified {
             let badge_step = (3_u8..=8)
                 .rev()
-                .find(|&step| others * (step as f32 / 8.0) + date_w <= budget);
+                .find(|&step| need_at(step as f32 / 8.0, modified) + date_w <= budget);
             if let Some(step) = badge_step {
                 (step, Some((date_w, true)))
             } else {
-                let step = (3_u8..=8)
+                let step = (min_step..=8)
                     .rev()
                     .find(|&step| {
                         let scale = step as f32 / 8.0;
                         let extra = (time_w - mod_preferred * scale).max(0.0);
-                        need * scale + extra <= budget
+                        need_at(scale, None) + extra <= budget
                     })
-                    .unwrap_or(3);
+                    .unwrap_or(min_step);
                 let scale = step as f32 / 8.0;
                 let minimum = (mod_preferred * scale).max(time_w);
                 (step, Some((minimum, false)))
             }
         } else {
-            let step = (3_u8..=8)
+            let step = (min_step..=8)
                 .rev()
-                .find(|&step| need * (step as f32 / 8.0) <= budget)
-                .unwrap_or(3);
+                .find(|&step| need_at(step as f32 / 8.0, None) <= budget)
+                .unwrap_or(min_step);
             (step, None)
         };
         let scale = eighths as f32 / 8.0;
+        let at_step: Vec<f32> = widths
+            .iter()
+            .enumerate()
+            .map(|(i, (width, _))| {
+                modified_width
+                    .filter(|_| Some(i) == modified)
+                    .map_or((width * scale).max(floors[i]), |(width, _)| width)
+            })
+            .collect();
+        // Steps of an eighth leave room over for the column that takes the rest: the headings
+        // that would be cut are given it first, the step staying as chosen.
+        let is_changes: Vec<bool> = shown[..sized].iter().map(|c| *c == Col::Changes).collect();
+        let (whole, at_step) = whole_headings(&at_step, &heading_needs, &is_changes, budget);
         // The header strip is painted under the table: each cell is clipped to its own rect,
         // which would leave the gaps between columns in the view color.
         let strip = ui.painter().add(egui::Shape::Noop);
         let half_gap = 0.5 * ui.spacing().item_spacing.y;
         let mut head = egui::Rect::NOTHING;
+        // The list takes the rest of the room: under the pointer, its rows hold still.
+        self.list_hovered = ui.rect_contains_pointer(ui.available_rect_before_wrap());
         theme::list_states(ui.visuals_mut(), &pal);
         let mut table = TableBuilder::new(ui)
             // No taller than the room left, which a large preview below can make less than
@@ -6318,6 +8232,9 @@ impl FolderView {
             .id_salt(self.id.with((
                 folder_col,
                 eighths,
+                // and which headings are kept whole: a column keeps the width it started with,
+                // so one widened for its heading would stay wide in a list too narrow for it
+                whole,
                 modified_width.is_some_and(|(_, badge_fits)| badge_fits),
                 font_step,
                 // the Modified column is as wide as its badge in the language shown
@@ -6329,21 +8246,54 @@ impl FolderView {
             .resizable(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center));
-        for (i, (width, least)) in widths.into_iter().enumerate() {
-            let width = modified_width
-                .filter(|_| Some(i) == modified)
-                .map_or(width * scale, |(width, _)| width);
-            table = table.column(Column::initial(width).at_least(least.min(width)).clip(true));
+        for (i, (_, least)) in widths.into_iter().enumerate() {
+            let width = at_step[i];
+            let least = least.max(floors[i]).min(width);
+            table = table.column(Column::initial(width).at_least(least).clip(true));
         }
-        table = table.column(Column::remainder().at_least(40.0).clip(true));
+        // Not resizable: egui_extras keeps a resizable column's width until the frame ends,
+        // so on the frame after the list narrows, as when the tabs' sidebar settles, the last
+        // column would still be as wide as before and run out of the window, its heading uncut.
+        // A column that is not resizable takes what is left in the same frame.
+        table = table.column(
+            Column::remainder()
+                .at_least(40.0)
+                .clip(true)
+                .resizable(false),
+        );
         if let Some(r) = self.scroll_to.take() {
             table = table.scroll_to_row(r, None);
         }
-        let cols: Vec<(Col, String)> = shown.iter().map(|&c| (c, column_heading(c, n))).collect();
+        let cols: Vec<(Col, String)> = shown
+            .iter()
+            .map(|&c| {
+                let mut label = column_heading(c, n);
+                if c == Col::Changes && fc.change_filter != ChangeFilter::All {
+                    label.push_str(&format!(" · {}", fc.change_filter.label()));
+                }
+                (c, label)
+            })
+            .collect();
 
+        let mut statistics_visible = Vec::new();
+        let mut statistics_cmd = None;
+        let statistics_can_request = self.can_start_statistics();
+        let statistics_paused = self.statistics_paused
+            && fc.statistics_policy != StatisticsPolicy::Manual
+            && statistics_can_request;
+        let statistics_rows = self
+            .statistics_job
+            .as_ref()
+            .map(|job| job.rows.clone())
+            .unwrap_or_default();
+        let statistics_queued = &self.statistics_queue.queued;
         let sort = self.sort;
         let tolerance = self.fopts.time_tolerance_secs;
         let tallies = &self.tallies;
+        let directory_stats = &self.directory_stats;
+        let directory_stats_right = &self.directory_stats_right;
+        let directory_conflicts = &self.directory_conflicts;
+        let method = self.statistics_method();
         let items = &self.items;
         let visible = &self.visible;
         let selected = &self.selected;
@@ -6355,12 +8305,35 @@ impl FolderView {
                 for (col, label) in &cols {
                     header.col(|ui| {
                         head = head.union(ui.max_rect());
-                        let sorted = sort.0 == *col;
+                        let sorted = sort.0 == *col
+                            || (*col == Col::Changes
+                                && matches!(
+                                    sort.0,
+                                    Col::ChangeCount | Col::ChangeRight | Col::ChangeConflicts
+                                ));
                         let color = if sorted { pal.text } else { pal.text_dim };
                         let text = egui::RichText::new(label.as_str())
                             .font(theme::semibold(theme::size::small()))
                             .color(color);
                         let response = ui.add(egui::Button::new(text).frame(false).truncate());
+                        let response = if *col == Col::Changes {
+                            let sides = if n == 3 {
+                                format!(
+                                    "{} → {} / {}",
+                                    side_name(1, 3),
+                                    side_name(0, 3),
+                                    side_name(2, 3)
+                                )
+                            } else {
+                                format!("{} → {}", side_name(0, 2), side_name(1, 2))
+                            };
+                            response.on_hover_text(format!(
+                                "{sides}\n{}",
+                                tr("folder.stats_header_tip")
+                            ))
+                        } else {
+                            response
+                        };
                         if sorted {
                             let key = if sort.1 {
                                 "col.sorted_ascending"
@@ -6379,6 +8352,78 @@ impl FolderView {
                         response.context_menu(|ui| {
                             widgets::menu(ui, |ui| {
                                 let mut c = fc;
+                                if *col == Col::Changes {
+                                    if widgets::menu_check(
+                                        ui,
+                                        sort.0 == Col::Changes,
+                                        tr(if n == 3 {
+                                            "folder.stats_sort_left"
+                                        } else {
+                                            "folder.stats_sort_ratio"
+                                        }),
+                                        "",
+                                    )
+                                    .on_hover_text(tr("folder.stats_sort_ratio_tip"))
+                                    .clicked()
+                                    {
+                                        new_sort = Some(Col::Changes);
+                                    }
+                                    if widgets::menu_check(
+                                        ui,
+                                        sort.0 == Col::ChangeCount,
+                                        tr("folder.stats_sort_count"),
+                                        "",
+                                    )
+                                    .clicked()
+                                    {
+                                        new_sort = Some(Col::ChangeCount);
+                                    }
+                                    if n == 3 {
+                                        if widgets::menu_check(
+                                            ui,
+                                            sort.0 == Col::ChangeRight,
+                                            tr("folder.stats_sort_right"),
+                                            "",
+                                        )
+                                        .clicked()
+                                        {
+                                            new_sort = Some(Col::ChangeRight);
+                                        }
+                                        if widgets::menu_check(
+                                            ui,
+                                            sort.0 == Col::ChangeConflicts,
+                                            tr("folder.stats_sort_conflicts"),
+                                            "",
+                                        )
+                                        .clicked()
+                                        {
+                                            new_sort = Some(Col::ChangeConflicts);
+                                        }
+                                    }
+                                    ui.separator();
+                                    if widgets::menu_item(
+                                        ui,
+                                        statistics_can_request,
+                                        tr("folder.stats_calculate_all"),
+                                        "",
+                                    )
+                                    .clicked()
+                                    {
+                                        statistics_cmd = Some(StatisticsCmd::CalculateAll);
+                                    }
+                                    if statistics_paused
+                                        && widgets::menu_item(
+                                            ui,
+                                            true,
+                                            tr("folder.stats_resume"),
+                                            "",
+                                        )
+                                        .clicked()
+                                    {
+                                        statistics_cmd = Some(StatisticsCmd::Resume);
+                                    }
+                                    ui.separator();
+                                }
                                 columns_menu(ui, &mut c);
                                 if c != fc {
                                     new_cols = Some(c);
@@ -6403,6 +8448,9 @@ impl FolderView {
                 body.rows(row_h, visible.len(), |mut row| {
                     let vi = row.index();
                     let idx = visible[vi];
+                    if fc.changes && fc.statistics_policy != StatisticsPolicy::Manual {
+                        statistics_visible.push(idx);
+                    }
                     let it = &items[idx];
                     let is_sel = selected.contains(&idx);
                     row.set_selected(is_sel);
@@ -6511,6 +8559,76 @@ impl FolderView {
                                     r.on_hover_ui(|ui| {
                                         ui.label(status_text(it, n));
                                     });
+                                });
+                            }
+                            Col::Changes
+                            | Col::ChangeCount
+                            | Col::ChangeRight
+                            | Col::ChangeConflicts => {
+                                row.col(|ui| {
+                                    paint_bg(ui);
+                                    if it.is_dir && !fc.directory_changes {
+                                        return;
+                                    }
+                                    let style = StatsStyle {
+                                        method,
+                                        show_counts: fc.change_counts,
+                                        stacked: fc.stacked_changes,
+                                        colors: c,
+                                        selected: is_sel,
+                                    };
+                                    if statistics_rows.contains(&idx) {
+                                        draw_unmeasured(ui, "…", &style, || {
+                                            tr("folder.stats_calculating").into()
+                                        });
+                                        return;
+                                    }
+                                    if statistics_queued.contains(&idx) {
+                                        draw_unmeasured(ui, "…", &style, || {
+                                            tr("folder.stats_queued").into()
+                                        });
+                                        return;
+                                    }
+                                    let reason =
+                                        || self.statistics_reason(it, idx, fc.statistics_policy);
+                                    if n == 3 {
+                                        let metrics = if it.is_dir {
+                                            (
+                                                directory_stats.get(idx).copied().flatten(),
+                                                directory_stats_right.get(idx).copied().flatten(),
+                                                directory_conflicts.get(idx).copied().flatten(),
+                                            )
+                                        } else {
+                                            three_way_metrics(it, method)
+                                        };
+                                        if metrics.0.is_none() && metrics.1.is_none() {
+                                            let marker = unmeasured_marker(it);
+                                            draw_unmeasured(ui, marker, &style, reason);
+                                        } else {
+                                            // An equal file shows the verdict's zeros.
+                                            let provenance = it
+                                                .change_stats
+                                                .as_deref()
+                                                .filter(|_| it.status != CmpStatus::Identical)
+                                                .map(|m| m.provenance);
+                                            draw_three_way_stats(
+                                                ui, metrics, provenance, &style, reason,
+                                            );
+                                        }
+                                        return;
+                                    }
+                                    match displayed_metric(
+                                        it,
+                                        directory_stats.get(idx).copied().flatten(),
+                                        method,
+                                        n,
+                                    ) {
+                                        Some(stats) => draw_change_stats(ui, it, stats, &style),
+                                        None => {
+                                            let marker = unmeasured_marker(it);
+                                            draw_unmeasured(ui, marker, &style, reason);
+                                        }
+                                    }
                                 });
                             }
                             Col::Modified => {
@@ -6629,6 +8747,37 @@ impl FolderView {
                         widgets::menu(ui, |ui| {
                             if ui.button(tr("cmd.compare")).clicked() {
                                 menu = Some(MenuCmd::Open(idx, None));
+                            }
+                            if fc.changes
+                                && (it.status == CmpStatus::Different
+                                    || n == 3 && it.is_dir && it.status == CmpStatus::Unique
+                                    || folder::statistics_candidate(it, n, method, true))
+                            {
+                                // The selection the row is part of, folders with what is in them.
+                                let rows = self.statistics_targets(idx);
+                                let key = if rows.len() > 1 || it.is_dir {
+                                    "folder.stats_calculate_n"
+                                } else if it.change_stats.is_some() {
+                                    "folder.stats_recalculate"
+                                } else {
+                                    "folder.stats_calculate"
+                                };
+                                let label = trf(key, &[("n", rows.len().to_string())]);
+                                let disabled = if !self.can_start_statistics() {
+                                    tr("folder.stats_busy").to_string()
+                                } else {
+                                    self.statistics_reason(it, idx, StatisticsPolicy::Manual)
+                                };
+                                if ui
+                                    .add_enabled(
+                                        self.can_start_statistics() && !rows.is_empty(),
+                                        egui::Button::new(label),
+                                    )
+                                    .on_disabled_hover_text(disabled)
+                                    .clicked()
+                                {
+                                    menu = Some(MenuCmd::CalculateStatistics(rows));
+                                }
                             }
                             if self.has_two_local_folders() && self.running.is_none() && !it.is_dir
                             {
@@ -6817,6 +8966,15 @@ impl FolderView {
             );
         }
 
+        match statistics_cmd {
+            Some(StatisticsCmd::CalculateAll) => {
+                self.resume_statistics();
+                let rows = self.statistics_candidates();
+                self.request_statistics(rows, ui.ctx());
+            }
+            Some(StatisticsCmd::Resume) => self.resume_statistics(),
+            None => {}
+        }
         if new_cols.is_some() {
             self.columns_request = new_cols;
         }
@@ -6873,6 +9031,10 @@ impl FolderView {
         if let Some(m) = menu {
             match m {
                 MenuCmd::Open(i, kind) => result = self.open_action(i, kind),
+                MenuCmd::CalculateStatistics(rows) => {
+                    self.resume_statistics();
+                    self.request_statistics(rows, ui.ctx());
+                }
                 MenuCmd::Pair(pair) => {
                     result = self.open_pair(&pair);
                     if result.is_some() {
@@ -6927,6 +9089,67 @@ impl FolderView {
                     self.baseline_panel.investigate_path(path);
                 }
             }
+        }
+
+        if fc.changes
+            && fc.statistics_policy != StatisticsPolicy::Manual
+            && !self.dock_max
+            && self.statistics_idle()
+            && self.statistics_queue.rows.is_empty()
+            && !self.statistics_paused
+        {
+            let mut rows: Vec<_> = self
+                .selected
+                .iter()
+                .copied()
+                .take(16)
+                .chain(statistics_visible)
+                .collect();
+            // A visible collapsed folder needs the statistics of its descendants too.
+            // Walk the descendant trees once and stop after enough eligible work for a batch.
+            let mut seen = HashSet::new();
+            let roots: Vec<_> = rows
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    self.items[i].is_dir
+                        && fc.directory_changes
+                        && (self.directory_stats.get(i).copied().flatten().is_none()
+                            || (self.n() == 3
+                                && self
+                                    .directory_stats_right
+                                    .get(i)
+                                    .copied()
+                                    .flatten()
+                                    .is_none()))
+                        && !self.statistics_descendant_exhausted.contains(&i)
+                })
+                .collect();
+            let mut pending = roots.clone();
+            let mut added = 0;
+            while let Some(i) = pending.pop() {
+                if !seen.insert(i) {
+                    continue;
+                }
+                let it = &self.items[i];
+                if it.is_dir {
+                    pending.extend(it.children.iter().copied());
+                } else if it.change_stats.is_none()
+                    && self.statistics_failures.get(i).copied().flatten().is_none()
+                    && folder::statistics_candidate(it, self.n(), self.statistics_method(), false)
+                {
+                    rows.push(i);
+                    added += 1;
+                    if added >= 16 {
+                        break;
+                    }
+                }
+            }
+            if added == 0 {
+                self.statistics_descendant_exhausted.extend(roots);
+            }
+            self.start_statistics(rows, false, ui.ctx());
+            self.start_filtered_statistics(fc.change_filter, ui.ctx());
         }
 
         // confirmation dialog
@@ -7015,6 +9238,15 @@ impl FolderView {
                 self.workspace.current = Some(self.items[i].rel_path());
             }
         }
+        // The status bar was drawn before the keys moved the cursor: draw it again, so it
+        // tells of the row the cursor is on now.
+        if self
+            .cursor_stats
+            .as_ref()
+            .is_some_and(|known| known.0 .0 != self.cursor_item())
+        {
+            ui.ctx().request_repaint();
+        }
         result
     }
 }
@@ -7072,9 +9304,151 @@ pub(crate) fn navigation_bench(roots: &[PathBuf]) -> String {
     )
 }
 
+/// How the Changes column runs in [`statistics_bench`].
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatisticsBench {
+    /// The column hidden: what a folder compare costs without the feature.
+    Hidden,
+    /// The default policy: the rows on screen are measured as they are drawn.
+    Visible,
+    /// Every changed file measured on request, the list drawn meanwhile.
+    All,
+}
+
+/// The folders of `roots` compared and drawn in a 1400 × 900 window frame after frame, with
+/// the Changes column as `mode` has it, until no statistics work is left. Reports how many
+/// files were measured, how long that took, and the median and 95th percentile frame times.
+#[cfg(test)]
+pub(crate) fn statistics_bench(roots: &[PathBuf], mode: StatisticsBench) -> String {
+    let mut cfg = Config::default();
+    cfg.folder_columns.changes = mode != StatisticsBench::Hidden;
+    cfg.folder_columns.statistics_policy = match mode {
+        StatisticsBench::All => StatisticsPolicy::Manual,
+        _ => StatisticsPolicy::Visible,
+    };
+    let display = roots.iter().map(|r| r.display().to_string()).collect();
+    let started = Instant::now();
+    let mut v = FolderView::new(roots.to_vec(), display, Vec::new(), "", &[], &cfg);
+    while v.running.is_some() {
+        std::thread::sleep(Duration::from_millis(2));
+        v.poll();
+    }
+    let compared = started.elapsed();
+    let ctx = egui::Context::default();
+    let colors = theme::colors(false);
+    if mode == StatisticsBench::All {
+        v.request_statistics(v.statistics_candidates(), &ctx);
+    }
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(1400.0, 900.0),
+        )),
+        ..Default::default()
+    };
+    // Frames while statistics work runs, and after it until 20 frames in a row have none:
+    // the busy ones say what the work costs a frame, the idle ones what the list costs.
+    let (mut busy_frames, mut idle_frames, mut idle) = (Vec::new(), Vec::new(), 0);
+    let started = Instant::now();
+    let mut worked = Duration::ZERO;
+    while idle < 20 && started.elapsed() < Duration::from_secs(300) {
+        let frame = Instant::now();
+        let mut output = ctx.run_ui(input(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                v.ui(ui, &cfg, &colors, &[]);
+            });
+        });
+        output.textures_delta.clear();
+        let took = frame.elapsed();
+        let busy = v.statistics_job.is_some()
+            || !v.statistics_queue.rows.is_empty()
+            || v.statistics_publish.is_some();
+        if busy {
+            busy_frames.push(took);
+            worked = started.elapsed();
+            idle = 0;
+            std::thread::sleep(Duration::from_millis(1));
+        } else {
+            idle_frames.push(took);
+            idle += 1;
+        }
+    }
+    let changed: Vec<_> = v
+        .items
+        .iter()
+        .filter(|it| !it.is_dir && it.status == CmpStatus::Different)
+        .collect();
+    let measured = changed
+        .iter()
+        .filter(|it| it.change_stats.is_some())
+        .count();
+    let describe = |frames: &mut Vec<Duration>| -> String {
+        if frames.is_empty() {
+            return "none".into();
+        }
+        frames.sort();
+        let at = |q: f64| frames[((frames.len() - 1) as f64 * q).round() as usize];
+        format!(
+            "{}, median {:.2} ms, p95 {:.2} ms",
+            frames.len(),
+            at(0.5).as_secs_f64() * 1000.0,
+            at(0.95).as_secs_f64() * 1000.0
+        )
+    };
+    format!(
+        "{measured} of {} changed files measured in {} ms; busy frames {}; idle frames {}; compare {} ms",
+        changed.len(),
+        worked.as_millis(),
+        describe(&mut busy_frames),
+        describe(&mut idle_frames),
+        compared.as_millis()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::folder_statistics::ThreeWayStats;
+
+    #[test]
+    fn the_room_a_step_leaves_widens_the_changes_heading_first_then_the_others_from_the_left() {
+        // Columns of 100, 60, 50 and 50 at the step, 260 in all, whose headings need 0, 90, 80
+        // and 70: the third, Changes, lacks 30, the second 30 and the last 20.
+        let at_step = [100.0, 60.0, 50.0, 50.0];
+        let needs = [0.0, 90.0, 80.0, 70.0];
+        let changes = [false, false, true, false];
+        assert_eq!(
+            whole_headings(&at_step, &needs, &changes, 290.0),
+            (0b0100, vec![100.0, 60.0, 80.0, 50.0]),
+            "30 to give: Changes takes it"
+        );
+        assert_eq!(
+            whole_headings(&at_step, &needs, &changes, 320.0),
+            (0b0110, vec![100.0, 90.0, 80.0, 50.0]),
+            "60: then the second, from the left"
+        );
+        assert_eq!(
+            whole_headings(&at_step, &needs, &changes, 315.0),
+            (0b1100, vec![100.0, 60.0, 80.0, 70.0]),
+            "55: the second lacks more than the 25 left, the last does not"
+        );
+        assert_eq!(
+            whole_headings(&at_step, &needs, &changes, 285.0),
+            (0b1000, vec![100.0, 60.0, 50.0, 70.0]),
+            "25: too little for Changes, which the last's heading does not wait on"
+        );
+        assert_eq!(
+            whole_headings(&at_step, &needs, &changes, 260.0),
+            (0, at_step.to_vec()),
+            "none: the step's widths stand"
+        );
+        assert_eq!(
+            whole_headings(&at_step, &needs, &changes, 400.0),
+            (0b1110, vec![100.0, 90.0, 80.0, 70.0]),
+            "plenty: the first, which needs nothing more, is left alone"
+        );
+    }
 
     fn item(name: &str, is_dir: bool, exists: [bool; 3], status: CmpStatus) -> DirItem {
         DirItem {
@@ -7093,7 +9467,1464 @@ mod tests {
             parent: None,
             children: Vec::new(),
             byte_sha256: [None, None, None],
+            change_stats: None,
         }
+    }
+
+    #[test]
+    fn folder_statistics_dock_reuses_exact_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().join("left"), dir.path().join("right")];
+        for root in &roots {
+            std::fs::create_dir(root).unwrap();
+        }
+        std::fs::write(roots[0].join("a.txt"), "same\nold\n").unwrap();
+        std::fs::write(roots[1].join("a.txt"), "same\nnew\n").unwrap();
+        let cfg = Config::default();
+        let opts = cfg.comparison_options();
+        let items = Scanner {
+            roots: &roots,
+            filter: &FileFilter::default(),
+            fopts: &FolderOptions::default(),
+            dopts: &opts,
+            progress: &Progress::default(),
+        }
+        .run();
+        let it = &items[0];
+        let basis = Basis::of(&FolderOptions::default(), &opts);
+        let full = Some(CompareMethod::FullContents);
+        let (_, metric) = load_dock_view(it, &roots, &cfg, &opts, full).unwrap();
+        let metric = metric.unwrap();
+        assert_eq!(metric.stats.two_way().unwrap().percent(), "50%");
+        // Recorded as the preview's, under the listing's method and options, from its sides.
+        assert_eq!(metric.provenance.origin, Origin::Preview);
+        assert!(metric.holds_for(it, basis));
+        // A preview comparing under other options records those, which the listing refuses.
+        let other = Config {
+            diff: DiffOptions {
+                ignore_case: !opts.ignore_case,
+                ..cfg.diff.clone()
+            },
+            ..cfg.clone()
+        };
+        let other_opts = other.comparison_options();
+        let (_, metric) = load_dock_view(it, &roots, &other, &other_opts, full).unwrap();
+        let metric = metric.unwrap();
+        assert!(!metric.holds_for(it, basis));
+        assert!(metric.holds_for(it, Basis::of_text(CompareMethod::FullContents, &other_opts)));
+        let (_, metric) = load_dock_view(it, &roots, &cfg, &opts, None).unwrap();
+        assert!(metric.is_none());
+        std::fs::write(roots[1].join("a.txt"), "same\nbad\n").unwrap();
+        let (_, metric) = load_dock_view(it, &roots, &cfg, &opts, full).unwrap();
+        assert!(metric.is_none());
+    }
+
+    #[test]
+    fn folder_statistics_preview_values_land_only_under_the_listings_options() {
+        let (_dir, mut v) = statistics_view(1, StatisticsPolicy::Visible);
+        let mut cfg = Config {
+            folder_file_pane: true,
+            ..Config::default()
+        };
+        cfg.folder_columns.statistics_policy = StatisticsPolicy::Visible;
+        v.rebuild_visible(&cfg);
+        let i = (0..v.items.len()).find(|&i| !v.items[i].is_dir).unwrap();
+        // Visible measures nothing during the scan: the preview is the first to.
+        assert!(v.items[i].change_stats.is_none() && v.can_reuse_statistics());
+        v.cursor = v.visible.iter().position(|&row| row == i);
+        let ctx = egui::Context::default();
+        let started = Instant::now();
+        while !matches!(v.dock, Some((_, Dock::Ready(..)))) {
+            assert!(started.elapsed() < Duration::from_secs(20), "never docked");
+            v.update_dock(&ctx, &cfg);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let landed = v.items[i].change_stats.clone().unwrap();
+        assert_eq!(landed.provenance.origin, Origin::Preview);
+        assert!(landed.holds_for(&v.items[i], v.statistics_basis()));
+        // A preview's value measured under other options is not taken; the listing's is.
+        let land = |v: &mut FolderView, basis: Basis| {
+            v.items[i].change_stats = None;
+            let measured = basis.measured(landed.stats.clone(), &v.items[i], Origin::Preview);
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(Ok((None, Some(Arc::new(measured))))).unwrap();
+            v.dock = Some((i, Dock::Loading(rx)));
+            v.update_dock(&ctx, &cfg);
+            v.items[i].change_stats.clone()
+        };
+        let mut other = v.dopts.clone();
+        other.ignore_case = !other.ignore_case;
+        assert_eq!(
+            land(&mut v, Basis::of_text(CompareMethod::FullContents, &other)),
+            None
+        );
+        let basis = v.statistics_basis();
+        assert_eq!(land(&mut v, basis), Some(landed));
+    }
+
+    #[test]
+    fn folder_statistics_reused_batch_rejects_mismatched_options_and_stale_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().join("left"), dir.path().join("right")];
+        for root in &roots {
+            std::fs::create_dir(root).unwrap();
+        }
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(roots[0].join(name), "same\nold\n").unwrap();
+            std::fs::write(roots[1].join(name), "same\nnew\n").unwrap();
+        }
+        let cfg = Config::default();
+        let mut v = FolderView::new(
+            roots.to_vec(),
+            vec!["left".into(), "right".into()],
+            Vec::new(),
+            "",
+            &[],
+            &cfg,
+        );
+        while v.running.is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+            v.poll();
+        }
+        let opts = v.dopts.clone();
+        let basis = v.statistics_basis();
+        let mut results = v.items.clone();
+        for it in &mut results {
+            let (_, metric) = load_dock_view(it, &roots, &cfg, &opts, Some(basis.method)).unwrap();
+            assert!(metric.is_some());
+            it.change_stats = metric;
+        }
+        // The same values, recorded as measured under other options, another method, or
+        // from other sides than the rows list: none is taken.
+        let mut mismatch = opts.clone();
+        mismatch.ignore_case = !opts.ignore_case;
+        let others = [
+            Basis {
+                options: crate::core::folder_statistics::options_digest(false, &mismatch),
+                ..basis
+            },
+            Basis {
+                method: CompareMethod::QuickContents,
+                ..basis
+            },
+        ];
+        for other in others {
+            assert_ne!(other, basis);
+            let elsewhere = results
+                .iter()
+                .cloned()
+                .map(|mut it| {
+                    let stats = it.change_stats.take().unwrap().stats.clone();
+                    it.change_stats = Some(Arc::new(other.measured(stats, &it, Origin::Preview)));
+                    it
+                })
+                .collect();
+            v.accept_reused_statistics(&roots, elsewhere);
+            assert!(v.items.iter().all(|it| it.change_stats.is_none()));
+        }
+        let moved = results
+            .iter()
+            .cloned()
+            .map(|mut it| {
+                let stats = it.change_stats.take().unwrap().stats.clone();
+                it.change_stats = Some(Arc::new(basis.measured_from(stats, 0, Origin::Preview)));
+                it
+            })
+            .collect();
+        v.accept_reused_statistics(&roots, moved);
+        assert!(v.items.iter().all(|it| it.change_stats.is_none()));
+        std::fs::write(roots[1].join("b.txt"), "different size\n").unwrap();
+        v.accept_reused_statistics(&roots, results);
+        assert_eq!(
+            v.items
+                .iter()
+                .find(|it| it.name == "a.txt")
+                .unwrap()
+                .statistics()
+                .unwrap()
+                .two_way()
+                .unwrap()
+                .percent(),
+            "50%"
+        );
+        assert!(v
+            .items
+            .iter()
+            .find(|it| it.name == "b.txt")
+            .unwrap()
+            .change_stats
+            .is_none());
+    }
+
+    #[test]
+    fn folder_statistics_three_way_draws_two_independent_left_aligned_bars() {
+        let ctx = egui::Context::default();
+        let mut it = item("file", false, [true, true, true], CmpStatus::Different);
+        let metric = |changed| ChangeStats {
+            unit: Unit::Lines,
+            changed,
+            total: 100,
+            blocks: None,
+            breakdown: None,
+        };
+        it.change_stats = Some(Measured::test(FileStatistics::ThreeWay(Box::new(
+            ThreeWayStats {
+                left: Some(metric(20)),
+                right: Some(metric(75)),
+                conflicts: Some(1),
+            },
+        ))));
+        let mut edge = 0.0;
+        let mut border = egui::Color32::TRANSPARENT;
+        let mut sides = [egui::Color32::TRANSPARENT; 2];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                border = widgets::pal(ui).border;
+                sides = [widgets::side_color(ui, 0, 3), widgets::side_color(ui, 2, 3)];
+                ui.allocate_ui_with_layout(
+                    vec2(250.0, 26.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        edge = ui.max_rect().left();
+                        let colors = theme::colors(false);
+                        let style = StatsStyle {
+                            method: CompareMethod::FullContents,
+                            show_counts: true,
+                            stacked: false,
+                            colors: &colors,
+                            selected: false,
+                        };
+                        draw_three_way_stats(
+                            ui,
+                            three_way_metrics(&it, CompareMethod::FullContents),
+                            None,
+                            &style,
+                            String::new,
+                        );
+                    },
+                );
+            });
+        });
+        output.textures_delta.clear();
+        let shapes: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) if (r.rect.height() - 5.0).abs() < 0.1 => Some(r),
+                _ => None,
+            })
+            .collect();
+        let tracks: Vec<_> = shapes.iter().filter(|r| r.fill == border).collect();
+        assert_eq!(tracks.len(), 2);
+        for (i, fraction) in [0.2, 0.75].into_iter().enumerate() {
+            let track = tracks[i].rect;
+            let fill = shapes
+                .iter()
+                .find(|r| r.fill == sides[i] && (r.rect.top() - track.top()).abs() < 0.1)
+                .unwrap()
+                .rect;
+            assert!((track.left() - edge).abs() < 0.1);
+            assert!((fill.left() - edge).abs() < 0.1);
+            assert!((fill.width() / track.width() - fraction).abs() < 0.01);
+        }
+        assert!(tracks[0].rect.bottom() < tracks[1].rect.top());
+    }
+
+    #[test]
+    fn folder_statistics_three_way_labels_narrow_before_they_clip() {
+        let labels = [
+            "20% / 75% · !1".to_string(),
+            "20% / 75%".into(),
+            "20%/75%".into(),
+        ];
+        // Widest first, normal size before small, the shortest truncated as the last resort.
+        assert_eq!(fit_label(&labels, |_, _| true), (labels[0].clone(), false));
+        assert_eq!(
+            fit_label(&labels, |l, _| l.len() < 12),
+            (labels[1].clone(), false)
+        );
+        assert_eq!(
+            fit_label(&labels, |l, small| small && !l.contains(' ')),
+            (labels[2].clone(), true)
+        );
+        assert_eq!(fit_label(&labels, |_, _| false), (labels[2].clone(), true));
+
+        let ctx = egui::Context::default();
+        let colors = theme::colors(false);
+        let metric = |changed| ChangeStats {
+            unit: Unit::Lines,
+            changed,
+            total: 100,
+            blocks: None,
+            breakdown: None,
+        };
+        let metrics = (Some(metric(20)), Some(metric(75)), Some(1));
+        let mut cells = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                cells.clear();
+                for width in [250.0, 90.0, 60.0] {
+                    ui.allocate_ui_with_layout(
+                        vec2(width, 26.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            cells.push(ui.max_rect());
+                            let style = StatsStyle {
+                                method: CompareMethod::FullContents,
+                                show_counts: true,
+                                stacked: false,
+                                colors: &colors,
+                                selected: false,
+                            };
+                            draw_three_way_stats(ui, metrics, None, &style, String::new);
+                        },
+                    );
+                }
+            });
+        });
+        output.textures_delta.clear();
+        // A truncated galley keeps its whole text and says it was cut.
+        let texts: Vec<(String, egui::Rect)> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => {
+                    assert!(!t.galley.elided, "{} is cut", t.galley.text());
+                    Some((
+                        t.galley.text().to_owned(),
+                        shape.shape.visual_bounding_rect(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), cells.len(), "{texts:?}");
+        assert_eq!(texts[0].0, "20% / 75% · !1");
+        for ((text, rect), cell) in texts.iter().zip(&cells) {
+            assert!(!text.contains('…'), "{text} is cut at {cell:?}");
+            assert!(text.contains("20%") && text.contains("75%"), "{text}");
+            assert!(
+                rect.left() >= cell.left() - 0.5 && rect.right() <= cell.right() + 0.5,
+                "{text} at {rect:?} leaves {cell:?}"
+            );
+        }
+        assert!(!texts[2].0.contains('!'), "{}", texts[2].0);
+    }
+
+    #[test]
+    fn folder_statistics_three_way_directory_aggregates_each_side_independently() {
+        let mut items = vec![
+            item("dir", true, [true; 3], CmpStatus::Different),
+            item("a.txt", false, [true; 3], CmpStatus::Different),
+            item("b.txt", false, [true; 3], CmpStatus::Different),
+        ];
+        let metric = |changed, total| ChangeStats {
+            unit: Unit::Lines,
+            changed,
+            total,
+            blocks: None,
+            breakdown: None,
+        };
+        for (i, (l, r)) in [
+            (metric(2, 10), metric(8, 10)),
+            (metric(1, 20), metric(4, 20)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            items[i + 1].parent = Some(0);
+            items[i + 1].size = [Some(10); 3];
+            items[i + 1].change_stats = Some(Measured::test(FileStatistics::ThreeWay(Box::new(
+                ThreeWayStats {
+                    left: Some(l),
+                    right: Some(r),
+                    conflicts: None,
+                },
+            ))));
+        }
+        let side = |items: &[DirItem], right| {
+            directory_statistics(items, true, CompareMethod::FullContents, 3, right)[0]
+        };
+        assert_eq!(side(&items, false).unwrap().percent(), "10%");
+        assert_eq!(side(&items, true).unwrap().percent(), "40%");
+        items[2].change_stats = Some(Measured::test(FileStatistics::ThreeWay(Box::new(
+            ThreeWayStats {
+                left: Some(metric(1, 20)),
+                right: None,
+                conflicts: None,
+            },
+        ))));
+        assert_eq!(side(&items, false).unwrap().percent(), "10%");
+        assert!(side(&items, true).is_none());
+    }
+
+    #[test]
+    fn folder_statistics_bars_start_at_the_left_edge_of_each_cell() {
+        let ctx = egui::Context::default();
+        let colors = theme::colors(false);
+        let it = item("file", false, [true, true, false], CmpStatus::Different);
+        let mut left_edges = Vec::new();
+        let mut border = egui::Color32::TRANSPARENT;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                left_edges.clear();
+                border = widgets::pal(ui).border;
+                for (width, changed, blocks) in [(220.0, 5, 1), (220.0, 100, 23), (100.0, 25, 1)] {
+                    ui.allocate_ui_with_layout(
+                        vec2(width, 24.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            left_edges.push(ui.max_rect().left());
+                            let style = StatsStyle {
+                                method: CompareMethod::FullContents,
+                                show_counts: true,
+                                stacked: false,
+                                colors: &colors,
+                                selected: false,
+                            };
+                            draw_change_stats(
+                                ui,
+                                &it,
+                                ChangeStats {
+                                    unit: Unit::Lines,
+                                    changed,
+                                    total: 100,
+                                    blocks: Some(blocks),
+                                    breakdown: None,
+                                },
+                                &style,
+                            );
+                        },
+                    );
+                }
+            });
+        });
+        output.textures_delta.clear();
+        let bars: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) if r.fill == border && (r.rect.height() - 7.0).abs() < 0.1 => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), left_edges.len());
+        for (bar, left) in bars.iter().zip(left_edges) {
+            assert!(
+                (bar.left() - left).abs() < 0.1,
+                "bar {bar:?} must begin at {left}"
+            );
+        }
+    }
+
+    #[test]
+    fn folder_statistics_aggregate_directory_content_magnitudes() {
+        let mut items = vec![
+            item("root", true, [true, true, false], CmpStatus::Different),
+            item("nested", true, [true, true, false], CmpStatus::Different),
+            item("large", false, [true, true, false], CmpStatus::Different),
+            item("small", false, [true, true, false], CmpStatus::Different),
+            item("same", false, [true, true, false], CmpStatus::Identical),
+        ];
+        items[1].parent = Some(0);
+        for (i, (changed, total)) in [(10, 100), (1, 1), (0, 9)].into_iter().enumerate() {
+            let it = &mut items[i + 2];
+            it.parent = Some(if i < 2 { 1 } else { 0 });
+            it.size = [Some(total * 10), Some(total * 10), None];
+            it.change_stats = Some(Measured::test(FileStatistics::TwoWay(ChangeStats {
+                unit: Unit::Lines,
+                changed,
+                total,
+                blocks: None,
+                breakdown: None,
+            })));
+        }
+        let stats = |items: &[DirItem], complete| {
+            directory_statistics(items, complete, CompareMethod::FullContents, 2, false)
+        };
+        let metric = stats(&items, true)[0].unwrap();
+        assert_eq!((metric.changed, metric.total), (11, 110));
+        assert_eq!(metric.percent(), "10%");
+        assert_eq!(stats(&items, true)[1].unwrap().percent(), "11%");
+        items[4].change_stats = None; // Equal without exact line count: size-weighted fallback.
+        let metric = stats(&items, true)[0].unwrap();
+        assert_eq!(metric.unit, Unit::FolderMagnitude);
+        assert_eq!(metric.percent(), "10%");
+        assert!(stats(&items, false)[0].is_none());
+        items[3].change_stats = None; // An unknown changed file is not a zero.
+        assert!(stats(&items, true)[0].is_none());
+        items[3].status = CmpStatus::Error;
+        assert!(stats(&items, true)[0].is_none());
+    }
+
+    #[test]
+    fn metadata_equality_is_not_a_content_metric() {
+        let it = item("file", false, [true, true, false], CmpStatus::Identical);
+        assert!(displayed_metric(&it, None, CompareMethod::Size, 2).is_none());
+        assert_eq!(
+            displayed_metric(&it, None, CompareMethod::QuickContents, 2)
+                .unwrap()
+                .percent(),
+            "0%"
+        );
+        assert!(displayed_metric(&it, None, CompareMethod::DateSize, 2).is_none());
+    }
+
+    /// A finished two-way comparison of `files` changed files, half their lines each.
+    fn statistics_view(files: usize, policy: StatisticsPolicy) -> (tempfile::TempDir, FolderView) {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().join("left"), dir.path().join("right")];
+        for root in &roots {
+            std::fs::create_dir(root).unwrap();
+        }
+        for i in 0..files {
+            std::fs::write(roots[0].join(format!("{i:03}.txt")), "same\nold\n").unwrap();
+            std::fs::write(roots[1].join(format!("{i:03}.txt")), "same\nnew\n").unwrap();
+        }
+        let mut cfg = Config::default();
+        cfg.folder_columns.statistics_policy = policy;
+        let mut v = FolderView::new(
+            roots.to_vec(),
+            vec!["left".into(), "right".into()],
+            Vec::new(),
+            "",
+            &[],
+            &cfg,
+        );
+        while v.running.is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+            v.poll();
+        }
+        (dir, v)
+    }
+
+    fn finish_statistics(v: &mut FolderView, ctx: &egui::Context) {
+        let started = Instant::now();
+        while v.statistics_job.is_some() || !v.statistics_queue.rows.is_empty() {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "statistics never finished"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            v.poll_statistics();
+            v.pump_statistics(ctx);
+        }
+    }
+
+    #[test]
+    fn folder_statistics_explicit_requests_queue_rather_than_refuse() {
+        let ctx = egui::Context::default();
+        let (_dir, mut v) = statistics_view(40, StatisticsPolicy::Manual);
+        let rows = v.statistics_candidates();
+        assert_eq!(rows.len(), 40);
+        assert!(v.items.iter().all(|it| it.change_stats.is_none()));
+        v.request_statistics(rows[..10].to_vec(), &ctx);
+        assert!(v.statistics_job.as_ref().is_some_and(|job| job.manual));
+        // Asked again while the first batch runs: queued once, never refused or doubled.
+        v.request_statistics(rows.clone(), &ctx);
+        assert_eq!(v.statistics_request_progress().unwrap().1, 40);
+        finish_statistics(&mut v, &ctx);
+        assert!(
+            v.statistics_request_progress().is_none(),
+            "the strip goes away"
+        );
+        assert!(v.items.iter().all(|it| it
+            .statistics()
+            .and_then(FileStatistics::two_way)
+            .is_some_and(|m| m.percent() == "50%")));
+    }
+
+    #[test]
+    fn folder_statistics_cancel_keeps_measured_rows_and_pauses_until_resumed() {
+        let ctx = egui::Context::default();
+        let (_dir, mut v) = statistics_view(40, StatisticsPolicy::Visible);
+        let rows = v.statistics_candidates();
+        v.request_statistics(rows, &ctx);
+        v.cancel_statistics_request();
+        assert!(v.statistics_paused);
+        assert!(v.statistics_request_progress().is_none());
+        finish_statistics(&mut v, &ctx);
+        // What the batch measured before Cancel is valid; nothing is recorded as failed,
+        // so a canceled row is measured again later.
+        assert!(
+            v.items
+                .iter()
+                .filter(|it| it.change_stats.is_some())
+                .count()
+                <= STATISTICS_BATCH
+        );
+        assert!(v.statistics_failures.iter().all(Option::is_none));
+        assert_eq!(
+            v.statistics_state(),
+            Some(tr("folder.stats_paused").to_string())
+        );
+        assert!(
+            v.start_statistics([0], false, &ctx).is_none(),
+            "automatic work paused"
+        );
+        v.resume_statistics();
+        assert!(v.statistics_state().is_none());
+        assert!(v
+            .start_statistics(v.statistics_candidates(), false, &ctx)
+            .is_some());
+        finish_statistics(&mut v, &ctx);
+    }
+
+    #[test]
+    fn folder_statistics_a_new_request_after_cancel_counts_and_measures_afresh() {
+        let ctx = egui::Context::default();
+        let (_dir, mut v) = statistics_view(40, StatisticsPolicy::Manual);
+        let rows = v.statistics_candidates();
+        v.request_statistics(rows.clone(), &ctx);
+        v.cancel_statistics_request();
+        // Asked again before the canceled batch is collected: its rows are not taken as
+        // already measured, and its late completion does not count toward this request.
+        v.request_statistics(rows, &ctx);
+        assert_eq!(v.statistics_request_progress(), Some((0, 40)));
+        finish_statistics(&mut v, &ctx);
+        assert!(v.statistics_request_progress().is_none());
+        assert!(v.items.iter().all(|it| it.change_stats.is_some()));
+    }
+
+    #[test]
+    fn folder_statistics_a_failed_recalculation_keeps_a_valid_value() {
+        let ctx = egui::Context::default();
+        let (_dir, mut v) = statistics_view(2, StatisticsPolicy::Manual);
+        let measured = Measured::test(FileStatistics::TwoWay(ChangeStats {
+            unit: Unit::ExtractedLines,
+            changed: 1,
+            total: 8,
+            blocks: Some(1),
+            breakdown: None,
+        }));
+        v.items[0].change_stats = Some(measured.clone());
+        // As a converted document's Recalculate reports: unsupported, the files unchanged.
+        let results = vec![
+            (
+                0,
+                v.items[0].clone(),
+                Err(folder::StatisticsFailure::Unsupported),
+            ),
+            (
+                1,
+                v.items[1].clone(),
+                Err(folder::StatisticsFailure::Unsupported),
+            ),
+        ];
+        v.statistics_job = Some(Box::new(StatisticsJob {
+            rows: vec![0, 1],
+            manual: true,
+            generation: v.statistics_generation,
+            request: v.statistics_queue.request,
+            ctx: ctx.clone(),
+            abort: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(AtomicUsize::new(2)),
+            handle: Some(std::thread::spawn(move || results)),
+        }));
+        finish_statistics(&mut v, &ctx);
+        assert_eq!(v.items[0].change_stats, Some(measured));
+        assert_eq!(v.statistics_failures[0], None);
+        assert_eq!(
+            v.statistics_failures[1],
+            Some(folder::StatisticsFailure::Unsupported)
+        );
+    }
+
+    #[test]
+    fn folder_statistics_three_way_deletions_and_proven_sides_complete_folder_totals() {
+        let metric = |changed| ChangeStats {
+            unit: Unit::Lines,
+            changed,
+            total: 10,
+            blocks: None,
+            breakdown: None,
+        };
+        let mut items = vec![
+            item("dir", true, [true; 3], CmpStatus::Different),
+            // Changed on Right only: the scan proved Left equals Base.
+            item("a.txt", false, [true; 3], CmpStatus::Different),
+            // Deleted on Right, Base to Left measured on request.
+            item("b.txt", false, [true, true, false], CmpStatus::Unique),
+            // Unreadable, and only on Right: not part of Base to Left.
+            item("c.txt", false, [false, false, true], CmpStatus::Error),
+        ];
+        for it in &mut items[1..] {
+            it.parent = Some(0);
+            it.size = [Some(10); 3];
+        }
+        items[1].diff_side = Some(2);
+        let left = |items: &[DirItem]| {
+            directory_statistics(items, true, CompareMethod::FullContents, 3, false)[0]
+        };
+        assert!(left(&items).is_none(), "b.txt not measured yet");
+        items[2].change_stats = Some(Measured::test(FileStatistics::ThreeWay(Box::new(
+            ThreeWayStats {
+                left: Some(metric(5)),
+                right: None,
+                conflicts: None,
+            },
+        ))));
+        assert_eq!(left(&items).unwrap().percent(), "25%");
+        assert_eq!(
+            three_way_metrics(&items[1], CompareMethod::FullContents).0,
+            Some(ChangeStats::verified_equal())
+        );
+        assert!(three_way_metrics(&items[1], CompareMethod::Size)
+            .0
+            .is_none());
+        assert!(
+            directory_statistics(&items, true, CompareMethod::FullContents, 3, true)[0].is_none(),
+            "the unreadable Right file still blocks Base to Right"
+        );
+    }
+
+    #[test]
+    fn folder_statistics_of_a_replaced_listing_are_never_published() {
+        let ctx = egui::Context::default();
+        let (_dir, mut v) = statistics_view(4, StatisticsPolicy::Manual);
+        let rows = v.statistics_candidates();
+        v.request_statistics(rows, &ctx);
+        // As a new comparison or file operation does, before the batch is collected.
+        v.invalidate_statistics();
+        while v
+            .statistics_job
+            .as_ref()
+            .is_some_and(|job| !job.handle.as_ref().is_some_and(JoinHandle::is_finished))
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        v.poll_statistics();
+        assert!(v.statistics_job.is_none());
+        assert!(v.items.iter().all(|it| it.change_stats.is_none()));
+    }
+
+    #[test]
+    fn folder_statistics_use_the_listed_comparison_options() {
+        let (_dir, mut v) = statistics_view(1, StatisticsPolicy::Manual);
+        // Chosen for the next comparison: the listed rows were still compared by contents.
+        v.set_method(CompareMethod::Size);
+        assert_eq!(v.statistics_method(), CompareMethod::FullContents);
+        assert_eq!(v.statistics_candidates().len(), 1);
+    }
+
+    #[test]
+    fn folder_statistics_of_the_cursor_row_are_told_in_the_status_bar() {
+        let ctx = egui::Context::default();
+        let (_dir, mut v) = statistics_view(2, StatisticsPolicy::Manual);
+        let mut cfg = Config::default();
+        cfg.folder_columns.statistics_policy = StatisticsPolicy::Manual;
+        v.rebuild_visible(&cfg);
+        let file = v.visible.iter().position(|&i| !v.items[i].is_dir).unwrap();
+        v.cursor = Some(file);
+        let changes = tr("col.changes");
+        v.update_cursor_statistics(&cfg);
+        let detail = v.status_detail();
+        assert!(
+            detail.contains(&label_value(changes, tr("folder.stats_not_calculated"))),
+            "{detail}"
+        );
+        let rows = v.statistics_candidates();
+        v.request_statistics(rows, &ctx);
+        v.update_cursor_statistics(&cfg);
+        let detail = v.status_detail();
+        assert!(
+            detail.contains(&label_value(changes, tr("folder.stats_calculating")))
+                || detail.contains(&label_value(changes, tr("folder.stats_queued"))),
+            "{detail}"
+        );
+        // Results landing change what it says, with the listing not yet rebuilt.
+        let list_gen = v.list_gen;
+        finish_statistics(&mut v, &ctx);
+        assert_eq!(v.list_gen, list_gen);
+        v.update_cursor_statistics(&cfg);
+        let detail = v.status_detail();
+        assert!(detail.contains(&format!("{changes}: ")), "{detail}");
+        assert!(
+            detail.contains("50%") && detail.contains("(1/2)"),
+            "{detail}"
+        );
+        // Hidden with the column.
+        cfg.folder_columns.changes = false;
+        v.update_cursor_statistics(&cfg);
+        assert!(!v.status_detail().contains(&format!("{changes}: ")));
+    }
+
+    #[test]
+    fn folder_statistics_without_folder_totals_keep_folders_of_matching_files() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().join("left"), dir.path().join("right")];
+        for root in &roots {
+            std::fs::create_dir_all(root.join("sub")).unwrap();
+        }
+        std::fs::write(roots[0].join("sub/a.txt"), "same\nold\n").unwrap();
+        std::fs::write(roots[1].join("sub/a.txt"), "same\nnew\n").unwrap();
+        let mut cfg = Config::default();
+        cfg.folder_columns.statistics_policy = StatisticsPolicy::Manual;
+        let mut v = FolderView::new(
+            roots.to_vec(),
+            vec!["left".into(), "right".into()],
+            Vec::new(),
+            "",
+            &[],
+            &cfg,
+        );
+        while v.running.is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+            v.poll();
+        }
+        let rows = v.statistics_candidates();
+        v.request_statistics(rows, &ctx);
+        finish_statistics(&mut v, &ctx);
+        let sub = v.items.iter().position(|it| it.is_dir).unwrap();
+        v.rebuild_visible(&cfg);
+        assert_eq!(
+            v.row_metric(sub).map(ChangeStats::percent).as_deref(),
+            Some("50%")
+        );
+        cfg.folder_columns.directory_changes = false;
+        cfg.folder_columns.change_filter = ChangeFilter::Ten;
+        v.rebuild_visible(&cfg);
+        assert!(
+            v.directory_stats.is_empty(),
+            "no folder walk when totals are off"
+        );
+        assert!(v.row_metric(sub).is_none());
+        let visible = v.visibility(&cfg);
+        assert!(visible[sub], "the folder of a matching file stays listed");
+        cfg.folder_columns.change_filter = ChangeFilter::Unknown;
+        let visible = v.visibility(&cfg);
+        assert!(
+            !visible[sub],
+            "a folder without a total is not an unknown file"
+        );
+    }
+
+    #[test]
+    fn folder_statistics_end_with_the_tab_and_never_outlive_a_copy() {
+        let ctx = egui::Context::default();
+        // Closing the tab mid-request stops its worker at the next file.
+        let (_dir, mut v) = statistics_view(40, StatisticsPolicy::Manual);
+        v.request_statistics(v.statistics_candidates(), &ctx);
+        let abort = v.statistics_job.as_ref().unwrap().abort.clone();
+        drop(v);
+        assert!(abort.load(Ordering::Relaxed));
+
+        // A copy replaces the files measured: the request ends and late results are dropped.
+        let (_dir, mut v) = statistics_view(40, StatisticsPolicy::Manual);
+        let mut cfg = Config {
+            confirm_operations: false,
+            ..Config::default()
+        };
+        cfg.folder_columns.statistics_policy = StatisticsPolicy::Manual;
+        v.request_statistics(v.statistics_candidates(), &ctx);
+        let generation = v.statistics_generation;
+        let abort = v.statistics_job.as_ref().unwrap().abort.clone();
+        let first = v.items.iter().position(|it| it.name == "000.txt").unwrap();
+        v.selected = BTreeSet::from([first]);
+        v.request_op_copy(0, 1, &cfg);
+        assert!(abort.load(Ordering::Relaxed));
+        assert_ne!(v.statistics_generation, generation);
+        assert!(v.statistics_queue.rows.is_empty() && v.statistics_queue.total == 0);
+        finish_statistics(&mut v, &ctx);
+        while v.running.is_some() || v.file_job.is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+            v.poll();
+            v.poll_file_job();
+        }
+        let copied = v.items.iter().find(|it| it.name == "000.txt").unwrap();
+        assert!(
+            copied.change_stats.is_none() || copied.status == CmpStatus::Identical,
+            "no magnitude of the replaced file survives: {:?}",
+            copied.change_stats
+        );
+
+        // A refresh while a batch runs: the batch is dropped, the new listing starts unmeasured
+        // and the request can be made again.
+        let (_dir, mut v) = statistics_view(40, StatisticsPolicy::Manual);
+        v.request_statistics(v.statistics_candidates(), &ctx);
+        let generation = v.statistics_generation;
+        let abort = v.statistics_job.as_ref().unwrap().abort.clone();
+        v.start_compare();
+        assert!(abort.load(Ordering::Relaxed));
+        assert_ne!(v.statistics_generation, generation);
+        assert!(v.statistics_queue.rows.is_empty() && v.statistics_queue.total == 0);
+        while v.running.is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+            v.poll();
+        }
+        finish_statistics(&mut v, &ctx);
+        assert!(v.items.iter().all(|it| it.change_stats.is_none()));
+        v.request_statistics(v.statistics_candidates(), &ctx);
+        finish_statistics(&mut v, &ctx);
+        assert_eq!(
+            v.items
+                .iter()
+                .filter(|it| !it.is_dir && it.change_stats.is_some())
+                .count(),
+            40
+        );
+    }
+
+    #[test]
+    fn folder_statistics_of_several_tabs_share_the_workers_and_all_finish() {
+        let ctx = egui::Context::default();
+        let mut views: Vec<_> = (0..6)
+            .map(|_| statistics_view(20, StatisticsPolicy::Manual))
+            .collect();
+        for (_, v) in &mut views {
+            v.request_statistics(v.statistics_candidates(), &ctx);
+        }
+        let started = Instant::now();
+        while views
+            .iter()
+            .any(|(_, v)| v.statistics_job.is_some() || !v.statistics_queue.rows.is_empty())
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "never finished"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            for (_, v) in &mut views {
+                v.poll_statistics();
+                v.pump_statistics(&ctx);
+            }
+        }
+        for (_, v) in &views {
+            assert!(v
+                .items
+                .iter()
+                .filter(|it| !it.is_dir)
+                .all(|it| it.change_stats.is_some()));
+        }
+    }
+
+    #[test]
+    fn folder_statistics_never_read_remote_or_metadata_listings() {
+        let ctx = egui::Context::default();
+        let (_dir, mut v) = statistics_view(3, StatisticsPolicy::Visible);
+        v.remote_sides = vec![false, true];
+        v.request_statistics(v.statistics_candidates(), &ctx);
+        assert!(v.statistics_job.is_none() && v.statistics_queue.rows.is_empty());
+        let file = v.items.iter().position(|it| !it.is_dir).unwrap();
+        let it = v.items[file].clone();
+        assert_eq!(
+            v.statistics_reason(&it, file, StatisticsPolicy::Visible),
+            tr("folder.stats_remote")
+        );
+    }
+
+    #[test]
+    fn folder_statistics_keep_only_values_measured_under_the_listing() {
+        let ctx = egui::Context::default();
+        let (_dir, mut v) = statistics_view(3, StatisticsPolicy::Manual);
+        let files: Vec<usize> = (0..v.items.len()).filter(|&i| !v.items[i].is_dir).collect();
+        assert!(files.iter().all(|&i| v.items[i].change_stats.is_none()));
+        let basis = v.statistics_basis();
+        // A calculation records itself, under the listing's method and options.
+        let started = Instant::now();
+        while v.start_statistics([files[0]], true, &ctx).is_none() {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "no worker came free"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        finish_statistics(&mut v, &ctx);
+        let calculated = v.items[files[0]].change_stats.clone().unwrap();
+        assert_eq!(calculated.provenance.origin, Origin::Calculation);
+        assert!(calculated.holds_for(&v.items[files[0]], basis));
+        // Its tooltip says what measured it; a zero the verdict gives has only the method.
+        let stats = calculated.stats.two_way().unwrap();
+        let tip = change_tooltip(&v.items[files[0]], stats, CompareMethod::FullContents);
+        assert!(
+            tip.ends_with(&format!(
+                "{} · {}",
+                tr("method.full"),
+                tr("folder.stats_origin_calculation")
+            )),
+            "{tip}"
+        );
+        let mut equal = v.items[files[1]].clone();
+        equal.status = CmpStatus::Identical;
+        let tip = change_tooltip(
+            &equal,
+            ChangeStats::verified_equal(),
+            CompareMethod::FullContents,
+        );
+        assert!(tip.ends_with(tr("method.full")), "{tip}");
+        // A batch whose values were measured under other options, or from other sides than
+        // the rows list, publishes none of them.
+        let other = Basis {
+            options: basis.options ^ 1,
+            ..basis
+        };
+        let results: Vec<StatisticsResult> = [
+            (files[0], other, None),
+            (files[1], other, None),
+            (files[2], basis, Some(0)),
+        ]
+        .into_iter()
+        .map(|(i, under, source)| {
+            let item = v.items[i].clone();
+            let stats = calculated.stats.clone();
+            let measured = match source {
+                Some(source) => under.measured_from(stats, source, Origin::Calculation),
+                None => under.measured(stats, &item, Origin::Calculation),
+            };
+            (i, item, Ok(Arc::new(measured)))
+        })
+        .collect();
+        v.statistics_job = Some(Box::new(StatisticsJob {
+            rows: files.clone(),
+            manual: true,
+            generation: v.statistics_generation,
+            request: v.statistics_queue.request,
+            ctx: ctx.clone(),
+            abort: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            handle: Some(std::thread::spawn(move || results)),
+        }));
+        finish_statistics(&mut v, &ctx);
+        // Dropped: not a property of the file, so no failure either; a value already
+        // measured stays.
+        for &i in &files[1..] {
+            assert!(v.items[i].change_stats.is_none());
+            assert_eq!(v.statistics_failures[i], None);
+        }
+        assert_eq!(v.items[files[0]].change_stats, Some(calculated));
+    }
+
+    #[test]
+    fn folder_statistics_take_in_results_at_most_every_quarter_second_while_more_come() {
+        let ctx = egui::Context::default();
+        let (_dir, mut v) = statistics_view(40, StatisticsPolicy::Manual);
+        let mut cfg = Config::default();
+        cfg.folder_columns.statistics_policy = StatisticsPolicy::Manual;
+        v.update_visible(&ctx, &cfg);
+        let files: Vec<usize> = (0..v.items.len()).filter(|&i| !v.items[i].is_dir).collect();
+        // Automatic batches, as the rows drawn start them: run to the end and landed.
+        let land = |v: &mut FolderView, rows: &[usize]| {
+            let started = Instant::now();
+            while v.start_statistics(rows.to_vec(), false, &ctx).is_none() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(60),
+                    "no worker came free"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            while v
+                .statistics_job
+                .as_ref()
+                .is_some_and(|job| !job.handle.as_ref().unwrap().is_finished())
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            v.poll_statistics();
+            assert!(v.statistics_job.is_none() && v.statistics_queue.rows.is_empty());
+        };
+        let base = v.list_gen;
+        // A full batch: more will follow. Its results are the first, taken in at once.
+        land(&mut v, &files[..STATISTICS_BATCH]);
+        assert!(v.statistics_more);
+        v.update_visible(&ctx, &cfg);
+        assert_eq!(v.list_gen, base + 1, "the first results at once");
+        // The next full batch within a quarter second waits, nothing running though it is,
+        // and asks to be drawn again when it is due.
+        land(&mut v, &files[STATISTICS_BATCH..2 * STATISTICS_BATCH]);
+        v.statistics_published = Some(Instant::now());
+        let waiting = egui::Context::default();
+        let asked = waiting.has_requested_repaint();
+        v.update_visible(&waiting, &cfg);
+        assert_eq!(
+            v.list_gen,
+            base + 1,
+            "the next within a quarter second waits"
+        );
+        assert!(v.statistics_publish.is_some());
+        assert_ne!(v.totals_epoch, v.statistics_epoch);
+        assert!(asked || waiting.has_requested_repaint());
+        // Due: taken in.
+        v.statistics_published = Some(Instant::now() - STATISTICS_PUBLISH_EVERY);
+        v.update_visible(&ctx, &cfg);
+        assert_eq!(v.list_gen, base + 2);
+        assert_eq!(v.totals_epoch, v.statistics_epoch);
+        // A short batch is the last: taken in at once, however recent the one before.
+        land(&mut v, &files[2 * STATISTICS_BATCH..]);
+        assert!(!v.statistics_more);
+        v.statistics_published = Some(Instant::now());
+        v.update_visible(&ctx, &cfg);
+        assert_eq!(v.list_gen, base + 3);
+        assert!(v.statistics_publish.is_none());
+        assert!(files.iter().all(|&i| v.items[i].change_stats.is_some()));
+        // A new listing starts afresh.
+        v.invalidate_statistics();
+        assert!(v.statistics_published.is_none() && !v.statistics_more);
+    }
+
+    #[test]
+    fn folder_statistics_hold_a_sorted_list_still_under_the_pointer() {
+        let ctx = egui::Context::default();
+        let (_dir, mut v) = statistics_view(3, StatisticsPolicy::Manual);
+        let mut cfg = Config::default();
+        cfg.folder_columns.statistics_policy = StatisticsPolicy::Manual;
+        v.sort = (Col::Changes, false);
+        v.update_visible(&ctx, &cfg);
+        let names = |v: &FolderView| -> Vec<String> {
+            v.visible.iter().map(|&i| v.items[i].name.clone()).collect()
+        };
+        assert_eq!(names(&v), ["000.txt", "001.txt", "002.txt"]);
+        for (i, changed) in [(0, 1), (1, 5), (2, 8)] {
+            let file = v
+                .items
+                .iter()
+                .position(|it| it.name == format!("00{i}.txt"));
+            v.items[file.unwrap()].change_stats =
+                Some(Measured::test(FileStatistics::TwoWay(ChangeStats {
+                    unit: Unit::Lines,
+                    changed,
+                    total: 10,
+                    blocks: Some(1),
+                    breakdown: None,
+                })));
+        }
+        // A batch lands while the pointer is over the list: the rows hold still, while the
+        // folder totals follow.
+        v.statistics_publish = Some(Instant::now());
+        v.statistics_epoch += 1;
+        v.list_hovered = true;
+        v.update_visible(&ctx, &cfg);
+        assert_eq!(names(&v), ["000.txt", "001.txt", "002.txt"]);
+        assert_eq!(v.totals_epoch, v.statistics_epoch);
+        // Once the results stop coming, they are sorted in.
+        v.statistics_publish = Some(Instant::now() - STATISTICS_SETTLE);
+        v.update_visible(&ctx, &cfg);
+        assert_eq!(names(&v), ["002.txt", "001.txt", "000.txt"]);
+        // Or at once when the pointer is elsewhere; another sort is never held.
+        v.sort = (Col::Changes, true);
+        v.view_key = None;
+        v.update_visible(&ctx, &cfg);
+        v.statistics_publish = Some(Instant::now());
+        v.list_hovered = false;
+        v.sort = (Col::Changes, false);
+        v.update_visible(&ctx, &cfg);
+        assert_eq!(names(&v), ["002.txt", "001.txt", "000.txt"]);
+        v.sort = (Col::Name, true);
+        v.list_hovered = true;
+        v.statistics_publish = Some(Instant::now());
+        v.update_visible(&ctx, &cfg);
+        assert!(v.statistics_publish.is_none());
+    }
+
+    #[test]
+    fn folder_statistics_sort_unknown_values_last_in_either_direction() {
+        let (_dir, mut v) = statistics_view(5, StatisticsPolicy::Manual);
+        let files: Vec<usize> = (0..v.items.len()).filter(|&i| !v.items[i].is_dir).collect();
+        assert_eq!(files.len(), 5);
+        let metric = |changed, total| {
+            Some(Measured::test(FileStatistics::TwoWay(ChangeStats {
+                unit: Unit::Lines,
+                changed,
+                total,
+                blocks: Some(changed),
+                breakdown: None,
+            })))
+        };
+        // 000: 10%, 001: unknown, 002: 80%, 003: 1/3, 004: unknown.
+        v.items[files[0]].change_stats = metric(1, 10);
+        v.items[files[2]].change_stats = metric(8, 10);
+        v.items[files[3]].change_stats = metric(1, 3);
+        let names = |v: &FolderView| -> Vec<String> {
+            let mut order = files.clone();
+            order.sort_by(|&a, &b| v.cmp_items(a, b, &BTreeMap::new()));
+            order.iter().map(|&i| v.items[i].name.clone()).collect()
+        };
+        v.sort = (Col::Changes, true);
+        assert_eq!(
+            names(&v),
+            ["000.txt", "003.txt", "002.txt", "001.txt", "004.txt"]
+        );
+        v.sort = (Col::Changes, false);
+        assert_eq!(
+            names(&v),
+            ["002.txt", "003.txt", "000.txt", "001.txt", "004.txt"]
+        );
+        // By count as well: unknown counts are neither zero nor first.
+        v.sort = (Col::ChangeCount, false);
+        assert_eq!(
+            names(&v),
+            ["002.txt", "000.txt", "003.txt", "001.txt", "004.txt"]
+        );
+        v.sort = (Col::ChangeCount, true);
+        assert_eq!(&names(&v)[3..], ["001.txt", "004.txt"]);
+    }
+
+    #[test]
+    fn folder_statistics_bar_segments_never_overflow_or_vanish() {
+        let mut seed = 0x1234_5678_9abc_def1_u64;
+        let mut next = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for case in 0..2000 {
+            let parts: Vec<u64> = (0..3).map(|_| next(4) * next(1000)).collect();
+            let total = parts.iter().sum::<u64>() + next(5000);
+            let width = 12.0 + next(120) as f32;
+            let widths = bar_widths(&parts, total, width);
+            assert!(
+                widths.iter().sum::<f32>() <= width + 1e-3,
+                "case {case}: {widths:?}"
+            );
+            for (&n, &w) in parts.iter().zip(&widths) {
+                assert!(w >= 0.0, "case {case}");
+                if total > 0 && n == 0 {
+                    assert_eq!(w, 0.0, "case {case}: nothing drawn for nothing");
+                }
+                if total > 0 && n > 0 {
+                    assert!(w >= 0.99, "case {case}: {parts:?} of {total} → {widths:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn folder_statistics_explain_each_unmeasured_state() {
+        let (_dir, v) = statistics_view(1, StatisticsPolicy::Manual);
+        let reason = |it: &DirItem| v.statistics_reason(it, usize::MAX, StatisticsPolicy::Manual);
+        let one_sided = item("a", false, [true, false, false], CmpStatus::Different);
+        assert_eq!(reason(&one_sided), tr("folder.stats_one_sided"));
+        let (_dir3, three) = {
+            let dir = tempfile::tempdir().unwrap();
+            let roots: Vec<_> = ["l", "b", "r"].iter().map(|s| dir.path().join(s)).collect();
+            for root in &roots {
+                std::fs::create_dir(root).unwrap();
+            }
+            let view = FolderView::new(
+                roots,
+                vec!["l".into(), "b".into(), "r".into()],
+                Vec::new(),
+                "",
+                &[],
+                &Config::default(),
+            );
+            (dir, view)
+        };
+        let no_base = item("a", false, [true, false, true], CmpStatus::Unique);
+        assert_eq!(
+            three.statistics_reason(&no_base, usize::MAX, StatisticsPolicy::Manual),
+            tr("folder.stats_no_base")
+        );
+        let mut changed = item("a", false, [true, true, false], CmpStatus::Different);
+        changed.size = [Some(10), Some(10), None];
+        assert_eq!(reason(&changed), tr("folder.stats_not_calculated"));
+        changed.size[1] = Some(u64::MAX);
+        let over = reason(&changed);
+        assert!(over.contains("50000"), "names the limit: {over}");
+        changed.size[1] = None;
+        assert_eq!(reason(&changed), tr("folder.stats_limit"), "size unknown");
+        let error = item("a", false, [true, true, false], CmpStatus::Error);
+        assert_eq!(reason(&error), tr("folder.stats_read_failed"));
+        let reason = directory_reason(&v.items, 0, 2, CompareMethod::Size, true);
+        assert!(reason.contains(tr(CompareMethod::Size.key())), "{reason}");
+    }
+
+    #[test]
+    fn folder_statistics_directory_reason_counts_measured_files() {
+        let mut items = vec![
+            item("dir", true, [true, true, false], CmpStatus::Different),
+            item("a", false, [true, true, false], CmpStatus::Different),
+            item("b", false, [true, true, false], CmpStatus::Different),
+            item("c", false, [true, true, false], CmpStatus::Error),
+            item("empty", true, [true, true, false], CmpStatus::Identical),
+        ];
+        items[0].children = vec![1, 2, 3];
+        for it in &mut items[1..4] {
+            it.parent = Some(0);
+        }
+        items[1].change_stats = Some(Measured::test(FileStatistics::TwoWay(
+            ChangeStats::verified_equal(),
+        )));
+        let reason = directory_reason(&items, 0, 2, CompareMethod::FullContents, true);
+        assert!(reason.starts_with(&trf(
+            "folder.stats_partial",
+            &[("done", "1".into()), ("total", "2".into())]
+        )));
+        assert!(reason.contains(&trf("folder.stats_partial_failed", &[("n", "1".into())])));
+        assert_eq!(
+            directory_reason(&items, 4, 2, CompareMethod::FullContents, true),
+            tr("folder.stats_no_files")
+        );
+        assert_eq!(
+            directory_reason(&items, 0, 2, CompareMethod::FullContents, false),
+            tr("folder.stats_dir_incomplete")
+        );
+    }
+
+    #[test]
+    fn folder_statistics_directory_conflicts_are_unknown_unless_every_file_is_known() {
+        let three = |conflicts| {
+            Some(Measured::test(FileStatistics::ThreeWay(Box::new(
+                ThreeWayStats {
+                    left: None,
+                    right: None,
+                    conflicts,
+                },
+            ))))
+        };
+        let mut items = vec![
+            item("dir", true, [true; 3], CmpStatus::Different),
+            item("a", false, [true; 3], CmpStatus::Different),
+            item("b", false, [true; 3], CmpStatus::Different),
+            item("same", false, [true; 3], CmpStatus::Identical),
+            item("added", false, [true, false, false], CmpStatus::Different),
+        ];
+        for it in &mut items[1..] {
+            it.parent = Some(0);
+        }
+        items[1].change_stats = three(Some(2));
+        items[2].change_stats = three(Some(1));
+        assert_eq!(directory_conflicts(&items, true)[0], Some(3));
+        assert_eq!(directory_conflicts(&items, false)[0], None);
+        items[2].change_stats = three(None);
+        assert_eq!(
+            directory_conflicts(&items, true)[0],
+            None,
+            "unknown is not zero"
+        );
+        items[2].change_stats = three(Some(1));
+        items[4].exists = [true, false, true];
+        assert_eq!(
+            directory_conflicts(&items, true)[0],
+            None,
+            "added on both sides"
+        );
+    }
+
+    #[test]
+    fn folder_statistics_tiny_changes_stay_visible_without_overflowing() {
+        assert_eq!(bar_widths(&[0], 100, 64.0), vec![0.0]);
+        assert_eq!(bar_widths(&[1], 1_000_000, 64.0), vec![1.0]);
+        assert_eq!(bar_widths(&[50], 100, 64.0), vec![32.0]);
+        let parts = bar_widths(&[1, 1, 998], 1000, 64.0);
+        assert!(parts.iter().all(|&w| w >= 0.99), "{parts:?}");
+        assert!(parts.iter().sum::<f32>() <= 64.0 + 1e-3, "{parts:?}");
+        assert_eq!(bar_widths(&[5], 0, 64.0), vec![0.0]);
+    }
+
+    #[test]
+    fn folder_statistics_worker_permits_bound_concurrency_and_release_on_drop() {
+        let count = AtomicUsize::new(0);
+        let a = StatisticsPermit::try_acquire(&count, 2).unwrap();
+        let b = StatisticsPermit::try_acquire(&count, 2).unwrap();
+        assert!(StatisticsPermit::try_acquire(&count, 2).is_none());
+        drop(a);
+        let c = StatisticsPermit::try_acquire(&count, 2).unwrap();
+        drop(b);
+        drop(c);
+        assert_eq!(count.load(Ordering::Acquire), 0);
+    }
+
+    /// In-memory aggregate only; separate from disk scan and interactive frame benchmarks.
+    #[test]
+    #[ignore = "manual timing benchmark"]
+    fn folder_statistics_benchmark_large_tree() {
+        for files in [10_000usize, 100_000] {
+            let metric = Measured::test(FileStatistics::TwoWay(ChangeStats {
+                unit: Unit::Lines,
+                changed: 1,
+                total: 10,
+                blocks: Some(1),
+                breakdown: None,
+            }));
+            let mut items = vec![item(
+                "root",
+                true,
+                [true, true, false],
+                CmpStatus::Different,
+            )];
+            for group in 0..files / 100 {
+                let parent = items.len();
+                let mut dir = item(
+                    &format!("dir-{group}"),
+                    true,
+                    [true, true, false],
+                    CmpStatus::Different,
+                );
+                dir.parent = Some(0);
+                items.push(dir);
+                for file in 0..100 {
+                    let mut it = item(
+                        &format!("f-{file}"),
+                        false,
+                        [true, true, false],
+                        CmpStatus::Different,
+                    );
+                    it.parent = Some(parent);
+                    it.size = [Some(100), Some(100), None];
+                    it.change_stats = Some(metric.clone());
+                    items.push(it);
+                }
+            }
+            let mut times = Vec::new();
+            for _ in 0..10 {
+                let at = Instant::now();
+                let stats =
+                    directory_statistics(&items, true, CompareMethod::FullContents, 2, false);
+                times.push(at.elapsed());
+                assert_eq!(stats[0].unwrap().percent(), "10%");
+                std::hint::black_box(stats);
+            }
+            times.sort();
+            let temporary_bytes = items.len()
+                * (std::mem::size_of::<DirectoryMagnitude>()
+                    + std::mem::size_of::<Option<ChangeStats>>());
+            println!(
+                "{files} files: median {:.3} ms, max {:.3} ms; aggregate arrays {} bytes",
+                times[5].as_secs_f64() * 1000.0,
+                times[9].as_secs_f64() * 1000.0,
+                temporary_bytes
+            );
+        }
+    }
+
+    #[test]
+    fn folder_statistics_preferences_migrate_and_filter_exact_ratios() {
+        use crate::config::FolderColumns;
+        assert!(FolderColumns::default().changes);
+        let saved: FolderColumns =
+            serde_json::from_str(r#"{"result":true,"sizes":false}"#).unwrap();
+        assert!(!saved.changes, "keep an existing layout");
+        assert!(!saved.sizes);
+        let metric = ChangeStats {
+            unit: Unit::Lines,
+            changed: 99,
+            total: 1000,
+            blocks: Some(1),
+            breakdown: None,
+        };
+        assert!(ChangeFilter::Nonzero.matches(Some(metric)));
+        assert!(!ChangeFilter::Ten.matches(Some(metric)));
+        assert!(ChangeFilter::Unknown.matches(None));
+        assert!(!ChangeFilter::Fifty.matches(None));
+        let range = ChangeFilter::Range { min: 5, max: 10 };
+        assert!(range.matches(Some(metric)));
+        assert!(!ChangeFilter::Range { min: 10, max: 100 }.matches(Some(metric)));
+        assert!(!range.matches(None));
+        assert_eq!(
+            serde_json::from_str::<ChangeFilter>(&serde_json::to_string(&range).unwrap()).unwrap(),
+            range
+        );
+        assert!(ChangeFilter::Range { min: 0, max: 0 }.matches(Some(ChangeStats::verified_equal())));
+        let inverted = ChangeFilter::Range { min: 10, max: 5 };
+        assert!(
+            inverted.matches(Some(metric)),
+            "an inverted range keeps its bounds"
+        );
+        assert_eq!(inverted.label(), "5–10%");
     }
 
     #[test]

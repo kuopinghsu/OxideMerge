@@ -284,17 +284,28 @@ once the window has settled after the one before:
   accessibility tree. The name is a label key, such as `drawer.toggle` or `btn.edit`, read in the
   window's language, or the words themselves. A widget whose name only starts with or contains
   them is clicked when none has exactly that name, as a tree row named `<cat:catalog>`;
+- `right-click:<name>`: the same with the secondary button, which opens a context menu, such as
+  `right-click:col.changes` on the *Changes* heading;
 - `select:<path>`: the file or folder at that path, relative to the compared folders, made the
   folder compare's current item if it passes the active filters;
 - `type:<text>`: the words typed into the field a click went into;
-- `key:<name>`: a key pressed, named as egui names keys, such as `Escape` or `Enter`.
+- `key:<name>`: a key pressed, named as egui names keys, such as `Escape` or `Enter`;
+- `hover:<name>`: the pointer rested on the topmost control or text of that name, named as for
+  `click:`, until the picture is taken, so that its tooltip is in the picture, or a menu item's
+  submenu opens. Text that takes no clicks, such as a value of the *Changes* column, counts. A
+  later `click:` moves the pointer.
 
 A step that cannot be done within about two seconds ends the program without a picture and
-lists the names the window shows. For example, the review workspace of a folder compare:
+lists the names the window shows. For example, the review workspace of a folder compare, and the
+tooltip of a value in the *Changes* column:
 
 ```bash
 OXIDEMERGE_SCREENSHOT=review.png \
   OXIDEMERGE_SCREENSHOT_COMMAND='select:src/main.rs;click:drawer.toggle' \
+  target/release/oxidemerge --geometry 1280x820+100+100 samples/left samples/right
+
+OXIDEMERGE_SCREENSHOT=changes-tooltip.png \
+  OXIDEMERGE_SCREENSHOT_COMMAND='select:src/main.rs;hover:50%' \
   target/release/oxidemerge --geometry 1280x820+100+100 samples/left samples/right
 ```
 
@@ -302,7 +313,8 @@ Run `make update-snapshots` from the repository root on macOS, Linux, or on Wind
 PowerShell or cmd, where `bash` is often WSL) with GNU Make installed. It builds the release binary
 and refreshes the English and Traditional Chinese user guide screenshots. As with `--ui-test`, the
 script copies `samples/` into a fixed-name private tree (`oxidemerge-doc-fixtures/…`, separate
-from the ui-test tree) with stamped mtimes, clears hover, and uses `--geometry`, so consecutive
+from the ui-test tree) with stamped mtimes, clears hover (except where a `hover:` step rests the
+pointer), and uses `--geometry`, so consecutive
 runs match aside from normal OS font/GPU variance. Path chrome shows that absolute fixture tree,
 not relative `samples/…`. English captures that also appear in the top-level `images/` folder
 (the README screenshots) are copied there too. Run `make update-snapshots ARGS="start text"` to
@@ -326,6 +338,11 @@ On macOS the window buttons (close, minimize, zoom) are drawn by the system, not
 they are drawn into the picture's empty top-left corner as it is saved. For pictures taken before
 that, `cargo test --bin oxidemerge window_buttons_for_doc_pictures -- --ignored` adds them to the
 full-window pictures in `docs/images` and `images`, leaving any that have them already.
+
+On Windows and Linux the window's title bar, with the app's icon and name, is the system's and is
+not in the picture either, so while a picture is taken the menu bar starts with the compact logo
+that macOS shows there, and pictures from all three systems name the app the same way. As on
+macOS, a window too narrow for every command leaves the logo out.
 
 To see where time goes, build with `PERF_LOG=1` (`make release PERF_LOG=1`, `make opt-size PERF_LOG=1`,
 or `make appimage PERF_LOG=1`) and set `OXIDEMERGE_PERF_LOG=1` (stderr) or

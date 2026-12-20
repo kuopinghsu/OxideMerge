@@ -588,6 +588,12 @@ fn read_utf8_lines(
     Ok(Some(doc))
 }
 
+/// How many lines [`doc_from_bytes`] would make of `bytes`, without making them.
+pub fn count_lines(bytes: &[u8]) -> usize {
+    let (text, _, _) = decode_cow(bytes, None);
+    lines(&text).count()
+}
+
 pub fn doc_from_bytes(
     path: Option<PathBuf>,
     bytes: &[u8],
@@ -645,6 +651,46 @@ pub fn detect_kind(path: &Path) -> FileKind {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn counted_lines_match_the_lines_of_the_document() {
+        let mut cases: Vec<Vec<u8>> = [
+            &b""[..],
+            b"\n",
+            b"\r",
+            b"\r\n",
+            b"\n\n",
+            b"\r\r\n",
+            b"a",
+            b"a\n",
+            b"a\r\nb",
+            b"a\rb\rc\r",
+            b"\xff\xfea\x00\n\x00",
+            b"\xef\xbb\xbfone\ntwo",
+            b"caf\xe9\r\nna\xefve",
+        ]
+        .iter()
+        .map(|b| b.to_vec())
+        .collect();
+        // Every short mix of text and the three line ends.
+        let parts: [&[u8]; 4] = [b"x", b"\n", b"\r", b"\r\n"];
+        for code in 0..4usize.pow(6) {
+            let mut bytes = Vec::new();
+            let mut c = code;
+            for _ in 0..6 {
+                bytes.extend_from_slice(parts[c % 4]);
+                c /= 4;
+            }
+            cases.push(bytes);
+        }
+        for bytes in cases {
+            assert_eq!(
+                super::count_lines(&bytes),
+                super::doc_from_bytes(None, &bytes, None).lines.len(),
+                "{bytes:?}"
+            );
+        }
+    }
+
     #[test]
     fn buffered_utf8_matches_the_existing_decoder_at_buffer_boundaries() {
         use std::io::{BufReader, Cursor};

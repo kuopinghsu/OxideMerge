@@ -3247,20 +3247,35 @@ mod tests {
         v.copy_all(true);
         v.data[2] = std::sync::Arc::new(vec![2, 9]);
         v.modified[2] = true;
-        let mut frozen = std::fs::metadata(&blocked).unwrap().permissions();
-        frozen.set_readonly(true);
-        std::fs::set_permissions(&blocked, frozen).unwrap();
+        // Unix refuses a new file in a read-only folder. Windows ignores a folder's read-only
+        // flag, and a save there makes a read-only file writable to replace it, so on Windows
+        // the file is held open, shared with no one, while the save is tried.
+        #[cfg(unix)]
+        {
+            let mut frozen = std::fs::metadata(&blocked).unwrap().permissions();
+            frozen.set_readonly(true);
+            std::fs::set_permissions(&blocked, frozen).unwrap();
+        }
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&paths[2])
+                .unwrap()
+        };
         assert!(v.save().is_err(), "the right input could not be written");
         assert_eq!(std::fs::read(&out).unwrap(), [1, 1]);
-        let mut thawed = std::fs::metadata(&blocked).unwrap().permissions();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let mut thawed = std::fs::metadata(&blocked).unwrap().permissions();
             thawed.set_mode(0o755);
+            std::fs::set_permissions(&blocked, thawed).unwrap();
         }
-        #[cfg(not(unix))]
-        thawed.set_readonly(false);
-        std::fs::set_permissions(&blocked, thawed).unwrap();
+        #[cfg(windows)]
+        drop(held);
         v.save().unwrap();
         assert_eq!(std::fs::read(&paths[2]).unwrap(), [2, 9]);
         assert!(

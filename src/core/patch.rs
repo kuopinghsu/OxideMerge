@@ -1001,6 +1001,7 @@ mod tests {
                 parent: None,
                 children: Vec::new(),
                 byte_sha256: [None, None, None],
+                change_stats: None,
             });
         }
         let display = ["left".to_string(), "right".to_string()];

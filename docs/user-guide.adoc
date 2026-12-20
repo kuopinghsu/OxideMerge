@@ -1516,13 +1516,133 @@ The main area is a sortable list of files and folders. Each row shows these colu
 * *Name*.
 * *Folder*: the folder that contains the item. This column appears only in a flat list.
 * *Comparison result*.
+* *Changes*: relative content change or a directory's aggregate content change.
 * *Modified*: the newest date among all sides. If the dates differ, the newer side is named after
   the date. To see the date of each side, move the pointer over the date.
 * The size on each side.
 * *Extension*.
 
-To sort the list by a column, click its header; click the header again to reverse the order. A
+By default the tree list shows *Name*, *Comparison result*, *Changes*, left and right sizes,
+and *Extension*. The date columns are optional. To sort the list by a column, click its header; click the header again to reverse the order. A
 colored bar at the left edge of a row marks a difference or an item that exists on one side only.
+
+The *Changes* column displays the magnitude, not the severity or safety of a merge.
+For supported two-way full-content comparisons of small text files it counts changed logical
+alignment rows (modified pairs, additions and removals) divided by all aligned rows, including
+ignored rows. Difference blocks are counted separately; ignored counts include only rows marked
+ignored by the diff engine, not every normalized equal line. When *Detect moved lines* is on and
+lines moved, the tooltip also says how many of the changed rows hold a moved line; they are
+counted once, among the changes, not again. For supported binary files it instead
+counts changed bytes at fixed offsets, including the longer file's tail. Insertions may shift
+many bytes. Extracted documents show extracted text lines, not visual document changes.
+Hover over a value to see the unit, denominator, comparison method and available breakdown,
+and what measured it: the folder compare, a calculation after it, the preview or *All
+differences*. A file the comparison found equal, with no lines counted, shows only the
+method: its 0% is the comparison's verdict. Each value keeps the method, options and file sizes, times and checksums it was
+measured with. A value taken from the preview or *All differences* is shown only when those
+match the listing, so a value counted under other options never appears in the column.
+With the keyboard, move the cursor to a row: the status bar gives the same details, for example
+_Changes: Lines: 2% (3/120) · 1 difference block_, or why the row has no value.
+Verified equal files show 0%; metadata matches, one-sided files, unsupported formats and
+unavailable calculations show a dash, and a file being calculated shows an ellipsis. Hover over
+a dash to see why: for example, the file exists on one side only, the comparison method does not
+read contents, the folder is remote, the file is too large, or it has not been calculated yet. A
+folder without a total names how many of its changed files are measured so far. Very small
+nonzero changes still draw a thin bar; the label and tooltip carry the exact value. A directory's percentage sums changed units and total units across descendant files when the
+units and denominators are compatible. For mixed units or unavailable exact denominators, it
+uses a file-size-weighted estimate of the measured file percentages (one-sided files count as
+100%). Tooltips identify estimates; incomplete scans or unmeasured changed files omit the ratio.
+Bars begin at the left edge; percentage labels remain right-aligned.
+
+.The tooltip of a value in the *Changes* column
+image::changes-tooltip.png[Tooltip of a file's value in the Changes column]
+
+In a narrow window the column drops the counts beside its percentages and keeps its bars and
+percentages. However narrow the window, the column stays wide enough for its values; the other
+columns narrow first. Their headings shorten only once the last column, usually *Extension*, has
+no room left to give them, and *Changes* gets that room before the others.
+
+.The folder list in the narrowest window
+image::folder-narrow.png[Folder list in the narrowest window]
+
+Click *Changes* to sort by ratio; unknown values sort last in both directions. Right-click its
+header to sort by difference count, calculate statistics for all changed files, or open the
+column's options. Sorting by ratio compares relative content change; units can differ between
+file types. The *Filter by change* option (the underlying comparison scope is unchanged) offers
+presets, a custom inclusive minimum/maximum range, and unknown/error values. The column heading
+names an active filter. In the visible calculation policy a numeric filter triggers bounded
+calculation of eligible hidden rows, so unmeasured files are not silently excluded. Clear the
+filter from the same menu or the empty-list action.
+In *View → Folder list → Columns*, hide the column; its options are grouped under *Change
+statistics*, available while the column is shown: toggle difference counts, choose a stacked
+line-change bar, show or hide folder totals, pick the calculation policy or filter by change.
+
+.The menu of the *Changes* heading, with the column's options
+image::changes-options.png[The Changes heading's menu with its Change statistics submenu]
+
+With *Folder totals* off, folder rows stay empty and are not aggregated, which saves work in very
+large trees; a change filter then lists a folder only for the matching files it holds. The *Calculation policy*
+submenu controls the work: by default, selected and visible changed files (including descendants
+of visible folders) are calculated in bounded background batches after the folder scan, and the
+status bar says when they run. *All changed files during scan* also calculates small summaries
+from already loaded inputs while the folders are compared; *Manual only* waits for a request.
+Right-click a changed file and choose *Calculate change statistics* or *Recalculate change
+statistics*; on a folder or a selection of several rows, the command names how many files it
+measures. A request is queued, never refused, while other statistics work runs, and its progress
+appears above the list with a Cancel button. Cancel keeps what was already measured and pauses
+automatic calculation until you choose *Resume automatic statistics* from the *Changes* heading
+or compare again. Statistics always describe the listed comparison: a method or rule chosen for
+the next comparison does not apply to them until you refresh. A refresh discards old statistics. A maximum of four independent statistics jobs run across folder tabs, each in
+batches of up to 16 files. Visible two-way full-content text calculations are limited to 1 MiB and 50,000
+lines per side; scan-time and three-way text calculations use 256 KiB and 12,000 lines. A file
+whose alignment takes longer than two seconds is not measured, because past that point the
+alignment is coarser than the one a file tab shows. Hovering over the dash of such a file names
+the limit it is over. Small images
+show exact RGBA pixel differences (threshold 0, maximum 2048 × 2048 per image). Both images are
+placed at the top left of a canvas as wide and tall as the larger of them: a pixel that only one
+image has counts as changed, and canvas pixels that neither has count as unchanged. The offsets
+of an aligned image comparison are not applied, and only the counts are kept, not the images. Manual quick or
+binary comparisons can measure fixed-offset bytes up to 16 MiB per side. No automatic remote
+downloads or external converters are triggered; unsupported or oversized inputs remain unavailable.
+Docked preview and All Differences can reuse an existing complete native two-way text alignment
+for full-content scans with original SHA-256 digests (up to 256 KiB per side). Reuse requires the
+same sources and comparison options; manual-only or canceled automatic calculation does not
+automatically populate statistics.
+
+In three-way folder comparisons, two percentages show changes from Base to Left
+and Base to Right, respectively. Two left-aligned bars use the existing Left (top) and Right
+(bottom) side colors. Unknown sides have no bar, with a dash instead of a percentage. In a
+narrow column the conflict count is dropped first, then the spaces, then the label gets smaller;
+the tooltip keeps everything. Directory rows aggregate descendant content
+independently for each base-to-side comparison using the same totals or weighted-estimate rule.
+An unavailable side does not suppress a measured side. A file deleted on one side counts as a
+whole change for that side; its remaining Base pair is measured like any other changed file.
+When the scan already proved that a side equals Base, that side shows 0% without a calculation.
+The original input conflict block count
+is shown after the percentages (for example `!2`) when the existing text comparison engine can
+determine it; it is not the state of an edited merge result. Changes that both sides made
+alike, or in different places, count no conflict. Resolving conflicts in a merge tab leaves
+these values alone: they describe the compared files. A file added on both sides has no Base
+copy, so its dash says there is no change from Base to measure. A folder shows the sum of its files'
+conflict counts only when every changed file's count is known; a file added on one side only
+counts as no conflict.
+
+.The *Changes* column of a three-way folder comparison
+image::folder-three.png[Three-way folder list with Base-to-Left and Base-to-Right percentages and conflict counts in the Changes column]
+
+Right-click the heading to sort by either side or conflict count. When the Changes column is
+visible, the GUI's folder HTML, PDF, CSV, text and XML reports include available scan statistics;
+unknown values remain empty or omitted. HTML, PDF and text reports also say how many changed
+files were measured (for example _3 of 5 changed files measured_), and XML reports add a
+`<change-statistics-summary>` element with the same counts; CSV reports keep their table layout.
+Each XML `<change-statistics>` element names its `origin` (`scan`, `calculation`, `preview`,
+`all-differences`, or `verdict` for the zero of a file the comparison found equal), a digest of
+the comparison `options` it was measured under, and whether it is `complete`: a three-way file
+with one side unmeasured is not.
+Summary reports do not read additional files. Detailed
+HTML, PDF and slideshow reports can also reuse a complete, digest-verified native two-way text
+alignment they already calculate. Existing flat report scope is unchanged. Reports describe the
+compared snapshot, not a new scan.
 
 The comparison result is one of the following:
 
@@ -1571,7 +1691,7 @@ Use *View → Folder list* and the toolbar to change how the list and preview lo
 Tree mode:: Shows subfolders as a tree. Turn it off to show a flat list.
 Press kbd:[→] and kbd:[←] to expand and collapse a folder. The toolbar also provides *Expand all*
 and *Collapse all*.
-Columns:: Shows or hides the *Comparison result*, *Modified*, *Modified on each side*, *Sizes* and
+Columns:: Shows or hides the *Comparison result*, *Changes*, *Modified*, *Modified on each side*, *Sizes* and
 *Extension* columns. The *Name* column is always shown. *Modified on each side* adds a date column
 for each side, such as *Left Date*; the newer side's date is shown in that side's color. *Short
 sizes* writes sizes as `1.2 KB` or `3.4 MB`; to see the exact number of bytes, move the pointer

@@ -1738,7 +1738,17 @@ pub(crate) enum FileDiffs {
 }
 
 pub(crate) fn file_diffs(it: &DirItem, roots: &[PathBuf], opts: &DiffOptions) -> FileDiffs {
-    match file_docs(it, roots, opts) {
+    file_diffs_with_statistics(it, roots, opts, false).0
+}
+
+pub(crate) fn file_diffs_with_statistics(
+    it: &DirItem,
+    roots: &[PathBuf],
+    opts: &DiffOptions,
+    reuse: bool,
+) -> (FileDiffs, Option<super::folder_statistics::FileStatistics>) {
+    let (found, statistics) = file_docs_with_statistics(it, roots, opts, reuse);
+    let found = match found {
         // A binary file read as text differs in bytes its text leaves out.
         FileDiffs::Diffs(docs, result) if result.is_identical() && it.binary => {
             let read = docs
@@ -1751,7 +1761,8 @@ pub(crate) fn file_diffs(it: &DirItem, roots: &[PathBuf], opts: &DiffOptions) ->
             FileDiffs::Note(tr("report.no_diffs").into())
         }
         found => found,
-    }
+    };
+    (found, statistics)
 }
 
 /// Whether `it` is a changed file whose differences [`file_diffs`] reads: a text file, or a
@@ -1779,6 +1790,36 @@ pub(crate) fn too_big(it: &DirItem, panes: usize) -> Option<String> {
 }
 
 /// Like [`file_diffs`], but files whose lines compare equal are compared too.
+pub(crate) fn file_docs_with_statistics(
+    it: &DirItem,
+    roots: &[PathBuf],
+    opts: &DiffOptions,
+    reuse: bool,
+) -> (FileDiffs, Option<super::folder_statistics::FileStatistics>) {
+    if reuse && it.change_stats.is_none() {
+        if let Some(docs) = super::folder_statistics::verified_plain_docs(it, roots, opts) {
+            let longest = docs.iter().map(|d| d.lines.len()).max().unwrap_or(0);
+            if longest <= MAX_LINES {
+                let refs: Vec<_> = docs.iter().map(|d| d.lines.as_slice()).collect();
+                let path = it.path(&roots[0]);
+                let mut result =
+                    super::diff::compute_with(&refs, opts, super::comments::for_path(&path));
+                super::diff::include_doc_formats(
+                    &mut result,
+                    &docs.iter().collect::<Vec<_>>(),
+                    opts,
+                );
+                let paths: Vec<_> = roots.iter().map(|root| it.path(root)).collect();
+                let statistics = super::folder::statistics_fresh(&paths, it)
+                    .then(|| super::folder_statistics::reused_plain_metric(&result))
+                    .flatten();
+                return (FileDiffs::Diffs(docs, result), statistics);
+            }
+        }
+    }
+    (file_docs(it, roots, opts), None)
+}
+
 pub(crate) fn file_docs(it: &DirItem, roots: &[PathBuf], opts: &DiffOptions) -> FileDiffs {
     if !has_text_diffs(it, roots, opts) {
         return FileDiffs::None;
@@ -1816,6 +1857,10 @@ pub(crate) fn file_docs(it: &DirItem, roots: &[PathBuf], opts: &DiffOptions) -> 
 /// were compared with.
 #[derive(Clone, Default, Debug)]
 pub struct FolderReportInfo {
+    /// Include existing scan magnitude summaries without calculating new ones.
+    pub change_statistics: bool,
+    /// Detailed reports may reuse the exact verified text alignment they already compute.
+    pub reuse_statistics: bool,
     /// The method the folders were compared with, when known.
     pub method: Option<CompareMethod>,
     /// The file filter, as written; empty for none.
@@ -2416,6 +2461,8 @@ fn folder_report_within(
     let dopts = opts.cloned().unwrap_or_default();
     let anchors = file_anchors(&listed);
     let bytes_size = size_label(limits.bytes);
+    // Files whose statistics the report measured from differences it read itself.
+    let mut reused_rows = std::collections::HashSet::new();
     for (k, it) in listed.iter().enumerate() {
         let st = status_class(it.status);
         let rel = it.rel_path();
@@ -2423,9 +2470,16 @@ fn folder_report_within(
         let changed = matches!(st, "different" | "unique" | "error");
         // Past the byte limit no file is read: its differences would not be shown.
         let full = files.len() >= limits.bytes;
-        let diffs = match shown_opts {
-            Some(o) if !full => file_diffs(it, roots, o),
-            _ => FileDiffs::None,
+        let (diffs, reused) = match shown_opts {
+            Some(o) if !full => file_diffs_with_statistics(
+                it,
+                roots,
+                o,
+                info.change_statistics
+                    && info.reuse_statistics
+                    && info.method == Some(CompareMethod::FullContents),
+            ),
+            _ => (FileDiffs::None, None),
         };
         let unread = match shown_opts {
             Some(_) if full => Some(trf("report.why_bytes", &[("size", bytes_size.clone())])),
@@ -2438,6 +2492,18 @@ fn folder_report_within(
         let read = file_read(it, &diffs, &reads);
         let mut body = String::new();
         let mut badges = String::new();
+        if let Some(summary) = info
+            .method
+            .filter(|_| info.change_statistics)
+            .and_then(|method| {
+                super::folder_statistics::report_summary_with_reused(it, method, n, reused.as_ref())
+            })
+        {
+            let _ = write!(badges, "<span class=\"badge acc\">{}</span>", esc(&summary));
+            if reused.is_some() {
+                reused_rows.insert(rel.clone());
+            }
+        }
         let (mut rendered, mut total) = (0, 0);
         let why = reason(it, n, &diffs, unread, &redact);
         if let FileDiffs::Diffs(docs, result) = &diffs {
@@ -2700,6 +2766,19 @@ fn folder_report_within(
     }
     if total_ignored > 0 {
         cards.push(("", total_ignored.to_string(), tr("report.ignored")));
+    }
+    if let Some(method) = info.method.filter(|_| info.change_statistics) {
+        let (changed, measured) =
+            super::folder_statistics::report_counts(&listed, method, n, |it| {
+                reused_rows.contains(&it.rel_path())
+            });
+        if changed > 0 {
+            cards.push((
+                "acc",
+                format!("{measured}/{changed}"),
+                tr("report.stats_measured"),
+            ));
+        }
     }
     stat_cards(&mut out, &cards);
     // Which kinds of file changed, then which kinds of difference they hold.

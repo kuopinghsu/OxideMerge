@@ -407,8 +407,20 @@ pub fn generate(
     rules: &str,
     redact: &super::html_report::Redact,
 ) -> String {
+    generate_with_statistics(items, roots, format, rules, redact, None)
+}
+
+/// Optional statistics column; existing command-line reports retain their schema.
+pub fn generate_with_statistics(
+    items: &[&DirItem],
+    roots: &[PathBuf],
+    format: ReportFormat,
+    rules: &str,
+    redact: &super::html_report::Redact,
+    statistics: Option<super::folder::CompareMethod>,
+) -> String {
     if format == ReportFormat::Xml {
-        return super::xml_report::folder_xml(items, roots, rules, redact);
+        return super::xml_report::folder_xml(items, roots, rules, redact, statistics);
     }
     let panes = roots.len();
     let mut header: Vec<String> = vec![
@@ -429,6 +441,9 @@ pub fn generate(
         ));
     }
     header.push(tr("col.ext").into());
+    if statistics.is_some() {
+        header.push(tr("col.changes").into());
+    }
     let rows: Vec<(CmpStatus, Vec<String>)> = items
         .iter()
         .map(|it| {
@@ -440,6 +455,11 @@ pub fn generate(
             r.extend(it.mtime.iter().take(panes).map(|&t| fmt_time(t)));
             r.extend(it.size.iter().take(panes).map(|&s| fmt_size(s)));
             r.push(it.ext());
+            if let Some(method) = statistics {
+                r.push(
+                    super::folder_statistics::report_summary(it, method, panes).unwrap_or_default(),
+                );
+            }
             (it.status, r)
         })
         .collect();
@@ -479,6 +499,16 @@ pub fn generate(
             let _ = writeln!(out, "{} - {}", tr("report.title"), now);
             for (s, r) in roots.iter().enumerate() {
                 let _ = writeln!(out, "{}: {}", side_name(s, panes), r.display());
+            }
+            if let Some(method) = statistics {
+                let counts =
+                    super::folder_statistics::report_counts(items, method, panes, |_| false);
+                let _ = writeln!(
+                    out,
+                    "{}: {}",
+                    tr("col.changes"),
+                    super::folder_statistics::report_counts_label(counts)
+                );
             }
             out.push('\n');
             let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
@@ -566,6 +596,7 @@ mod tests {
             parent: None,
             children: Vec::new(),
             byte_sha256: [None, None, None],
+            change_stats: None,
         };
         let named = shown_roots(&roots, true);
         let redact = super::super::html_report::Redact::new(true, &roots, &roots);

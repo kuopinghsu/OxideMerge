@@ -216,6 +216,7 @@ pub fn folder_xml(
     roots: &[PathBuf],
     rules: &str,
     redact: &super::html_report::Redact,
+    statistics: Option<super::folder::CompareMethod>,
 ) -> String {
     let n = roots.len();
     let names: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
@@ -232,6 +233,17 @@ pub fn folder_xml(
         count("error"),
         count("other")
     );
+    if let Some(method) = statistics {
+        // Changed files whose magnitude is unknown are counted, never reported as zero.
+        let (changed, measured) =
+            super::folder_statistics::report_counts(items, method, n, |_| false);
+        let _ = writeln!(
+            out,
+            "  <change-statistics-summary method=\"{}\" changed-files=\"{changed}\" measured=\"{measured}\" unavailable=\"{}\"/>",
+            esc(method.key()),
+            changed - measured
+        );
+    }
     out.push_str("  <items>\n");
     for it in items {
         let _ = writeln!(
@@ -260,6 +272,75 @@ pub fn folder_xml(
                 );
             }
             out.push_str("/>\n");
+        }
+        if let Some((method, stats)) = statistics.and_then(|method| {
+            super::folder_statistics::snapshot_statistics(it, method, n)
+                .map(|stats| (method, stats))
+        }) {
+            use super::folder_statistics::{ChangeStats, FileStatistics, Unit};
+            // What measured the value, under which options; a file the comparison found
+            // equal has its zero from the verdict.
+            let provenance = it.change_stats.as_deref().map(|m| m.provenance);
+            let _ = write!(
+                out,
+                "      <change-statistics method=\"{}\" origin=\"{}\"",
+                esc(provenance.map_or(method, |p| p.method).key()),
+                provenance.map_or("verdict", |p| p.origin.key())
+            );
+            if let Some(p) = provenance {
+                let _ = write!(out, " options=\"{:016x}\"", p.options);
+            }
+            let _ = writeln!(out, " complete=\"{}\">", stats.complete());
+            let mut metric = |side: &str, m: ChangeStats| {
+                let unit = match m.unit {
+                    Unit::Lines => "lines",
+                    Unit::ExtractedLines => "extracted-lines",
+                    Unit::Bytes => "fixed-offset-bytes",
+                    Unit::Pixels => "exact-rgba-pixels",
+                    Unit::FolderMagnitude => "folder-magnitude",
+                    Unit::VerifiedEqual => "verified-equal",
+                };
+                let _ = write!(out, "        <metric side=\"{side}\" unit=\"{unit}\" completeness=\"complete\" changed=\"{}\"", m.changed);
+                if m.unit != Unit::VerifiedEqual {
+                    let _ = write!(out, " total=\"{}\"", m.total);
+                }
+                if let Some(blocks) = m.blocks {
+                    let _ = write!(out, " blocks=\"{blocks}\"");
+                }
+                // Only an alignment knows which rows were added, modified or removed.
+                if let Some(b) = m.breakdown {
+                    let _ = write!(
+                        out,
+                        " unchanged=\"{}\" modified=\"{}\" added=\"{}\" removed=\"{}\" ignored=\"{}\"",
+                        b.unchanged, b.modified, b.added, b.removed, b.ignored
+                    );
+                    // Among the rows above, not more of them.
+                    if let Some(moved) = b.moved {
+                        let _ = write!(out, " moved=\"{moved}\"");
+                    }
+                }
+                out.push_str("/>\n");
+            };
+            match stats {
+                FileStatistics::TwoWay(m) => metric("right", m),
+                FileStatistics::ThreeWay(t) => {
+                    let super::folder_statistics::ThreeWayStats {
+                        left,
+                        right,
+                        conflicts,
+                    } = *t;
+                    if let Some(m) = left {
+                        metric("left", m);
+                    }
+                    if let Some(m) = right {
+                        metric("right", m);
+                    }
+                    if let Some(count) = conflicts {
+                        let _ = writeln!(out, "        <conflicts count=\"{count}\"/>");
+                    }
+                }
+            }
+            out.push_str("      </change-statistics>\n");
         }
         out.push_str("    </item>\n");
     }

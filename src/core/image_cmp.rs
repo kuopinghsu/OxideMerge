@@ -34,6 +34,28 @@ fn differs(a: Option<[u8; 4]>, b: Option<[u8; 4]>, threshold: u8) -> bool {
     }
 }
 
+/// Magnitude only, using the same canvas and exact RGBA pixel comparison as the image view.
+/// Avoid allocating the full mask, region map and diff image for a folder row.
+pub fn exact_pixel_counts(
+    a: &RgbaImage,
+    b: &RgbaImage,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<(u64, u64)> {
+    use std::sync::atomic::Ordering;
+    let width = a.width().max(b.width());
+    let height = a.height().max(b.height());
+    let mut changed = 0;
+    for y in 0..height {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        for x in 0..width {
+            changed += u64::from(differs(pixel(a, x, y), pixel(b, x, y), 0));
+        }
+    }
+    Some((changed, u64::from(width) * u64::from(height)))
+}
+
 /// The most a channel of two pixels differs; all of it where only one image has the pixel.
 fn apart(a: Option<[u8; 4]>, b: Option<[u8; 4]>) -> u8 {
     match (a, b) {

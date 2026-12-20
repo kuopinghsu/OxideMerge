@@ -425,6 +425,7 @@ struct Entry<'a> {
     read: Option<ReadAs>,
     /// Why it has no slides.
     why: Option<String>,
+    statistics: Option<String>,
 }
 
 /// Slideshow of a folder compare, with the content of the HTML folder report: a title slide with
@@ -476,12 +477,29 @@ pub fn folder_slideshow(
                     total: 0,
                     read: None,
                     why: Some(redact.apply(&note)),
+                    statistics: info
+                        .method
+                        .filter(|_| info.change_statistics)
+                        .and_then(|m| super::folder_statistics::report_summary(it, m, n)),
                 }),
                 None => skipped_files += 1,
             }
             continue;
         }
-        let diffs = file_diffs(it, roots, opts);
+        let reuse = info.change_statistics
+            && info.reuse_statistics
+            && info.method == Some(super::folder::CompareMethod::FullContents);
+        let (diffs, reused) = if reuse {
+            super::html_report::file_diffs_with_statistics(it, roots, opts, true)
+        } else {
+            (file_diffs(it, roots, opts), None)
+        };
+        let statistics = info
+            .method
+            .filter(|_| info.change_statistics)
+            .and_then(|m| {
+                super::folder_statistics::report_summary_with_reused(it, m, n, reused.as_ref())
+            });
         let reads: Vec<ReadAs> = match &diffs {
             FileDiffs::Diffs(docs, _) => docs.iter().map(|d| ReadAs::of(d, opts)).collect(),
             _ => Vec::new(),
@@ -528,6 +546,7 @@ pub fn folder_slideshow(
             total: count,
             read,
             why: summary_reason(it, n, &diffs, true, &redact),
+            statistics,
         });
     }
     let count = |st: &str| {
@@ -628,7 +647,13 @@ pub fn folder_slideshow(
         for e in index.iter().take(MAX_LISTED) {
             let rel = e.item.rel_path();
             let st = status_class(e.item.status);
-            let read = e.read.as_ref().map(ReadAs::label).unwrap_or_default();
+            let mut read = e.read.as_ref().map(ReadAs::label).unwrap_or_default();
+            if let Some(stats) = &e.statistics {
+                if !read.is_empty() {
+                    read.push_str(" · ");
+                }
+                read.push_str(stats);
+            }
             match e.first {
                 Some(first) => {
                     let mut count = e.shown.to_string();
@@ -644,7 +669,13 @@ pub fn folder_slideshow(
                     );
                 }
                 None => {
-                    let why = e.why.clone().unwrap_or_default();
+                    let mut why = e.why.clone().unwrap_or_default();
+                    if let Some(stats) = &e.statistics {
+                        if !why.is_empty() {
+                            why.push_str(" · ");
+                        }
+                        why.push_str(stats);
+                    }
                     let _ = write!(
                         extra,
                         "<div class=\"st-{st} why\" title=\"{}\"><span class=\"dot\"></span>{} — <span class=\"so\">{}{}</span></div>",
@@ -801,6 +832,7 @@ mod tests {
             parent: None,
             children: Vec::new(),
             byte_sha256: [None, None, None],
+            change_stats: None,
         };
         let (a, b) = (item("a.txt"), item("b.txt"));
         let html = folder_slideshow(
@@ -848,6 +880,8 @@ mod tests {
         .run();
         let refs: Vec<&DirItem> = items.iter().filter(|i| !i.is_dir).collect();
         let info = FolderReportInfo {
+            change_statistics: false,
+            reuse_statistics: false,
             method: Some(CompareMethod::FullContents),
             filter: roots[0].join("*.csv").display().to_string(),
             scope: None,

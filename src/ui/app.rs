@@ -4156,8 +4156,8 @@ pub struct OxideMergeApp {
     smoke: Option<(PathBuf, u32)>,
     /// `OXIDEMERGE_SCREENSHOT`: where to save a picture of the window once its compares are done,
     /// then close; with the steps of `OXIDEMERGE_SCREENSHOT_COMMAND` (commands by their label
-    /// keys, such as `cmd.sync_folders`, clicks and selections) run first; and the frames drawn
-    /// so far.
+    /// keys, such as `cmd.sync_folders`, clicks, right-clicks, hovers and selections) run
+    /// first; and the frames drawn so far.
     screenshot: Option<Screenshot>,
     /// When a documentation screenshot asked the window to close: if the close is cancelled or
     /// ignored (seen on Windows), the process still ends shortly after.
@@ -13818,12 +13818,16 @@ impl OxideMergeApp {
     }
 
     fn refresh_saved_folders(&mut self) {
+        let mut reused = Vec::new();
         let mut folders = Vec::new();
         let mut text_saved = Vec::new();
         let mut errors = Vec::new();
         for t in &mut self.tabs {
             match &mut t.content {
                 Content::Diffs(v) => {
+                    if let Some((roots, items)) = v.take_statistics() {
+                        reused.push((v.folder, roots, items));
+                    }
                     if std::mem::take(&mut v.saved) {
                         folders.push(v.folder);
                     }
@@ -13835,6 +13839,15 @@ impl OxideMergeApp {
                     }
                 }
                 _ => {}
+            }
+        }
+        for (folder, roots, items) in reused {
+            if !folders.contains(&folder) {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == folder) {
+                    if let Content::Folder(view) = tab.content.view_mut() {
+                        view.accept_reused_statistics(&roots, items);
+                    }
+                }
             }
         }
         // A text tab's own buttons (the 3-way merge view's "Save result", say) can write a
@@ -15280,8 +15293,11 @@ impl OxideMergeApp {
         let mut m = self.menus();
         // Windows and Linux name the app and the compare in their own title bar, next to the
         // app's icon, so the bar repeats neither; macOS hides its title (see `show_brand`).
-        let show_brand = |available: f32, menus: f32, icons: f32| {
-            cfg!(target_os = "macos") && brand_fits(available, menus, icons)
+        // A screenshot holds only the window's inside, without the title bar and its icon, so
+        // the logo starts the bar in pictures from every system, as on macOS.
+        let brand = cfg!(target_os = "macos") || self.screenshot.is_some();
+        let show_brand = move |available: f32, menus: f32, icons: f32| {
+            brand && brand_fits(available, menus, icons)
         };
         let typing_free = self.typing_free(ctx);
         let mut search_typing = false;
@@ -21692,10 +21708,13 @@ impl eframe::App for OxideMergeApp {
                 )
             });
             // Clear any prior hover every frame unless a scripted click is in flight
-            // (PointerGone before that click would drop its position). Filtering moves alone
-            // leaves the last position in egui, so a real cursor would tint rows/buttons.
+            // (PointerGone before that click would drop its position) or a `hover:` step
+            // holds the pointer for a tooltip. Filtering moves alone leaves the last position
+            // in egui, so a real cursor would tint rows/buttons.
             let scripting = ctx
-                .with_plugin(|p: &mut super::screenshot_steps::StepPlugin| p.clicking())
+                .with_plugin(|p: &mut super::screenshot_steps::StepPlugin| {
+                    p.clicking() || p.hovering()
+                })
                 .unwrap_or(false);
             if !scripting {
                 raw.events.push(egui::Event::PointerGone);
@@ -22630,16 +22649,33 @@ impl OxideMergeApp {
         step: &super::screenshot_steps::Step,
         ctx: &egui::Context,
     ) -> bool {
-        use super::screenshot_steps::{Step, StepPlugin};
+        use super::screenshot_steps::{Hovering, Step, StepPlugin};
         let tried = self.screenshot.as_ref().map_or(0, |s| s.tried);
+        // A hover waiting for its tooltip is not stuck, however fast frames come.
+        let mut resting = false;
         let done = match step {
             Step::Run(cmd) => {
                 self.run(*cmd, ctx);
                 true
             }
             Step::Click(name) => ctx
-                .with_plugin(|p: &mut StepPlugin| p.click_named(name))
+                .with_plugin(|p: &mut StepPlugin| p.click_named(name, egui::PointerButton::Primary))
                 .unwrap_or(false),
+            Step::RightClick(name) => ctx
+                .with_plugin(|p: &mut StepPlugin| {
+                    p.click_named(name, egui::PointerButton::Secondary)
+                })
+                .unwrap_or(false),
+            Step::Hover(name) => {
+                // Resting a little past the tooltip's delay, so that it is drawn.
+                let now = ctx.input(|i| i.time);
+                let rest = f64::from(ctx.global_style().interaction.tooltip_delay) + 0.25;
+                let state = ctx
+                    .with_plugin(|p: &mut StepPlugin| p.hover_named(name, now, rest))
+                    .unwrap_or(Hovering::Waiting);
+                resting = state == Hovering::Resting;
+                state == Hovering::Done
+            }
             Step::Type(text) => ctx
                 .with_plugin(|p: &mut StepPlugin| {
                     let ready = !p.clicking();
@@ -22667,9 +22703,9 @@ impl OxideMergeApp {
             }
         };
         // Two seconds or so at 60 frames a second of trying this step, not of earlier waits.
-        if !done && tried > 120 {
+        if !done && !resting && tried > 120 {
             eprintln!("OXIDEMERGE_SCREENSHOT_COMMAND: {step:?} could not be done");
-            if matches!(step, Step::Click(_)) {
+            if matches!(step, Step::Click(_) | Step::RightClick(_) | Step::Hover(_)) {
                 let names = ctx
                     .with_plugin(|p: &mut StepPlugin| p.names().join("\n  "))
                     .unwrap_or_default();
@@ -22721,9 +22757,16 @@ impl OxideMergeApp {
         ctx.request_repaint();
         if shot.steps.iter().any(|s| {
             use super::screenshot_steps::Step;
-            matches!(s, Step::Click(_) | Step::Type(_) | Step::Key(_))
+            matches!(
+                s,
+                Step::Click(_)
+                    | Step::RightClick(_)
+                    | Step::Type(_)
+                    | Step::Key(_)
+                    | Step::Hover(_)
+            )
         }) {
-            // Clicks find their widgets by name, in the accessibility tree.
+            // Clicks and hovers find their widgets by name, in the accessibility tree.
             ctx.enable_accesskit();
             ctx.plugin_or_default::<super::screenshot_steps::StepPlugin>();
         }

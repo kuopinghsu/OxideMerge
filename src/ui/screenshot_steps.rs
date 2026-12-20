@@ -1,6 +1,7 @@
 //! The steps `OXIDEMERGE_SCREENSHOT_COMMAND` runs before a documentation picture is taken:
-//! commands of the command palette, clicks on widgets found by their names, and files selected
-//! in a folder compare. They let a picture show a panel or a dialog no single command opens.
+//! commands of the command palette, clicks and right-clicks on widgets found by their names, a
+//! pointer resting on one for its tooltip or submenu, and files selected in a folder compare.
+//! They let a picture show a panel, a dialog, a menu or a tooltip no single command opens.
 
 use super::commands::{Cmd, PALETTE};
 use egui::{accesskit, Event, Pos2, Rect};
@@ -14,6 +15,9 @@ pub enum Step {
     /// `click:<name>`: a click on the topmost widget with that name. The name is a label key,
     /// shown in the window's language, or the words themselves.
     Click(String),
+    /// `right-click:<name>`: a click with the secondary button on the topmost widget with that
+    /// name, as `click:` names it: what opens a context menu.
+    RightClick(String),
     /// `select:<path>`: the file or folder at that path, relative to the compared folders, made
     /// the folder compare's current item, its folders opened.
     Select(String),
@@ -23,6 +27,10 @@ pub enum Step {
     /// `key:<name>`: a key pressed and let go, named as egui names keys: `Escape`, `Enter`,
     /// `Tab`, `ArrowDown`.
     Key(egui::Key),
+    /// `hover:<name>`: the pointer moved onto the topmost widget with that name, clickable or
+    /// not, and left there until the picture is taken, so that its tooltip shows, or the
+    /// submenu of a menu's item opens. Named as for `click:`. A later click moves it.
+    Hover(String),
 }
 
 /// The steps of `spec`, separated by `;`, or what is wrong with one of them.
@@ -31,15 +39,20 @@ pub fn parse(spec: &str) -> Result<VecDeque<Step>, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| {
-            if let Some(name) = s.strip_prefix("click:") {
+            // A label key reads in the window's language; anything else stays as written.
+            let widget = |name: &str, what: &str| {
                 let name = name.trim();
                 if name.is_empty() {
-                    return Err(format!("{s}: no name to click"));
+                    return Err(format!("{s}: no name to {what}"));
                 }
-                // A label key reads in the window's language; anything else stays as written.
-                Ok(Step::Click(
-                    crate::i18n::translation(name).unwrap_or(name).to_string(),
-                ))
+                Ok(crate::i18n::translation(name).unwrap_or(name).to_string())
+            };
+            if let Some(name) = s.strip_prefix("click:") {
+                widget(name, "click").map(Step::Click)
+            } else if let Some(name) = s.strip_prefix("right-click:") {
+                widget(name, "right-click").map(Step::RightClick)
+            } else if let Some(name) = s.strip_prefix("hover:") {
+                widget(name, "hover over").map(Step::Hover)
             } else if let Some(name) = s.strip_prefix("key:") {
                 egui::Key::from_name(name.trim())
                     .map(Step::Key)
@@ -63,6 +76,17 @@ pub fn parse(spec: &str) -> Result<VecDeque<Step>, String> {
         .collect()
 }
 
+/// How a `hover:` step stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hovering {
+    /// No widget of that name is drawn yet, or a click is still being given to the window.
+    Waiting,
+    /// The pointer is on the widget, for its tooltip to show.
+    Resting,
+    /// The pointer has rested long enough: the step is done, and the pointer stays.
+    Done,
+}
+
 /// A widget of the last frame: its name, where it is, and whether it takes clicks.
 #[derive(Clone, Debug)]
 struct Named {
@@ -80,6 +104,10 @@ pub struct StepPlugin {
     events: VecDeque<Event>,
     click_target: Option<accesskit::NodeId>,
     click_delivered: bool,
+    /// When the `hover:` step under way moved the pointer, in the window's time.
+    hover_since: Option<f64>,
+    /// Whether a `hover:` step left the pointer where it is, for the picture.
+    holding: bool,
 }
 
 impl StepPlugin {
@@ -87,7 +115,12 @@ impl StepPlugin {
     /// failing that, the topmost whose name starts with it, as a button that names what it
     /// shows after its words, or holds it, as a row of a tree named by its state first.
     fn find(&self, name: &str) -> Option<&Named> {
-        let topmost = || self.widgets.iter().rev().filter(|w| w.clickable);
+        self.find_where(name, |w| w.clickable)
+    }
+
+    /// As [`Self::find`], among the widgets `fits` allows.
+    fn find_where(&self, name: &str, fits: impl Fn(&Named) -> bool) -> Option<&Named> {
+        let topmost = || self.widgets.iter().rev().filter(|w| fits(w));
         topmost()
             .find(|w| named(&w.name, name))
             .or_else(|| topmost().find(|w| w.name.starts_with(name)))
@@ -122,8 +155,9 @@ impl StepPlugin {
         self.events.push_back(Event::Text(text.to_string()));
     }
 
-    /// Starts or polls a click. The step succeeds after egui delivers it to the named widget.
-    pub fn click_named(&mut self, name: &str) -> bool {
+    /// Starts or polls a click with `button`. The step succeeds after egui delivers it to the
+    /// named widget.
+    pub fn click_named(&mut self, name: &str, button: egui::PointerButton) -> bool {
         if self.clicking() {
             return false;
         }
@@ -133,23 +167,56 @@ impl StepPlugin {
         if let Some(widget) = self.find(name) {
             let pos = widget.rect.center();
             self.click_target = Some(widget.id);
-            self.click(pos);
+            self.click(pos, button);
         }
         false
     }
 
+    /// Starts or polls a hover at `now`, the window's time. The step is done once the pointer
+    /// has rested on the named widget for `rest` seconds: long enough for its tooltip to show.
+    /// The next hover starts afresh, on its own widget.
+    pub fn hover_named(&mut self, name: &str, now: f64, rest: f64) -> Hovering {
+        if let Some(since) = self.hover_since {
+            if now - since < rest {
+                return Hovering::Resting;
+            }
+            self.hover_since = None;
+            return Hovering::Done;
+        }
+        if self.clicking() {
+            return Hovering::Waiting;
+        }
+        let Some(widget) = self.find_where(name, |_| true) else {
+            return Hovering::Waiting;
+        };
+        self.events
+            .push_back(Event::PointerMoved(widget.rect.center()));
+        self.hover_since = Some(now);
+        self.holding = true;
+        Hovering::Resting
+    }
+
+    /// Whether a `hover:` step holds the pointer where it left it: the window must not clear
+    /// it, as it does in every other frame of a picture.
+    pub fn hovering(&self) -> bool {
+        self.holding
+    }
+
     /// Clicks at `at`: the pointer moves there, presses, lets go and leaves the window, so that
     /// nothing is drawn as hovered in the picture.
-    fn click(&mut self, at: Pos2) {
-        let button = |pressed| Event::PointerButton {
+    fn click(&mut self, at: Pos2, button: egui::PointerButton) {
+        // A click moves the pointer away from where a hover left it.
+        self.hover_since = None;
+        self.holding = false;
+        let press = |pressed| Event::PointerButton {
             pos: at,
-            button: egui::PointerButton::Primary,
+            button,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
         self.events.push_back(Event::PointerMoved(at));
-        self.events.push_back(button(true));
-        self.events.push_back(button(false));
+        self.events.push_back(press(true));
+        self.events.push_back(press(false));
         self.events.push_back(Event::PointerGone);
     }
 
@@ -245,8 +312,11 @@ mod tests {
 
     #[test]
     fn steps_are_commands_clicks_and_selections() {
-        let steps = parse(" cmd.next_diff ; click:Edit;select:/src/main.rs;type:config;key:Escape")
-            .unwrap();
+        let steps = parse(
+            " cmd.next_diff ; click:Edit;select:/src/main.rs;type:config;key:Escape;hover: 50% ;\
+             right-click:col.changes",
+        )
+        .unwrap();
         assert_eq!(
             Vec::from(steps),
             vec![
@@ -255,8 +325,20 @@ mod tests {
                 Step::Select("src/main.rs".into()),
                 Step::Type("config".into()),
                 Step::Key(egui::Key::Escape),
+                Step::Hover("50%".into()),
+                Step::RightClick(crate::i18n::tr("col.changes").into()),
             ]
         );
+        assert!(parse("right-click:")
+            .unwrap_err()
+            .contains("no name to right-click"));
+        assert_eq!(
+            Vec::from(parse("hover:col.changes").unwrap()),
+            vec![Step::Hover(crate::i18n::tr("col.changes").into())]
+        );
+        assert!(parse("hover:")
+            .unwrap_err()
+            .contains("no name to hover over"));
         // A label key is clicked by its words.
         let key = "cmd.inline_view";
         assert_eq!(
@@ -275,7 +357,7 @@ mod tests {
     #[test]
     fn a_click_moves_presses_lets_go_and_leaves() {
         let mut p = StepPlugin::default();
-        p.click(Pos2::new(10.0, 20.0));
+        p.click(Pos2::new(10.0, 20.0), egui::PointerButton::Primary);
         let mut raw = egui::RawInput::default();
         let ctx = egui::Context::default();
         let mut seen = Vec::new();
@@ -334,6 +416,86 @@ mod tests {
                 "Contains changes · 4 changes: <cat:catalog> | <c:catalog>"
             ]
         );
+    }
+
+    #[test]
+    fn a_hover_rests_on_a_label_until_its_tooltip_shows_and_a_click_ends_it() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.plugin_or_default::<StepPlugin>();
+        let tip = "What the value means";
+        let mut time = 0.0;
+        let frame = |ctx: &egui::Context, time: f64| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.add(egui::Label::new("Caption").selectable(false));
+                ui.add(egui::Label::new("50%").selectable(false))
+                    .on_hover_text(tip);
+            });
+            output.textures_delta.clear();
+            fn has(shape: &egui::Shape, text: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(t) => t.galley.text() == text,
+                    egui::Shape::Vec(shapes) => shapes.iter().any(|s| has(s, text)),
+                    _ => false,
+                }
+            }
+            output.shapes.iter().any(|s| has(&s.shape, tip))
+        };
+        frame(&ctx, time);
+        let rest = f64::from(ctx.global_style().interaction.tooltip_delay) + 0.25;
+        let center = |ctx: &egui::Context, name: &str| {
+            ctx.with_plugin(|p: &mut StepPlugin| {
+                p.find_where(name, |_| true).unwrap().rect.center()
+            })
+            .unwrap()
+        };
+        let hover = |ctx: &egui::Context, time: &mut f64, name: &str| {
+            let start = *time;
+            let mut shown = false;
+            for _ in 0..120 {
+                *time += 1.0 / 60.0;
+                let state = ctx
+                    .with_plugin(|p: &mut StepPlugin| p.hover_named(name, *time, rest))
+                    .unwrap();
+                if state == Hovering::Done {
+                    // Done once the pointer has rested long enough; by then the tooltip shows.
+                    assert!(*time - start >= rest);
+                    return shown;
+                }
+                assert_eq!(state, Hovering::Resting, "{name}");
+                shown = frame(ctx, *time);
+                assert!(ctx.with_plugin(|p: &mut StepPlugin| p.hovering()).unwrap());
+            }
+            panic!("{name}: never done");
+        };
+        assert!(hover(&ctx, &mut time, "50%"), "no tooltip");
+        assert_eq!(
+            ctx.input(|i| i.pointer.hover_pos()),
+            Some(center(&ctx, "50%"))
+        );
+        // A label takes no clicks, yet a hover finds it.
+        assert!(ctx
+            .with_plugin(|p: &mut StepPlugin| p.find("50%").is_none())
+            .unwrap());
+        // The next hover moves the pointer to its own widget, and the pointer stays there.
+        assert!(!hover(&ctx, &mut time, "Caption"));
+        assert_eq!(
+            ctx.input(|i| i.pointer.hover_pos()),
+            Some(center(&ctx, "Caption"))
+        );
+        assert!(ctx.with_plugin(|p: &mut StepPlugin| p.hovering()).unwrap());
+        ctx.with_plugin(|p: &mut StepPlugin| {
+            p.click(Pos2::ZERO, egui::PointerButton::Primary);
+            assert!(!p.hovering());
+            // Nothing of that name: the step waits, and counts toward its timeout.
+            p.events.clear();
+            assert_eq!(p.hover_named("Nothing", time, rest), Hovering::Waiting);
+        })
+        .unwrap();
     }
 
     #[test]

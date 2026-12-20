@@ -557,7 +557,7 @@ impl Journal {
 
     /// Makes a copy just written last through a power failure, and describes it.
     fn persisted_copy(copy: &Path, mode: Option<u32>) -> std::io::Result<merge_journal::Before> {
-        std::fs::File::open(copy)?.sync_all()?;
+        merge_journal::sync_file(copy)?;
         if let Some(dir) = copy.parent() {
             merge_journal::sync_dir(dir)?;
         }

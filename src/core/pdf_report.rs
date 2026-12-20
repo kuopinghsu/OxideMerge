@@ -11,9 +11,9 @@
 use super::diff::{DiffOptions, DiffResult};
 use super::folder::DirItem;
 use super::html_report::{
-    block_extra, file_diffs, file_read, hunks_with, ignored_blocks, kind, line_range, row_cells,
-    settings_rows, status_class, summary_reason, FileDiffs, FolderReportInfo, ReadAs, RecordLines,
-    Redact, Setting, HUNK_MAX_ROWS, LINE_CHARS, MAX_BYTES, MAX_LINES,
+    block_extra, file_read, hunks_with, ignored_blocks, kind, line_range, row_cells, settings_rows,
+    status_class, summary_reason, FileDiffs, FolderReportInfo, ReadAs, RecordLines, Redact,
+    Setting, HUNK_MAX_ROWS, LINE_CHARS, MAX_BYTES, MAX_LINES,
 };
 use super::report::{fmt_size, fmt_time, side_name, status_text};
 use super::text::TextDoc;
@@ -2482,6 +2482,7 @@ pub fn folder_pdf(
     // The changed files whose differences are not shown: the place of each in `index`, its
     // name, the color of its status, what is known about it and why it shows no differences.
     let mut summaries: Vec<(usize, String, Color, String, String)> = Vec::new();
+    let mut reused_summaries = HashMap::new();
     for it in &listed {
         if !matches!(status_class(it.status), "different" | "unique" | "error") {
             continue;
@@ -2490,7 +2491,14 @@ pub fn folder_pdf(
             summary_only += 1;
             continue;
         };
-        let found = file_diffs(it, roots, dopts);
+        let (found, reused) = super::html_report::file_diffs_with_statistics(
+            it,
+            roots,
+            dopts,
+            info.change_statistics
+                && info.reuse_statistics
+                && info.method == Some(super::folder::CompareMethod::FullContents),
+        );
         let reads: Vec<ReadAs> = match &found {
             FileDiffs::Diffs(docs, _) => docs.iter().map(|d| ReadAs::of(d, dopts)).collect(),
             _ => Vec::new(),
@@ -2498,6 +2506,18 @@ pub fn folder_pdf(
         let read = file_read(it, &found, &reads);
         let rel = it.rel_path();
         let mut meta = vec![redact.apply(&status_text(it, n))];
+        if let Some(summary) = info
+            .method
+            .filter(|_| info.change_statistics)
+            .and_then(|method| {
+                super::folder_statistics::report_summary_with_reused(it, method, n, reused.as_ref())
+            })
+        {
+            if reused.is_some() {
+                reused_summaries.insert(it.rel_path(), summary.clone());
+            }
+            meta.push(summary);
+        }
         if let Some(r) = &read {
             meta.push(format!("{}: {}", tr("report.read_as"), r.label()));
         }
@@ -2663,6 +2683,19 @@ pub fn folder_pdf(
         let n = total_ignored.to_string();
         cards.push((tr("report.ignored"), n, w.palette.ign.2));
     }
+    if let Some(method) = info.method.filter(|_| info.change_statistics) {
+        let (changed, measured) =
+            super::folder_statistics::report_counts(&listed, method, n, |it| {
+                reused_summaries.contains_key(&it.rel_path())
+            });
+        if changed > 0 {
+            cards.push((
+                tr("report.stats_measured"),
+                format!("{measured}/{changed}"),
+                LINK,
+            ));
+        }
+    }
     w.summary(&names, rules, &cards);
     if info.hide_paths {
         w.subject.clear();
@@ -2755,7 +2788,7 @@ pub fn folder_pdf(
     }
     let heading = format!("{} ({})", tr("report.files"), listed.len());
     w.part(&heading, true);
-    file_table(&mut w, &listed, n, &redact);
+    file_table(&mut w, &listed, n, &redact, info, &reused_summaries);
 
     if !index.is_empty() {
         let front = w.pages.len();
@@ -2822,7 +2855,14 @@ fn index_table(
 
 /// The table of the files of a folder report: for each side the size of the file, the sizes
 /// under one another with their ends in line, and when it was changed.
-fn file_table(w: &mut Writer, listed: &[&DirItem], n: usize, redact: &Redact) {
+fn file_table(
+    w: &mut Writer,
+    listed: &[&DirItem],
+    n: usize,
+    redact: &Redact,
+    info: &FolderReportInfo,
+    reused_summaries: &HashMap<String, String>,
+) {
     let total = w.content_w() - 12.0;
     let side_w = total * 0.44 / n as f32;
     let size_w = (side_w * 0.34).max(44.0).min(side_w * 0.5);
@@ -2846,6 +2886,14 @@ fn file_table(w: &mut Writer, listed: &[&DirItem], n: usize, redact: &Redact) {
             it.rel_dir.clone(),
             redact.apply(&status_text(it, n)),
         ];
+        if let Some(summary) = info
+            .method
+            .filter(|_| info.change_statistics)
+            .and_then(|method| super::folder_statistics::report_summary(it, method, n))
+            .or_else(|| reused_summaries.get(&it.rel_path()).cloned())
+        {
+            cells[2].push_str(&format!("\n{summary}"));
+        }
         for s in 0..n {
             cells.push(match it.size[s] {
                 Some(_) => fmt_size(it.size[s]),
@@ -3190,6 +3238,52 @@ mod tests {
     }
 
     #[test]
+    fn folder_statistics_pdf_reuses_full_report_alignment_but_not_summary() {
+        use crate::core::filter::FileFilter;
+        use crate::core::folder::{CompareMethod, FolderOptions, Progress, Scanner};
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().join("left"), dir.path().join("right")];
+        for root in &roots {
+            std::fs::create_dir(root).unwrap();
+        }
+        std::fs::write(roots[0].join("a.txt"), "same\nold\n").unwrap();
+        std::fs::write(roots[1].join("a.txt"), "same\nnew\n").unwrap();
+        let opts = DiffOptions::default();
+        let items = Scanner {
+            roots: &roots,
+            filter: &FileFilter::default(),
+            fopts: &FolderOptions::default(),
+            dopts: &opts,
+            progress: &Progress::default(),
+        }
+        .run();
+        let refs: Vec<_> = items.iter().collect();
+        assert!(refs[0].change_stats.is_none());
+        let info = FolderReportInfo {
+            method: Some(CompareMethod::FullContents),
+            change_statistics: true,
+            reuse_statistics: true,
+            ..Default::default()
+        };
+        let pdf = |diffs| {
+            folder_pdf(
+                &refs,
+                &roots,
+                &roots,
+                diffs,
+                "",
+                &info,
+                &[],
+                &fonts(),
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        assert!(!read(&pdf(None)).contains("50% (1/2"));
+        assert!(read(&pdf(Some(&opts))).contains("50% (1/2"));
+    }
+
+    #[test]
     fn a_folder_report_has_the_summary_index_settings_and_omissions_of_the_html_report() {
         use crate::core::filter::FileFilter;
         use crate::core::folder::{CompareMethod, FolderOptions, Progress, Scanner};
@@ -3214,6 +3308,8 @@ mod tests {
         .run();
         let refs: Vec<&DirItem> = items.iter().filter(|i| !i.is_dir).collect();
         let info = FolderReportInfo {
+            change_statistics: false,
+            reuse_statistics: false,
             method: Some(CompareMethod::FullContents),
             filter: "*.csv;*.bin;*.txt".into(),
             scope: None,
@@ -3573,6 +3669,7 @@ mod tests {
                 parent: None,
                 children: Vec::new(),
                 byte_sha256: [None, None, None],
+                change_stats: None,
             })
             .collect();
         let refs: Vec<&DirItem> = items.iter().collect();

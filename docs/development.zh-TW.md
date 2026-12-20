@@ -256,23 +256,32 @@ OXIDEMERGE_CONFIG_DIR=/tmp/shots OXIDEMERGE_SCREENSHOT=xml-tree.png \
 - `click:<名稱>`：在無障礙樹中找到該名稱最上層、可點選的控制項並點一下。名稱可以是標籤鍵（例如
   `drawer.toggle` 或 `btn.edit`，依視窗的語言讀取），也可以是文字本身。沒有名稱完全相同的元件時，
   會點名稱以它開頭或包含它的元件，例如名為 `<cat:catalog>` 的樹狀列；
+- `right-click:<名稱>`：與 `click:` 相同，但按滑鼠右鍵，用來開啟右鍵選單，例如在「變更統計」欄標題上
+  `right-click:col.changes`；
 - `select:<路徑>`：將比較資料夾中該相對路徑且符合目前篩選條件的檔案或資料夾設為目前項目；
 - `type:<文字>`：在點選的欄位中輸入文字；
-- `key:<名稱>`：按一下按鍵，名稱依 egui 的命名，例如 `Escape` 或 `Enter`。
+- `key:<名稱>`：按一下按鍵，名稱依 egui 的命名，例如 `Escape` 或 `Enter`；
+- `hover:<名稱>`：將指標停在該名稱最上層的控制項或文字上，直到拍下畫面，讓它的工具提示出現在圖片中，
+  或讓選單項目的子選單展開。名稱的寫法與 `click:` 相同，不可點選的文字（例如「變更統計」欄的數值）
+  也算在內；之後的 `click:` 會移開指標。
 
 某一步在約兩秒內無法完成時，程式會不儲存圖片就結束，並列出視窗中顯示的名稱。例如，資料夾比較的
-審閱工作區：
+審閱工作區，以及「變更統計」欄數值的工具提示：
 
 ```bash
 OXIDEMERGE_SCREENSHOT=review.png \
   OXIDEMERGE_SCREENSHOT_COMMAND='select:src/main.rs;click:drawer.toggle' \
+  target/release/oxidemerge --geometry 1280x820+100+100 samples/left samples/right
+
+OXIDEMERGE_SCREENSHOT=changes-tooltip.png \
+  OXIDEMERGE_SCREENSHOT_COMMAND='select:src/main.rs;hover:50%' \
   target/release/oxidemerge --geometry 1280x820+100+100 samples/left samples/right
 ```
 
 在 macOS、Linux，或在 Windows（Git Bash，或 PowerShell／cmd；後者的 `bash` 通常是 WSL）上，
 於已安裝 GNU Make 的環境從儲存庫根目錄執行 `make update-snapshots`，即可建置發行版並更新英文與
 繁體中文使用手冊的畫面截圖。與 `--ui-test` 相同，腳本會把 `samples/` 複製到固定名稱的私有樹
-（`oxidemerge-doc-fixtures/…`，與 ui-test 的樹分開）並蓋上固定的修改時間、清除懸停，並傳入
+（`oxidemerge-doc-fixtures/…`，與 ui-test 的樹分開）並蓋上固定的修改時間、清除懸停（`hover:` 步驟停住指標時除外），並傳入
 `--geometry`，因此連續執行的畫面會一致（仍可能有一般的作業系統字型／GPU 差異）。路徑列顯示的是
 該私有樹的絕對路徑，不是相對的 `samples/…`。英文截圖若已存在於頂層的 `images/`（README 用圖），
 也會一併更新到該處。若只要更新兩種語言的指定圖片，請執行
@@ -294,6 +303,10 @@ OxideMerge 會將使用手冊的截圖儲存為 1600 像素寬，並維持原始
 留給它們的空白處。在這之前擷取的圖片，可以執行
 `cargo test --bin oxidemerge window_buttons_for_doc_pictures -- --ignored`，替 `docs/images` 與
 `images` 中的整個視窗截圖補上按鈕；已經有按鈕的圖片不會再改。
+
+在 Windows 與 Linux 上，帶有程式圖示與名稱的視窗標題列也是系統畫的，同樣不在圖片裡，所以擷取圖片時，選單列會
+以 macOS 放在那裡的小標誌開頭，三個系統的圖片都以同樣方式標出程式。和 macOS 一樣，視窗窄到放不下所有指令時，
+標誌會先省略。
 
 若要看出時間花在哪裡，建置時加上 `PERF_LOG=1`（`make release PERF_LOG=1`、`make opt-size PERF_LOG=1` 或
 `make appimage PERF_LOG=1`），並設定 `OXIDEMERGE_PERF_LOG=1`（輸出到 stderr）或

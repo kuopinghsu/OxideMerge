@@ -16,6 +16,24 @@ use std::path::PathBuf;
 pub struct FolderColumns {
     /// How the item compares.
     pub result: bool,
+    /// Bounded content change magnitude for folder rows.
+    #[serde(default)]
+    pub changes: bool,
+    /// Show the number of difference blocks beside the magnitude.
+    #[serde(default = "default_true")]
+    pub change_counts: bool,
+    /// Draw added/modified/removed segments where available.
+    #[serde(default)]
+    pub stacked_changes: bool,
+    /// Show each folder's aggregate change of its files.
+    #[serde(default = "default_true")]
+    pub directory_changes: bool,
+    /// Display-only magnitude filter; does not affect the scan.
+    #[serde(default)]
+    pub change_filter: ChangeFilter,
+    /// When to perform additional folder statistics work.
+    #[serde(default)]
+    pub statistics_policy: StatisticsPolicy,
     /// The newest modification time of the sides, and which side is newer.
     pub modified: bool,
     /// The modification time of each side, a column each.
@@ -28,11 +46,107 @@ pub struct FolderColumns {
     pub compact_sizes: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatisticsPolicy {
+    #[default]
+    Visible,
+    All,
+    Manual,
+}
+
+impl StatisticsPolicy {
+    pub const ALL: [Self; 3] = [Self::Visible, Self::All, Self::Manual];
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Visible => "folder.stats_policy_visible",
+            Self::All => "folder.stats_policy_all",
+            Self::Manual => "folder.stats_policy_manual",
+        }
+    }
+    pub fn tip_key(self) -> &'static str {
+        match self {
+            Self::Visible => "folder.stats_policy_visible_tip",
+            Self::All => "folder.stats_policy_all_tip",
+            Self::Manual => "folder.stats_policy_manual_tip",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChangeFilter {
+    #[default]
+    All,
+    Nonzero,
+    Ten,
+    Fifty,
+    Unknown,
+    Range {
+        min: u8,
+        max: u8,
+    },
+}
+
+impl ChangeFilter {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Nonzero,
+        Self::Ten,
+        Self::Fifty,
+        Self::Unknown,
+    ];
+    pub fn label(self) -> String {
+        match self {
+            Self::All => crate::i18n::tr("folder.stats_filter_all").into(),
+            Self::Nonzero => ">0%".into(),
+            Self::Ten => "≥10%".into(),
+            Self::Fifty => "≥50%".into(),
+            Self::Unknown => crate::i18n::tr("folder.stats_filter_unknown").into(),
+            Self::Range { min, max } => {
+                let (min, max) = (min.min(max).min(100), max.max(min).min(100));
+                format!("{min}–{max}%")
+            }
+        }
+    }
+    pub fn numeric(self) -> bool {
+        !matches!(self, Self::All | Self::Unknown)
+    }
+    pub fn matches(self, metric: Option<crate::core::folder_statistics::ChangeStats>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unknown => metric.is_none(),
+            Self::Nonzero => metric.is_some_and(|m| m.changed > 0),
+            Self::Ten => metric
+                .is_some_and(|m| m.total > 0 && u128::from(m.changed) * 10 >= u128::from(m.total)),
+            Self::Fifty => metric
+                .is_some_and(|m| m.total > 0 && u128::from(m.changed) * 2 >= u128::from(m.total)),
+            Self::Range { min, max } => metric.is_some_and(|m| {
+                // A hand-edited, inverted range still means the values between its bounds.
+                let (min, max) = (min.min(max), max.max(min));
+                let min = u128::from(min.min(100));
+                let max = u128::from(max.min(100));
+                let total = u128::from(m.total.max(1));
+                let changed = u128::from(m.changed) * 100;
+                min * total <= changed && changed <= max * total
+            }),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 impl Default for FolderColumns {
     fn default() -> Self {
         Self {
             result: true,
-            modified: true,
+            changes: true,
+            change_counts: true,
+            stacked_changes: false,
+            directory_changes: true,
+            change_filter: ChangeFilter::All,
+            statistics_policy: StatisticsPolicy::Visible,
+            modified: false,
             side_modified: false,
             sizes: true,
             ext: true,

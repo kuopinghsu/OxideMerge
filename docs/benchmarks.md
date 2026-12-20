@@ -186,7 +186,183 @@ The names in the table, as the harness builds them:
 - **folder-small-files**: 20,000 small files. **folder-large-files**: 20 files of 8 MB.
   **folder-mixed**: 2,000 files of mixed sizes. **folder-navigation-20k**: step through the
   small-file tree. **sync-preview-20k**: a mirror plan for that tree.
+- **folder-stats-scan-20k**: the small-file tree compared with the scan measuring every
+  changed file. **folder-stats-hidden-20k**, **-visible-20k** and **-all-20k** open it in the
+  folder view with the Changes column hidden, shown with the default Visible policy, or shown
+  with every changed file requested, and draw frames until the statistics work is done. See
+  [Folder change statistics](#folder-change-statistics).
 
-`OXIDEMERGE_BENCH_LARGE=1` adds text-100mb, text-view-100mb, text-cancel-100mb, and
-binary-100mb. `=2` adds binary-1gb and sync-apply-large. `=3` adds the 500 MB and 1 GB text
+`OXIDEMERGE_BENCH_LARGE=1` adds text-100mb, text-view-100mb, text-cancel-100mb,
+binary-100mb, folder-small-files-100k (100,000 small files, level one), and the three
+folder-stats workloads on that tree. `=2` adds binary-1gb and sync-apply-large. `=3` adds the 500 MB and 1 GB text
 compares, their views, and text-cancel-500mb.
+
+## Folder change statistics
+
+The Changes column of the folder list, measured on the macOS machine above (Apple M5 Max) on
+2026-12-20. The build is `--release` (`make bench-quick`), the working tree on top of
+`ecd7c9b`, rustc 1.100.1. Each figure is the median of five runs after one warmup. HEAD is
+`ecd7c9b` built from a clean extract, with its runs alternating with the working tree's. The
+first round, run straight after the test suite, varied by up to 25% and is left out.
+
+```sh
+make bench-quick ONLY=folder-stats
+make bench-quick ONLY=folder-stats LARGE=1   # adds the 100,000-file workloads
+make bench-quick ONLY=folder-small-files,folder-navigation,folder-mixed
+```
+
+**20,000 small files** (220 changed, 198 on one side only). Two rounds:
+
+| Workload | Working tree | HEAD `ecd7c9b` | Peak RSS (tree / HEAD) |
+| --- | ---: | ---: | ---: |
+| folder-small-files (scan, no statistics) | 0.372 s, 0.372 s | 0.412 s, 0.414 s | 47–48 MB / 48–50 MB |
+| folder-mixed | 0.052 s, 0.051 s | 0.053 s, 0.054 s | 32–37 MB / 33–35 MB |
+| folder-navigation-20k: scan and view | 0.402 s, 0.395 s | 0.445 s, 0.444 s | 60–61 MB / 52 MB |
+| folder-navigation-20k: a step | 0.11 ms, 0.10 ms | 0.15 ms, 0.15 ms | |
+| folder-stats-scan-20k (scan measures) | 0.374 s, 0.369 s | | 52–53 MB |
+| folder-stats-hidden-20k | 0.379 s, 0.374 s | | 60–61 MB |
+| folder-stats-visible-20k | 0.411 s, 0.404 s | | 64–65 MB |
+| folder-stats-all-20k | 0.402 s, 0.400 s | | 61–64 MB |
+
+| 20,000 files, column shown | Visible policy | Every changed file |
+| --- | ---: | ---: |
+| 220 changed files measured in | 29 ms, 28 ms | 23 ms, 23 ms |
+| Frames while measuring: count, median, p95 | 14, 0.88 / 0.73 ms, 1.19 / 1.03 ms | 14, 0.22 / 0.24 ms, 1.66 / 0.80 ms |
+| Frames after: median, p95 | 0.11 ms, 0.39 / 0.15 ms | 0.11 / 0.10 ms, 0.12 / 0.11 ms |
+
+**100,000 small files** (1,015 changed, 995 on one side only). HEAD has no workload of this
+size. Hidden and every-changed-file alternated, three rounds of three runs; the Visible row is
+one round of five:
+
+| 100,000 files | Comparison | Measuring | Frames while measuring | Frames after | Peak RSS |
+| --- | ---: | ---: | --- | --- | ---: |
+| folder-small-files-100k | 1.68 s | | | | 176 MB |
+| Column hidden | 1.97–2.02 s | | | 0.10 ms, p95 0.15–0.21 ms | 218–220 MB |
+| Column shown, Visible | 2.02 s | 238 ms | 71, median 1.80 ms, p95 4.25 ms | 0.11 ms, p95 0.12 ms | 244 MB |
+| Column shown, every changed file | 1.98–2.05 s | 106–131 ms | 64–78, median 0.25–0.27 ms, p95 0.30–0.61 ms | 0.11 ms, p95 0.13–0.14 ms | 225–240 MB |
+
+What the runs show:
+
+- **Column hidden:** the comparison does no statistics work. folder-small-files ran faster
+  than HEAD in these rounds. In an earlier set of alternating rounds the same day, the working
+  tree was 5% slower, so read both as within this machine's variation between builds: no
+  regression found against the 5% aim.
+- **Column shown:** at 20,000 files the comparison takes the same time as with the column
+  hidden. At 100,000 files, alternated, the two are within 2% of each other. The scan
+  measures what it has already read and records an exact zero for files it found equal. Other
+  changed files are measured afterwards in bounded batches, off the drawing thread.
+- **Frames:** a frame stays under 2 ms at the median and 4.3 ms at p95 while 100,000 rows are
+  measured, and back to 0.1 ms once done. The Visible policy costs more a frame than measuring
+  every changed file: a folder row's total needs its files, so each frame walks the visible
+  folders' files for the next ones to measure. Results are taken into the list at most four
+  times a second.
+- **Memory:** the folder view uses about 8–9 MB more than HEAD at 20,000 files with the column
+  shown, because it keeps one compact summary per measured file, equal files included. Each
+  summary carries its provenance: 24 bytes for the method, options digest, source digest and
+  origin.
+- **Navigation:** stepping from file to file is faster than at HEAD, 0.10–0.11 ms against
+  0.15 ms, because a step reorders the list without recounting it.
+
+Not measured here: a few very large files, several folder tabs measuring at once (the four
+workers are shared app-wide), CPU time and the request queue's length. Windows and Linux are
+below.
+
+### Windows and Linux
+
+The same workloads on 2026-12-20, in two virtual machines on the macOS machine above, each
+given 4 cores and 8 GB and run one at a time with the Mac otherwise idle: Ubuntu 26.04.1 LTS
+(kernel 7.0.0-48) and Windows 11 Pro (build 26300), both native arm64 builds by rustc 1.100.1,
+`--release`. Each figure is the median of five runs after one warmup. HEAD `ecd7c9b` is a clean
+extract built in its own target folder, its runs alternating with the working tree's. The
+working tree's figures that read as one value per round come from two rounds.
+
+The Windows machine's file system is far slower than a native one, so its figures compare
+the two builds with each other, not Windows with the other systems. Windows performance is
+still to be measured on native hardware.
+
+Build HEAD apart: in one target folder, both builds give the test binary the same name, and
+cargo can keep the one built last and run it for both.
+
+Peak memory comes from `/usr/bin/time`, which Windows does not have. On Linux it is about
+twice the macOS figure for the same workload, HEAD included, so compare it within one system.
+
+**20,000 small files**, as above:
+
+| Workload | Linux, working tree | Linux, HEAD | Windows, working tree | Windows, HEAD |
+| --- | ---: | ---: | ---: | ---: |
+| folder-small-files (scan, no statistics) | 0.064 s, 0.072 s | 0.069 s, 0.073 s | 0.953 s, 1.034 s | 1.107 s, 1.227 s |
+| folder-mixed | 0.056 s, 0.056 s | 0.054 s, 0.055 s | 0.123 s, 0.174 s | 0.167 s, 0.199 s |
+| folder-navigation-20k: scan and view | 0.091 s, 0.092 s | 0.103 s, 0.107 s | 0.941 s, 0.998 s | 1.205 s, 1.320 s |
+| folder-navigation-20k: a step | 0.10 ms, 0.10 ms | 0.16 ms, 0.15 ms | 0.10 ms, 0.11 ms | 0.16 ms, 0.16 ms |
+| folder-stats-scan-20k (scan measures) | 0.076 s, 0.075 s | | 1.178 s, 0.948 s | |
+| folder-stats-hidden-20k | 0.078 s, 0.081 s | | 0.926 s, 0.939 s | |
+| folder-stats-visible-20k | 0.118 s, 0.106 s | | 1.245 s, 1.056 s | |
+| folder-stats-all-20k | 0.101 s, 0.101 s | | 1.262 s, 1.048 s | |
+
+Linux peak memory, working tree / HEAD: folder-small-files 105–107 / 106–108 MB, folder-mixed
+93–95 / 87–91 MB, folder-navigation-20k 121–123 / 107–119 MB; the statistics workloads
+108–130 MB.
+
+| 20,000 files, column shown | Linux, Visible | Linux, every changed file | Windows, Visible | Windows, every changed file |
+| --- | ---: | ---: | ---: | ---: |
+| 220 changed files measured in | 27 ms, 27 ms | 23 ms, 22 ms | 61 ms, 60 ms | 112 ms, 50 ms |
+| Frames while measuring: count, median, p95 | 14, 0.80 / 0.70 ms, 1.13 / 0.90 ms | 14, 0.23 ms, 0.84 / 0.75 ms | 29 / 28, 0.29 / 0.67 ms, 1.19 / 1.48 ms | 28 / 25, 0.54 / 0.49 ms, 1.53 / 1.31 ms |
+| Frames after: median, p95 | 0.11 ms, 0.12 ms | 0.11 ms, 0.12 ms | 0.13 / 0.12 ms, 0.21 / 0.15 ms | 0.13 ms, 0.19 / 0.14 ms |
+
+**100,000 small files**, Linux only. The inputs were made first, then Hidden and
+every-changed-file alternated, three rounds of three runs; Visible and folder-small-files-100k
+are one round of five. Comparison is the time to the end of the scan:
+
+| 100,000 files, Linux | Comparison | Measuring | Frames while measuring | Frames after | Peak RSS |
+| --- | ---: | ---: | --- | --- | ---: |
+| folder-small-files-100k | 0.47 s | | | | 265 MB |
+| Column hidden | 0.33–0.37 s | | | 0.09–0.10 ms, p95 0.14–0.16 ms | 305–321 MB |
+| Column shown, Visible | 0.38 s | 228 ms | 64, median 1.83 ms, p95 3.91 ms | 0.11 ms, p95 0.14 ms | 318 MB |
+| Column shown, every changed file | 0.35–0.37 s | 106–108 ms | 64, median 0.24 ms, p95 0.30 ms | 0.11–0.12 ms, p95 0.14–0.15 ms | 304–330 MB |
+
+What the runs show:
+
+- **Column hidden:** no regression against HEAD on either system. On Linux the two are within
+  the runs' variation; on Windows the working tree was faster in both rounds, whichever ran
+  first, though Windows varies more between runs (see below).
+- **Column shown:** the scan takes as long as with the column hidden on both systems: on Linux
+  72–87 ms at 20,000 files and 0.33–0.38 s at 100,000. Measuring the changed files afterwards
+  adds 22–27 ms at 20,000 files on Linux and 50–112 ms on Windows.
+- **Frames:** on Linux, as on macOS, a frame stays under 2 ms at the median and 4 ms at p95
+  while 100,000 rows are measured, and the Visible policy costs more a frame than measuring
+  every changed file. On Windows at 20,000 files, frames while measuring stay under 0.7 ms at
+  the median and 1.6 ms at p95, with neither policy clearly costlier.
+- **Memory:** on Linux, folder-navigation-20k peaks 2–16 MB above HEAD's.
+- **Navigation:** a step takes 0.10–0.11 ms against HEAD's 0.15–0.16 ms on both, as on macOS.
+
+Two things in the virtual machines are not OxideMerge's:
+
+- **The page cache.** Each 100,000-file workload has its own copy of the input, 803 MB on
+  disk, and the 8 GB machine does not keep all of them cached. In the first rounds, Visible's
+  copy kept being evicted: its scan read the virtual disk and took 2.0–2.1 s against 0.35 s.
+  Swapping the names of Visible's and Hidden's input folders, whose files are the same, moved
+  the 2.5 s to Hidden, and the table gives Visible's run with its copy cached.
+- **Windows Defender.** Real-time protection is on and scans files as they are opened. At
+  20,000 files Windows was 10–15 times slower than Linux on the same host at folder-small-files
+  and folder-navigation-20k, and its runs spread more. At 100,000 files `MsMpEng` used about
+  two of the four cores while the comparison used a fifth of one: single runs took 6.5–116 s,
+  and the round was stopped. Windows at that size is left to native hardware.
+
+## Folder change statistics aggregation
+
+The in-memory directory aggregation benchmark isolates the bottom-up content-magnitude
+calculation from file reads, comparison, rendering and background task scheduling. Run it with:
+
+```sh
+cargo test --offline folder_statistics_benchmark_large_tree -- --ignored --nocapture
+```
+
+The macOS debug build measured on 2026-12-19 (ten samples, working tree) produced:
+
+| Files | Median | Max | Aggregate arrays |
+| ---: | ---: | ---: | ---: |
+| 10,000 | 1.179 ms | 1.254 ms | 1,292,928 bytes |
+| 100,000 | 12.830 ms | 13.283 ms | 12,928,128 bytes |
+
+Array bytes include the intermediate and result arrays, not process RSS or the file listing.
+These results are not a scan regression gate or a measurement of interactive latency.

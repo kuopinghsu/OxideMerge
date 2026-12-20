@@ -17,7 +17,8 @@ use crate::config::Config;
 use crate::core::change_explorer::{self, ChangeEntry, ChangeKind, ChangeLocation};
 use crate::core::comments;
 use crate::core::diff::{self, DiffOptions, DiffResult};
-use crate::core::folder::{CmpStatus, DirItem};
+use crate::core::folder::{CmpStatus, CompareMethod, DirItem};
+use crate::core::folder_statistics::{Basis, Origin};
 use crate::core::fsutil;
 use crate::core::html_report::{self, FileDiffs};
 use crate::core::report::side_name;
@@ -84,6 +85,8 @@ struct Loaded {
     found: FileDiffs,
     stamps: Vec<Stamp>,
     digests: Vec<Option<u64>>,
+    /// A compact result verified against the original folder scan.
+    reused_statistics: bool,
 }
 
 /// A file read on another thread, and its index.
@@ -250,14 +253,31 @@ impl Card {
 }
 
 /// Reads and compares the sides of `item` as they are now on disk.
-fn read_card(mut item: DirItem, roots: &[PathBuf], opts: &DiffOptions) -> Loaded {
+/// `reuse`: under what the statistics measured here are recorded, when the folder list takes
+/// them; [`Basis::of_text`] of `opts`.
+fn read_card(
+    mut item: DirItem,
+    roots: &[PathBuf],
+    opts: &DiffOptions,
+    reuse: Option<Basis>,
+) -> Loaded {
     // Taken before reading: a change while reading shows as a change on disk.
     let stamps: Vec<Stamp> = roots.iter().map(|r| stamp(&item.path(r))).collect();
     for (s, st) in stamps.iter().enumerate() {
         item.exists[s] = st.is_some();
         item.size[s] = st.map(|x| x.1);
     }
-    let found = html_report::file_docs(&item, roots, opts);
+    let (found, statistics) =
+        html_report::file_docs_with_statistics(&item, roots, opts, reuse.is_some());
+    // Measured from the sides as just stamped: the folder list keeps it only while its row
+    // still lists them, under the same method and options.
+    let statistics = statistics.zip(reuse).map(|(stats, basis)| {
+        std::sync::Arc::new(basis.measured(stats, &item, Origin::AllDifferences))
+    });
+    let reused_statistics = statistics.is_some();
+    if reused_statistics {
+        item.change_stats = statistics;
+    }
     // Read after the text: a change in between shows in the stamps.
     let digests = match &found {
         FileDiffs::Diffs(..) => roots.iter().map(|r| digest(&item.path(r))).collect(),
@@ -268,6 +288,7 @@ fn read_card(mut item: DirItem, roots: &[PathBuf], opts: &DiffOptions) -> Loaded
         found,
         stamps,
         digests,
+        reused_statistics,
     }
 }
 
@@ -277,18 +298,21 @@ fn spawn_reader(
     items: Vec<(usize, DirItem)>,
     roots: Vec<PathBuf>,
     dopts: DiffOptions,
+    reuse: Option<CompareMethod>,
 ) -> (Receiver<Read>, std::thread::JoinHandle<()>) {
     let (tx, rx) = mpsc::sync_channel(4);
     let reader = std::thread::spawn(move || {
+        let reuse = reuse.map(|method| Basis::of_text(method, &dopts));
         for (f, it) in items {
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                read_card(it.clone(), &roots, &dopts)
+                read_card(it.clone(), &roots, &dopts, reuse)
             }));
             let loaded = read.unwrap_or_else(|_| Loaded {
                 item: it,
                 found: FileDiffs::Note(tr("status.error").into()),
                 stamps: Vec::new(),
                 digests: Vec::new(),
+                reused_statistics: false,
             });
             if tx.send((f, loaded)).is_err() {
                 return;
@@ -351,6 +375,9 @@ pub struct DiffsView {
     display_roots: Vec<String>,
     read_only: Vec<bool>,
     dopts: DiffOptions,
+    /// The listing's comparison method, when files read here hand it their statistics.
+    reuse_statistics: Option<CompareMethod>,
+    pending_statistics: Vec<DirItem>,
     rules: String,
     /// Names of the compared folders, for the title.
     names: String,
@@ -415,6 +442,9 @@ pub struct Source {
     pub display_roots: Vec<String>,
     pub read_only: Vec<bool>,
     pub dopts: DiffOptions,
+    /// The listing's comparison method, when the folder list takes statistics from the files
+    /// read here. They are recorded under the options this tab reads with, which can change.
+    pub reuse_statistics: Option<CompareMethod>,
     pub snapshot_options: Option<DiffOptions>,
     pub rules: String,
     pub title: String,
@@ -472,6 +502,8 @@ impl DiffsView {
             display_roots: src.display_roots,
             read_only: src.read_only,
             dopts: src.dopts,
+            reuse_statistics: src.reuse_statistics,
+            pending_statistics: Vec::new(),
             snapshot_options: src.snapshot_options,
             rules: src.rules,
             names: src.title,
@@ -552,6 +584,8 @@ impl DiffsView {
             (src.roots, src.display_roots, src.read_only);
         (self.dopts, self.rules, self.names) = (src.dopts, src.rules, src.title);
         self.snapshot_options = src.snapshot_options;
+        self.reuse_statistics = src.reuse_statistics;
+        self.pending_statistics.clear();
         self.stopped = src.stopped;
         self.temps = src.temps;
         self.cells.clear();
@@ -585,7 +619,12 @@ impl DiffsView {
             .iter()
             .map(|&f| (f, self.cards[f].item.clone()))
             .collect();
-        let (rx, _) = spawn_reader(items, self.roots.clone(), self.dopts.clone());
+        let (rx, _) = spawn_reader(
+            items,
+            self.roots.clone(),
+            self.dopts.clone(),
+            self.reuse_statistics,
+        );
         for f in which {
             self.cards[f].body = Body::Loading;
             self.forget_cells(f);
@@ -593,6 +632,17 @@ impl DiffsView {
         self.loading = Some(rx);
         self.refills.clear();
         self.stale = true;
+    }
+
+    /// Deliver only compact, verified original-input statistics, never editable card results.
+    pub(crate) fn take_statistics(&mut self) -> Option<(Vec<PathBuf>, Vec<DirItem>)> {
+        if self.pending_statistics.is_empty() {
+            return None;
+        }
+        Some((
+            self.roots.clone(),
+            std::mem::take(&mut self.pending_statistics),
+        ))
     }
 
     /// Continues loading while this tab is not painted (another tab or the start page is in front).
@@ -609,6 +659,9 @@ impl DiffsView {
             loop {
                 match rx.try_recv() {
                     Ok((f, loaded)) => {
+                        if loaded.reused_statistics {
+                            self.pending_statistics.push(loaded.item.clone());
+                        }
                         let (item, body) = body_of(loaded);
                         self.cards[f].body = body;
                         self.cards[f].item = item;
@@ -657,7 +710,12 @@ impl DiffsView {
             return;
         }
         let items = vec![(f, self.cards[f].item.clone())];
-        let (rx, reader) = spawn_reader(items, self.roots.clone(), self.dopts.clone());
+        let (rx, reader) = spawn_reader(
+            items,
+            self.roots.clone(),
+            self.dopts.clone(),
+            self.reuse_statistics,
+        );
         self.refills.push((f, rx, reader));
     }
 
@@ -675,6 +733,9 @@ impl DiffsView {
         let was = shape(&self.cards[f]);
         let same = before.as_deref() == Some(&loaded.stamps[..])
             && digests.is_none_or(|d| loaded.digests.is_empty() || d == loaded.digests);
+        if loaded.reused_statistics {
+            self.pending_statistics.push(loaded.item.clone());
+        }
         let (item, body) = body_of(loaded);
         self.cards[f].body = body;
         self.cards[f].item = item;
@@ -709,7 +770,13 @@ impl DiffsView {
 
     /// Reads file `f` again now. Returns whether it was the same on disk as before.
     fn reload_card(&mut self, f: usize) -> bool {
-        let loaded = read_card(self.cards[f].item.clone(), &self.roots, &self.dopts);
+        let loaded = read_card(
+            self.cards[f].item.clone(),
+            &self.roots,
+            &self.dopts,
+            self.reuse_statistics
+                .map(|method| Basis::of_text(method, &self.dopts)),
+        );
         self.apply_read(f, loaded)
     }
 
@@ -3006,6 +3073,7 @@ mod tests {
             parent: None,
             children: Vec::new(),
             byte_sha256: [None, None, None],
+            change_stats: None,
         }
     }
 
@@ -3041,6 +3109,7 @@ mod tests {
             display_roots: roots.iter().map(|r| r.display().to_string()).collect(),
             read_only,
             dopts: DiffOptions::default(),
+            reuse_statistics: None,
             snapshot_options: None,
             rules: String::new(),
             title: "test".into(),
@@ -3051,6 +3120,75 @@ mod tests {
         let mut v = DiffsView::new(src, 1);
         wait(&mut v);
         (v, roots)
+    }
+
+    #[test]
+    fn folder_statistics_all_differences_delivers_verified_original_metric() {
+        use crate::core::filter::FileFilter;
+        use crate::core::folder::{FolderOptions, Progress, Scanner};
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().join("left"), dir.path().join("right")];
+        for root in &roots {
+            std::fs::create_dir(root).unwrap();
+        }
+        std::fs::write(roots[0].join("a.txt"), "same\nold\n").unwrap();
+        std::fs::write(roots[1].join("a.txt"), "same\nnew\n").unwrap();
+        let dopts = DiffOptions::default();
+        let items = Scanner {
+            roots: &roots,
+            filter: &FileFilter::default(),
+            fopts: &FolderOptions::default(),
+            dopts: &dopts,
+            progress: &Progress::default(),
+        }
+        .run();
+        let open = |dopts: &DiffOptions| {
+            let mut v = DiffsView::new(
+                Source {
+                    roots: roots.to_vec(),
+                    display_roots: vec!["left".into(), "right".into()],
+                    read_only: vec![false; 2],
+                    dopts: dopts.clone(),
+                    reuse_statistics: Some(CompareMethod::FullContents),
+                    snapshot_options: None,
+                    rules: String::new(),
+                    title: "reuse".into(),
+                    items: items.clone(),
+                    stopped: false,
+                    temps: Vec::new(),
+                },
+                1,
+            );
+            wait(&mut v);
+            v
+        };
+        let mut v = open(&dopts);
+        let (_, items) = v.take_statistics().unwrap();
+        assert_eq!(items.len(), 1);
+        let measured = items[0].change_stats.as_deref().unwrap();
+        assert_eq!(measured.stats.two_way().unwrap().percent(), "50%");
+        assert_eq!(measured.provenance.origin, Origin::AllDifferences);
+        let basis = Basis::of(&FolderOptions::default(), &dopts);
+        assert!(measured.holds_for(&items[0], basis));
+        assert!(v.take_statistics().is_none());
+        // A tab opened under options it measures nothing with, formatting JSON and XML
+        // first, measures once they change and it reads again. It records the options it
+        // read with: the listing, compared under the old ones, takes none of it.
+        let pretty = DiffOptions {
+            prettify: true,
+            ..dopts.clone()
+        };
+        let listing = Basis::of(&FolderOptions::default(), &pretty);
+        let mut v = open(&pretty);
+        assert!(v.take_statistics().is_none());
+        v.refresh(&Config::default());
+        wait(&mut v);
+        assert!(!v.dopts.prettify);
+        let (_, items) = v.take_statistics().unwrap();
+        let measured = items[0].change_stats.as_deref().unwrap();
+        assert!(!measured.holds_for(&items[0], listing));
+        let now = Basis::of_text(CompareMethod::FullContents, &v.dopts);
+        assert!(measured.holds_for(&items[0], now));
     }
 
     fn wait(v: &mut DiffsView) {
@@ -3343,6 +3481,7 @@ mod tests {
             display_roots: roots.iter().map(|r| r.display().to_string()).collect(),
             read_only: vec![false, true],
             dopts: DiffOptions::default(),
+            reuse_statistics: None,
             snapshot_options: None,
             rules: String::new(),
             title: "test".into(),

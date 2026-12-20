@@ -1542,7 +1542,7 @@ pub fn export_changed(
         if !changed.in_left && !changed.in_right {
             continue;
         }
-        // Refuse before writing, as [`export_index`] / [`export_worktree`] do.
+        // Refuse before writing, as [`export_index`] / [`export_worktree_as`] do.
         if export.changed.len() >= MAX_EXPORT_FILES {
             bail!("too many changed files");
         }
@@ -3073,6 +3073,9 @@ mod tests {
         run(&["config", "user.email", "t@example.com"]);
         run(&["config", "user.name", "T"]);
         run(&["config", "commit.gpgsign", "false"]);
+        // An export is written as git checks it out: as committed here, rather than with the
+        // line endings a `core.autocrlf` of the machine's own settings gives it.
+        run(&["config", "core.autocrlf", "false"]);
         std::fs::create_dir_all(repo.join("src/lib")).unwrap();
         std::fs::write(repo.join("src/lib/x.txt"), "one\n").unwrap();
         run(&["add", "."]);
@@ -3147,7 +3150,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&index.copy).unwrap(), "a.txt");
 
         let out = tempfile::tempdir().unwrap();
-        let work = export_worktree(&repo.join("link.txt"), out.path(), &never).unwrap();
+        let work = export_worktree_as(&repo.join("link.txt"), out.path(), false, &never).unwrap();
         assert!(!work.missing);
         assert!(std::fs::symlink_metadata(&work.copy)
             .unwrap()
@@ -3403,6 +3406,9 @@ mod tests {
         run(&["config", "user.email", "t@example.com"]);
         run(&["config", "user.name", "T"]);
         run(&["config", "commit.gpgsign", "false"]);
+        // An export is written as git checks it out: as committed here, rather than with the
+        // line endings a `core.autocrlf` of the machine's own settings gives it.
+        run(&["config", "core.autocrlf", "false"]);
         run(&["config", "init.defaultBranch", "main"]);
         std::fs::write(repo.join("f.txt"), "base\n").unwrap();
         run(&["add", "."]);
@@ -3454,7 +3460,7 @@ mod tests {
     }
 }
 
-/// What [`export_index`] or [`export_worktree`] wrote.
+/// What [`export_index`] or [`export_worktree_as`] wrote.
 #[derive(Debug, Default)]
 pub struct StateExport {
     /// The copy of the path asked for.
@@ -3780,16 +3786,11 @@ pub fn export_index_as(
     Ok(export)
 }
 
-/// File or folder `path` as it is in the working tree now: the files Git tracks that are
-/// there, and those it neither tracks nor ignores (counted as untracked). A snapshot, so the
-/// compare does not change as the files are edited. Folder captures keep symlinks as links;
-/// a single-file capture writes the link text as a regular file.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn export_worktree(path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> Result<StateExport> {
-    export_worktree_as(path, dest_dir, state_is_folder(path, cancel)?, cancel)
-}
-
-/// [`export_worktree`] when the caller already knows whether `path` is a folder.
+/// File or folder `path`, as `is_dir` says it is, as it is in the working tree now: the files
+/// Git tracks that are there, and those it neither tracks nor ignores (counted as untracked).
+/// A snapshot, so the compare does not change as the files are edited. Folder captures keep
+/// symlinks as links; a single-file capture writes the link text as a regular file.
+/// [`state_is_folder`] tells which `path` is.
 pub fn export_worktree_as(
     path: &Path,
     dest_dir: &Path,

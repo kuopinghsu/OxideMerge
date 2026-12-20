@@ -332,7 +332,69 @@ const WORKLOADS: &[Workload] = &[
         make: mixed_files,
         run: compare_folders,
     },
+    Workload {
+        name: "folder-stats-scan-20k",
+        what: "folder-small-files compared with change statistics calculated during the scan",
+        level: 0,
+        make: small_files,
+        run: |d| compare_folders_with(d, true),
+    },
+    Workload {
+        name: "folder-stats-hidden-20k",
+        what: "folder-small-files compared and drawn until idle, the Changes column hidden",
+        level: 0,
+        make: small_files,
+        run: |d| statistics_view(d, StatisticsBench::Hidden),
+    },
+    Workload {
+        name: "folder-stats-visible-20k",
+        what: "folder-small-files compared and drawn until idle, the rows on screen measured",
+        level: 0,
+        make: small_files,
+        run: |d| statistics_view(d, StatisticsBench::Visible),
+    },
+    Workload {
+        name: "folder-stats-all-20k",
+        what: "folder-small-files compared, every changed file measured while the list is drawn",
+        level: 0,
+        make: small_files,
+        run: |d| statistics_view(d, StatisticsBench::All),
+    },
+    Workload {
+        name: "folder-small-files-100k",
+        what: "2 folders of 100,000 files of about 400 bytes, 8 levels deep, 1% changed",
+        level: 1,
+        make: |d| small_files_n(d, 100_000),
+        run: compare_folders,
+    },
+    Workload {
+        name: "folder-stats-hidden-100k",
+        what: "the folders of folder-small-files-100k compared and drawn, the Changes column hidden",
+        level: 1,
+        make: |d| small_files_n(d, 100_000),
+        run: |d| statistics_view(d, StatisticsBench::Hidden),
+    },
+    Workload {
+        name: "folder-stats-visible-100k",
+        what: "the folders of folder-small-files-100k compared and drawn until idle, the rows on screen measured",
+        level: 1,
+        make: |d| small_files_n(d, 100_000),
+        run: |d| statistics_view(d, StatisticsBench::Visible),
+    },
+    Workload {
+        name: "folder-stats-all-100k",
+        what: "the folders of folder-small-files-100k, every changed file measured while drawn",
+        level: 1,
+        make: |d| small_files_n(d, 100_000),
+        run: |d| statistics_view(d, StatisticsBench::All),
+    },
 ];
+
+use crate::ui::folder_view::StatisticsBench;
+
+fn statistics_view(dir: &Path, mode: StatisticsBench) -> String {
+    crate::ui::folder_view::statistics_bench(&[dir.join("left"), dir.join("right")], mode)
+}
 
 // ---------- inputs ----------
 
@@ -585,8 +647,12 @@ fn image_pair(dir: &Path) {
 }
 
 fn small_files(dir: &Path) {
+    small_files_n(dir, 20_000);
+}
+
+fn small_files_n(dir: &Path, files: usize) {
     let mut rng = Rng(23);
-    for i in 0..20_000 {
+    for i in 0..files {
         let depth = 1 + i % 8;
         let rel: PathBuf = (0..depth)
             .map(|d| format!("d{}", (i / (d + 1)) % 10))
@@ -971,8 +1037,14 @@ fn apply_sync(dir: &Path) -> String {
 }
 
 fn compare_folders(dir: &Path) -> String {
+    compare_folders_with(dir, false)
+}
+
+/// The folders compared, with change statistics worked out during the scan when `statistics`.
+fn compare_folders_with(dir: &Path, statistics: bool) -> String {
     let roots = [dir.join("left"), dir.join("right")];
-    let progress = Progress::live();
+    let mut progress = Progress::live();
+    progress.statistics = statistics;
     let started = Instant::now();
     let items = std::thread::scope(|s| {
         let first = s.spawn(|| loop {
@@ -1001,7 +1073,18 @@ fn compare_folders(dir: &Path) -> String {
     let (items, first) = items;
     let (_, diff, unique, err) = super::folder::status_counts(&items);
     let first = first.map_or("-".into(), |t| format!("{} ms", t.as_millis()));
-    format!("{diff} differ, {unique} unique, {err} errors; first result after {first}")
+    let mut detail =
+        format!("{diff} differ, {unique} unique, {err} errors; first result after {first}");
+    if statistics {
+        let measured = items
+            .iter()
+            .filter(|it| {
+                it.status == super::folder::CmpStatus::Different && it.change_stats.is_some()
+            })
+            .count();
+        let _ = write!(detail, "; {measured} of {diff} changed files measured");
+    }
+    detail
 }
 
 // ---------- driver ----------

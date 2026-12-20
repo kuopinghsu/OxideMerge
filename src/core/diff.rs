@@ -975,7 +975,7 @@ const ANCHOR_MIN_LINES: usize = 10_000;
 /// large file split at anchors, that is each gap between them in a job, which can be stopped,
 /// and all the gaps together anywhere else: a compare again after an edit runs on the UI
 /// thread, and must not freeze the window for longer.
-const GAP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const GAP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long the gaps of one large file may take together in a job.
 const WALK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 

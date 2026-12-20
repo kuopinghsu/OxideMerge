@@ -917,6 +917,8 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
         // The names reports give the folders.
         let named = core::report::shown_roots(&shown, cli.report_hide_paths);
         let info = core::report::FolderReportInfo {
+            change_statistics: false,
+            reuse_statistics: false,
             method: Some(fopts.method),
             filter: filter_spec.clone(),
             scope: None,
