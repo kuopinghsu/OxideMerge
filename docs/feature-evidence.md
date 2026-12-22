@@ -414,7 +414,9 @@ and 7.7, `cmd` and Git Bash:
   trusted yet, left out the reason. With every system, a path that is in neither revision, such as a
   misspelled one, counted as identical (exit code 0), although both guides said otherwise. Fixed in
   `src/core/perforce.rs` and `src/core/vcs.rs`; the stand-in in `src/core/revisions.rs` now answers as
-  the server does.
+  the server does. On Windows, the copies of `//depot/proj` were called `depot`, as Windows takes such
+  a path for a network share; fixed too. Checked on Windows 11 and Ubuntu 26.04 with a stand-in
+  program that gives the server's answers, not with a server.
 - **I40.** The steps for `p4 resolve` and P4V in both guides left out *Auto merge*. The middle pane
   starts as the base, so following them lost every change that did not conflict, with *No conflicts
   left* in the merge bar. They also said that p4 on macOS reports `--cli` in `P4DIFF` as *Execution
@@ -424,7 +426,8 @@ and 7.7, `cmd` and Git Bash:
   resolved. *Finalize merge* now asks first, and *Verify* and its report count them. *Auto merge*
   chosen after a conflict was settled put the other side over the decision, because the settled
   result was taken for the base; it now goes by the base as it was when the merge opened. Both are in
-  `src/core/merge_changes.rs`.
+  `src/core/merge_changes.rs`. Checked by hand on macOS, Windows 11 and Ubuntu 26.04 through
+  `git mergetool`, with LF and CRLF, and with the four files that `p4 resolve` passes.
 
 ## Where documents overlap
 
