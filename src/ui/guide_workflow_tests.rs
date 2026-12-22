@@ -97,6 +97,57 @@ fn one_change_is_copied_to_the_right_file_and_saved() {
     assert_eq!(read(&files[0]), before[0], "the left file was changed");
 }
 
+/// How many conflicts were resolved is only told, so it leaves the merge bar before any of the
+/// bar's buttons does, at whatever width that is in the font in use.
+#[test]
+fn the_merge_bar_gives_up_its_progress_before_its_buttons() {
+    let (dir, files) = samples([
+        "three/settings/left.ini",
+        "three/settings/base.ini",
+        "three/settings/right.ini",
+    ]);
+    let mut gui = Gui::start(
+        "merge_bar_width",
+        Some(OpenRequest {
+            paths: files.to_vec(),
+            output: Some(dir.path().join("merged.ini")),
+            ..Default::default()
+        }),
+    );
+    gui.menu(&[tr("menu.merge"), tr("cmd.auto_merge")]);
+    let told = trf(
+        "merge.progress_automatic",
+        &[("n", gui.text_view().merge_progress().automatic.to_string())],
+    );
+    let buttons = [
+        "merge.verify",
+        "merge.next_conflict",
+        "merge.take_left",
+        "merge.take_both",
+        "merge.take_right",
+        "merge.mark_resolved",
+    ];
+    let (mut with_text, mut only_buttons) = (0, 0);
+    for width in (640..=1700).rev().step_by(20) {
+        gui.screen = egui::vec2(width as f32, 700.0);
+        gui.settle();
+        let shown = buttons.iter().filter(|key| gui.shows(tr(key))).count();
+        let text = gui.shows_text(&told);
+        assert!(
+            !text || shown == buttons.len(),
+            "{width}: {shown} buttons beside the progress\n{}",
+            gui.describe()
+        );
+        with_text += usize::from(text);
+        only_buttons += usize::from(!text && shown == buttons.len());
+        assert!(gui.shows(tr("merge.save_draft")), "{width}");
+    }
+    assert!(
+        with_text > 0 && only_buttons > 0,
+        "{with_text} {only_buttons}"
+    );
+}
+
 #[test]
 fn a_draft_is_saved_and_a_changed_input_accepted_before_the_merge_is_finalized() {
     let (dir, files) = samples([

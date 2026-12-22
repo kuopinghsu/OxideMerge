@@ -617,6 +617,32 @@ pub fn bar_button(
     )
 }
 
+/// How wide a [`bar_button`] is, to tell what fits a bar before it is laid out.
+pub fn bar_button_width(ui: &Ui, icon: bool, label: &str) -> f32 {
+    button_width(ui, icon, label, theme::size::dense())
+}
+
+/// [`bar_button_width`] of a [`ghost_icon_button`].
+pub fn ghost_icon_button_width(ui: &Ui, label: &str) -> f32 {
+    button_width(ui, true, label, theme::size::control())
+}
+
+/// How wide [`paint_button`] draws a button with a label.
+fn button_width(ui: &Ui, icon: bool, label: &str, size: f32) -> f32 {
+    let font = FontId::proportional(size);
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let icon = if icon { icon_size() + 6.0 } else { 0.0 };
+    icon + text.size().x + 20.0
+}
+
+/// The room a [`tool_extra`] takes on its row besides its content.
+pub fn tool_extra_gap(ui: &Ui) -> f32 {
+    let gap = if theme::look().compact { 2.0 } else { 4.0 };
+    2.0 * gap + ui.spacing().item_spacing.x
+}
+
 /// A [`bar_button`] without an icon or stress whose short label needs a fuller name for
 /// assistive technologies.
 pub fn bar_button_named(ui: &mut Ui, label: &str, name: &str) -> Response {
@@ -1834,9 +1860,12 @@ fn row_of<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> egui::
     ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), add)
 }
 
+/// How wide a [`toolbar_sep`] is.
+pub const TOOLBAR_SEP: f32 = 13.0;
+
 pub fn toolbar_sep(ui: &mut Ui) {
     let p = pal(ui);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(13.0, 20.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(Vec2::new(TOOLBAR_SEP, 20.0), Sense::hover());
     ui.painter().vline(
         r.center().x,
         r.y_range(),
@@ -3324,15 +3353,19 @@ pub fn nav_item(ui: &mut Ui, selected: bool, icon: Icon, label: &str) -> Respons
     } else {
         FontId::proportional(theme::size::control())
     };
-    ui.painter().text(
-        egui::pos2(rect.left() + 22.0 + icon_size(), rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        font,
-        fg,
-    );
+    // A long name in a wide font would run over what is beside the list.
+    let left = rect.left() + 22.0 + icon_size();
+    let text = elided_galley(ui, label, font, rect.right() - 6.0 - left, fg);
+    let cut = text.text() != label;
+    let at = egui::pos2(left, rect.center().y - text.size().y / 2.0);
+    ui.painter().galley(at, text, fg);
     focus_ring(ui, &resp, rect, theme::radius::MD);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cut {
+        resp.on_hover_text(label)
+    } else {
+        resp
+    }
 }
 
 /// The frame of every dialog: the same margin, corners, border and shadow as a window, so

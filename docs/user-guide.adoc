@@ -2194,7 +2194,8 @@ image::merge-draft.png["The merge bar with two conflicts left, asking to confirm
 
 The merge bar shows where the merge stands: the conflicts left, how many were resolved by hand
 and how many changes *Auto merge* applied, and a warning when an input changed or the last
-verification failed. Undoing a resolution opens its conflict again.
+verification failed. Undoing a resolution opens its conflict again. In a window too narrow for all
+of it, the two counts move to the bar's *More tools* button (three dots) before any button does.
 
 *Verify* checks the result as it is, unsaved edits included, without writing anything: open
 conflicts, markers, changed inputs, missing changes and the syntax above. Its bar offers *Export evidence...*, which runs the check again and saves a JSON

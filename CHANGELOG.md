@@ -480,8 +480,18 @@ release on GitHub uses its section of this file as the release notes.
 
 - A folder sync plan that reused a compare's content hash no longer trusts size and modification
   time alone on Unix: a same-size rewrite that puts the modification time back is caught by the
-  file's change time, so the file is read again and planned as a replace. Windows still has no
+  file's change time, so the file is read again and planned as a replace. A file that changed less
+  than three seconds before the compare is read again too: a second edit in the same tick of the
+  file system's clock (up to a second on HFS+) does not move the change time. Windows still has no
   change time from its directory listing and keeps the size and modification-time check.
+- On Windows in Traditional Chinese, Cyrillic letters in menus, dialogs and lists are drawn with
+  Segoe UI, as tall as the letters beside them. The system's interface font there, Microsoft
+  JhengHei UI, has none, and they came from a thin built-in font. The same holds for any *Interface
+  font* that lacks Cyrillic, Greek, Polish or Vietnamese letters, on each system with its usual
+  font.
+- In a narrow window or with a wide font such as DejaVu Sans, long page names in the *Options*
+  dialog no longer run over the page beside them: they are shortened, with the whole name in a
+  tooltip.
 - *Finalize merge* no longer passes in silence over changes that do not conflict and are missing
   from the result, as when *Auto merge* was not used: it says how many there are and offers *Add
   them* and *Finalize anyway*. *Verify* and its report count them too.

@@ -1668,16 +1668,29 @@ fn contents_trusted(
         trust.side_clock[1],
     ) && on_probed_volume(trust.meta.get(source_path), trust.root_dev[0])
         && on_probed_volume(trust.meta.get(dest_path), trust.root_dev[1])
-        && change_still_matches(it, source, trust.meta.get(source_path))
-        && change_still_matches(it, dest, trust.meta.get(dest_path))
+        && change_still_matches(it, source, trust.meta.get(source_path), trust, 0)
+        && change_still_matches(it, dest, trust.meta.get(dest_path), trust, 1)
 }
 
-/// Whether the compare's change time is still the one on `now`. No recorded change time means
-/// the listing cannot see one (Windows find data), so size and modification time stand.
-fn change_still_matches(it: &DirItem, side: usize, now: Option<&Precondition>) -> bool {
+/// Whether the compare's change time is still the one on `now`, and was settled when the compare
+/// ran. File systems stamp a change with the last tick of their clock: every few milliseconds
+/// on Linux before 6.13, every second on HFS+. An edit in the same tick as the change before it,
+/// with the modification time put back, looks like no edit. No recorded change time means the
+/// listing cannot see one (Windows find data), so size and modification time stand. `clock` is
+/// 0 for the source and 1 for the destination in `trust`.
+fn change_still_matches(
+    it: &DirItem,
+    side: usize,
+    now: Option<&Precondition>,
+    trust: &TrustCtx<'_>,
+    clock: usize,
+) -> bool {
     let then = it.ctime.get(side).copied().flatten();
     match (then, now.and_then(|p| p.changed)) {
-        (Some(then), Some(now_ns)) => nanos(Some(then)) == Some(now_ns),
+        (Some(_), Some(now_ns)) => {
+            nanos(then) == Some(now_ns)
+                && time_is_settled(then, trust.compared_at, trust.side_clock[clock])
+        }
         (None, _) => true,
         (Some(_), None) => false,
     }
@@ -1698,26 +1711,26 @@ fn snapshot_holds(
     now.kind == Kind::File
         && now.size == size
         && now.modified == nanos(mtime)
-        && mtime_is_settled(mtime, compared_at, side_clock)
+        && time_is_settled(mtime, compared_at, side_clock)
 }
 
-/// Whether `mtime` is old enough that a same-size rewrite would show a new time on coarse
-/// file systems. Checked against the compare start (local clock) and a probe of that folder's
+/// Whether `time`, a file's modification or change time, is old enough that a same-size rewrite
+/// would show a new one on coarse file systems. Checked against the compare start (local clock) and a probe of that folder's
 /// own clock (so a slow network-share clock still works). Missing either reference means the
 /// pair is hashed instead of trusted.
-fn mtime_is_settled(
-    mtime: Option<SystemTime>,
+fn time_is_settled(
+    time: Option<SystemTime>,
     compared_at: Option<SystemTime>,
     side_clock: Option<SystemTime>,
 ) -> bool {
-    settled_before(mtime, compared_at) && settled_before(mtime, side_clock)
+    settled_before(time, compared_at) && settled_before(time, side_clock)
 }
 
-fn settled_before(mtime: Option<SystemTime>, reference: Option<SystemTime>) -> bool {
-    let (Some(mtime), Some(reference)) = (mtime, reference) else {
+fn settled_before(time: Option<SystemTime>, reference: Option<SystemTime>) -> bool {
+    let (Some(time), Some(reference)) = (time, reference) else {
         return false;
     };
-    match reference.duration_since(mtime) {
+    match reference.duration_since(time) {
         Ok(age) => age.as_secs() >= 3,
         Err(_) => false,
     }
@@ -1834,7 +1847,7 @@ fn prefetch_hashes(
             paths.push(path);
             return;
         };
-        if change_still_matches(it, side, Some(&saved)) {
+        if change_still_matches(it, side, Some(&saved), trust, clock) {
             hashed.insert(path, saved);
         } else {
             unread.insert(path.clone(), saved);
@@ -8604,6 +8617,50 @@ mod tests {
             .unwrap();
         assert_eq!(replaced.path, "same.txt");
         assert_ne!(replaced.source.sha256, replaced.destination.sha256);
+    }
+
+    /// An edit in the same tick of the file system's clock as the change before it leaves the
+    /// change time as it was. The compare's digest is not used when the file had just changed
+    /// as the compare ran, and still is when that was long before.
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_in_the_tick_of_the_last_change_is_read_again() {
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let write_old = |path: &Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(old).unwrap();
+        };
+        for content_checked in [false, true] {
+            for (after, replaces) in [(0, 1), (10, 0)] {
+                let f = folders();
+                for root in &f.roots {
+                    write_old(&root.join("same.txt"), "same\n");
+                }
+                let mut items = scan(&f.roots);
+                write_old(&f.roots[1].join("same.txt"), "SAME\n");
+                let item = items.iter_mut().find(|it| it.name == "same.txt").unwrap();
+                let md = std::fs::metadata(f.roots[1].join("same.txt")).unwrap();
+                item.ctime[1] = super::super::folder::change_time(&md);
+                assert!(item.ctime[1].is_some());
+                let compared_at = SystemTime::now() + std::time::Duration::from_secs(after);
+                let (root_clocks, root_devs) =
+                    probe_compare_roots(&f.roots, [true, true], compared_at);
+                let scope = Scope {
+                    complete: true,
+                    content_checked,
+                    compared_at: Some(compared_at),
+                    root_clocks,
+                    root_devs,
+                    ..Scope::default()
+                };
+                let plan = plan(&items, &f.roots, MIRROR, scope, &AtomicBool::new(false)).unwrap();
+                assert_eq!(
+                    plan.estimate.replaces, replaces,
+                    "compared {after} s after the change, contents checked: {content_checked}"
+                );
+            }
+        }
     }
 
     /// A plan reads every path's metadata and every folder's names ahead, the folders in

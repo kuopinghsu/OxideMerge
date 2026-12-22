@@ -428,6 +428,22 @@ and 7.7, `cmd` and Git Bash:
   result was taken for the base; it now goes by the base as it was when the merge opened. Both are in
   `src/core/merge_changes.rs`. Checked by hand on macOS, Windows 11 and Ubuntu 26.04 through
   `git mergetool`, with LF and CRLF, and with the four files that `p4 resolve` passes.
+- **I42.** A folder sync plan could miss a same-size edit that put the modification time back, when
+  it was made in the same tick of the file system's clock as the change before it: a few milliseconds
+  on the Linux of the CI machines, a second on HFS+. The file counted as unchanged and was left out; nothing was
+  overwritten, as each step reads the file again. `src/core/folder_sync.rs` now reads a file again
+  unless its last change was at least three seconds before the compare.
+- **I43.** With DejaVu Sans, which the program uses on a Linux without Noto Sans, four window tests
+  failed on the CI machines. In the merge bar, *Take left*, *Take both* and *Take right* were in the
+  *More tools* menu at 1280 points while the count of resolved conflicts kept its place; the count
+  now gives way first. The start page's tasks took two lines in German, French and Spanish, and the
+  *Options* dialog was wider than the smallest window in Russian. Checked on Ubuntu 26.04 with only
+  that font.
+- **I44.** On Windows in Traditional Chinese, Cyrillic text in the interface was thinner than the
+  rest: Microsoft JhengHei UI has no Cyrillic, and egui's Ubuntu Light drew it. `src/ui/fonts.rs`
+  now puts the usual interface font (Segoe UI on Windows) right after one that lacks letters, and
+  its semibold in titles, scaled so that capitals are as tall: Segoe UI's are 7% shorter than those
+  of Microsoft JhengHei UI at one size.
 
 ## Where documents overlap
 

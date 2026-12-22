@@ -18652,7 +18652,25 @@ impl OxideMergeApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                let w = 760.0_f32.min(ui.available_width() - 48.0).max(320.0);
+                // As wide as the row of tasks below the form, which a wide font such as DejaVu
+                // Sans makes longer than the form in some languages.
+                const TASK_GAP: f32 = 6.0;
+                let tasks: f32 = [
+                    "start.task_clipboard",
+                    "start.task_conflict",
+                    "start.task_revisions",
+                    "start.task_remote",
+                    "start.task_sample",
+                    "start.task_baselines",
+                ]
+                .into_iter()
+                .map(|key| widgets::ghost_icon_button_width(ui, tr(key)) + TASK_GAP)
+                .sum();
+                let w = tasks
+                    .ceil()
+                    .max(760.0)
+                    .min(ui.available_width() - 48.0)
+                    .max(320.0);
                 ui.horizontal(|ui| {
                     ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                     ui.vertical(|ui| {
@@ -18688,7 +18706,7 @@ impl OxideMergeApp {
 
                         ui.add_space(f32::from(theme::space::CONTROL));
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            ui.spacing_mut().item_spacing = vec2(TASK_GAP, TASK_GAP);
                             // Everyday local shortcuts first, then remote, sample, release tools.
                             if widgets::ghost_icon_button(
                                 ui,
@@ -20641,7 +20659,9 @@ impl OxideMergeApp {
                                             tr("opt.threads"),
                                         );
                                     }
-                                    ui.horizontal(|ui| {
+                                    // Its name takes a second line where the page is too
+                                    // narrow, rather than widen the dialog past the window.
+                                    ui.horizontal_wrapped(|ui| {
                                         let caption = ui.label(tr("opt.open_diff_tabs_limit")).id;
                                         ui.add(
                                             egui::DragValue::new(&mut d.cfg.open_diff_tabs_limit)

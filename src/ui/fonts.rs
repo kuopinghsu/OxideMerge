@@ -696,6 +696,55 @@ fn variable_instance(fonts: &mut FontDefinitions, name: &str, weight: f32) -> Op
     Some(instance)
 }
 
+/// A letter each of Cyrillic, of Greek, and of Latin as Polish and Vietnamese write it. An
+/// interface font made for one script may lack them: Microsoft JhengHei UI, that of Windows in
+/// Traditional Chinese, has no Cyrillic.
+const LETTERS: [char; 4] = ['ж', 'λ', 'ł', 'ạ'];
+
+/// Whether the font `name` of `fonts` has all [`LETTERS`].
+fn has_letters(fonts: &FontDefinitions, name: &str) -> bool {
+    fonts.font_data.get(name).is_some_and(|data| {
+        ttf_parser::Face::parse((*data.font).as_ref(), data.index)
+            .is_ok_and(|face| LETTERS.iter().all(|&c| face.glyph_index(c).is_some()))
+    })
+}
+
+/// The height of a capital, as a fraction of the em square: that of the letter H, or what the
+/// font says where its outline can't be read, as San Francisco's can't.
+fn cap_height(bytes: &[u8], index: u32) -> Option<f32> {
+    let face = ttf_parser::Face::parse(bytes, index).ok()?;
+    let top = face
+        .glyph_bounding_box(face.glyph_index('H')?)
+        .map(|b| b.y_max)
+        .or_else(|| face.capital_height())?;
+    let height = f32::from(top) / f32::from(face.units_per_em());
+    (height > 0.0).then_some(height)
+}
+
+/// Loads the first of `paths` to draw what the font `primary` lacks, on its baseline and with
+/// capitals as tall as its own: Segoe UI's are a thirteenth shorter than those of Microsoft
+/// JhengHei UI. `None` when `primary` is that font. It has a name of its own, as the same file
+/// may be the code font too, at its own size.
+fn load_beside(fonts: &mut FontDefinitions, primary: &str, paths: &[&str]) -> Option<String> {
+    let (path, mut bytes) = first_font(paths.iter().map(|s| s.to_string()))?;
+    let data = fonts.font_data.get(primary)?;
+    if primary == format!("sys:{path}") {
+        return None;
+    }
+    let beside: &[u8] = (*data.font).as_ref();
+    let scale = cap_height(beside, data.index)
+        .zip(cap_height(&bytes, 0))
+        .map_or(1.0, |(wanted, own)| (wanted / own).clamp(0.8, 1.25));
+    if (scale - 1.0).abs() > 0.01 {
+        bytes = enlarge_face(&bytes, 0, scale).unwrap_or(bytes);
+    }
+    let tweak = fallback_tweak(vertical_metrics(beside, data.index), &bytes, 0);
+    let name = format!("beside:{path}");
+    let font = FontData::from_owned(bytes).tweak(tweak);
+    fonts.font_data.insert(name.clone(), Arc::new(font));
+    Some(name)
+}
+
 /// [`setup_with`] the built-in path lists alone, as tests use them.
 #[cfg(test)]
 pub fn setup(ctx: &egui::Context, lang: &str) {
@@ -705,7 +754,8 @@ pub fn setup(ctx: &egui::Context, lang: &str) {
 /// Installs the UI, title and code fonts, then fallback fonts: a Han/kana font (preferring the
 /// UI language's script variant), a Hangul font and a symbol font when available. The UI and
 /// code fonts are those of `families` where installed, else the first of the path lists that
-/// is, else egui's own; the title font is the UI family's semibold, bold or regular face.
+/// is, else egui's own; the title font is the UI family's semibold, bold or regular face. A UI
+/// font of `families` that lacks some of [`LETTERS`] has the path lists' font after it.
 pub fn setup_with(ctx: &egui::Context, lang: &str, families: &Families) {
     ctx.set_fonts(definitions(lang, families));
 }
@@ -722,6 +772,19 @@ fn definitions(lang: &str, families: &Families) -> FontDefinitions {
             .entry(FontFamily::Proportional)
             .or_default()
             .insert(0, name.clone());
+    }
+    // Letters the interface font lacks are drawn in the usual one, which matches it better than
+    // egui's own light font.
+    let letters = proportional
+        .as_ref()
+        .filter(|(name, _)| ui_found && !has_letters(&fonts, name))
+        .and_then(|(name, _)| load_beside(&mut fonts, name, UI_FONTS));
+    if let Some(name) = &letters {
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(1, name.clone());
     }
     let chosen_code = load_family(&mut fonts, &families.code, 400);
     // The built-in list stands in for a code font that is not installed: the desktop's then.
@@ -762,6 +825,13 @@ fn definitions(lang: &str, families: &Families) -> FontDefinitions {
         let (name, _) = proportional.as_ref()?;
         variable_instance(&mut fonts, name, SEMIBOLD_WEIGHT)
     });
+    let semibold_letters = letters.and_then(|regular| {
+        let head = semibold
+            .as_ref()
+            .or(proportional.as_ref().map(|(n, _)| n))?;
+        load_beside(&mut fonts, head, UI_SEMIBOLD_FONTS)
+            .or_else(|| variable_instance(&mut fonts, &regular, SEMIBOLD_WEIGHT))
+    });
     // San Francisco and SF Mono share vertical metrics, so one shift fits both families.
     // Windows and Linux UI fonts already share a baseline with their CJK fallbacks.
     let primary_metrics = if cfg!(target_os = "macos") {
@@ -778,13 +848,17 @@ fn definitions(lang: &str, families: &Families) -> FontDefinitions {
         }
     }
 
-    let bold: Vec<String> = bold_fallbacks(lang)
-        .into_iter()
-        .map(|loaded| {
-            let tweak = fallback_tweak(primary_metrics, &loaded.bytes, loaded.index);
-            insert(&mut fonts, &loaded.path, loaded.bytes, loaded.index, tweak)
-        })
-        .collect();
+    let mut bold: Vec<String> = semibold_letters.into_iter().collect();
+    for loaded in bold_fallbacks(lang) {
+        let tweak = fallback_tweak(primary_metrics, &loaded.bytes, loaded.index);
+        bold.push(insert(
+            &mut fonts,
+            &loaded.path,
+            loaded.bytes,
+            loaded.index,
+            tweak,
+        ));
+    }
     let regular = fonts
         .families
         .get(&FontFamily::Proportional)
@@ -1170,6 +1244,143 @@ mod tests {
             assert_eq!((*report.mono[0].data).as_ref(), face.bytes.as_slice());
             assert_eq!((*report.sans[0].data).as_ref(), face.bytes.as_slice());
         }
+    }
+
+    /// An interface font without Cyrillic, Greek or other Latin letters, such as Microsoft
+    /// JhengHei UI, takes them from the usual interface font, in titles from a semibold one, and
+    /// not from egui's own light font. One that has them loads no other.
+    #[test]
+    fn letters_the_interface_font_lacks_come_from_the_usual_one() {
+        let has = |face: &crate::ui::system_fonts::Face, c: char| {
+            ttf_parser::Face::parse(&face.bytes, face.index)
+                .is_ok_and(|f| f.glyph_index(c).is_some())
+        };
+        let usual = first_font(UI_FONTS.iter().map(|p| p.to_string()));
+        let (mut lacking, mut complete) = (None, None);
+        for family in crate::ui::system_fonts::families() {
+            let Some(face) = crate::ui::system_fonts::face(&family.name, 400) else {
+                continue;
+            };
+            if !has(&face, 'a') || usual.as_ref().is_some_and(|(path, _)| *path == face.path) {
+                continue;
+            }
+            if LETTERS.iter().all(|&c| has(&face, c)) {
+                complete.get_or_insert(family.name.clone());
+            } else {
+                lacking.get_or_insert(family.name.clone());
+            }
+            if lacking.is_some() && complete.is_some() {
+                break;
+            }
+        }
+        let built_in = FontDefinitions::default().families[&FontFamily::Proportional].clone();
+        let title = FontFamily::Name(crate::ui::theme::SEMIBOLD.into());
+        let with = |ui: String| {
+            let families = Families {
+                ui,
+                ..Families::default()
+            };
+            definitions("en", &families)
+        };
+        if let Some(name) = complete {
+            let defs = with(name.clone());
+            let second = &defs.families[&FontFamily::Proportional][1];
+            assert_eq!(*second, built_in[0], "{name} needs no other font");
+        }
+        let (Some(name), Some((path, _))) = (lacking, usual) else {
+            return;
+        };
+        let defs = with(name.clone());
+        let regular = &defs.families[&FontFamily::Proportional];
+        assert_eq!(regular[1], format!("beside:{path}"), "{name}: {regular:?}");
+        assert!(has_letters(&defs, &regular[1]));
+        assert_eq!(regular[2], built_in[0]);
+        let titles = &defs.families[&title];
+        let first = titles.iter().find(|n| has_letters(&defs, n)).unwrap();
+        assert!(
+            !built_in.contains(first) && *first != regular[1],
+            "{name}: titles take them from {first}: {titles:?}"
+        );
+    }
+
+    /// Where Latin H and the Cyrillic letter that looks like it are drawn, with the fonts `defs`:
+    /// the top and the bottom of each.
+    fn drawn_capitals(defs: FontDefinitions, family: FontFamily, size: f32) -> [(f32, f32); 2] {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        let mut out = [(0.0, 0.0); 2];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = egui::FontId::new(size, family.clone());
+            let galley = ui
+                .fonts_mut(|f| f.layout_no_wrap("H\u{41d}".to_owned(), font, egui::Color32::BLACK));
+            for (out, glyph) in out.iter_mut().zip(&galley.rows[0].glyphs) {
+                let top = glyph.pos.y + glyph.uv_rect.offset.y;
+                *out = (top, top + glyph.uv_rect.size.y);
+            }
+        });
+        output.textures_delta.clear();
+        out
+    }
+
+    /// The letters an interface font lacks are as tall as its own, and stand on its baseline.
+    #[test]
+    fn letters_from_another_font_match_the_interface_fonts_size() {
+        let title = FontFamily::Name(crate::ui::theme::SEMIBOLD.into());
+        let Some(usual) = first_font(UI_FONTS.iter().map(|p| p.to_string()))
+            .and_then(|(_, bytes)| cap_height(&bytes, 0))
+        else {
+            return;
+        };
+        let lacking = crate::ui::system_fonts::families().iter().filter(|family| {
+            let Some(face) = crate::ui::system_fonts::face(&family.name, 400) else {
+                return false;
+            };
+            let on_baseline = ttf_parser::Face::parse(&face.bytes, face.index).is_ok_and(|f| {
+                f.glyph_index('\u{41d}').is_none()
+                    && f.glyph_index('H')
+                        .and_then(|g| f.glyph_bounding_box(g))
+                        .is_some_and(|b| b.y_min == 0)
+            });
+            on_baseline
+                && cap_height(&face.bytes, face.index)
+                    .is_some_and(|cap| (0.85..1.2).contains(&(cap / usual)))
+        });
+        for family in lacking.take(4) {
+            let families = Families {
+                ui: family.name.clone(),
+                ..Families::default()
+            };
+            let defs = definitions("en", &families);
+            for font in [FontFamily::Proportional, title.clone()] {
+                let [own, other] = drawn_capitals(defs.clone(), font.clone(), 100.0);
+                assert!(
+                    (own.0 - other.0).abs() < 3.0 && (own.1 - other.1).abs() < 3.0,
+                    "{} {font:?}: {own:?} and {other:?}",
+                    family.name
+                );
+            }
+        }
+    }
+
+    /// The same with fonts every system has, by the heights in the files. The font beside does
+    /// not replace the one loaded from the same file for another use.
+    #[test]
+    fn a_font_beside_another_is_scaled_to_its_capitals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("light.ttf").to_string_lossy().into_owned();
+        let mut fonts = FontDefinitions::default();
+        let bytes = |fonts: &FontDefinitions, name: &str| -> Vec<u8> {
+            (*fonts.font_data[name].font).as_ref().to_vec()
+        };
+        let light = bytes(&fonts, "Ubuntu-Light");
+        std::fs::write(&path, &light).unwrap();
+        let hack = cap_height(&bytes(&fonts, "Hack"), 0).unwrap();
+        assert!((cap_height(&light, 0).unwrap() - hack).abs() > 0.02);
+        let own = insert(&mut fonts, &path, light.clone(), 0, FontTweak::default());
+        let beside = load_beside(&mut fonts, "Hack", &[path.as_str()]).unwrap();
+        assert!((cap_height(&bytes(&fonts, &beside), 0).unwrap() - hack).abs() < 0.002);
+        assert_eq!(bytes(&fonts, &own), light);
+        assert!(load_beside(&mut fonts, &own, &[path.as_str()]).is_none());
     }
 
     /// Two faces of one collection are two fonts: a fallback is not taken for the code or UI

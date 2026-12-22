@@ -9413,20 +9413,61 @@ impl TextView {
                 phase,
                 merge_session::Phase::StaleInputs | merge_session::Phase::ValidationFailed
             );
-            if alarm {
-                detail.push(tr(phase.key()).to_string());
-            }
-            if !detail.is_empty() {
+            let show_detail = |ui: &mut Ui, text: String, color: Color32| {
                 widgets::tool_extra(ui, |ui| {
-                    let color = if alarm { pal.warning } else { pal.text_dim };
                     ui.label(
-                        RichText::new(detail.join(" · "))
+                        RichText::new(text)
                             .font(FontId::proportional(theme::size::dense()))
                             .color(color),
                     )
                     .on_hover_text(tr(phase.key()));
                 });
+            };
+            // Only told, so it makes way for the buttons where the bar has no room for both: it
+            // comes after them then, and so goes in the More menu first. The room is that of
+            // every button the merge may show, so moving to another change leaves it in place.
+            let button = |icon, key| {
+                widgets::bar_button_width(ui, icon, tr(key)) + ui.spacing().item_spacing.x
+            };
+            let group = widgets::tool_extra_gap(ui);
+            let mut buttons = 0.0;
+            if has_session {
+                buttons += button(false, "merge.verify") + group;
             }
+            if left > 0 {
+                buttons += button(true, "merge.next_conflict") + group;
+            }
+            if editable {
+                buttons += button(true, "merge.take_left") + button(true, "merge.take_right");
+                buttons += widgets::TOOLBAR_SEP + ui.spacing().item_spacing.x + group;
+                if progress.conflicts > 0 {
+                    buttons += button(false, "merge.take_both");
+                }
+                if left > 0 {
+                    buttons += button(true, "merge.mark_resolved");
+                }
+            }
+            let alarm = alarm.then(|| tr(phase.key()).to_string());
+            let color = if alarm.is_some() {
+                pal.warning
+            } else {
+                pal.text_dim
+            };
+            let mut first = detail.clone();
+            first.extend(alarm.clone());
+            let first = first.join(" · ");
+            let free = ui.max_rect().right() - ui.cursor().min.x - save_width;
+            let later = if text_w(ui, &first) + group + buttons <= free {
+                if !first.is_empty() {
+                    show_detail(ui, first, color);
+                }
+                String::new()
+            } else {
+                if let Some(alarm) = alarm {
+                    show_detail(ui, alarm, color);
+                }
+                detail.join(" · ")
+            };
             if has_session {
                 verify = widgets::tool_extra(ui, |ui| {
                     widgets::bar_button(ui, true, None, tr("merge.verify"), false)
@@ -9506,6 +9547,9 @@ impl TextView {
                 } else if resolve {
                     self.mark_resolved(b);
                 }
+            }
+            if !later.is_empty() {
+                show_detail(ui, later, pal.text_dim);
             }
             // Where the result goes, and whether it has changes not written there yet.
             let output = self.panes[1].doc.path.clone();
