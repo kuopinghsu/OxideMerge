@@ -526,6 +526,10 @@ mod tests {
                 "docs/supported-formats.md",
                 "docs/supported-formats.zh-TW.md",
             ),
+            (
+                "docs/OxideMerge_Feature_Comparison.md",
+                "docs/OxideMerge_Feature_Comparison.zh-TW.md",
+            ),
             ("README.md", "README_zh-TW.md"),
         ] {
             let (a, b) = (outline(en), outline(zh));
@@ -712,7 +716,9 @@ mod tests {
     /// spelled with the same letter case, and every fragment of such a link, or of a link
     /// within the same Markdown document, to an anchor or heading there. External addresses
     /// are not fetched: a link to this repository's own `main` branch is checked as the local
-    /// file it names. An AsciiDoc document names each explicit anchor once.
+    /// file it names. An AsciiDoc document names each explicit anchor once, and has a space or
+    /// ASCII punctuation before each address with a link text: after any other character, such as
+    /// a full-width one, the page shows the address and its text as they are written.
     #[test]
     fn documents_link_to_files_and_anchors_that_exist() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -724,6 +730,10 @@ mod tests {
         let adoc_link = regex::Regex::new(r"(?:xref|link|include)::?([^\s\[]+)\[").unwrap();
         let repo = regex::Regex::new(
             r"(?:\{repo-url\}|https://github\.com/kuopinghsu/OxideMerge)/(?:blob|tree)/main/([^\s\[\])>]+)",
+        )
+        .unwrap();
+        let bare = regex::Regex::new(
+            r#"(?:link:|[^\s()<>\[\];"'])((?:\{repo-url\}|https?://)[^\s\[`]+)\["#,
         )
         .unwrap();
         let mut problems = Vec::new();
@@ -749,6 +759,14 @@ mod tests {
             for (n, _, line) in prose_lines(&text, adoc) {
                 // (where the target is relative to, the target)
                 let mut targets: Vec<(std::path::PathBuf, String)> = Vec::new();
+                for c in bare.captures_iter(&line).filter(|_| adoc) {
+                    if !c[0].starts_with("link:") {
+                        problems.push(format!(
+                            "{doc}:{n}: {} is no link here: put a space before it",
+                            &c[1]
+                        ));
+                    }
+                }
                 for c in repo.captures_iter(&line) {
                     let t = c[1].trim_end_matches(['.', ',', ';', ':']);
                     targets.push((std::path::PathBuf::new(), t.to_string()));
@@ -1075,7 +1093,9 @@ mod tests {
             (
                 "git",
                 &[
+                    "--abort",
                     "--cached",
+                    "--continue",
                     "--dir-diff",
                     "--ff-only",
                     "--force",
@@ -1153,10 +1173,398 @@ mod tests {
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
+    /// The user guides' option tables give each option what `--help` gives it: the name of its
+    /// value (`--report <FILE>`; `--dl`, `--dm`, `--dr <TEXT>` names it once for the three), no
+    /// value for a switch, and, where it has one, its default in the description.
+    #[test]
+    fn user_guides_give_each_option_its_value_and_default() {
+        use clap::CommandFactory;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut cmd = crate::Cli::command();
+        cmd.build();
+        // By long name and alias: the value it takes, if any, and its default.
+        let mut options = std::collections::HashMap::new();
+        for a in cmd.get_arguments() {
+            let Some(long) = a.get_long() else {
+                continue;
+            };
+            let value = a.get_action().takes_values().then(|| {
+                a.get_value_names().map_or_else(
+                    || a.get_id().as_str().to_uppercase(),
+                    |names| {
+                        names
+                            .iter()
+                            .map(|n| n.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    },
+                )
+            });
+            // A switch's default, off, goes without saying.
+            let default: Vec<String> = if a.get_action().takes_values() {
+                a.get_default_values()
+                    .iter()
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let names = std::iter::once(long).chain(a.get_all_aliases().into_iter().flatten());
+            for name in names {
+                options.insert(format!("--{name}"), (value.clone(), default.clone()));
+            }
+        }
+        // A cell of option names alone: code spans with commas between them.
+        let cell = regex::Regex::new(r"^\|(`[^`]+`(?:(?:,|、)\s*`[^`]+`)*)\s*$").unwrap();
+        let span = regex::Regex::new(r"`(--[a-z][a-z0-9-]*)((?: <[^>]+>)*)`").unwrap();
+        let mut problems = Vec::new();
+        let mut checked = 0;
+        for guide in ["docs/user-guide.adoc", "docs/user-guide.zh-TW.adoc"] {
+            let text = std::fs::read_to_string(root.join(guide)).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (n, line) in lines.iter().enumerate() {
+                let Some(c) = cell.captures(line) else {
+                    continue;
+                };
+                let at = format!("{guide}:{}", n + 1);
+                // The description: the lines after it, to a blank line or the next cell.
+                let description = lines[n + 1..]
+                    .iter()
+                    .take_while(|l| !l.trim().is_empty() && !cell.is_match(l))
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let named: Vec<(String, String)> = span
+                    .captures_iter(&c[1])
+                    .map(|s| (s[1].to_string(), s[2].replace(['<', '>'], "").trim().into()))
+                    .collect();
+                for (i, (name, shown)) in named.iter().enumerate() {
+                    let Some((value, default)) = options.get(name) else {
+                        continue;
+                    };
+                    checked += 1;
+                    // A name with no value of its own takes the next one's in the cell.
+                    let shown = named[i..]
+                        .iter()
+                        .map(|(_, v)| v.as_str())
+                        .find(|v| !v.is_empty())
+                        .filter(|_| value.is_some() || !shown.is_empty())
+                        .unwrap_or("");
+                    match value {
+                        Some(v) if shown.is_empty() => problems.push(format!(
+                            "{at}: {name} takes a value, <{v}>, but is shown with none"
+                        )),
+                        Some(v) if v != shown => problems.push(format!(
+                            "{at}: {name} is shown with <{shown}>, but --help names its value <{v}>"
+                        )),
+                        None if !shown.is_empty() => problems.push(format!(
+                            "{at}: {name} takes no value, but is shown with <{shown}>"
+                        )),
+                        _ => {}
+                    }
+                    for d in default {
+                        let says = description.contains("default") || description.contains("預設");
+                        let token = regex::Regex::new(&format!(
+                            r"(?:^|[^\w.]){}\.?(?:[^\w.]|$)",
+                            regex::escape(d)
+                        ))
+                        .unwrap();
+                        if !says || !token.is_match(&description) {
+                            problems.push(format!(
+                                "{at}: the description of {name} does not give its default, {d}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            checked > 100,
+            "the test finds only {checked} options in the guides"
+        );
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// The user guides' examples use the files in `samples`: each one they name is there, and the
+    /// step-by-step chapters of both guides name the same ones, section by section.
+    #[test]
+    fn user_guides_name_samples_that_exist() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let sample = regex::Regex::new(r"(?:^|[^\w/])(samples(?:/[\w.-]*\w)+)").unwrap();
+        // The file a line names: the match, or a name with spaces in it that starts with it.
+        let exists = |line: &str, at: regex::Match| {
+            let folder = std::path::Path::new(at.as_str()).parent().unwrap();
+            root.join(at.as_str()).exists()
+                || std::fs::read_dir(root.join(folder)).is_ok_and(|entries| {
+                    entries.flatten().any(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        line[at.start()..].starts_with(&format!("{}/{name}", folder.display()))
+                    })
+                })
+        };
+        let mut problems = Vec::new();
+        let mut steps = Vec::new();
+        for guide in ["docs/user-guide.adoc", "docs/user-guide.zh-TW.adoc"] {
+            let text = std::fs::read_to_string(root.join(guide)).unwrap();
+            let mut section = None;
+            // By the anchor of a step-by-step section: the samples it names, in order.
+            let mut named: Vec<(String, Vec<String>)> = Vec::new();
+            for (n, line) in text.lines().enumerate() {
+                if let Some(id) = line.strip_prefix("[[").and_then(|l| l.strip_suffix("]]")) {
+                    section = id.starts_with("wf-").then(|| {
+                        named.push((id.to_string(), Vec::new()));
+                        named.len() - 1
+                    });
+                }
+                for m in sample.captures_iter(line).filter_map(|c| c.get(1)) {
+                    if !exists(line, m) {
+                        problems.push(format!("{guide}:{}: no {}", n + 1, m.as_str()));
+                    }
+                    if let Some(i) = section {
+                        named[i].1.push(m.as_str().to_string());
+                    }
+                }
+            }
+            steps.push(named);
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        assert!(
+            steps[0].len() >= 15 && steps[0].iter().any(|(_, files)| !files.is_empty()),
+            "the test finds only {} step-by-step sections",
+            steps[0].len()
+        );
+        assert_eq!(steps[0], steps[1]);
+    }
+
+    /// The menu paths that the documents name, such as *View → Word wrap*, are the interface's
+    /// own: each part is a text of that language's pack. A renamed menu, command or option fails
+    /// here in every document that sends a reader to it. Of the changelog, only the section for
+    /// the version in `Cargo.toml` is read.
+    #[test]
+    fn documents_name_menu_paths_as_the_interface_shows_them() {
+        // The menus of other programs, and what is written with an arrow but is no menu.
+        const OTHERS: &[&str] = &[
+            "System Settings → Privacy & Security",
+            "System Settings → Privacy & Security → Files and Folders",
+            "系統設定 → 隱私權與安全性",
+            "系統設定 → 隱私權與安全性 → 檔案和資料夾",
+            "P4V → Preferences",
+            "Edit → Preferences",
+            "Preferences → Merge",
+            "Actions → Resolving → Resolve...",
+            "Control-click → Open",
+            "舊名稱 → 新名稱",
+        ];
+        let plain = |s: &str| {
+            let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            s.trim_matches('*')
+                .trim_end_matches(['.', '…', ':', '：'])
+                .to_string()
+        };
+        let texts = |code: &str| -> std::collections::HashSet<String> {
+            let (_, json) = embedded_tables().iter().find(|(c, _)| *c == code).unwrap();
+            let pack: std::collections::HashMap<String, String> =
+                serde_json::from_str(json).unwrap();
+            pack.values().map(|v| plain(v)).collect()
+        };
+        let packs = [texts("en"), texts("zh-TW")];
+        // Names stand between asterisks, or in Chinese between 「 and 」. A name can go over two
+        // lines. An asterisk before a space is a list, or the end of a name; one that ends a name
+        // must not reach over a Chinese name to the next asterisk.
+        let written = [
+            regex::Regex::new(r"\*{1,2}([^\s*][^*「」]{0,100}?→[^*「」]{1,100}?)\*").unwrap(),
+            regex::Regex::new(r"「([^「」]{1,100}?→[^「」]{1,100}?)」").unwrap(),
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let version = concat!("## [", env!("CARGO_PKG_VERSION"), "]");
+        let mut documents = linked_documents();
+        documents.extend(["samples/web/README.md", "samples/jobs/README.md"].map(String::from));
+        let mut found = [0, 0];
+        let mut problems = Vec::new();
+        for doc in documents {
+            let mut text = std::fs::read_to_string(root.join(&doc))
+                .unwrap()
+                .replace("\r\n", "\n");
+            if doc == "CHANGELOG.md" {
+                let start = text.find(version).unwrap();
+                let end = text[start + 1..]
+                    .find("\n## [")
+                    .map_or(text.len(), |e| start + 1 + e);
+                // The lines before keep their numbers.
+                text = "\n".repeat(text[..start].matches('\n').count()) + &text[start..end];
+            }
+            for m in written.iter().flat_map(|w| w.captures_iter(&text)) {
+                let (whole, path) = (m.get(0).unwrap(), plain(&m[1]));
+                if path.contains("kbd:") || m[1].contains("\n\n") {
+                    continue;
+                }
+                let chinese = doc.contains("zh-TW") || m[0].starts_with('「');
+                let pack = &packs[usize::from(chinese)];
+                found[usize::from(chinese)] += 1;
+                if OTHERS.contains(&m[1].trim_matches('*'))
+                    || OTHERS.iter().any(|o| plain(o) == path)
+                    || pack.contains(&path)
+                {
+                    continue;
+                }
+                let line = text[..whole.start()].matches('\n').count() + 1;
+                for part in path.split('→').map(plain).filter(|p| !pack.contains(p)) {
+                    problems.push(format!(
+                        "{doc}:{line}: {path}: the interface has no {part:?}; name it as in \
+                         lang/{}.json, or add another program's menu in this test",
+                        if chinese { "zh-TW" } else { "en" }
+                    ));
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        assert!(
+            found.iter().all(|n| *n > 100),
+            "the test finds only {found:?} menu paths"
+        );
+    }
+
+    /// The shortcut tables of both user guides list every key of the program (`BINDINGS`), and no
+    /// key that neither it nor the *Help & Shortcuts* window has, in the same order in both.
+    #[test]
+    fn user_guides_list_the_programs_shortcuts() {
+        // Written for one system beside the key of the others, as its own program shows them.
+        const ON_ONE_SYSTEM: &[&str] = &["Ctrl+H", "Cmd+Alt+F", "Alt+F4", "Cmd+Q"];
+        // Keys of a text field that the window has no line for, and names of keys on a Mac.
+        const EDITING: &[&str] = &[
+            "Alt",
+            "Backspace",
+            "Ctrl",
+            "Ctrl+Backspace",
+            "Ctrl+Delete",
+            "Ctrl+X",
+            "Ctrl+←",
+            "Ctrl+→",
+            "Option",
+            "Option+Backspace",
+            "Option+Delete",
+            "Option+←",
+            "Option+→",
+            "Shift",
+            "Shift+←",
+            "Shift+→",
+            "⌘",
+            "⌥",
+        ];
+        // Control keeps its name in the program because ⌘Tab is the system's.
+        let same = |k: &str| k.replace("Control+", "Ctrl+").replace('−', "-");
+        let bound: Vec<String> = crate::ui::commands::BINDINGS
+            .iter()
+            .map(|b| b.written)
+            // Replace and Exit have another key on macOS; Ctrl+= is Ctrl++ without Shift.
+            .filter(|w| !["Ctrl+H", "Ctrl+Alt+F", "Alt+F4", "Ctrl+Q", "Ctrl+="].contains(w))
+            .map(same)
+            .chain(ON_ONE_SYSTEM.iter().map(|k| k.to_string()))
+            .collect();
+        let known: std::collections::HashSet<String> = bound
+            .iter()
+            .cloned()
+            .chain(crate::ui::help::keys().iter().map(|k| same(k)))
+            .chain(EDITING.iter().map(|k| k.to_string()))
+            .collect();
+        let key = regex::Regex::new(r"kbd:\[((?:\\\]|[^\]])+)\]").unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut problems = Vec::new();
+        let listed = ["docs/user-guide.adoc", "docs/user-guide.zh-TW.adoc"].map(|guide| {
+            let text = std::fs::read_to_string(root.join(guide)).unwrap();
+            let start = text.find("[[keyboard-shortcuts]]").unwrap();
+            let end = start + text[start..].find("[[troubleshooting]]").unwrap();
+            let keys: Vec<String> = key
+                .captures_iter(&text[start..end])
+                .map(|c| c[1].replace("{plus}", "+").replace("\\]", "]"))
+                .collect();
+            for k in bound.iter().filter(|k| !keys.contains(k)) {
+                problems.push(format!("{guide}: the shortcut tables leave out {k}"));
+            }
+            for k in keys.iter().filter(|k| !known.contains(*k)) {
+                problems.push(format!("{guide}: {k} is no key of the program"));
+            }
+            keys
+        });
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        assert_eq!(listed[0], listed[1]);
+    }
+
+    /// Every file in `samples/` is described: a README there names it, or a folder it is in. And
+    /// each file in the table of `samples/README.md` is on one of the sides that it compares.
+    #[test]
+    fn every_sample_is_described() {
+        let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+        let read = |name: &str| std::fs::read_to_string(samples.join(name)).unwrap();
+        let page = read("README.md");
+        let pages = page.clone() + &read("web/README.md") + &read("jobs/README.md");
+        let said = |name: &str| pages.contains(name);
+        let mut problems = Vec::new();
+        let mut folders = vec![samples.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if name.starts_with('.') || said(&name) {
+                    continue;
+                }
+                // Its folders, without the first one and the sides: `web/images` of
+                // `samples/left/web/images`.
+                let inside = path.parent().unwrap().strip_prefix(&samples).unwrap();
+                let mut at = String::new();
+                let in_a_folder_named = inside
+                    .components()
+                    .skip(1)
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .filter(|c| !["left", "base", "right"].contains(&c.as_str()))
+                    .any(|c| {
+                        at = if at.is_empty() {
+                            c
+                        } else {
+                            format!("{at}/{c}")
+                        };
+                        said(&format!("`{at}`")) || said(&format!("`{at}/`"))
+                    });
+                if !in_a_folder_named {
+                    problems.push(format!(
+                        "samples/{}/{name}: no README in samples/ says what it shows",
+                        inside.display()
+                    ));
+                }
+            }
+        }
+        let name = regex::Regex::new(r"`([\w./-]+)`").unwrap();
+        let rows = page.lines().skip_while(|l| !l.starts_with("| Files |"));
+        let mut listed = 0;
+        for row in rows.skip(2).take_while(|l| l.starts_with('|')) {
+            for file in name.captures_iter(row.split('|').nth(1).unwrap()) {
+                listed += 1;
+                if !["left", "right"]
+                    .map(|s| samples.join(s).join(&file[1]))
+                    .iter()
+                    .any(|p| p.exists())
+                {
+                    problems.push(format!("samples/README.md: no {}", &file[1]));
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        assert!(
+            listed >= 25,
+            "the test finds only {listed} files in the table"
+        );
+    }
+
     /// The pictures of the user guides: both guides show the same pictures in the same order,
     /// each from its own language's folder, `docs/images/en` or `docs/images/zh-TW`; every
     /// picture in those folders is shown, and is one that `scripts/doc-screenshots.sh` takes, or
-    /// one of Perforce's own program, taken by hand; and both READMEs show the same pictures.
+    /// one taken by hand; and both READMEs show the same pictures.
+    /// Every picture has a caption and a text for screen readers, and one line in
+    /// `docs/images/pictures.tsv`, which says what program and system it is from.
     /// Whether a picture still matches the program is for a person to see (see the release
     /// steps in the development guide).
     #[test]
@@ -1172,14 +1580,41 @@ mod tests {
             taken.len() > 10,
             "the test no longer finds the script's pictures"
         );
-        // Perforce's own program, which the script does not start.
+        // Perforce's own program, which the script does not start, and the windows with the title
+        // bars of Windows and Linux, which the script's pictures leave out.
         let by_hand = [
+            "linux.png",
             "p4v-diff-prefs.png",
             "p4v-merge-prefs.png",
             "p4v-resolve.png",
+            "windows.png",
         ];
         let image = regex::Regex::new(r"image::?([^\s\[:][^\s\[]*)\[").unwrap();
+        let block = regex::Regex::new(r"^image::(\S+?)\[(.*)\]$").unwrap();
+        let title = regex::Regex::new(r"^\.[^.\s]").unwrap();
         let mut problems = Vec::new();
+        let list = std::fs::read_to_string(root.join("docs/images/pictures.tsv")).unwrap();
+        let mut listed: Vec<String> = Vec::new();
+        for line in list.lines().skip(1) {
+            let cells: Vec<&str> = line.split('\t').collect();
+            // What was compared may be empty: the start page compares nothing.
+            if cells.len() != 5 || cells[..4].iter().any(|c| c.trim().is_empty()) {
+                problems.push(format!(
+                    "docs/images/pictures.tsv: {line:?} is not a full line"
+                ));
+            }
+            listed.push(format!("{}.png", cells[0]));
+        }
+        let mut expected: Vec<String> = taken.iter().cloned().collect();
+        expected.extend(by_hand.iter().map(|n| n.to_string()));
+        for names in [&mut listed, &mut expected] {
+            names.sort();
+        }
+        if listed != expected {
+            problems.push(format!(
+                "docs/images/pictures.tsv does not list each picture once: {listed:?}"
+            ));
+        }
         let mut shown_by = Vec::new();
         for (guide, lang) in [
             ("docs/user-guide.adoc", "en"),
@@ -1202,6 +1637,31 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .collect();
+            let lines: Vec<&str> = text.lines().collect();
+            for (n, line) in lines.iter().enumerate() {
+                let Some(c) = block.captures(line) else {
+                    continue;
+                };
+                let (at, alt) = (format!("{guide}:{}: {}", n + 1, &c[1]), &c[2]);
+                if !n.checked_sub(1).is_some_and(|k| title.is_match(lines[k])) {
+                    problems.push(format!("{at} has no caption"));
+                }
+                if alt.trim_matches('"').trim().is_empty() {
+                    problems.push(format!("{at} has no text for screen readers"));
+                }
+                let chinese = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+                let caption = if n > 0 { lines[n - 1] } else { "" };
+                // P4V's own window is English in both guides, and so is the menu path to it.
+                if lang == "zh-TW"
+                    && !(chinese(alt) && (chinese(caption) || c[1].starts_with("p4v-")))
+                {
+                    problems.push(format!("{at}: the caption or the text is not in Chinese"));
+                }
+                // Outside quotes the comma ends the text, and the rest becomes its width.
+                if alt.contains(',') && !(alt.starts_with('"') && alt.ends_with('"')) {
+                    problems.push(format!("{at}: the text has a comma, so it needs quotes"));
+                }
+            }
             let folder = root.join("docs/images").join(lang);
             let files: std::collections::BTreeSet<String> = std::fs::read_dir(&folder)
                 .unwrap()
@@ -1249,6 +1709,134 @@ mod tests {
             problems.push("README.md and README_zh-TW.md show different pictures".into());
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// The extensions that both formats pages list are the ones the program goes by, a new one
+    /// included, with what they say of the Formatted view and of signed packages; the READMEs, the
+    /// feature comparison and the guides' chapters on file types name no other.
+    #[test]
+    fn the_formats_pages_list_the_extensions_the_program_reads() {
+        use crate::core::{archive, extract, prettify, semantic, table, text};
+        use std::collections::BTreeSet;
+        type Names = BTreeSet<String>;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        let name = regex::Regex::new(r"`\*?\.([a-z0-9]+(?:\.[a-z0-9]+)?)`").unwrap();
+        let names =
+            |text: &str| -> Names { name.captures_iter(text).map(|c| c[1].to_string()).collect() };
+        let known = |lists: &[&[&str]]| -> Names {
+            lists.concat().into_iter().map(str::to_string).collect()
+        };
+        let table_rows = |section: &str| -> Vec<String> {
+            let rows = section
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with('|'));
+            rows.map(str::to_string).collect()
+        };
+        let read_as = |wanted: &dyn Fn(extract::Kind) -> bool| -> Names {
+            let kinds = extract::EXTENSIONS.iter().filter(|(k, _)| wanted(*k));
+            known(&kinds.map(|(_, list)| *list).collect::<Vec<_>>())
+        };
+        let mut listed = Names::new();
+        for (page, yes) in [
+            ("docs/supported-formats.md", "Yes"),
+            ("docs/supported-formats.zh-TW.md", "有"),
+        ] {
+            let text = read(page);
+            // By place, as the headings are translated: the structure test keeps them in step.
+            let sections: Vec<&str> = text.split("\n## ").collect();
+            let english = read("docs/supported-formats.md");
+            let section = |heading: &str| {
+                let at = english.split("\n## ").position(|s| s.starts_with(heading));
+                sections[at.unwrap_or_else(|| panic!("no section {heading:?}"))]
+            };
+            use extract::Kind::{Elf, Notebook};
+            let documents = section("Documents, workbooks");
+            let rows = table_rows(documents);
+            assert_eq!(
+                names(&rows.concat()),
+                read_as(&|k| !matches!(k, Elf | Notebook)),
+                "{page}: documents"
+            );
+            for row in rows.iter().filter(|r| name.is_match(r)) {
+                let formatted = row.split('|').nth(4).unwrap().trim().starts_with(yes);
+                for ext in names(row) {
+                    let path = std::path::PathBuf::from(format!("x.{ext}"));
+                    let has = crate::ui::text_view::has_formatted_view(&path);
+                    assert_eq!(has, formatted, "{page}: the Formatted view of .{ext}");
+                }
+            }
+            assert_eq!(names(section("Jupyter")), read_as(&|k| k == Notebook));
+            assert_eq!(names(section("ELF")), read_as(&|k| k == Elf));
+            assert_eq!(names(section("Images")), known(&[text::IMAGE_EXTS]));
+            assert_eq!(
+                names(section("Structured data")),
+                known(&[
+                    prettify::JSON_EXTS,
+                    prettify::XML_EXTS,
+                    &["toml", "yaml", "yml"]
+                ]),
+                "{page}: structured data"
+            );
+            for ext in ["json", "xml", "toml", "yaml", "yml"] {
+                assert!(semantic::Format::of_extension(ext).is_some());
+            }
+            for ext in names(section("Tables")) {
+                let path = std::path::PathBuf::from(format!("x.{ext}"));
+                assert!(table::delimiter_for(&path).is_some(), "{page}: .{ext}");
+            }
+            let archives = table_rows(section("Archives"));
+            let suffixes: Vec<&str> = archive::suffixes()
+                .map(|s| s.trim_start_matches('.'))
+                .collect();
+            assert_eq!(
+                names(&archives.concat()),
+                known(&[archive::ZIP_EXTS, &suffixes]),
+                "{page}: archives"
+            );
+            assert!(
+                archives
+                    .iter()
+                    .any(|r| names(r) == known(&[archive::SIGNED_EXTS])),
+                "{page}: signed packages"
+            );
+            listed.extend(names(&text));
+        }
+        // Files of OxideMerge's own, of other programs, and tables inside an ELF file.
+        let other = known(&[&["bak", "dynsym", "flt", "oxsettings", "symtab", "zsync"]]);
+        let chapters = |guide: &str| {
+            let text = read(guide);
+            let from = text.find("\n[[archives]]").unwrap();
+            let to = text.find("\n[[web-comparison]]").unwrap();
+            text[from..to].to_string()
+        };
+        for (document, text) in [
+            ("README.md", read("README.md")),
+            ("README_zh-TW.md", read("README_zh-TW.md")),
+            (
+                "the feature comparison",
+                read("docs/OxideMerge_Feature_Comparison.md"),
+            ),
+            (
+                "the Chinese feature comparison",
+                read("docs/OxideMerge_Feature_Comparison.zh-TW.md"),
+            ),
+            ("the user guide", chapters("docs/user-guide.adoc")),
+            (
+                "the Chinese user guide",
+                chapters("docs/user-guide.zh-TW.adoc"),
+            ),
+        ] {
+            let unknown: Vec<String> = names(&text)
+                .into_iter()
+                .filter(|n| !listed.contains(n) && !other.contains(n))
+                .collect();
+            assert!(
+                unknown.is_empty(),
+                "{document} names {unknown:?}, which the formats page does not"
+            );
+        }
     }
 
     /// The daily CI run picks its checks from the files changed (`scripts/classify-changes.sh`,
@@ -1310,6 +1898,19 @@ mod tests {
                 &["docs/OxideMerge_Feature_Comparison.md"],
                 false,
                 true,
+            ),
+            (
+                "the pages on the samples only",
+                &["samples/README.md", "samples/web/README.md"],
+                false,
+                true,
+            ),
+            ("a sample", &["samples/left/data.csv"], true, false),
+            (
+                "the patched title bar library",
+                &["vendor/sctk-adwaita/src/title/ab_glyph_renderer.rs"],
+                true,
+                false,
             ),
             (
                 "a document renamed",
@@ -1429,6 +2030,139 @@ mod tests {
         }
         assert!(rows > 20, "{doc}: the test finds only {rows} rows");
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn the_feature_register_covers_the_feature_comparison() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        let cells =
+            |line: &str| -> Vec<String> { line.split('|').map(|c| c.trim().to_string()).collect() };
+        let register = read("docs/feature-evidence.md");
+        // The status of every capability, and what each comparison row rests on.
+        let mut status = HashMap::new();
+        let mut evidence = HashMap::new();
+        let mut problems = Vec::new();
+        let mut listing = false;
+        for line in register.lines() {
+            if line.starts_with("## ") {
+                listing = line == "## Feature comparison rows";
+            }
+            let c = cells(line);
+            if c.len() == 10 && c[1].starts_with('F') {
+                status.insert(c[1].clone(), c[3].clone());
+            } else if listing && c.len() == 4 && !c[1].starts_with("--") {
+                for name in c[1].split(';').map(str::trim) {
+                    if evidence.insert(name.to_string(), c[2].clone()).is_some() {
+                        problems.push(format!("the register lists {name:?} twice"));
+                    }
+                }
+            }
+        }
+        evidence.remove("Comparison rows");
+        let id = regex::Regex::new(r"\bF\d{3}\b").unwrap();
+        let path = regex::Regex::new(r"`([^`]+)`").unwrap();
+        let mut rows = 0;
+        for line in read("docs/OxideMerge_Feature_Comparison.md").lines() {
+            // | Feature | OxideMerge | WinMerge | Meld | Beyond Compare | Araxis Merge |
+            let c = cells(line);
+            if c.len() != 8 || c[1] == "Feature" || c[1].starts_with("--") {
+                continue;
+            }
+            rows += 1;
+            let Some(by) = evidence.remove(&c[1]) else {
+                problems.push(format!("the register has no evidence for {:?}", c[1]));
+                continue;
+            };
+            if (c[2] == "❌") != (by == "not supported") {
+                problems.push(format!("{:?} is rated {} but rests on {by:?}", c[1], c[2]));
+            }
+            if by == "not supported" {
+                continue;
+            }
+            let ids: Vec<&str> = id.find_iter(&by).map(|m| m.as_str()).collect();
+            for i in ids.iter().filter(|i| !status.contains_key(**i)) {
+                problems.push(format!("{:?} rests on {i}, which has no row", c[1]));
+            }
+            // `ᴺ`: what the last release lacks, in whole or in part, and an unreleased version adds.
+            let added = c[2].ends_with('ᴺ');
+            let unreleased = ids.iter().any(|i| {
+                let status = status.get(*i);
+                status.is_some_and(|s| s.starts_with(char::is_numeric) || s.contains("changed in"))
+            });
+            if added && !unreleased {
+                problems.push(format!("{:?} rests on nothing unreleased: {by}", c[1]));
+            }
+            if c[2] == "❌ᴺ" {
+                continue;
+            }
+            // The ratings describe the last release.
+            let released = ids
+                .iter()
+                .any(|i| status.get(*i).is_some_and(|s| s.starts_with("released")));
+            let file = path.captures_iter(&by).any(|p| root.join(&p[1]).exists());
+            if !released && !file {
+                problems.push(format!("{:?} rests on nothing released: {by}", c[1]));
+            }
+        }
+        for name in evidence.keys() {
+            problems.push(format!("the comparison has no row {name:?}"));
+        }
+        assert!(rows > 100, "the test finds only {rows} comparison rows");
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// The English and Chinese feature comparisons rate the same rows alike, in the same order,
+    /// with marks that the legend explains, for the same versions, and have the same notes.
+    #[test]
+    fn both_feature_comparisons_give_the_same_ratings() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mark = regex::Regex::new(r"^(?:✅|[◐❌]ᴺ?|◐ᴾ?ᵂ?ᴱ?|\?)$").unwrap();
+        let version = regex::Regex::new(r"\d+(?:\.\d+)+").unwrap();
+        let note = regex::Regex::new(r"(?m)^(\d+)\. \*\*").unwrap();
+        let read = |doc: &str| {
+            let text = std::fs::read_to_string(root.join(doc)).unwrap();
+            let mut names = std::collections::BTreeSet::new();
+            let mut ratings = Vec::new();
+            let mut versions = Vec::new();
+            for line in text.lines().filter(|l| l.starts_with('|')) {
+                let c: Vec<&str> = line.split('|').map(str::trim).collect();
+                match c.len() {
+                    // | Product | Version | Editions | Runs on |
+                    6 => {
+                        versions.extend(version.find(c[2]).map(|v| (c[1].to_string(), v.as_str())))
+                    }
+                    8 if !c[2].starts_with(':') && c[2] != "OxideMerge" => {
+                        assert!(names.insert(c[1].to_string()), "{doc} has {:?} twice", c[1]);
+                        for rating in &c[2..7] {
+                            assert!(
+                                mark.is_match(rating),
+                                "{doc}: {:?} is rated {rating:?}",
+                                c[1]
+                            );
+                        }
+                        ratings.push((c[1].to_string(), c[2..7].join(" ")));
+                    }
+                    _ => {}
+                }
+            }
+            let versions: Vec<_> = versions
+                .into_iter()
+                .map(|(product, v)| (product, v.to_string()))
+                .collect();
+            let notes: Vec<String> = note.captures_iter(&text).map(|c| c[1].into()).collect();
+            (ratings, versions, notes)
+        };
+        let english = read("docs/OxideMerge_Feature_Comparison.md");
+        let chinese = read("docs/OxideMerge_Feature_Comparison.zh-TW.md");
+        assert!(english.0.len() > 100, "{} rows", english.0.len());
+        assert_eq!(english.0.len(), chinese.0.len(), "the number of rows");
+        for ((en, a), (zh, b)) in english.0.iter().zip(&chinese.0) {
+            assert_eq!(a, b, "{en:?} against {zh:?}");
+        }
+        assert_eq!(english.1.len(), 5, "{:?}", english.1);
+        assert_eq!(english.1, chinese.1, "the versions compared");
+        assert_eq!(english.2, chinese.2, "the numbers of the notes");
     }
 
     #[test]

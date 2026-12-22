@@ -49,11 +49,19 @@ release on GitHub uses its section of this file as the release notes.
   stands above it in the same menu. The statistics' words join a label and its value with each
   language's own colon, as "對齊行數：50%" in Chinese and "Lignes alignées : 50%" in French, in
   tooltips, the status bar and reports.
+- **`oxidemerge.com` for Windows.** The Windows packages have a small second program that PowerShell
+  and the `cmd` prompt wait for when you type `oxidemerge`: `$LASTEXITCODE` and `%errorlevel%` hold the
+  exit code of a command such as `--cli` or `--report`, and its text goes into a file, a variable or
+  the next command. A window that is opened gives the prompt back at once, as before, except a merge
+  with `--output`. Keep it in one folder with `oxidemerge.exe`.
 - A **▾** button at the right end of the folder list's headings opens the menu that picks its
   columns, which until now only right-clicking a heading or *View → Folder → Columns* opened.
   The pictures of the folder list in the user guides and the README show it.
 - The benchmarks report each workload's processor time, and how many cores it kept busy on
   average, in a *CPU time (cores)* column.
+- Benchmarks of an automatic folder merge with its journal, of capturing two Git revisions whole or
+  changed files only, and of checking a merge result (`folder-merge-*`, `revision-*` and
+  `merge-verify-*`). `target/bench/results.md` also lists what each run reported, not only the last.
 - `OXIDEMERGE_SCREENSHOT_COMMAND` has a `hover:<name>` step: the pointer rests on the named
   control or text until the picture is taken, so that its tooltip, or a menu item's submenu, is
   in it. A `right-click:<name>` step opens a context menu. The user guides gain pictures of a
@@ -117,11 +125,27 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- **Images on the command line.** `--cli` compares images by their pixels, as the window does, and
+  prints how many pixels differ and where. It read their bytes as text, and with `-t image` compared
+  the bytes. A script that compares image files now gets `0` for two files with the same pixels, even
+  where their bytes differ (a note says so, as only the first frame of an animation is compared), and
+  no `--report` or `--patch` file. `-t binary` compares the bytes and `-t text` does as before.
+- **Plugins for images.** An unpacker plugin that reads images, such as `exiftool` for the camera data
+  of photos, is now used when they open in a tab, as it was in folder comparisons, the file compare pane
+  and on the command line. *Compare as → Image* compares the pixels. A merge with an output file works
+  on the images themselves.
 - **Open all in tabs limit.** *Options → Folder* sets how many different files *Open all in tabs*
   opens at once. The default is 30; *0* opens every listed file. The button tip names the limit
   and says it can be changed in *Options → Folder*. When the limit leaves files unopened, the
   message says so too. After every listed file has been opened and those tabs are closed,
   *Open all in tabs* opens them again.
+- **Faster merges of large files on Arm processors.** Files are checked by their SHA-256 with the
+  processor's own instructions on Apple silicon and Arm Linux too, about 10 times as fast as before.
+  On an M5 Max, a folder merge that replaces three files of 32 MB takes 0.48 s instead of 3.8 s and
+  its plan 0.26 s instead of 2.3 s, *Verify* of a 10 MB merge result takes 15 ms instead of 152 ms,
+  and a folder comparison with many mid-sized files is 1.7 times as fast. A merge of many small files
+  waits for the drive and takes as long as before. Intel and AMD processors with these instructions
+  already used them.
 - **Faster two-revision compare.** Comparing two Git revisions with *Changed files only* now
   checks out every changed path in one `git checkout-index` per side, instead of two `git
   cat-file` processes per file. The Compare two revisions window starts with **Changed files
@@ -238,7 +262,30 @@ release on GitHub uses its section of this file as the release notes.
   result* means, what a save keeps (encoding, permissions, links) and that it does not check the
   file again, and what a settings import checks and backs up. Corrected: the input a merge
   result replaces does not block finalizing, three files without `-o` always exit with code 0,
-  and SFTP refuses to save through a symbolic link rather than updating its target.
+  SFTP refuses to save through a symbolic link rather than updating its target, and portable use
+  leaves recovery journals and exported themes in the user's configuration folder. The steps for
+  merging with Subversion, Mercurial and Perforce now start with *Auto merge*: without it, the result
+  lacks the changes that do not conflict.
+- **Step-by-step workflows.** A new chapter of both user guides takes 15 tasks from start to finish,
+  among them resolving a Git conflict, comparing two releases, synchronizing folders, matching a CSV
+  table by key and moving settings to another computer. Each says when to use it, what you need, what
+  is written, the steps, the result and what to do when something goes wrong, with files from
+  `samples`. *Choosing a workflow* links to them. The guides also gain pictures of a workbook and of
+  two Word documents, and say that Git puts its own conflicted file back when a merge is not
+  finalized, so that a draft is lost there. Corrected: *Moved blocks* of a binary comparison is on by
+  default, and the changelog link at the top of the Traditional Chinese guide works.
+- **Supported formats.** The page now gives, for each file type, what is compared, whether it can be
+  edited, merged and saved, and which reports it has, with a sample of each to try; `samples/formats` adds
+  OpenDocument, Rich Text, TAR and 7z ones. Tests hold it to the program. Corrected there and in the user
+  guides: the larger of two images of one shape is scaled down rather than the smaller one up, `.odt`
+  and `.rtf` files keep footnotes in the comparison, and a merge with `-o` compares
+  documents as bytes and writes no result for archives.
+- **README.** Both READMEs are now an overview of about half the length: what OxideMerge is for, the
+  downloads, a quick start with the built-in sample and one short example, the features by goal, and
+  the limits to know first, each with a link to the chapter that has the details. Features that
+  0.9.12 lacks are marked *(0.9.13)*. Details that only the READMEs had, such as checking a download
+  with `SHA256SUMS` and the packages Linux needs for the window, are now in the user guides.
+  Corrected: the start page's button is *Sample*, not *Open a sample*.
 - **Command-line, job and revision documentation.** The guides list each version control
   system's revision names, say what each two-revision example compares, map the native commands
   to `git difftool`, `svn diff`, `hg` and `p4` for 0.9.12 and earlier, and give the
@@ -249,19 +296,104 @@ release on GitHub uses its section of this file as the release notes.
   `SECURITY.md` now says that a repository's own Git filters are not run and that Git LFS
   downloads nothing. `docs/terminology.md` lists the English and Traditional Chinese terms, and
   the zh-TW guide's labels match the interface.
+- **Feature comparison.** Every competitor rating was checked again against the vendors' current
+  documentation, and no cell is left unchecked. 18 ratings changed, 11 of them in favor of
+  another product, each with its reason and most with a link. 20 rows are new, among them settings export, recovery
+  after a crash, two-way synchronization and reading the revisions of each version control system; six
+  name something that 0.9.12 does not have. What only 0.9.13 has is marked in the tables. The
+  notes are shorter, and there is a Traditional Chinese version, which a test keeps equal.
+- **Pictures in the user guides.** All pictures of OxideMerge are new, and three are added: vertical
+  tabs, the command palette and *Comparison diagnostics*. The picture of a conflict opened by
+  `p4 resolve` shows that conflict rather than the start page with an error. Paths in the pictures
+  name a short neutral folder. Every picture has a caption, and a text for screen readers that says
+  what it shows; in the English guide that text was cut at its first comma in nine places. The files
+  are about a third smaller without a pixel changed. Both guides say how the window differs on
+  Windows and Linux.
+- **Taking the pictures.** `make update-snapshots` takes both languages at the same time, in about a
+  minute on a Mac, and tries once more when a picture does not finish. The program no longer
+  reacts to the keyboard meanwhile, and gives no picture of a window that shows an error.
+  `docs/images/pictures.tsv` says which build and system each picture is from, and when it was taken.
+- **Benchmarks page.** `docs/benchmarks.md` says how every figure was made and what none of them
+  covers, and separates the comparison code, the views drawn off screen and the window. New, from one
+  Mac: processor time and peak memory of every default workload, text files from 100 MB to 1 GB with
+  the time to the first frame and to *Cancel*, and what the journal of a folder merge, a captured
+  revision and a checked merge result cost. The guides name the large comparisons that open in the
+  window itself, without *Cancel*.
 - **Document checks.** `make docs-check` also checks that every JSON example in the documents
   is a job, rules or theme file the program reads, or output it writes; that every `--` option
-  they name exists and that both guides describe each option `--help` shows; that the guides'
-  pictures are the ones `scripts/doc-screenshots.sh` takes, in both languages; that the guides'
-  CI script exits with `0`, `1` and `2`; that each row of the new feature evidence register,
-  `docs/feature-evidence.md`, names source files and tests that exist; and which checks the daily CI run picks for each kind of
+  they name exists and that both guides describe each option `--help` shows, with the value name
+  `--help` gives it and its default; that the guides' pictures are the ones
+  `scripts/doc-screenshots.sh` takes, in both languages, each with a caption and a text for screen
+  readers; that the `samples` files the guides name
+  exist; that an address with a link text becomes a link; that the guides' CI script exits with `0`, `1` and `2`; that each row of the new feature evidence register,
+  `docs/feature-evidence.md`, names source files and tests that exist, and that every row of the
+  feature comparison has its evidence there; and which checks the daily CI run picks for each kind of
   change, now in `scripts/classify-changes.sh`. `make docs-html` renders the guides as HTML,
   failing on an Asciidoctor warning, as the CI *Documents* job now does; `make docs-links`
   checks the links to other sites by hand. `make release-check` fails while a document still
   calls the version unreleased. A pull request template lists the documents to update.
+- **Keeping the documents true.** Three more checks: every menu path the documents name is one the
+  interface shows, in both languages; the guides' shortcut tables have every key of the program and
+  no other; and the samples are all described and compare as `samples/README.md` says. The
+  development guides say when a person checks the rest, such as the other products in the feature
+  comparison, and `make release-check` fails while the comparison does not rate the new version, and
+  warns when the other products were last checked before the previous release.
+- **Alt+F in the guides.** Both user guides describe *View → Focus on differences*, which has hidden the
+  tabs and the location pane since 0.9.11.
+- **Windows shells in the guides.** Both user guides say when PowerShell, `cmd` and Git Bash wait for
+  OxideMerge, give the continuous integration script for PowerShell, and list what these shells
+  change in arguments. They also show the window with the title bar of Windows.
 
 ### Fixed
 
+- On GNOME with Wayland, the window has a title bar in GNOME's style: its title, the buttons set in
+  GNOME, and light or dark like the program. It was a bare dark strip without a title. Characters
+  that GNOME's title font lacks, such as Chinese, Japanese and Korean ones, are drawn with another
+  font of the system.
+- On Linux, Traditional Chinese, Simplified Chinese and Korean text is drawn with the shapes of its
+  region from Noto Sans CJK. It had the Japanese ones, so `，` and `。` were at the lower left in
+  Traditional Chinese.
+- On Windows, `Ctrl+C` at the prompt that OxideMerge was started from, or closing that terminal, no
+  longer ends OxideMerge while its window is open. It ended at once, without asking about changes that
+  were not saved.
+- On Windows, a new file is written where its path is longer than the old 260-character limit: a
+  report, a patch, a merged result saved under a new name, and a deleted file that undoing a folder
+  merge brings back. Writing it failed, while comparing and synchronizing such folders worked.
+- On Windows, a maximized window still fills the screen after the display scale goes down, for
+  example from 200% to 100%. It ended a few pixels past the top left corner, with a strip of the
+  desktop left at the right and the bottom.
+- The captions of the toolbar's groups stand on one line. Those with a letter that reaches below
+  it, such as **Compare**, **Merge** and **Copy**, sat a little higher than **Edit** and **View**.
+- In a three-way merge, the text that says where the result is saved keeps clear of the **Finalize
+  merge** button. It almost touched it.
+- A long status line ends in an ellipsis before the interface language at its right, with the whole
+  line in its tooltip, rather than running over it in a narrow window or with a large font.
+- The title bar keeps its search icon in the narrowest window in German and Spanish too, whose menu
+  titles took its room.
+- On the start page the path fields start at one edge with a large font, however long the names of
+  the sides are.
+- An image that an unpacker plugin read opens from a saved folder review, and shows in the file compare
+  pane there. A review keeps the text, and it was opened as an image, which failed.
+- Tracked changes in `.odt` and `.rtf` files are read as accepted, as in Word files. Text shown as
+  deleted was compared as if it were still there, and so were the names and dates of the changes of an
+  `.odt` file.
+- *Save* works in the tab that compares archives, or a folder fetched from a server, after you copy,
+  delete or merge files there. It was greyed out and its key did nothing; only *Save all* wrote the
+  changes.
+- A changed JPEG image can be saved. Saving always failed with an error about the color type
+  `Rgba8`. The file is written at the quality it had (at least 75) and keeps its color profile and
+  its EXIF data, such as the rotation; a gray one stays gray, and what is transparent becomes white.
+- A changed `.pbm`, `.pgm`, `.ppm` or `.pnm` image stays the kind of Netpbm file it was, plain text or
+  binary, instead of becoming a PAM file that some programs do not open under these names.
+- A screen reader names every field you type or choose in, by the caption beside it: the server
+  connection form, *Select files or folders*, *Compare with revision*, *Compare two revisions*,
+  *Save as job*, Options, the rules and theme editors, the find bars, and the small dialogs. It
+  read out only what a field held, and nothing for an empty one, or read a long tooltip in place
+  of the name, as for the fonts in Options. The path fields are named by their side, a line being
+  edited by its side and number, and each color code in the theme editor by its color. The check
+  boxes that turn a converter on in *Options → Plugins* and pick a comparison to restore have names
+  too, and *Match case*, *Whole word* and *Regular expression* in the find bar go by those words
+  rather than by `Aa`, `ab` and `.*`.
 - In *Tools → Operation History...*, the list and the preview are as wide as their frames, so
   their scroll bars are at the right edge rather than where the longest line ends, and the
   dialog's help text names the unfinished automatic folder merges it lists too.
@@ -313,7 +445,8 @@ release on GitHub uses its section of this file as the release notes.
 - *Synchronize folders* no longer runs off the window at a large interface font: its list of
   planned operations is kept short enough for the title and the Apply and Close buttons to stay
   on screen, with a margin above and below. Seen on Linux, where a point is 4/3 of a pixel and
-  the same font size draws larger.
+  the same font size draws larger. In a window too short for even that, what is between the title
+  and the buttons scrolls.
 - The title bar's search button no longer draws its hint over the shortcut at a large interface
   font or with a long shortcut (*Ctrl+K* on Linux and Windows): the hint is cut short with an
   ellipsis, and the shortcut's box grows with its text.
@@ -349,6 +482,11 @@ release on GitHub uses its section of this file as the release notes.
   time alone on Unix: a same-size rewrite that puts the modification time back is caught by the
   file's change time, so the file is read again and planned as a replace. Windows still has no
   change time from its directory listing and keeps the size and modification-time check.
+- *Finalize merge* no longer passes in silence over changes that do not conflict and are missing
+  from the result, as when *Auto merge* was not used: it says how many there are and offers *Add
+  them* and *Finalize anyway*. *Verify* and its report count them too.
+- *Auto merge* chosen after a conflict was settled no longer replaces the decision with the other
+  side. It adds only what the result still lacks and leaves what was decided or edited.
 
 ## [0.9.12] - 2026-12-12
 
@@ -419,6 +557,9 @@ release on GitHub uses its section of this file as the release notes.
 - Compare-rule files (`.oxrules`) carry an optional `compare` section and a `schema_version`
   (newer versions are refused). The *Compare* chip's *Presets* submenu applies named profiles
   without changing the rules file.
+- `--dry-run`, with `--job`, lists for each job the inputs, rules and outputs it would use,
+  resolved, and whether it needs `--yes`, without running any of them.
+  _Left out of these notes at the release; listed on December 20, 2026._
 
 ### Fixed
 
@@ -641,6 +782,8 @@ release on GitHub uses its section of this file as the release notes.
   jumps to the active one.
 - *Options → General* groups settings under *Appearance*, *Tabs*, *Editor* and *Session & safety*,
   and the Options search tip names what it searches.
+- *View → Focus on differences* (`Alt+F`) hides the tabs and the location pane; `Esc` brings them back.
+  _Left out of these notes at the release; listed on December 21, 2026._
 - *Tab layout* (*View → Tab layout*, or *Options → General*) lists open comparisons in one horizontal
   row or in a vertical list on the left. Horizontal tabs stay as wide as their names and scroll
   sideways; *Open tabs* searches them. The vertical list can be resized or collapsed, and a narrow
@@ -742,6 +885,11 @@ release on GitHub uses its section of this file as the release notes.
 - Thanks to [dmitry-ry](https://github.com/dmitry-ry) for the highlighting of matching text, the
   selection color, the find bar and dialog keyboard improvements and the combo-box pickers in
   [pull request #3](https://github.com/kuopinghsu/OxideMerge/pull/3).
+- In a three-way semantic comparison, *Preview non-conflicting merge* counts the changes that
+  can be applied together, and *Merge non-conflicting changes* applies them to the middle pane
+  as one undoable edit. Conflicts, ambiguous matches, moves, insertions and removals at
+  positions, and values already edited in the middle pane are left for review.
+  _Left out of these notes at the release; listed on December 20, 2026._
 
 ### Changed
 
@@ -1055,6 +1203,13 @@ release on GitHub uses its section of this file as the release notes.
   `--cli` and `--report` already did: `--filter`, `-r`, `--method`, `--kind`, `--wr`, and
   `--dl`/`--dr` or `-L` to name the sides; for a file, `-o` too. `--wr` keeps a working
   folder read-only as well.
+- RAR archives open as folders, read-only, including password-protected ones, through the
+  UnRAR library built into OxideMerge.
+  _Left out of these notes at the release; listed on December 20, 2026._
+- An untagged PDF with selectable text opens in the Formatted view with its headings and
+  paragraphs estimated from the position and size of its text, marked *Formatted
+  (inferred)*.
+  _Left out of these notes at the release; listed on December 20, 2026._
 
 ### Changed
 

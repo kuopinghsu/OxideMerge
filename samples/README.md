@@ -40,7 +40,7 @@ Each pair below can also be opened on its own, for example
 | `docs/report.ipynb` | A Jupyter notebook read cell by cell: the second code cell has the same source on each side but a different execution count and output, so it compares equal; the third has a line added, and the closing note's wording changed. Outputs, execution counts and other run metadata never show up in the comparison. |
 | `prog/prog.elf` | Two 32-bit RISC-V programs for the same board, CoreMark on the left and Dhrystone on the right, read by the built-in ELF reader: the header, the program headers (segments with their addresses, sizes and flags), the section table, and the symbols sorted by name with their address, size, type, binding, visibility and section. The start-up code and memory map they share line up, the benchmark functions show as added and removed, and the shared functions show as moved to new addresses. |
 | `web/handbook.html` | Compare formatted headings, text, lists, pictures and tables. See [Web handbook sample](#web-handbook-sample). |
-| `archives/bundle.zip` | Open it from the folder compare to compare the archives as folders: changed files and one added file. |
+| `archives/bundle.zip`, `archives/bundle.rar` | Open one from the folder compare to compare the archives as folders: changed files and one added file. Changes can be saved to the `.zip` files; `.rar` files are read only. |
 | `blob.bin`, `picture.png`, `data.csv` | The original small binary, image and CSV samples. |
 
 ### Document and workbook samples
@@ -110,6 +110,7 @@ source** shows that change, because Formatted and Text omit hidden content.
     cargo run -- -r samples/three/folders/left samples/three/folders/base samples/three/folders/right   # make demo-3way-folder
     cargo run -- samples/three/conflict.txt                                              # make demo-conflict
     cargo run -- samples/three/diff3-conflict.py
+    cargo run -- samples/three/left_conflict.txt samples/three/base.txt samples/three/right_conflict.txt
 
 - `settings/*.ini`, `settings/*.toml`, `settings/*.yaml`: the same settings in three
   formats, with changes made on the left only, on the right only, the same change on both
@@ -125,12 +126,14 @@ source** shows that change, because Formatted and Text omit hidden content.
 - `conflict.txt` and `diff3-conflict.py`: files with version-control conflict markers. The
   second has two conflicts in Git's diff3 style, with the base version between `|||||||`
   and `=======`, so it opens as a 3-way merge.
+- `left_conflict.txt` and `right_conflict.txt` change the same line of `base.txt` in two ways:
+  the smallest merge with a conflict.
 
 ## Tables matched by key: `tables`
 
     cargo run -- samples/tables/orders.oxmproj
 
-The project opens two order lists matched by `order_id`, their columns paired by header
+The project opens two order lists, `orders-left.csv` and `orders-right.csv`, matched by `order_id`, their columns paired by header
 name and the rows shown in key order. The right list is in another order with `status`
 before `amount`: order 1003 was returned, 1004 is gone, 1007 is new, and 1006 is listed
 twice, which is reported as a duplicate key and left unmatched. Grace's amount of 75.505
@@ -151,6 +154,21 @@ deleted `obsolete.txt`; `q3-report.txt` moved to `reports/2026-q3.txt` in the so
 it shows under **Rename** too. **Update right from left** keeps `obsolete.txt` and
 `q3-report.txt`. Nothing changes until you choose **Apply changes**. **Stop** attempts to undo completed changes.
 If recovery is incomplete, the recovery journal is kept and the message lists the files that need attention.
+
+## Other documents and archives: `formats`
+
+    cargo run -- samples/formats/left/notes.odt samples/formats/right/notes.odt
+
+One small pair for each format that OxideMerge reads itself and the folders above do not have:
+
+- `notes.odt` and `letter.rtf`: an OpenDocument and a Rich Text document, compared as text. A time,
+  a number and a few lines changed.
+- `stock.ods`: an OpenDocument workbook of two sheets, in the **Table** view. Stock figures changed on
+  both, and one row is new.
+- `bundle.tar.gz` and `bundle.7z`: the same files in two kinds of archive, compared as folders: two
+  files changed and one is new. Changes to them can be saved.
+
+[Supported formats](../docs/supported-formats.md#samples-to-try) lists a sample for every family.
 
 ## Image rows that moved: `moved-rows`
 

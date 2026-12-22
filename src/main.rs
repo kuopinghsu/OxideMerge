@@ -2,6 +2,7 @@
 #![warn(clippy::undocumented_unsafe_blocks, unsafe_op_in_unsafe_fn)]
 
 mod config;
+mod console;
 mod core;
 mod i18n;
 mod perf_monitor;
@@ -44,6 +45,7 @@ enum MethodArg {
 enum KindArg {
     Text,
     Binary,
+    /// Images, by their pixels: files with image names are compared so by default
     Image,
     /// Web pages (URLs or HTML files, which are compared so by default); the console compare
     /// uses the pages as Markdown, or the web mode last chosen
@@ -113,6 +115,8 @@ enum PatchArg {
 #[derive(Parser)]
 #[command(
     name = "oxidemerge",
+    // Not the name of the file: on Windows, `oxidemerge.exe` is not what to type (`launcher/`).
+    bin_name = "oxidemerge",
     version = concat!(env!("CARGO_PKG_VERSION"), " (build ", env!("OXIDEMERGE_BUILD_ID"), ")"),
     about,
     long_about = None,
@@ -494,16 +498,6 @@ fn normalize_launch_args(args: impl IntoIterator<Item = String>) -> Vec<String> 
         out.push(a);
     }
     out
-}
-
-fn attach_console() {
-    // SAFETY: takes a constant and changes only which console the process writes to.
-    #[cfg(windows)]
-    unsafe {
-        windows_sys::Win32::System::Console::AttachConsole(
-            windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
-        );
-    }
 }
 
 fn apply_cli_options(cli: &Cli, cfg: &mut Config) {
@@ -1048,6 +1042,7 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
         {
             FileKind::Web
         }
+        None if core::unpacker::are_images(&cfg.comparison_options(), paths) => FileKind::Image,
         None => {
             if paths.iter().any(|p| {
                 core::unpacker::find(&cfg.comparison_options(), p).is_none()
@@ -1063,10 +1058,43 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
         if cli.report.is_some() {
             eprintln!("note: --report is not written for binary or image files");
         }
+        if patch.is_some() {
+            eprintln!("note: --patch is not written for binary or image files");
+        }
         let data = paths
             .iter()
-            .map(std::fs::read)
+            .map(|p| std::fs::read(p).map_err(|e| anyhow::anyhow!("{}: {e}", p.display())))
             .collect::<Result<Vec<_>, _>>()?;
+        if kind == FileKind::Image {
+            // The same bytes are the same image, whether it can be read or not.
+            let same_bytes = data.windows(2).all(|d| d[0] == d[1]);
+            let lines = if same_bytes {
+                Ok(Vec::new())
+            } else {
+                ui::image_view::ImageView::load(paths.clone(), cfg).map(|v| v.differences(100))
+            };
+            match lines {
+                Ok(lines) => {
+                    // Such as metadata, or the later frames of an animation.
+                    if lines.is_empty() && !same_bytes {
+                        eprintln!(
+                            "note: the pixels compared are the same, but the files are not; \
+                             -t binary compares their bytes"
+                        );
+                    }
+                    if cli.cli {
+                        lines.iter().for_each(|line| println!("{line}"));
+                        if lines.is_empty() {
+                            println!("{}", i18n::tr("msg.images_identical"));
+                        }
+                    }
+                    return Ok(u8::from(!lines.is_empty()));
+                }
+                // Only its name says that the file is an image.
+                Err(e) if cli.kind.is_none() => eprintln!("note: {e}; comparing the bytes"),
+                Err(e) => return Err(e),
+            }
+        }
         let ranges = core::binary::diff_ranges(&data.iter().map(Vec::as_slice).collect::<Vec<_>>());
         if cli.cli {
             for r in ranges.iter().take(100) {
@@ -2090,7 +2118,7 @@ fn main() -> ExitCode {
     core::remote_url::take_password_env();
     #[cfg(target_os = "linux")]
     wsl_gl_defaults();
-    attach_console();
+    let console = console::join();
     let matches = <Cli as clap::CommandFactory>::command().get_matches_from(winmerge_args());
     let mut cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
@@ -2493,10 +2521,18 @@ fn main() -> ExitCode {
     // Subversion and Perforce take from an exit code of 1.
     // The installed fonts, read while the window opens.
     ui::system_fonts::warm();
+    // An automated check and the performance log go on writing to the console.
+    let writes = ["SMOKE_REPORT", "SCREENSHOT", "PERF_LOG"]
+        .iter()
+        .any(|name| std::env::var_os(format!("OXIDEMERGE_{name}")).is_some());
+    let awaited = merge_result.is_some();
     let result = eframe::run_native(
         "OxideMerge",
         options,
         Box::new(move |cc| {
+            if !writes {
+                console.window_opened(awaited);
+            }
             Ok(Box::new(OxideMergeApp::with_fetched(
                 cc, cfg, stored, initial, fetched,
             )))

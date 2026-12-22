@@ -544,6 +544,26 @@ fn keycap(ui: &mut egui::Ui, text: &str) {
         });
 }
 
+/// The keys of the *Help & Shortcuts* window, one by one: `Ctrl+← →` is Ctrl+← and Ctrl+→.
+#[cfg(test)]
+pub(crate) fn keys() -> Vec<String> {
+    let mut out = Vec::new();
+    for inputs in KEYBOARD.iter().flat_map(|(_, rows)| *rows).map(|(i, _)| i) {
+        for written in *inputs {
+            let mut held = "";
+            for (n, key) in written.split(' ').enumerate() {
+                if n == 0 {
+                    held = key.rfind('+').map_or("", |i| &key[..=i]);
+                    out.push(key.to_string());
+                } else {
+                    out.push(format!("{held}{key}"));
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

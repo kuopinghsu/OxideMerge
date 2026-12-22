@@ -37,6 +37,13 @@ TARGET_DIR  := $(if $(CARGO_TARGET_DIR),$(subst \,/,$(CARGO_TARGET_DIR)),target)
 RELEASE_BIN := $(TARGET_DIR)/release/$(BIN)$(EXE)
 # The build tuned for size (the `release-size` profile in Cargo.toml), as CI packages it.
 SIZE_BIN    := $(TARGET_DIR)/release-size/$(BIN)$(EXE)
+# On Windows, `oxidemerge.com` beside the program waits for it on a command line (launcher/).
+ifeq ($(OS),Windows_NT)
+LAUNCHER    := $(BIN)-launcher
+# $(call launcher,PROFILE): builds it into the folder of the program built with that profile.
+launcher     = $(CARGO) build --profile $(1) -p $(LAUNCHER)
+copy         = powershell -NoProfile -Command "Copy-Item -Force '$(1)' '$(2)'"
+endif
 DIST_NAME   := $(BIN)-$(VERSION)-$(PLATFORM)-$(MACHINE)
 DIST_DIR    := dist/$(DIST_NAME)
 
@@ -131,10 +138,18 @@ build:
 
 release:
 	$(CARGO) build --release
+ifdef LAUNCHER
+	$(call launcher,release)
+	@$(call copy,$(TARGET_DIR)/release/$(LAUNCHER).exe,$(TARGET_DIR)/release/$(BIN).com)
+endif
 	@echo Built $(RELEASE_BIN)
 
 opt-size:
 	$(CARGO) build --profile release-size
+ifdef LAUNCHER
+	$(call launcher,release-size)
+	@$(call copy,$(TARGET_DIR)/release-size/$(LAUNCHER).exe,$(TARGET_DIR)/release-size/$(BIN).com)
+endif
 	@echo Built $(SIZE_BIN)
 
 run:
@@ -169,6 +184,7 @@ demo-web-text demo-web-headings demo-web-tables: demo-web-%:
 
 test:
 	$(CARGO) test
+	$(CARGO) test -p oxidemerge-launcher
 
 # The tests that read the documents, as the CI Documents job runs them. make test (and so
 # make ci) runs them with the others. Nothing is fetched: links to other sites are not checked.
@@ -177,13 +193,25 @@ DOC_TESTS := i18n::tests::english_and_chinese_documents_keep_the_same_structure 
              i18n::tests::documents_name_the_version_in_cargo_toml \
              i18n::tests::documents_show_json_that_the_program_reads_or_writes \
              i18n::tests::documents_name_the_programs_own_options \
+             i18n::tests::user_guides_give_each_option_its_value_and_default \
+             i18n::tests::user_guides_name_samples_that_exist \
+             i18n::tests::every_sample_is_described \
+             i18n::tests::documents_name_menu_paths_as_the_interface_shows_them \
+             i18n::tests::user_guides_list_the_programs_shortcuts \
              i18n::tests::user_guides_show_the_pictures_the_screenshot_script_takes \
              i18n::tests::ci_runs_the_document_checks_for_each_kind_of_change \
              i18n::tests::the_feature_register_names_code_and_tests_that_exist \
+             i18n::tests::the_feature_register_covers_the_feature_comparison \
+             i18n::tests::both_feature_comparisons_give_the_same_ratings \
+             i18n::tests::the_formats_pages_list_the_extensions_the_program_reads \
+             ui::app::gui_tests::formats::the_samples_of_the_formats_page_open_as_it_says \
+             ui::app::gui_tests::formats::each_image_format_is_saved_as_the_formats_page_says \
+             ui::app::gui_tests::formats::documents_take_in_what_the_formats_page_says_around_their_text \
              core::job::tests::a_job_without_a_kind_compares_as_the_readme_example_shows
-# The user guides' script for continuous integration, run with the built program (not on
-# Windows).
-DOC_CLI_TESTS := the_user_guides_ci_script_tells_identical_different_and_failed_apart
+# Run with the built program: the user guides' script for continuous integration, and the samples
+# as their page says.
+DOC_CLI_TESTS := the_user_guides_ci_script_tells_identical_different_and_failed_apart \
+                 samples_compare_as_their_readme_says
 
 docs-check:
 	$(CARGO) test --locked --bin $(BIN) -- --exact $(DOC_TESTS)
@@ -239,6 +267,7 @@ check-platforms:
 
 lint:
 	$(CARGO) clippy --all-targets -- -D warnings
+	$(CARGO) clippy -p oxidemerge-launcher --all-targets -- -D warnings
 
 # The CI Dependencies job. Advisories are published without a commit here, so check, lint
 # and test do not see them. cargo-deny reads yanked versions from Cargo's copy of the
@@ -249,10 +278,10 @@ deny:
 	$(CARGO) deny check
 
 fmt:
-	$(CARGO) fmt
+	$(CARGO) fmt --all
 
 fmt-check:
-	$(CARGO) fmt --check
+	$(CARGO) fmt --all --check
 
 # What CI checks before it packages a tag: the tag names the version in Cargo.toml, and
 # CHANGELOG.md has notes and a release date for it. Run it before you push the tag; make ci
@@ -273,15 +302,25 @@ release-check:
 
 ci: check lint test deny $(if $(VERSION_TAG),release-check)
 
+# Where `cargo install` puts programs.
+INSTALL_DIR := $(subst \,/,$(or $(CARGO_INSTALL_ROOT),$(CARGO_HOME),$(USER_HOME)/.cargo))/bin
+
 install:
 	$(CARGO) install --path . --locked
+ifdef LAUNCHER
+	$(call launcher,release)
+	@$(call copy,$(TARGET_DIR)/release/$(LAUNCHER).exe,$(INSTALL_DIR)/$(BIN).com)
+endif
 
 uninstall:
 	$(CARGO) uninstall $(BIN)
+ifdef LAUNCHER
+	@powershell -NoProfile -Command "Remove-Item -ErrorAction SilentlyContinue '$(INSTALL_DIR)/$(BIN).com'"
+endif
 
-# The context menu points at the binary that registers it, so use the installed one,
-# where `cargo install` put it, whatever is first on the PATH.
-INSTALLED := $(subst \,/,$(or $(CARGO_INSTALL_ROOT),$(CARGO_HOME),$(USER_HOME)/.cargo))/bin/$(BIN)$(EXE)
+# The context menu points at the binary that registers it, so use the installed one, whatever
+# is first on the PATH.
+INSTALLED := $(INSTALL_DIR)/$(BIN)$(EXE)
 
 shell-register: install
 	"$(INSTALLED)" --register-shell
@@ -294,7 +333,7 @@ languages: build
 
 dist: opt-size
 ifeq ($(OS),Windows_NT)
-	powershell -NoProfile -Command "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '$(DIST_DIR)'; New-Item -ItemType Directory -Force -Path '$(DIST_DIR)' | Out-Null; Copy-Item -Force '$(SIZE_BIN)', 'LICENSE' '$(DIST_DIR)'; Copy-Item -Recurse 'assets/themes' '$(DIST_DIR)/themes'; Remove-Item -Force -ErrorAction SilentlyContinue '$(DIST_DIR).zip'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory('$(DIST_DIR)', '$(DIST_DIR).zip')"
+	powershell -NoProfile -Command "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '$(DIST_DIR)'; New-Item -ItemType Directory -Force -Path '$(DIST_DIR)' | Out-Null; Copy-Item -Force '$(SIZE_BIN)', '$(TARGET_DIR)/release-size/$(BIN).com', 'LICENSE' '$(DIST_DIR)'; Copy-Item -Recurse 'assets/themes' '$(DIST_DIR)/themes'; Remove-Item -Force -ErrorAction SilentlyContinue '$(DIST_DIR).zip'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory('$(DIST_DIR)', '$(DIST_DIR).zip')"
 	@echo Created $(DIST_DIR).zip
 else
 	rm -rf $(DIST_DIR)

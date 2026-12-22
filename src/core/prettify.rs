@@ -10,8 +10,8 @@ pub enum Format {
     Xml,
 }
 
-const JSON_EXTS: &[&str] = &["json", "geojson", "jsonl", "har", "ipynb", "webmanifest"];
-const XML_EXTS: &[&str] = &[
+pub const JSON_EXTS: &[&str] = &["json", "geojson", "jsonl", "har", "ipynb", "webmanifest"];
+pub const XML_EXTS: &[&str] = &[
     "xml", "xsd", "xsl", "xslt", "svg", "xaml", "csproj", "vbproj", "vcxproj", "props", "targets",
     "resx", "nuspec", "wsdl", "pom", "plist", "config", "manifest", "rss", "atom", "gpx", "kml",
 ];

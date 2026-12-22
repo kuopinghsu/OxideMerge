@@ -363,9 +363,21 @@ pub fn with_marks<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     out
 }
 
-/// [`Ui::checkbox`] with a visible outline (see [`with_marks`]).
+/// [`Ui::checkbox`] with a visible outline (see [`with_marks`]). One without a caption is a
+/// [`bare_checkbox`].
 pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetText>) -> Response {
+    let text = text.into();
+    // Only in tests: a caption read from a file, such as a column's, may be empty.
+    assert!(
+        !cfg!(test) || !text.is_empty(),
+        "a check box without a caption: use `bare_checkbox`"
+    );
     with_marks(ui, |ui| ui.checkbox(checked, text))
+}
+
+/// A [`checkbox`] without a caption, as at the start of a row. A screen reader calls it `name`.
+pub fn bare_checkbox(ui: &mut Ui, checked: &mut bool, name: impl Into<String>) -> Response {
+    with_marks(ui, |ui| ui.checkbox(checked, "")).accessible_name(name)
 }
 
 /// [`Ui::radio`] with a visible outline (see [`with_marks`]).
@@ -808,17 +820,50 @@ pub fn list_shown(ctx: &egui::Context, dialog: egui::Id, height: f32) {
     ctx.data_mut(|d| d.insert_temp(dialog.with("fit_list"), height));
 }
 
-/// After `dialog` is laid out `height` tall: what it has besides its list, for
-/// [`fitted_list_height`] next frame. Does nothing on a frame it showed no such list.
+/// The part of `dialog` between its title and its footer, which scrolls when the window is too
+/// short for the whole dialog, so that the title and the footer's buttons stay in the window.
+/// A list in it sized by [`fitted_list_height`] gives way first. Needs [`fit_dialog`] after the
+/// dialog.
+pub fn dialog_body<R>(ui: &mut Ui, dialog: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let around = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(dialog.with("fit_around")))
+        .unwrap_or(0.0);
+    let room = ui.ctx().content_rect().height() - 2.0 * DIALOG_SCREEN_MARGIN - around;
+    let body = egui::ScrollArea::vertical()
+        .id_salt("dialog_body")
+        .max_height(room.max(80.0))
+        .auto_shrink([false, true])
+        .show(ui, add);
+    let shown = body.inner_rect.height();
+    let hidden = (body.content_size.y - shown).max(0.0);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(dialog.with("fit_body"), (shown, hidden)));
+    body.inner
+}
+
+/// After `dialog` is laid out `height` tall: what it has besides its body and its list, for
+/// [`dialog_body`] and [`fitted_list_height`] next frame. Does nothing on a frame it showed
+/// neither.
 pub fn fit_dialog(ctx: &egui::Context, dialog: egui::Id, height: f32) {
-    let Some(list) = ctx.data_mut(|d| d.remove_temp::<f32>(dialog.with("fit_list"))) else {
-        return;
-    };
-    let rest = height - list;
-    let before = ctx.data(|d| d.get_temp::<f32>(dialog.with("fit_rest")));
-    if before.is_none_or(|b| (b - rest).abs() > 0.5) {
-        ctx.data_mut(|d| d.insert_temp(dialog.with("fit_rest"), rest));
-        ctx.request_repaint();
+    let (body, list) = ctx.data_mut(|d| {
+        (
+            d.remove_temp::<(f32, f32)>(dialog.with("fit_body")),
+            d.remove_temp::<f32>(dialog.with("fit_list")),
+        )
+    });
+    // The part of the body scrolled out of sight counts, or the list would never give way.
+    let hidden = body.map_or(0.0, |(_, hidden)| hidden);
+    for (key, rest) in [
+        ("fit_around", body.map(|(shown, _)| height - shown)),
+        ("fit_rest", list.map(|list| height + hidden - list)),
+    ] {
+        let Some(rest) = rest else { continue };
+        let before = ctx.data(|d| d.get_temp::<f32>(dialog.with(key)));
+        if before.is_none_or(|b| (b - rest).abs() > 0.5) {
+            ctx.data_mut(|d| d.insert_temp(dialog.with(key), rest));
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -924,17 +969,21 @@ pub fn segmented_tips<T: PartialEq + Copy>(
 pub const FIND_FIELD_WIDTH: f32 = 280.0;
 
 /// A one-line field in a bar of buttons, such as the find bar's: as tall as the
-/// [`bar_secondary_button`]s and toggles beside it, its text centered in that height.
-pub fn bar_field<'t>(text: &'t mut String, hint: &str) -> egui::TextEdit<'t> {
-    egui::TextEdit::singleline(text)
-        .hint_text(hint)
-        .margin(Vec2::new(
-            f32::from(theme::space::MD),
-            f32::from(theme::space::XS),
-        ))
-        .min_size(Vec2::new(0.0, theme::density::toolbar_button()))
-        .align(Align2::LEFT_CENTER)
-        .desired_width(FIND_FIELD_WIDTH)
+/// [`bar_secondary_button`]s and toggles beside it, its text centered in that height. A screen
+/// reader calls it by its `hint`.
+pub fn bar_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text(hint)
+            .margin(Vec2::new(
+                f32::from(theme::space::MD),
+                f32::from(theme::space::XS),
+            ))
+            .min_size(Vec2::new(0.0, theme::density::toolbar_button()))
+            .align(Align2::LEFT_CENTER)
+            .desired_width(FIND_FIELD_WIDTH),
+    )
+    .accessible_name(hint)
 }
 
 /// The room the search icon of a find bar takes with the gaps around it, for the row under it
@@ -1353,6 +1402,19 @@ fn next_group_order(ui: &Ui) -> usize {
     })
 }
 
+/// A letter as tall as those of `text` are, in its script and so in the font that draws it: a
+/// capital letter without a descender, or a full square.
+fn typical_letter(text: &str) -> &'static str {
+    let any = |from: char, to: char| text.chars().any(|c| (from..=to).contains(&c));
+    if any('\u{ac00}', '\u{d7a3}') {
+        "한"
+    } else if any('\u{3040}', '\u{9fff}') {
+        "中"
+    } else {
+        "H"
+    }
+}
+
 /// Related toolbar buttons in a rounded outline, after an optional caption; only inside
 /// [`toolbar`].
 pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -1384,34 +1446,38 @@ pub fn tool_group<R>(ui: &mut Ui, caption: Option<&str>, add: impl FnOnce(&mut U
         // Laid out the height of the outline beside it, as last drawn (it grows with the font):
         // the row's height is not known yet when the first caption of a row is laid out, which
         // would set it higher. It is painted once the outline is placed, centered on it.
-        let galley =
-            egui::WidgetText::from(egui::RichText::new(caption).size(theme::size::caption()))
+        let lay_out = |text: &str| {
+            egui::WidgetText::from(egui::RichText::new(text).size(theme::size::caption()))
                 .into_galley(
                     ui,
                     Some(egui::TextWrapMode::Extend),
                     f32::INFINITY,
                     egui::TextStyle::Body,
-                );
+                )
+        };
+        let galley = lay_out(caption);
+        let letter = lay_out(typical_letter(caption)).mesh_bounds;
         let outline = ui
             .data(|d| d.get_temp::<f32>(width_id.with("height")))
             .unwrap_or(30.0);
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(galley.size().x, outline), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, galley.text()));
-        (rect, galley)
+        (rect, galley, letter)
     });
     let r = outlined_group(ui, add);
     let spacing = ui.spacing().item_spacing.x;
     let mut used = r.response.rect.width() + 2.0 * gap + spacing;
-    if let Some((caption_rect, galley)) = caption {
+    if let Some((caption_rect, galley, letter)) = caption {
         // Sum the widths even when the caption or outline wrapped during this measurement.
         used += caption_rect.width() + spacing;
-        // The glyphs are centered rather than the line: the line of a CJK UI font such as
+        // A letter is centered rather than the line: the line of a CJK UI font such as
         // Microsoft JhengHei UI has a deep descent, which would leave the caption a pixel or
-        // two above the buttons beside it.
-        let ink = galley.mesh_bounds;
-        let ink_mid = if ink.is_finite() && ink.height() > 0.0 {
-            ink.center().y
+        // two above the buttons beside it. It is the same letter for every caption, not the
+        // caption's own: those with a "p" or a "g", such as Compare and Merge, would sit higher
+        // than the others on the row.
+        let ink_mid = if letter.is_finite() && letter.height() > 0.0 {
+            letter.center().y
         } else {
             galley.size().y / 2.0
         };
@@ -2403,7 +2469,8 @@ pub fn chip_popup(
     picked
 }
 
-/// Single-line text field with a search icon in front and a clear button once it has text.
+/// Single-line text field with a search icon in front and a clear button once it has text. A
+/// screen reader calls it by its `hint`.
 pub fn search_edit(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     search_edit_at(ui, text, hint, width, None)
 }
@@ -2428,17 +2495,19 @@ pub fn search_edit_at(
         top: pad_y,
         bottom: pad_y,
     };
-    let mut resp = ui.add(
-        egui::TextEdit::singleline(text)
-            .hint_text(hint)
-            .desired_width(width)
-            .margin(margin)
-            .min_size(Vec2::new(
-                0.0,
-                height.unwrap_or(0.0).max(ui.spacing().interact_size.y),
-            ))
-            .align(egui::Align2::LEFT_CENTER),
-    );
+    let mut resp = ui
+        .add(
+            egui::TextEdit::singleline(text)
+                .hint_text(hint)
+                .desired_width(width)
+                .margin(margin)
+                .min_size(Vec2::new(
+                    0.0,
+                    height.unwrap_or(0.0).max(ui.spacing().interact_size.y),
+                ))
+                .align(egui::Align2::LEFT_CENTER),
+        )
+        .accessible_name(hint);
     // The response covers the whole field, margin included: the icon goes in the left margin and
     // the clear button in the right one.
     let r = resp.rect;

@@ -18,8 +18,6 @@
 
 use super::{archive, git};
 use anyhow::{bail, Context, Result};
-use sha2::Digest;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -416,7 +414,8 @@ pub fn revision_node(
 }
 
 /// Whether the sides of one capture are all folders or all files. `None` is a side where
-/// `path` is not there. A file on one side and a folder on another cannot be compared.
+/// `path` is not there. A file on one side and a folder on another cannot be compared, nor can
+/// a path that no side has: a misspelled one would be two empty files, and so identical.
 pub fn same_node_shape(path: &Path, sides: &[(&str, Option<bool>)]) -> Result<bool> {
     let mut file = None;
     let mut folder = None;
@@ -432,6 +431,10 @@ pub fn same_node_shape(path: &Path, sides: &[(&str, Option<bool>)]) -> Result<bo
             "{} is a file in {file} and a folder in {folder}",
             path.display()
         );
+    }
+    if file.is_none() && folder.is_none() {
+        let labels: Vec<&str> = sides.iter().map(|(label, _)| *label).collect();
+        bail!("{} is in neither {}", path.display(), labels.join(" nor "));
     }
     Ok(folder.is_some())
 }
@@ -1564,18 +1567,7 @@ fn p4_temp_name(path: &Path) -> bool {
 /// SHA-256 of a file, or `None` when it is not there. A missing result is distinct from an
 /// empty one, so creating it counts as a save.
 pub fn file_digest(path: &Path) -> Option<[u8; 32]> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut hasher = sha2::Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => hasher.update(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
-        }
-    }
-    Some(hasher.finalize().into())
+    super::fsutil::sha256_of(&mut std::fs::File::open(path).ok()?).ok()
 }
 
 #[cfg(test)]

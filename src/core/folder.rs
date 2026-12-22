@@ -1634,7 +1634,7 @@ fn content_hash(bytes: &[u8], size: Option<u64>) -> Option<String> {
         return None;
     }
     use sha2::{Digest, Sha256};
-    Some(format!("{:x}", Sha256::digest(bytes)))
+    Some(super::fsutil::hex(&Sha256::digest(bytes)))
 }
 
 struct Loaded {
@@ -2293,7 +2293,7 @@ pub fn calculate_statistics(
         }
         if let Some(expected) = &item.byte_sha256[side] {
             use sha2::{Digest, Sha256};
-            if format!("{:x}", Sha256::digest(&bytes)) != *expected {
+            if super::fsutil::hex(&Sha256::digest(&bytes)) != *expected {
                 return Err(Stale);
             }
         }

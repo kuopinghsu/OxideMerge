@@ -9,6 +9,7 @@
 //! result file and the digest of what was written, so a result written to again afterwards (by
 //! a draft, or by another program) no longer counts.
 
+use super::fsutil::hex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -486,6 +487,9 @@ pub struct Verification {
     #[serde(serialize_with = "blocker_names")]
     pub blockers: Vec<Blocker>,
     pub syntax: Syntax,
+    /// Changes of one side, or the same on both, that the result lacks. They do not keep it
+    /// from being finalized: leaving them out can be meant.
+    pub missing_changes: usize,
     /// SHA-256 of the result as verified, encoded as it would be saved.
     pub digest: String,
 }
@@ -516,7 +520,9 @@ impl Verification {
     }
 
     pub fn passed(&self) -> bool {
-        self.blockers.is_empty() && !matches!(self.syntax, Syntax::Invalid { .. })
+        self.blockers.is_empty()
+            && self.missing_changes == 0
+            && !matches!(self.syntax, Syntax::Invalid { .. })
     }
 }
 
@@ -532,6 +538,7 @@ pub fn verify(
     Verification {
         blockers: blockers_for(conflicts, lines, text, destination, sources),
         syntax: check_syntax(syntax_path(destination, sources), text),
+        missing_changes: 0,
         digest: hex(&sha256(bytes)),
     }
 }
@@ -539,10 +546,6 @@ pub fn verify(
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).into()
-}
-
-fn hex(d: &[u8]) -> String {
-    d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// One input of a merge in the evidence report.

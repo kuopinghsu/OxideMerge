@@ -273,7 +273,8 @@ What a check of a merge establishes, from weakest to strongest, and what it does
   the exit code. A parse is a syntax check only: no schema is applied, and nothing
   builds or runs the result.
 - *Verify* on the merge bar checks the result as it is, unsaved edits included, for open
-  conflicts, markers, changed inputs and the syntax above, and writes nothing. Its
+  conflicts, markers, changed inputs, changes without a conflict that the result lacks,
+  and the syntax above, and writes nothing. Its
   *Export evidence...* writes the SHA-256 of each input when it was opened and now, and of
   the result, with the resolutions and what the check found. It records what was
   checked, not that the merge is correct.
@@ -362,5 +363,7 @@ a section of the benchmarks page before its December 12 rewrite; the current
 
 Actual folder merge confirmation now hashes regular files with SHA-256, in addition to
 checking metadata, so same-size edits with restored timestamps cannot silently pass the
-stale-input check. This adds file-reading cost to explicit plan/confirmation operations;
-existing engine benchmarks do not measure that cost or the new semantic/impact analyses.
+stale-input check. This adds file-reading cost to explicit plan/confirmation operations, which
+[Merges, revisions and verification](benchmarks.md#merges-revisions-and-verification) measures.
+Of the analyses, only comparing XML path by path (xml-semantic-12k) is measured; impact analysis
+is not.

@@ -489,6 +489,9 @@ fn git_only_parent(req: &Request) -> Result<()> {
 }
 
 fn file_name(path: &Path) -> String {
+    if super::perforce::is_depot_path(path) {
+        return super::perforce::depot_name(path);
+    }
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
@@ -1231,6 +1234,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&c.paths[0]).unwrap(), "old\n");
         assert!(c.sides[1].empty && c.sides[1].label.contains("not there"));
 
+        // A path that neither has is misspelled: two empty files would be identical.
+        for right in ["main", INDEX] {
+            let e = capture(
+                &req(&r.path().join("gnoe.txt"), "v1", right, Scope::Full),
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+            assert!(
+                format!("{e:#}").contains(&format!("is in neither v1 nor {right}")),
+                "{e:#}"
+            );
+        }
+
         // A file staged but not in HEAD compares with the index as an empty left side.
         let d = r.path();
         std::fs::write(d.join("fresh.txt"), "new\n").unwrap();
@@ -1851,6 +1867,10 @@ files)
   //depot/proj/...@2|//depot/proj/...#head) printf '{two}' ;;
   //depot/proj/a.txt@1) printf '{a1}' ;;
   //depot/proj/a.txt@2) printf '{a2}' ;;
+  //depot/proj/b.txt@1) echo "$1 - no file(s) at that changelist number." >&2 ;;
+  //depot/proj/b.txt@2025/01/01) echo "$1 - no file(s) as of that date." >&2 ;;
+  //depot/proj/b.txt@2) printf '{b1}' ;;
+  //depot/proj/b.txt#9) echo "$1 - no file(s) at that revision." >&2 ;;
   //*) echo "$1 - no such file(s)." >&2; exit 1 ;;
   */...@1|*/...@rel) printf '{one}' ;;
   */...@2|*/...#head) printf '{two}' ;;
@@ -1867,7 +1887,8 @@ print)
   done
   f=$(echo "$1" | sed 's#^//depot/proj/##; s#/#_#g')
   if [ -n "$dest" ]; then
-    dest=$(printf '%s' "$dest" | sed 's/%40/@/g; s/%23/#/g; s/%2A/*/g; s/%2a/*/g; s/%25/%/g')
+    # The name as it is, its escapes too; a wildcard has to match one in the file's name.
+    case "$dest" in *'*'*|*...*) echo "Incompatible wildcards" >&2; exit 1 ;; esac
     cat "{depot}/$f" > "$dest" || exit 1
   else
     cat "{depot}/$f" || exit 1
@@ -1880,6 +1901,7 @@ esac
             ws = dir.join("ws").display(),
             a1 = rec("a.txt", 1, "add"),
             a2 = rec("a.txt", 2, "edit"),
+            b1 = rec("b.txt", 1, "add"),
         );
         let p = dir.join("p4");
         std::fs::write(&p, script).unwrap();
@@ -1989,11 +2011,41 @@ esac
             assert_eq!(std::fs::read_to_string(&c.paths[0]).unwrap(), "one\n");
             assert_eq!(std::fs::read_to_string(&c.paths[1]).unwrap(), "two\n");
             let c = capture(
-                &p4_req("//depot/proj/a.txt", "rel", "9", Scope::Full),
+                &p4_req("//depot/proj/a.txt", "1", "9", Scope::Full),
                 &AtomicBool::new(false),
             )
             .unwrap();
             assert!(c.sides[1].empty && c.sides[1].label.contains("not there"));
+            // Added later: p4 has other words for that than for a path it never had.
+            for before in ["1", "2025/01/01"] {
+                let c = capture(
+                    &p4_req("//depot/proj/b.txt", before, "2", Scope::Full),
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+                assert!(c.sides[0].empty && !c.sides[1].empty, "{before}");
+                assert_eq!(std::fs::read_to_string(&c.paths[1]).unwrap(), "new\n");
+            }
+            // A file revision there is none of is a mistake rather than an empty side.
+            let e = capture(
+                &p4_req("//depot/proj/b.txt", "2", "#9", Scope::Full),
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+            assert!(format!("{e:#}").contains("at that revision"), "{e:#}");
+        });
+    }
+
+    /// Two empty sides would be identical, whatever the misspelled path was meant to be.
+    #[test]
+    fn a_depot_path_in_neither_revision_is_an_error() {
+        with_stub("", |_| {
+            let e = capture(
+                &p4_req("//depot/porj/a.txt", "1", "2", Scope::Full),
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+            assert!(format!("{e:#}").contains("is in neither 1 nor 2"), "{e:#}");
         });
     }
 
@@ -2047,6 +2099,33 @@ esac
                 )
                 .unwrap_err();
                 assert!(format!("{e:#}").contains("p4 login"), "{e:#}");
+            },
+        );
+        with_stub(
+            r#"printf "The authenticity of 'p4:1666' can't be established,\nthis may be your first attempt to connect to this P4PORT.\n" >&2; exit 1"#,
+            |_| {
+                let e = capture(
+                    &p4_req("//depot/proj", "1", "2", Scope::Full),
+                    &AtomicBool::new(false),
+                )
+                .unwrap_err();
+                assert!(format!("{e:#}").contains("p4 trust"), "{e:#}");
+            },
+        );
+        // The reason is under a line that says nothing.
+        with_stub(
+            r#"printf 'Perforce client error:\n\tConnect to server failed; check $P4PORT.\n\tTCP connect to p4:1666 failed.\n' >&2; exit 1"#,
+            |_| {
+                let e = capture(
+                    &p4_req("//depot/proj", "1", "2", Scope::Full),
+                    &AtomicBool::new(false),
+                )
+                .unwrap_err();
+                let said = format!("{e:#}");
+                assert!(
+                    said.contains("could not be reached") && said.contains("check $P4PORT"),
+                    "{said}"
+                );
             },
         );
         with_stub("sleep 5", |_| {

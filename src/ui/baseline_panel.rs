@@ -223,13 +223,14 @@ impl BaselinePanel {
         {
             let mut changed = false;
             ui.horizontal(|ui| {
-                ui.label(tr("baseline.filter"));
+                let caption = ui.label(tr("baseline.filter")).id;
                 changed |= ui
                     .add(
                         egui::TextEdit::singleline(&mut self.scope)
                             .char_limit(1024)
                             .desired_width(f32::INFINITY),
                     )
+                    .labelled_by(caption)
                     .changed();
             });
             ui.small(tr("baseline.syntax"));

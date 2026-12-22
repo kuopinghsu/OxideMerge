@@ -194,6 +194,20 @@ const WORKLOADS: &[Workload] = &[
         run: merge_files,
     },
     Workload {
+        name: "merge-verify-10mb",
+        what: "a merge result of 10 MB of text checked as Verify, the evidence report and Save draft do",
+        level: 0,
+        make: merge_triple,
+        run: |d| verify_merge(d, "txt"),
+    },
+    Workload {
+        name: "merge-verify-json-10mb",
+        what: "a merge result of 10 MB of JSON checked the same way, its syntax too",
+        level: 0,
+        make: json_triple,
+        run: |d| verify_merge(d, "json"),
+    },
+    Workload {
         name: "binary-10mb",
         what: "2 binary files of 10 MB, 100 bytes changed",
         level: 0,
@@ -332,6 +346,34 @@ const WORKLOADS: &[Workload] = &[
         level: 0,
         make: mixed_files,
         run: compare_folders,
+    },
+    Workload {
+        name: "folder-merge-small",
+        what: "3 folders of 1,000 files of about 400 bytes, 200 changed on one side or both: plan, then merge with the journal",
+        level: 0,
+        make: merge_small_files,
+        run: merge_folders,
+    },
+    Workload {
+        name: "folder-merge-large",
+        what: "3 folders of 6 files of 32 MB, 3 changed on the left: plan, then merge with the journal",
+        level: 0,
+        make: merge_large_files,
+        run: merge_folders,
+    },
+    Workload {
+        name: "revision-full-5k",
+        what: "2 commits of a Git repository of 5,000 files, 50 changed, captured whole",
+        level: 0,
+        make: revision_repo,
+        run: |d| capture_revisions(d, super::revisions::Scope::Full),
+    },
+    Workload {
+        name: "revision-changed-5k",
+        what: "the commits of revision-full-5k, only the changed files captured",
+        level: 0,
+        make: revision_repo,
+        run: |d| capture_revisions(d, super::revisions::Scope::Changed),
     },
     Workload {
         name: "folder-stats-scan-20k",
@@ -808,6 +850,116 @@ fn mixed_files(dir: &Path) {
     }
 }
 
+/// Three JSON files of about 10 MB, an object a line, the left one changed in places.
+fn json_triple(dir: &Path) {
+    let mut rng = Rng(59);
+    let (mut l, mut base) = (String::from("[\n"), String::from("[\n"));
+    let mut n = 0;
+    while base.len() < 10 * MB {
+        let row = |v: usize| format!("{{\"id\": {n}, \"name\": \"item {n}\", \"value\": {v}}},\n");
+        let v = rng.below(100_000);
+        base.push_str(&row(v));
+        l.push_str(&row(if rng.below(40) == 0 { v + 1 } else { v }));
+        n += 1;
+    }
+    for text in [&mut l, &mut base] {
+        text.push_str("{\"id\": -1}\n]\n");
+    }
+    write(&dir.join("left.json"), l.as_bytes());
+    write(&dir.join("base.json"), base.as_bytes());
+    write(&dir.join("right.json"), base.as_bytes());
+}
+
+/// Three folders of 1,000 small files. Of the 200 changed, 80 are changed on the left, 80 on
+/// the right, 20 on both in different lines, and 20 are deleted on the left.
+fn merge_small_files(dir: &Path) {
+    let mut rng = Rng(61);
+    for i in 0..1000 {
+        let rel = format!("d{}/e{}/f{i}.txt", i % 10, i % 7);
+        let lines: Vec<String> = (0..12).map(|_| source_line(&mut rng)).collect();
+        let changed = |at: usize| {
+            let mut lines = lines.clone();
+            lines[at].insert(0, 'x');
+            lines.concat()
+        };
+        let base = lines.concat();
+        let kind = if i % 5 == 0 { i / 5 % 10 } else { 10 };
+        write(&dir.join("middle").join(&rel), base.as_bytes());
+        if kind != 9 {
+            let left = if matches!(kind, 0..=3 | 8) {
+                changed(1)
+            } else {
+                base.clone()
+            };
+            write(&dir.join("left").join(&rel), left.as_bytes());
+        }
+        let right = if matches!(kind, 4..=8) {
+            changed(10)
+        } else {
+            base
+        };
+        write(&dir.join("right").join(&rel), right.as_bytes());
+    }
+}
+
+/// Three folders of 6 files of 32 MB, 3 of them changed in their last byte on the left.
+fn merge_large_files(dir: &Path) {
+    let mut rng = Rng(67);
+    for i in 0..6 {
+        let name = format!("f{i}.bin");
+        let mut data = vec![0u8; 32 * MB];
+        for chunk in data.chunks_mut(8) {
+            chunk.copy_from_slice(&rng.next().to_le_bytes());
+        }
+        write(&dir.join("middle").join(&name), &data);
+        write(&dir.join("right").join(&name), &data);
+        if i % 2 == 0 {
+            *data.last_mut().unwrap() ^= 1;
+        }
+        write(&dir.join("left").join(&name), &data);
+    }
+}
+
+/// A Git repository of 5,000 files of about 3 KB, with 50 of them changed in its second commit.
+fn revision_repo(dir: &Path) {
+    let repo = dir.join("repo");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=bench",
+                "-c",
+                "user.email=bench@example.invalid",
+            ])
+            .args(["-c", "core.autocrlf=false", "-c", "gc.auto=0"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    let mut rng = Rng(71);
+    let rel = |i: usize| format!("d{}/e{}/f{i}.txt", i % 25, i % 8);
+    let files: Vec<String> = (0..5000)
+        .map(|_| (0..90).map(|_| source_line(&mut rng)).collect())
+        .collect();
+    for (i, text) in files.iter().enumerate() {
+        write(&repo.join(rel(i)), text.as_bytes());
+    }
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    for (i, text) in files.iter().enumerate().step_by(100) {
+        write(&repo.join(rel(i)), format!("{text}x\n").as_bytes());
+    }
+    git(&["commit", "-q", "-a", "-m", "second"]);
+}
+
 // ---------- measured work ----------
 
 /// The resident memory of this process in MiB, as `ps` reports it; `None` where there is no
@@ -1132,6 +1284,266 @@ fn apply_sync(dir: &Path) -> String {
     )
 }
 
+/// The bytes this process has sent to the drive so far, as the system counts them; `None` where
+/// it does not (Windows). Only a write that was flushed is sure to be in it.
+fn sent_to_disk() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+        // SAFETY: usage is writable storage for the version of the structure asked for.
+        let ok = unsafe {
+            libc::proc_pid_rusage(
+                libc::getpid(),
+                libc::RUSAGE_INFO_V4,
+                usage.as_mut_ptr().cast(),
+            )
+        };
+        // SAFETY: proc_pid_rusage filled it in, and zeroes are valid for every field.
+        (ok == 0).then(|| unsafe { usage.assume_init() }.ri_diskio_byteswritten)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/self/io")
+            .ok()?
+            .lines()
+            .find_map(|l| l.strip_prefix("write_bytes:")?.trim().parse().ok())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    None
+}
+
+/// Runs `work`: how long it took, what it sent to the drive, as text, and what it returned.
+fn timed<T>(work: impl FnOnce() -> T) -> (Duration, String, T) {
+    let before = sent_to_disk();
+    let started = Instant::now();
+    let out = work();
+    let took = started.elapsed();
+    let sent = match (before, sent_to_disk()) {
+        (Some(a), Some(b)) => format!(" and {:.1} MB to disk", (b - a) as f64 / MB as f64),
+        _ => String::new(),
+    };
+    (took, sent, out)
+}
+
+fn ms(d: Duration) -> String {
+    format!("{:.1} ms", d.as_secs_f64() * 1000.0)
+}
+
+/// The number of files below `dir`, and their sizes added up.
+fn tree_size(dir: &Path) -> (usize, u64) {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_map(|e| e.ok()?.metadata().ok())
+        .filter(|m| m.is_file())
+        .fold((0, 0), |(n, bytes), m| (n + 1, bytes + m.len()))
+}
+
+/// Plans and carries out a merge of three folders into a fresh copy of the middle one, then
+/// writes the files it copied again without a journal, and again without waiting for the drive:
+/// the differences are what the journal and the flushes cost.
+fn merge_folders(dir: &Path) -> String {
+    use super::folder_merge::{self, Step};
+    let [work, journal, again] = ["work", "journal", "again"].map(|n| dir.join(n));
+    let clear = || {
+        for d in [&work, &journal, &again] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    };
+    clear();
+    let middle = dir.join("middle");
+    for e in walkdir::WalkDir::new(&middle) {
+        let e = e.unwrap();
+        let to = work.join(e.path().strip_prefix(&middle).unwrap());
+        if e.file_type().is_dir() {
+            std::fs::create_dir_all(&to).unwrap();
+        } else {
+            std::fs::copy(e.path(), &to).unwrap();
+        }
+    }
+    // What was just written goes to the drive now, not while the merge is timed.
+    #[cfg(unix)]
+    // SAFETY: it takes nothing and returns nothing.
+    unsafe {
+        libc::sync()
+    };
+    let roots = [dir.join("left"), work.clone(), dir.join("right")];
+    let (scan, _, items) = timed(|| {
+        Scanner {
+            roots: &roots,
+            filter: &FileFilter::parse_mask("*.*"),
+            fopts: &FolderOptions::default(),
+            dopts: &DiffOptions::default(),
+            progress: &Progress::default(),
+        }
+        .run()
+    });
+    let (planned, _, plan) = timed(|| folder_merge::plan(&items, &roots));
+    let copied: Vec<(PathBuf, PathBuf)> = plan
+        .steps
+        .iter()
+        .filter_map(|(i, step)| match step {
+            Step::Copy(from) => Some((
+                items[*i].path(&roots[*from]),
+                again.join(items[*i].rel_path().replace(['/', '\\'], "-")),
+            )),
+            _ => None,
+        })
+        .collect();
+    let bytes: u64 = copied
+        .iter()
+        .map(|(from, _)| from.metadata().unwrap().len())
+        .sum();
+    let steps = plan.steps.len();
+    // The journal and the kept copies after the last change, before they are removed.
+    let kept = std::cell::Cell::new((0, (0, 0), (0, 0)));
+    let (applied, wrote, (done, errors)) = timed(|| {
+        folder_merge::apply_watched(plan, &items, &roots, &journal, &|done| {
+            if done == steps {
+                let copies = std::fs::read_dir(&work)
+                    .unwrap()
+                    .filter_map(|e| Some(e.ok()?.path()))
+                    .filter(|p| !middle.join(p.file_name().unwrap()).exists())
+                    .map(|p| tree_size(&p))
+                    .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+                // Each record is a line, and is flushed on its own.
+                let records = walkdir::WalkDir::new(&journal)
+                    .into_iter()
+                    .filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok())
+                    .map(|t| t.matches('\n').count())
+                    .sum::<usize>();
+                kept.set((records, tree_size(&journal), copies));
+            }
+        })
+    });
+    assert!(
+        errors.is_empty() && done == steps,
+        "{done} of {steps}: {errors:?}"
+    );
+    let (records, (_, journal_bytes), (copies, copy_bytes)) = kept.get();
+
+    std::fs::create_dir_all(&again).unwrap();
+    let (atomic, atomic_wrote, ()) = timed(|| {
+        for (from, to) in &copied {
+            super::fsutil::copy_atomic(from, to, false).unwrap();
+        }
+    });
+    let (plain, _, ()) = timed(|| {
+        for (from, to) in &copied {
+            std::fs::write(to.with_extension("plain"), std::fs::read(from).unwrap()).unwrap();
+        }
+    });
+    let (hashed, _, ()) = timed(|| {
+        for (from, _) in &copied {
+            std::hint::black_box(super::vcs::file_digest(from));
+        }
+    });
+    clear();
+    let mib = |b: u64| b as f64 / MB as f64;
+    format!(
+        "{done} changes, {} of them copies of {:.1} MB; scan {}, plan {}, merge {}{wrote}; \
+         kept meanwhile: journal of {records} records, {:.0} KB, and {copies} copies of {:.1} MB; the same copies alone: \
+         each flushed {}{atomic_wrote}, not flushed {}, hashed once {}",
+        copied.len(),
+        mib(bytes),
+        ms(scan),
+        ms(planned),
+        ms(applied),
+        journal_bytes as f64 / 1024.0,
+        mib(copy_bytes),
+        ms(atomic),
+        ms(plain),
+        ms(hashed),
+    )
+}
+
+/// Captures the last two commits, as *Compare revisions* does before it compares them.
+fn capture_revisions(dir: &Path, scope: super::revisions::Scope) -> String {
+    let request = super::revisions::Request {
+        path: dir.join("repo"),
+        left: "HEAD~1".into(),
+        right: "HEAD".into(),
+        scope,
+        merge_base: false,
+        provider: super::revisions::Provider::Git,
+        repo: None,
+        timeout: None,
+        pinned: [None, None],
+    };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let (took, _, capture) = timed(|| super::revisions::capture(&request, &stop).unwrap());
+    let sizes = capture.paths.each_ref().map(|p| tree_size(p));
+    let (files, bytes) = (sizes[0].0 + sizes[1].0, sizes[0].1 + sizes[1].1);
+    let omitted = capture.unchanged_omitted.unwrap_or(0);
+    let (removed, _, ()) = timed(|| drop(capture));
+    format!(
+        "{files} files of {:.1} MB in the two copies, {omitted} unchanged left out; capture {}, \
+         copies removed in {}",
+        bytes as f64 / MB as f64,
+        ms(took),
+        ms(removed),
+    )
+}
+
+/// Checks the middle file as the result of a merge of the three: the fingerprints taken when a
+/// merge opens, then what Verify, the evidence report and Save draft do.
+fn verify_merge(dir: &Path, ext: &str) -> String {
+    use super::merge_session::{self, EvidenceOf, Phase, Sources};
+    let [left, base, right] = ["left", "base", "right"].map(|n| dir.join(format!("{n}.{ext}")));
+    let mut doc = super::text::load_doc(&base, None).unwrap();
+    let text = doc.text();
+    let bytes = super::text::encode(&text, doc.encoding, doc.bom);
+    let (opened, _, sources) = timed(|| Sources::capture([&*left, &*base, &*right]));
+    let (verified, _, verification) =
+        timed(|| merge_session::verify(0, &doc.lines, &bytes, &text, Some(&base), &sources));
+    assert!(verification.passed(), "{verification:?}");
+    let syntax = format!("{:?}", verification.syntax);
+    // As when the left was copied over and *Auto merge* not used: the right's changes are missing.
+    let sides = [&left, &right].map(|p| super::text::load_doc(p, None).unwrap());
+    let (searched, _, missing) = timed(|| {
+        super::merge_changes::missing(
+            [&sides[0], &doc, &sides[1]],
+            &sides[0],
+            &Default::default(),
+            None,
+            &[],
+        )
+    });
+    let missing = missing.count();
+    drop(sides);
+    let (reported, _, evidence) = timed(|| {
+        merge_session::evidence(EvidenceOf {
+            phase: Phase::Resolved,
+            sources: &sources,
+            destination: Some(&base),
+            progress: Default::default(),
+            verification,
+            redact: true,
+        })
+    });
+    assert!(evidence.saved);
+    let draft = dir.join(format!("draft.{ext}"));
+    std::fs::write(&draft, "").unwrap();
+    doc.path = Some(draft.clone());
+    let (checked, _, blockers) =
+        timed(|| merge_session::blockers_for(1, &doc.lines, &doc.text(), Some(&draft), &sources));
+    assert_eq!(blockers.len(), 1);
+    let (saved, wrote, result) = timed(|| doc.save_with(false));
+    result.unwrap();
+    let _ = std::fs::remove_file(&draft);
+    format!(
+        "{:.1} MB result, syntax {syntax}; inputs hashed at opening {}, verify {}, \
+         {missing} missing changes found in {}, evidence report {}, draft checked {} and saved \
+         {}{wrote}",
+        bytes.len() as f64 / MB as f64,
+        ms(opened),
+        ms(verified),
+        ms(searched),
+        ms(reported),
+        ms(checked),
+        ms(saved),
+    )
+}
+
 fn compare_folders(dir: &Path) -> String {
     compare_folders_with(dir, false)
 }
@@ -1226,7 +1638,10 @@ struct Measured {
     /// Median processor time of the measured runs, in seconds, where it can be read.
     cpu: Option<f64>,
     peak_mb: Option<f64>,
+    /// What the last run reported.
     detail: String,
+    /// The time and report of every measured run, in order.
+    each: Vec<(f64, String)>,
 }
 
 /// Peak resident memory in MB from the output of `/usr/bin/time -l` (macOS) or `-v` (GNU).
@@ -1292,10 +1707,12 @@ fn measure(w: &Workload, runs: usize, warmup: usize) -> Measured {
     let mut times = Vec::with_capacity(runs);
     let mut cpus = Vec::with_capacity(runs);
     let (mut peak, mut detail) = (None::<f64>, String::new());
+    let mut each = Vec::with_capacity(runs);
     for _ in 0..runs.max(1) {
         let (secs, cpu, mb, rest) = run_once(w);
         times.push(secs);
         cpus.extend(cpu);
+        each.push((secs, rest.clone()));
         detail = rest;
         if let Some(mb) = mb {
             peak = Some(peak.map_or(mb, |p| p.max(mb)));
@@ -1312,6 +1729,7 @@ fn measure(w: &Workload, runs: usize, warmup: usize) -> Measured {
         cpu: cpus.get(cpus.len() / 2).copied(),
         peak_mb: peak,
         detail,
+        each,
     }
 }
 
@@ -1631,6 +2049,16 @@ fn benchmarks() {
             format_cpu(m),
             m.detail
         );
+    }
+    // The table has the last run's report; the times inside one are only as good as that run.
+    if runs > 1 {
+        md.push_str("\nWhat each measured run reported, in order:\n");
+        for m in &results {
+            let _ = writeln!(md, "\n- {}", m.name);
+            for (secs, detail) in &m.each {
+                let _ = writeln!(md, "  - {secs:.3} s: {detail}");
+            }
+        }
     }
     println!("\n{md}");
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/bench/results.md");

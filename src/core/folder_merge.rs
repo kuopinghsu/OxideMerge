@@ -68,8 +68,6 @@ enum PathStamp {
 }
 
 fn path_stamp(path: &Path) -> Option<PathStamp> {
-    use sha2::{Digest, Sha256};
-
     let md = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(PathStamp::Missing),
@@ -101,8 +99,7 @@ fn path_stamp(path: &Path) -> Option<PathStamp> {
     if !opened.is_file() {
         return None;
     }
-    let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash).ok()?;
+    let digest = fsutil::sha256_of(&mut file).ok()?;
     let id = super::folder_sync::ObjectId::from_file(&file).ok()?;
     let after = std::fs::symlink_metadata(path).ok()?;
     if !after.is_file()
@@ -116,7 +113,7 @@ fn path_stamp(path: &Path) -> Option<PathStamp> {
         after.len(),
         after.modified().ok(),
         after.permissions(),
-        hash.finalize().into(),
+        digest,
         id,
     ))
 }
@@ -1143,7 +1140,7 @@ fn plan_fingerprint(plan: &Plan, items: &[DirItem]) -> String {
         }
         h.update([0xff]);
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    fsutil::hex(&h.finalize())
 }
 
 /// The room the merge needs where it writes: what it copies and merges in, and the copies of
@@ -1419,6 +1416,53 @@ fn apply_journaled(
     (0, errors)
 }
 
+/// Merges the compared folders and ends at once after `steps` changes, as if the program had,
+/// leaving its journal under `journal`. Returns how many changes it made.
+#[cfg(test)]
+pub(crate) fn end_partway(
+    items: &[DirItem],
+    roots: &[PathBuf],
+    journal: &Path,
+    steps: usize,
+) -> usize {
+    let (done, _) = apply_journaled(
+        plan(items, roots),
+        items,
+        roots,
+        false,
+        true,
+        &|| false,
+        Some(journal),
+        &|done| done >= steps,
+    );
+    done
+}
+
+/// Carries out `plan` with its journal under `journal`, calling `after` with the number of
+/// changes made so far after each: for the benchmarks, which look at what is kept meanwhile.
+#[cfg(test)]
+pub(crate) fn apply_watched(
+    plan: Plan,
+    items: &[DirItem],
+    roots: &[PathBuf],
+    journal: &Path,
+    after: &dyn Fn(usize),
+) -> (usize, Vec<String>) {
+    apply_journaled(
+        plan,
+        items,
+        roots,
+        false,
+        false,
+        &|| false,
+        Some(journal),
+        &|done| {
+            after(done);
+            false
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1461,22 +1505,9 @@ mod tests {
         std::fs::read_to_string(root.join(rel)).unwrap()
     }
 
-    /// A merge that ends at once after `steps` changes, as if the program had, leaving its
-    /// journal under `journal`.
+    /// [`super::end_partway`] on the folders `roots`.
     fn merge_then_crash(roots: &[PathBuf], journal: &Path, steps: usize) -> usize {
-        let items = scan(roots);
-        let plan = plan(&items, roots);
-        let (done, _) = apply_journaled(
-            plan,
-            &items,
-            roots,
-            false,
-            true,
-            &|| false,
-            Some(journal),
-            &|done| done >= steps,
-        );
-        done
+        end_partway(&scan(roots), roots, journal, steps)
     }
 
     fn crash_fixture() -> (Vec<tempfile::TempDir>, Vec<PathBuf>) {

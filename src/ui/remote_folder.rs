@@ -481,13 +481,15 @@ impl RemoteFolder {
                     widgets::bar_button(ui, true, Some(Icon::Refresh), tr("cmd.refresh"), false)
                         .clicked();
                 widgets::toolbar_sep(ui);
-                ui.label(tr("label.filter"));
+                let caption = ui.label(tr("label.filter")).id;
                 ui.add_space(f32::from(theme::space::XS));
-                let filter = ui.add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text("*.*")
-                        .desired_width(120.0),
-                );
+                let filter = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .hint_text("*.*")
+                            .desired_width(120.0),
+                    )
+                    .labelled_by(caption);
                 refresh |=
                     filter.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 ui.add_space(f32::from(theme::space::SM));

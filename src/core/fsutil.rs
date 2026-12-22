@@ -635,10 +635,37 @@ pub fn backup_on() -> bool {
     BACKUP.load(Ordering::Relaxed)
 }
 
+/// `bytes` in lowercase hexadecimal, as digests are written.
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+}
+
+/// The SHA-256 of everything `from` still has to read, without holding it in memory.
+pub fn sha256_of(from: &mut impl std::io::Read) -> std::io::Result<[u8; 32]> {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => return Ok(hasher.finalize().into()),
+            Ok(n) => hasher.update(&buffer[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// A path in the form Windows accepts however long it is, once it is longer than the old
 /// 260-character limit. The standard library does this itself, but calls into the system from
-/// elsewhere — the rename in `tempfile`, for one — are refused without it. Shorter paths, and
-/// every path on other systems, are left exactly as they are.
+/// elsewhere — the rename in `tempfile`, for one — are refused without it, for the file renamed
+/// as for its new name: see [`staging_dir`]. Shorter paths, and every path on other systems, are
+/// left exactly as they are.
 pub fn long_path(path: &Path) -> std::borrow::Cow<'_, Path> {
     long_path_for(path, 0)
 }
@@ -680,6 +707,15 @@ pub fn long_path_for(path: &Path, room: usize) -> std::borrow::Cow<'_, Path> {
         let joined: Vec<u16> = prefix.encode_utf16().chain(rest.iter().copied()).collect();
         Cow::Owned(PathBuf::from(std::ffi::OsString::from_wide(&joined)))
     }
+}
+
+/// How the name of a temporary file starts that a file is written to before it takes its place.
+const STAGED: &str = ".oxidemerge-";
+
+/// The folder `dir` as given to `tempfile` to make a file named [`STAGED`] in it, whose name it
+/// ends with six characters of its own.
+fn staging_dir(dir: &Path) -> std::borrow::Cow<'_, Path> {
+    long_path_for(dir, STAGED.len() + 16)
 }
 
 fn writing(path: &Path) -> String {
@@ -897,7 +933,7 @@ fn write_staged_with_backup(
     backup: bool,
 ) -> std::io::Result<Option<std::io::Error>> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".oxidemerge-");
+    builder.prefix(STAGED);
     #[cfg(unix)]
     if old.is_none() && ordinary_file {
         use std::os::unix::fs::PermissionsExt;
@@ -905,7 +941,7 @@ fn write_staged_with_backup(
     }
     #[cfg(not(unix))]
     let _ = ordinary_file;
-    let mut tmp = builder.tempfile_in(dir)?;
+    let mut tmp = builder.tempfile_in(staging_dir(dir))?;
     #[cfg(windows)]
     if old.is_some() {
         protect_windows_stage(target, tmp.path())?;
@@ -1579,8 +1615,8 @@ fn stage_copy(
     let md = src.metadata().with_context(copying)?;
     let modified = md.modified().ok();
     let mut tmp = tempfile::Builder::new()
-        .prefix(".oxidemerge-")
-        .tempfile_in(dir)
+        .prefix(STAGED)
+        .tempfile_in(staging_dir(dir))
         .with_context(copying)?;
     #[cfg(windows)]
     if source_access {
@@ -1668,6 +1704,41 @@ pub fn remove_empty_dirs(dir: &Path, root: &Path) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The published digests of the standard, of data read in pieces and past the size of the
+    /// buffer, with a read that a signal interrupts.
+    #[test]
+    fn sha256_of_a_reader_gives_the_published_digests() {
+        struct Pieces<'a>(&'a [u8], usize);
+        impl std::io::Read for Pieces<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1 += 1;
+                if self.1 == 2 {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                let n = buf.len().min(self.0.len()).min(50_001);
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        for (data, digest) in [
+            (
+                Vec::new(),
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                b"abc".to_vec(),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                vec![b'a'; 1_000_000],
+                "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+            ),
+        ] {
+            assert_eq!(hex(&sha256_of(&mut Pieces(&data, 0)).unwrap()), digest);
+        }
+    }
 
     /// Saving a file keeps its group, here one of the user's other groups where there is one.
     #[cfg(unix)]
@@ -2195,6 +2266,38 @@ pub(crate) mod tests {
         } else {
             assert_eq!(long.as_ref(), deep.as_path());
         }
+    }
+
+    /// New files are made, replaced, copied and backed up below a folder whose path alone is
+    /// longer than Windows' old limit, as they are elsewhere.
+    #[test]
+    fn files_are_written_and_copied_where_the_path_is_very_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let deep = (0..8).fold(dir.path().to_path_buf(), |at, i| {
+            at.join(format!("a-directory-with-a-rather-long-name-{i:02}"))
+        });
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(deep.as_os_str().len() > 260);
+        let read = |name: &str| std::fs::read_to_string(deep.join(name)).unwrap();
+
+        write_atomic_with(&deep.join("new.txt"), b"one", false).unwrap();
+        assert_eq!(read("new.txt"), "one");
+        write_atomic_with(&deep.join("new.txt"), b"two", true).unwrap();
+        assert_eq!(
+            (read("new.txt"), read("new.txt.bak")),
+            ("two".into(), "one".into())
+        );
+        write_atomic_report(&deep.join("report.html"), b"report").unwrap();
+        assert_eq!(read("report.html"), "report");
+        copy_atomic_new(&deep.join("new.txt"), &deep.join("copy.txt")).unwrap();
+        assert_eq!(read("copy.txt"), "two");
+        copy_atomic(&deep.join("report.html"), &deep.join("copy.txt"), true).unwrap();
+        assert_eq!(
+            (read("copy.txt"), read("copy.txt.bak")),
+            ("report".into(), "two".into())
+        );
+        // Nothing is left of the files they were staged in.
+        assert_eq!(std::fs::read_dir(&deep).unwrap().count(), 5);
     }
 
     /// A link to a file not there yet makes that file, through a chain of relative links,

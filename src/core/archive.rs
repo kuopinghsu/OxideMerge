@@ -48,6 +48,12 @@ const SUFFIXES: &[(&str, Kind)] = &[
     (".rar", Kind::Rar),
 ];
 
+/// The file name endings of [`SUFFIXES`], each with its dot.
+#[cfg(test)]
+pub fn suffixes() -> impl Iterator<Item = &'static str> {
+    SUFFIXES.iter().map(|(suffix, _)| *suffix)
+}
+
 /// The password of an encrypted archive, wiped from memory once dropped.
 type Secret = Arc<Zeroizing<String>>;
 
@@ -1777,7 +1783,7 @@ fn staging(dir: &Path) -> Result<tempfile::NamedTempFile> {
 }
 
 /// Packages signed as a whole: any change would leave them with a broken signature.
-const SIGNED_EXTS: &[&str] = &["apk", "ipa", "appx", "msix", "crx", "xpi"];
+pub const SIGNED_EXTS: &[&str] = &["apk", "ipa", "appx", "msix", "crx", "xpi"];
 
 /// Whether edits to an extraction of `path` can be written back with [`repack`]. Not for a
 /// signed package, whose signature a change would break, nor for a RAR archive, which can

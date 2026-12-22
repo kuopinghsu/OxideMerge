@@ -303,11 +303,13 @@ impl RevisionsDialog {
                 .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
                     let button_w = widgets::icon_button_size(ui).x + ui.spacing().item_spacing.x;
-                    ui.label(tr("label.path"));
+                    // A screen reader names each field by the caption before it.
+                    let caption = ui.label(tr("label.path")).id;
                     widgets::button_row(ui, |ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(
                             widgets::field_width(ui, f32::INFINITY, 2.0 * button_w),
-                        ));
+                        ))
+                        .labelled_by(caption);
                         if widgets::icon_button(ui, Icon::File, tr("btn.browse_file")).clicked() {
                             if let Some(p) = rfd::FileDialog::new().ask_file() {
                                 self.path = p.display().to_string();
@@ -321,14 +323,16 @@ impl RevisionsDialog {
                         }
                     });
                     ui.end_row();
-                    ui.label(tr("revisions.provider"));
+                    let caption = ui.label(tr("revisions.provider")).id;
                     egui::ComboBox::from_id_salt("revisions_provider")
                         .selected_text(provider_name(self.provider))
                         .show_ui(ui, |ui| {
                             for p in Provider::ALL {
                                 ui.selectable_value(&mut self.provider, p, provider_name(p));
                             }
-                        });
+                        })
+                        .response
+                        .labelled_by(caption);
                     ui.end_row();
                     let states: &[(&str, &str)] =
                         if self.git && matches!(self.provider, Provider::Auto | Provider::Git) {
@@ -344,17 +348,19 @@ impl RevisionsDialog {
                                  value: &mut String,
                                  hint: &str,
                                  go: &mut bool| {
-                        ui.label(label);
+                        let caption = ui.label(label).id;
                         widgets::button_row(ui, |ui| {
-                            let r = ui.add(
-                                egui::TextEdit::singleline(value)
-                                    .hint_text(hint)
-                                    .desired_width(widgets::field_width(
-                                        ui,
-                                        f32::INFINITY,
-                                        button_w,
-                                    )),
-                            );
+                            let r = ui
+                                .add(
+                                    egui::TextEdit::singleline(value)
+                                        .hint_text(hint)
+                                        .desired_width(widgets::field_width(
+                                            ui,
+                                            f32::INFINITY,
+                                            button_w,
+                                        )),
+                                )
+                                .labelled_by(caption);
                             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                                 *go = true;
                             }
@@ -398,9 +404,10 @@ impl RevisionsDialog {
                     match self.mode {
                         Mode::Commit => {
                             field(ui, tr("revisions.commit"), &mut self.right, "HEAD", &mut go);
-                            ui.label(tr("revisions.parent"));
+                            let caption = ui.label(tr("revisions.parent")).id;
                             ui.horizontal(|ui| {
-                                ui.add(egui::DragValue::new(&mut self.parent).range(1..=16));
+                                ui.add(egui::DragValue::new(&mut self.parent).range(1..=16))
+                                    .labelled_by(caption);
                                 widgets::dialog_hint(ui, tr("revisions.parent_hint"));
                             });
                             ui.end_row();

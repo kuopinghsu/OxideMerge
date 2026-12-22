@@ -1464,10 +1464,7 @@ pub(super) fn fingerprint(bytes: &[u8]) -> String {
 /// The SHA-256 of `bytes` as lowercase hex, for naming cached slide pictures uniquely.
 fn digest_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::core::fsutil::hex(&sha2::Sha256::digest(bytes))
 }
 
 /// How an image is shown: slanted, with its description and what tells its picture apart,

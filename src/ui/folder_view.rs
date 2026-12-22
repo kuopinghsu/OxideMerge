@@ -511,6 +511,8 @@ pub struct FolderView {
     pub notes: BTreeMap<String, String>,
     note_edit: Option<(String, String)>,
     snapshot_options: Option<Box<DiffOptions>>,
+    /// The files of a review that hold the text a converter read, whatever their names say.
+    review_converted: HashSet<String>,
     pub display_roots: Vec<String>,
     /// Extracted archives, shared with the tabs that show their files.
     temps: Vec<std::sync::Arc<tempfile::TempDir>>,
@@ -819,13 +821,15 @@ fn change_statistics_menu(ui: &mut Ui, c: &mut crate::config::FolderColumns) {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.add_space(MENU_INDENT);
-            ui.label(tr("folder.stats_filter_min"));
+            let caption = ui.label(tr("folder.stats_filter_min")).id;
             changed |= ui
                 .add(egui::DragValue::new(&mut min).range(0..=max).suffix("%"))
+                .labelled_by(caption)
                 .changed();
-            ui.label(tr("folder.stats_filter_max"));
+            let caption = ui.label(tr("folder.stats_filter_max")).id;
             changed |= ui
                 .add(egui::DragValue::new(&mut max).range(min..=100).suffix("%"))
+                .labelled_by(caption)
                 .changed();
         });
         if changed {
@@ -1852,30 +1856,19 @@ fn may_dock(it: &DirItem, n: usize) -> bool {
             .all(|s| s.unwrap_or(0) <= DOCK_MAX_BYTES)
 }
 
-/// How the docked compare should open `it`: the same kinds a tab would use. Convertible
-/// documents (via the unpacker) stay text; image only when every present side is an image
-/// (a mixed pair falls back to binary so `ImageView::load` does not fail on a non-image side).
+/// How the docked compare should open `it`: the same kinds a tab would use. Files that a
+/// converter reads stay text; image only when every side is an image (a mixed pair falls back
+/// to binary so `ImageView::load` does not fail on a non-image side).
 fn dock_kind(it: &DirItem, roots: &[PathBuf], opts: &DiffOptions) -> FileKind {
     let paths: Vec<PathBuf> = roots.iter().map(|r| it.path(r)).collect();
+    if unpacker::are_images(opts, &paths) {
+        return FileKind::Image;
+    }
     if paths.iter().any(|p| unpacker::find(opts, p).is_some()) {
         return FileKind::Text;
     }
-    let mut saw_image = false;
-    let mut saw_non_image = false;
-    let mut saw_binary = false;
-    for p in &paths {
-        match text::detect_kind(p) {
-            FileKind::Image => saw_image = true,
-            FileKind::Binary => {
-                saw_binary = true;
-                saw_non_image = true;
-            }
-            FileKind::Text | FileKind::Web => saw_non_image = true,
-        }
-    }
-    if saw_image && !saw_non_image {
-        FileKind::Image
-    } else if saw_binary || it.binary || (saw_image && saw_non_image) {
+    let is_text = |p| matches!(text::detect_kind(p), FileKind::Text | FileKind::Web);
+    if it.binary || !paths.iter().all(|p| is_text(p)) {
         FileKind::Binary
     } else {
         FileKind::Text
@@ -1912,6 +1905,7 @@ fn load_dock_view(
     cfg: &Config,
     dopts: &DiffOptions,
     reuse_statistics: Option<CompareMethod>,
+    kind: Option<FileKind>,
 ) -> DockLoad {
     let n = roots.len();
     if !may_dock(it, n) {
@@ -1923,7 +1917,7 @@ fn load_dock_view(
         ..cfg.clone()
     };
     let mut statistics = None;
-    let mut view = match dock_kind(it, roots, dopts) {
+    let mut view = match kind.unwrap_or_else(|| dock_kind(it, roots, dopts)) {
         FileKind::Image => {
             let v = ImageView::load(paths, &cfg).map_err(|e| e.to_string())?;
             DockView::Image(Box::new(v))
@@ -2205,6 +2199,7 @@ impl FolderView {
             notes: BTreeMap::new(),
             note_edit: None,
             snapshot_options: snapshot_options.map(Box::new),
+            review_converted: HashSet::new(),
             display_roots,
             temps: temps.into_iter().map(std::sync::Arc::new).collect(),
             items: Vec::new(),
@@ -2334,6 +2329,8 @@ impl FolderView {
             Some(manifest.options),
         );
         view.filter_spec = manifest.filter;
+        let converted = manifest.entries.into_iter().filter(|e| e.converted);
+        view.review_converted = converted.map(|e| e.path).collect();
         view.notes = manifest.notes;
         view.review_resume = manifest.workspace.current.clone();
         view.workspace = manifest.workspace;
@@ -2463,7 +2460,8 @@ impl FolderView {
                 egui::TextEdit::multiline(&mut note)
                     .desired_rows(4)
                     .desired_width(f32::INFINITY),
-            );
+            )
+            .accessible_name(tr("dlg.bookmark_comment"));
             widgets::dialog_footer(ui, |ui| {
                 done = widgets::primary_button(ui, tr("btn.ok")).clicked();
                 cancel = widgets::secondary_button(ui, tr("btn.cancel")).clicked();
@@ -4735,6 +4733,12 @@ impl FolderView {
         self.list_gen += 1;
     }
 
+    /// The kind of compare for the file `rel` where its name does not tell: text, for one that
+    /// a review holds as the text read from it.
+    fn review_kind(&self, rel: &str) -> Option<FileKind> {
+        (self.review_converted.contains(rel)).then_some(FileKind::Text)
+    }
+
     fn open_action(&self, i: usize, kind: Option<FileKind>) -> Option<FolderAction> {
         let it = &self.items[i];
         let n = self.n();
@@ -4750,6 +4754,7 @@ impl FolderView {
         }
         let missing: Vec<bool> = (0..n).map(|s| !it.exists[s]).collect();
         let rel = it.rel_path();
+        let kind = kind.or(self.review_kind(&rel));
         let descriptions = (0..n)
             .map(|s| {
                 let root = self.display_roots.get(s).filter(|_| self.read_only[s])?;
@@ -5547,11 +5552,13 @@ impl FolderView {
             let close = widgets::dialog_title_close(ui, tr("cmd.select_pattern"));
             keep &= !close.clicked();
             widgets::dialog_hint(ui, tr("hint.select_pattern"));
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut text)
-                    .hint_text("*.c; *.h")
-                    .desired_width(f32::INFINITY),
-            );
+            let r = ui
+                .add(
+                    egui::TextEdit::singleline(&mut text)
+                        .hint_text("*.c; *.h")
+                        .desired_width(f32::INFINITY),
+                )
+                .accessible_name(plain_label(tr("cmd.select_pattern")));
             if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 run = true;
             }
@@ -5588,11 +5595,13 @@ impl FolderView {
             let close = widgets::dialog_title_close(ui, tr("dlg.goto_location"));
             keep &= !close.clicked();
             widgets::dialog_hint(ui, tr("hint.goto_location"));
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut text)
-                    .hint_text("oxidemerge:v1:file:…")
-                    .desired_width(f32::INFINITY),
-            );
+            let r = ui
+                .add(
+                    egui::TextEdit::singleline(&mut text)
+                        .hint_text("oxidemerge:v1:file:…")
+                        .desired_width(f32::INFINITY),
+                )
+                .accessible_name(tr("dlg.goto_location"));
             if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 run = true;
             }
@@ -5628,7 +5637,8 @@ impl FolderView {
 
     #[cfg(test)]
     fn dock_view(&self, i: usize, cfg: &Config) -> Option<DockView> {
-        load_dock_view(&self.items[i], &self.roots, cfg, &self.dopts, None)
+        let kind = self.review_kind(&self.items[i].rel_path());
+        load_dock_view(&self.items[i], &self.roots, cfg, &self.dopts, None, kind)
             .ok()
             .and_then(|(view, _)| view)
     }
@@ -5687,9 +5697,10 @@ impl FolderView {
                 let reuse = (self.can_reuse_statistics() && it.change_stats.is_none())
                     .then(|| self.statistics_method());
                 let (cfg, dopts) = (cfg.clone(), self.dopts.clone());
+                let kind = self.review_kind(&it.rel_path());
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = tx.send(load_dock_view(&it, &roots, &cfg, &dopts, reuse));
+                    let _ = tx.send(load_dock_view(&it, &roots, &cfg, &dopts, reuse, kind));
                 });
                 Some(Dock::Loading(rx))
             }
@@ -6905,17 +6916,19 @@ impl FolderView {
                             .filter_edit
                             .get_or_insert_with(|| self.filter_spec.clone());
                         // The key that applies what is typed is named at the field's end.
-                        let field = ui.add(
-                            egui::TextEdit::singleline(edit)
-                                .font(FontId::monospace(theme::size::small()))
-                                .margin(Margin {
-                                    left: 8,
-                                    right: 48,
-                                    top: 5,
-                                    bottom: 5,
-                                })
-                                .desired_width(f32::INFINITY),
-                        );
+                        let field = ui
+                            .add(
+                                egui::TextEdit::singleline(edit)
+                                    .font(FontId::monospace(theme::size::small()))
+                                    .margin(Margin {
+                                        left: 8,
+                                        right: 48,
+                                        top: 5,
+                                        bottom: 5,
+                                    })
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .accessible_name(tr("label.filter"));
                         ui.painter().text(
                             field.rect.right_center() - vec2(8.0, 0.0),
                             egui::Align2::RIGHT_CENTER,
@@ -7543,13 +7556,14 @@ impl FolderView {
             }
         });
         ui.horizontal(|ui| {
-            ui.label(tr("workspace.reviewer"));
+            let caption = ui.label(tr("workspace.reviewer")).id;
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(&mut decision.reviewer)
                         .char_limit(64)
                         .desired_width(f32::INFINITY),
                 )
+                .labelled_by(caption)
                 .changed();
         });
         changed |= ui
@@ -7560,6 +7574,7 @@ impl FolderView {
                     .desired_rows(2)
                     .desired_width(f32::INFINITY),
             )
+            .accessible_name(tr("workspace.comment"))
             .changed();
         changed |= ui
             .add(
@@ -7568,6 +7583,7 @@ impl FolderView {
                     .char_limit(4096)
                     .desired_width(f32::INFINITY),
             )
+            .accessible_name(tr("workspace.rationale"))
             .changed();
         if changed {
             self.workspace.entries.insert(path, Decision { ..decision });
@@ -9690,7 +9706,7 @@ mod tests {
         let it = &items[0];
         let basis = Basis::of(&FolderOptions::default(), &opts);
         let full = Some(CompareMethod::FullContents);
-        let (_, metric) = load_dock_view(it, &roots, &cfg, &opts, full).unwrap();
+        let (_, metric) = load_dock_view(it, &roots, &cfg, &opts, full, None).unwrap();
         let metric = metric.unwrap();
         assert_eq!(metric.stats.two_way().unwrap().percent(), "50%");
         // Recorded as the preview's, under the listing's method and options, from its sides.
@@ -9705,14 +9721,14 @@ mod tests {
             ..cfg.clone()
         };
         let other_opts = other.comparison_options();
-        let (_, metric) = load_dock_view(it, &roots, &other, &other_opts, full).unwrap();
+        let (_, metric) = load_dock_view(it, &roots, &other, &other_opts, full, None).unwrap();
         let metric = metric.unwrap();
         assert!(!metric.holds_for(it, basis));
         assert!(metric.holds_for(it, Basis::of_text(CompareMethod::FullContents, &other_opts)));
-        let (_, metric) = load_dock_view(it, &roots, &cfg, &opts, None).unwrap();
+        let (_, metric) = load_dock_view(it, &roots, &cfg, &opts, None, None).unwrap();
         assert!(metric.is_none());
         std::fs::write(roots[1].join("a.txt"), "same\nbad\n").unwrap();
-        let (_, metric) = load_dock_view(it, &roots, &cfg, &opts, full).unwrap();
+        let (_, metric) = load_dock_view(it, &roots, &cfg, &opts, full, None).unwrap();
         assert!(metric.is_none());
     }
 
@@ -9787,7 +9803,8 @@ mod tests {
         let basis = v.statistics_basis();
         let mut results = v.items.clone();
         for it in &mut results {
-            let (_, metric) = load_dock_view(it, &roots, &cfg, &opts, Some(basis.method)).unwrap();
+            let (_, metric) =
+                load_dock_view(it, &roots, &cfg, &opts, Some(basis.method), None).unwrap();
             assert!(metric.is_some());
             it.change_stats = metric;
         }

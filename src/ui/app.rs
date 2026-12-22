@@ -767,6 +767,7 @@ fn font_settings(ui: &mut egui::Ui, c: &mut Config) {
                     .color(pal(ui).text_dim),
             );
         });
+        let name = tr(key);
         ui.horizontal_wrapped(|ui| {
             // As tall as the reset button from the start, so the family, the size and the
             // reset are centered on one line rather than the button growing below it.
@@ -778,9 +779,9 @@ fn font_settings(ui: &mut egui::Ui, c: &mut Config) {
             let size_width = font_size_width(ui);
             let button = 30.0 + 2.0 * ui.spacing().button_padding.x.min(4.0) + 6.0;
             let width = (ui.available_width() - size_width - button - 16.0).clamp(90.0, 320.0);
-            font_family_pick(ui, id, choice, system, mono, width);
+            font_family_pick(ui, id, name, choice, system, mono, width);
             widgets::button_row(ui, |ui| {
-                font_size_field(ui, id, choice, system, &range);
+                font_size_field(ui, id, name, choice, system, &range);
                 if widgets::icon_button_enabled(
                     ui,
                     *choice != crate::config::FontChoice::default(),
@@ -866,10 +867,11 @@ fn font_settings(ui: &mut egui::Ui, c: &mut Config) {
 }
 
 /// The family of a font in Options: the desktop's first, then the installed ones, those that
-/// are fixed-width first when `mono`.
+/// are fixed-width first when `mono`. A screen reader calls it `name`.
 fn font_family_pick(
     ui: &mut egui::Ui,
     id: &str,
+    name: &str,
     choice: &mut crate::config::FontChoice,
     system: &crate::ui::system_fonts::SystemFont,
     mono: bool,
@@ -903,7 +905,8 @@ fn font_family_pick(
                     egui::TextEdit::singleline(&mut search)
                         .hint_text(tr("folder.search_hint"))
                         .desired_width(width),
-                );
+                )
+                .accessible_name(tr("folder.search_hint"));
                 let query = search.trim().to_lowercase();
                 if widgets::combo_value(ui, &mut choice.family, String::new(), &system_name)
                     .clicked()
@@ -955,6 +958,7 @@ fn font_family_pick(
                 ui.data_mut(|d| d.insert_temp(search_id, search));
             })
             .response
+            .accessible_name(name)
             .on_hover_text(format!("{}\n{}", tr("opt.font_family_tip"), selected));
     });
 }
@@ -1002,10 +1006,11 @@ fn font_size_width(ui: &egui::Ui) -> f32 {
 
 /// The size of a font in Options: typed in points, and taken when the box is left or Enter
 /// is pressed (Escape keeps the size it had). While the font follows the desktop's size, the
-/// word saying so is shown after it, dimmed.
+/// word saying so is shown after it, dimmed. A screen reader calls it the size of `name`.
 fn font_size_field(
     ui: &mut egui::Ui,
     id: &str,
+    name: &str,
     choice: &mut crate::config::FontChoice,
     system: &crate::ui::system_fonts::SystemFont,
     range: &std::ops::RangeInclusive<f32>,
@@ -1029,6 +1034,7 @@ fn font_size_field(
                 .desired_width(size_field_width(ui))
                 .align(egui::Align2::CENTER_CENTER),
         )
+        .accessible_name(format!("{name} \u{2013} {}", tr("col.size")))
         .on_hover_text(trf(
             "opt.font_size_tip",
             &[
@@ -1598,10 +1604,11 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
                 .num_columns(2)
                 .spacing([theme::space::MD as f32, theme::space::SM as f32])
                 .show(ui, |ui| {
-                    ui.label(tr("col.name"));
+                    let caption = ui.label(tr("col.name")).id;
                     ui.horizontal(|ui| {
                         edited |= ui
                             .add(egui::TextEdit::singleline(&mut e.name).desired_width(320.0))
+                            .labelled_by(caption)
                             .changed();
                         let saved = rules::file_name(&e.name);
                         if saved != e.name.trim() {
@@ -1613,12 +1620,13 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
                         }
                     });
                     ui.end_row();
-                    ui.label(tr("filters.desc"));
+                    let caption = ui.label(tr("filters.desc")).id;
                     edited |= ui
                         .add(
                             egui::TextEdit::singleline(&mut e.description)
                                 .desired_width(f32::INFINITY),
                         )
+                        .labelled_by(caption)
                         .changed();
                     ui.end_row();
                 });
@@ -1635,6 +1643,7 @@ fn rules_options(ui: &mut egui::Ui, d: &mut OptionsDialog) {
                         .desired_rows(rows)
                         .desired_width(f32::INFINITY),
                 )
+                .accessible_name(tr(title))
                 .changed()
             };
             edited |= list(ui, "rules.lines", "opt.line_filters_hint", &mut e.lines, 3);
@@ -2290,23 +2299,26 @@ fn remote_advanced(ui: &mut egui::Ui, d: &mut RemoteDialog) {
                 .num_columns(2)
                 .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
-                    ui.label(tr("label.remote_proxy"));
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut d.proxy)
-                            .hint_text("socks5://host:1080")
-                            .desired_width(260.0),
-                    );
+                    let caption = ui.label(tr("label.remote_proxy")).id;
+                    let field = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut d.proxy)
+                                .hint_text("socks5://host:1080")
+                                .desired_width(260.0),
+                        )
+                        .labelled_by(caption);
                     if field.lost_focus() {
                         d.hide_proxy_password();
                     }
                     ui.end_row();
                     if !d.proxy.trim().is_empty() {
-                        ui.label(tr("label.remote_proxy_password"));
+                        let caption = ui.label(tr("label.remote_proxy_password")).id;
                         ui.add(
                             egui::TextEdit::singleline(&mut d.proxy_password)
                                 .password(true)
                                 .desired_width(220.0),
-                        );
+                        )
+                        .labelled_by(caption);
                         ui.end_row();
                         if let Err(e) = d.proxy() {
                             ui.label("");
@@ -2334,9 +2346,10 @@ fn remote_advanced(ui: &mut egui::Ui, d: &mut RemoteDialog) {
                             ("label.remote_client_cert", &mut d.client_cert),
                             ("label.remote_client_key", &mut d.client_key),
                         ] {
-                            ui.label(tr(label));
+                            let caption = ui.label(tr(label)).id;
                             widgets::button_row(ui, |ui| {
-                                ui.add(egui::TextEdit::singleline(path).desired_width(260.0));
+                                ui.add(egui::TextEdit::singleline(path).desired_width(260.0))
+                                    .labelled_by(caption);
                                 if widgets::icon_button(ui, Icon::File, tr("btn.browse_file"))
                                     .clicked()
                                 {
@@ -3963,6 +3976,8 @@ pub struct OxideMergeApp {
     search_takes_typing: bool,
     /// The title last sent to this window, so that it is sent again only once it changes.
     window_title: super::window_title::TitleCache,
+    /// Puts a maximized window right after a change of the display scale, on Windows.
+    scale_watch: super::maximized::ScaleWatch,
     /// The workspace last opened or saved: the window's title while no compare is shown.
     /// Forgotten once its tabs are all closed.
     workspace_name: Option<String>,
@@ -4653,6 +4668,9 @@ struct Menus {
     folder_busy: bool,
     /// Files of the folder compare are still being copied or deleted.
     folder_job: bool,
+    /// The tab has changes to save. For a folder compare, in what was extracted from an archive
+    /// or fetched from a server: a plain folder is written as it is changed.
+    unsaved: bool,
     /// The tab compares web pages, whichever way it shows them.
     web: bool,
     /// The web page tab shows the pages formatted, with its own differences to step through.
@@ -4727,6 +4745,8 @@ impl Menus {
                 Text,
             ) => true,
             (SaveComparison, Folder) => !self.folder_busy,
+            // Files still being copied would reach the archive or the server in part.
+            (Save, Folder) => self.unsaved && !self.folder_job,
             (ClearSyncPoints, Text) => self.has_sync_points,
             (
                 Find | CopyRight | CopyLeft | SelectPattern | Statistics | NextDiff | PrevDiff
@@ -5304,6 +5324,7 @@ fn rename_field(ui: &mut egui::Ui, w: f32, r: &mut RecentRename) -> Option<Optio
                     .hint_text(tr("start.recent_name_hint"))
                     .desired_width(w),
             )
+            .accessible_name(tr("start.recent_name_hint"))
         })
         .inner;
     if !r.focused {
@@ -5628,8 +5649,11 @@ fn path_status_rect(field: egui::Rect) -> egui::Rect {
     )
 }
 
+/// The path field of a side of a comparison, which a screen reader names by its side's chip,
+/// `side`.
 fn comparison_path_field(
     ui: &mut egui::Ui,
+    side: egui::Id,
     path: &mut String,
     pending: &[PendingRemote],
     width: f32,
@@ -5641,12 +5665,14 @@ fn comparison_path_field(
         .find(|p| p.local == Path::new(path))
         .map(|p| remote::label(&p.file.conn, &p.file.remote_path));
     let edit = shown.as_mut().unwrap_or(path);
-    let field = ui.add(
-        egui::TextEdit::singleline(edit)
-            .hint_text(egui::RichText::new(tr("dlg.path_hint")).color(pal(ui).text_dim))
-            .margin(path_field_margin(ui))
-            .desired_width(width),
-    );
+    let field = ui
+        .add(
+            egui::TextEdit::singleline(edit)
+                .hint_text(egui::RichText::new(tr("dlg.path_hint")).color(pal(ui).text_dim))
+                .margin(path_field_margin(ui))
+                .desired_width(width),
+        )
+        .labelled_by(side);
     if let (true, Some(shown)) = (field.changed(), shown) {
         *path = shown;
     }
@@ -7168,6 +7194,7 @@ impl OxideMergeApp {
             settings_history: false,
             search_takes_typing: false,
             window_title: Default::default(),
+            scale_watch: Default::default(),
             workspace_name: None,
             saved_cfg: cfg.clone(),
             cli_options: (cfg != stored).then(|| (cfg.clone(), stored)),
@@ -8131,7 +8158,7 @@ impl OxideMergeApp {
                                         if let Some(sel) =
                                             offer.selected.get_mut(fi).and_then(|s| s.get_mut(ti))
                                         {
-                                            widgets::checkbox(ui, sel, "");
+                                            widgets::bare_checkbox(ui, sel, title.as_str());
                                         }
                                         ui.vertical(|ui| {
                                             ui.label(&title);
@@ -8660,13 +8687,14 @@ impl OxideMergeApp {
                     .num_columns(2)
                     .spacing(widgets::FORM_SPACING)
                     .show(ui, |ui| {
-                        ui.label(tr("label.archive_password"));
+                        let caption = ui.label(tr("label.archive_password")).id;
                         field = Some(
                             ui.add(
                                 egui::TextEdit::singleline(&mut *p.password)
                                     .password(true)
                                     .desired_width(f32::INFINITY),
-                            ),
+                            )
+                            .labelled_by(caption),
                         );
                         ui.end_row();
                     });
@@ -8955,12 +8983,18 @@ impl OxideMergeApp {
             .map(|(p, _)| p)
             .collect();
         let kind = req.kind.unwrap_or_else(|| {
-            if existing.iter().all(|p| text::is_image_path(p)) {
+            let options = self.cfg.comparison_options();
+            // These work on the files as they are, whatever could read them as text.
+            let raw = req.snapshot_options.is_some() || req.output.is_some();
+            let images = if raw {
+                existing.iter().all(|p| text::is_image_path(p))
+            } else {
+                unpacker::are_images(&options, &existing)
+            };
+            if images {
                 FileKind::Image
             } else if existing.iter().any(|p| {
-                (req.snapshot_options.is_some()
-                    || req.output.is_some()
-                    || unpacker::find(&self.cfg.comparison_options(), p).is_none())
+                (raw || unpacker::find(&options, p).is_none())
                     && text::detect_kind(p) == FileKind::Binary
             }) {
                 FileKind::Binary
@@ -9264,7 +9298,7 @@ impl OxideMergeApp {
                             // its password or passphrase.
                             if !self.cfg.recent_remotes.is_empty() {
                                 let at = d.recent(&self.cfg.recent_remotes);
-                                ui.label(tr("label.recent"));
+                                let caption = ui.label(tr("label.recent")).id;
                                 widgets::button_row(ui, |ui| {
                                     let shown = at.map_or_else(String::new, |i| {
                                         self.cfg.recent_remotes[i].label()
@@ -9288,7 +9322,9 @@ impl OxideMergeApp {
                                                     picked = Some(i);
                                                 }
                                             }
-                                        });
+                                        })
+                                        .response
+                                        .labelled_by(caption);
                                     if let Some(i) = picked {
                                         d.fill(&self.cfg.recent_remotes[i]);
                                     }
@@ -9307,7 +9343,7 @@ impl OxideMergeApp {
                                 });
                                 ui.end_row();
                             }
-                            ui.label(tr("label.remote_protocol"));
+                            let caption = ui.label(tr("label.remote_protocol")).id;
                             let mut protocol = d.protocol;
                             egui::ComboBox::from_id_salt("remote_protocol")
                                 .icon(widgets::combo_chevron)
@@ -9322,12 +9358,14 @@ impl OxideMergeApp {
                                             protocol_name(p),
                                         );
                                     }
-                                });
+                                })
+                                .response
+                                .labelled_by(caption);
                             if protocol != d.protocol {
                                 d.set_protocol(protocol);
                             }
                             ui.end_row();
-                            ui.label(tr("label.remote_host"));
+                            let caption = ui.label(tr("label.remote_host")).id;
                             ui.horizontal(|ui| {
                                 // Room for the largest port, 65535, at the interface's size.
                                 let text_w = |ui: &egui::Ui, text: &str| {
@@ -9347,11 +9385,13 @@ impl OxideMergeApp {
                                 // The host and the port together are as wide as a field.
                                 let host_w =
                                     widgets::field_width(ui, REMOTE_FIELD - trailing, trailing);
-                                let host = ui.add(
-                                    egui::TextEdit::singleline(&mut d.host)
-                                        .hint_text("example.com")
-                                        .desired_width(host_w),
-                                );
+                                let host = ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut d.host)
+                                            .hint_text("example.com")
+                                            .desired_width(host_w),
+                                    )
+                                    .labelled_by(caption);
                                 if focus == Some(0) {
                                     host.request_focus();
                                 }
@@ -9359,15 +9399,17 @@ impl OxideMergeApp {
                                     split = true;
                                 }
                                 host_r = Some(host);
-                                ui.label(tr("label.remote_port"));
+                                let caption = ui.label(tr("label.remote_port")).id;
                                 ui.add(
                                     egui::TextEdit::singleline(&mut d.port).desired_width(port_w),
-                                );
+                                )
+                                .labelled_by(caption);
                             });
                             ui.end_row();
-                            ui.label(tr("label.remote_user"));
+                            let caption = ui.label(tr("label.remote_user")).id;
                             let user_w = widgets::field_width(ui, REMOTE_FIELD, 0.0);
-                            ui.add(egui::TextEdit::singleline(&mut d.user).desired_width(user_w));
+                            ui.add(egui::TextEdit::singleline(&mut d.user).desired_width(user_w))
+                                .labelled_by(caption);
                             ui.end_row();
                             if !d.protocol.is_ftp() {
                                 ui.label(tr("label.remote_auth"));
@@ -9392,7 +9434,7 @@ impl OxideMergeApp {
                                 );
                                 ui.end_row();
                             } else if d.sign_in() == SignIn::Key {
-                                ui.label(tr("label.remote_key_path"));
+                                let caption = ui.label(tr("label.remote_key_path")).id;
                                 widgets::button_row(ui, |ui| {
                                     let w = widgets::field_width(
                                         ui,
@@ -9402,7 +9444,8 @@ impl OxideMergeApp {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut d.key_path)
                                             .desired_width(w),
-                                    );
+                                    )
+                                    .labelled_by(caption);
                                     if widgets::icon_button(ui, Icon::File, tr("btn.browse_file"))
                                         .clicked()
                                     {
@@ -9412,18 +9455,21 @@ impl OxideMergeApp {
                                     }
                                 });
                                 ui.end_row();
-                                ui.label(tr("label.remote_passphrase"));
-                                let passphrase = ui.add(
-                                    egui::TextEdit::singleline(&mut d.passphrase)
-                                        .password(true)
-                                        .desired_width(widgets::field_width(ui, REMOTE_FIELD, 0.0)),
-                                );
+                                let caption = ui.label(tr("label.remote_passphrase")).id;
+                                let width = widgets::field_width(ui, REMOTE_FIELD, 0.0);
+                                let passphrase = ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut d.passphrase)
+                                            .password(true)
+                                            .desired_width(width),
+                                    )
+                                    .labelled_by(caption);
                                 if focus == Some(2) {
                                     passphrase.request_focus();
                                 }
                                 ui.end_row();
                             } else {
-                                ui.label(tr("label.remote_password"));
+                                let caption = ui.label(tr("label.remote_password")).id;
                                 let sftp = d.protocol == remote::Protocol::Sftp;
                                 let mut edit = egui::TextEdit::singleline(&mut d.password)
                                     .password(!sftp || !d.show_password)
@@ -9431,7 +9477,7 @@ impl OxideMergeApp {
                                 if sftp {
                                     edit = edit.margin(path_field_margin(ui));
                                 }
-                                let field = ui.add(edit);
+                                let field = ui.add(edit).labelled_by(caption);
                                 if focus == Some(1) {
                                     field.request_focus();
                                 }
@@ -9475,18 +9521,20 @@ impl OxideMergeApp {
                                 }
                                 ui.end_row();
                             }
-                            ui.label(tr("label.remote_path"));
+                            let caption = ui.label(tr("label.remote_path")).id;
                             widgets::button_row(ui, |ui| {
                                 let w = widgets::field_width(
                                     ui,
                                     REMOTE_FIELD - icon_trailing(ui),
                                     icon_trailing(ui),
                                 );
-                                let path = ui.add(
-                                    egui::TextEdit::singleline(&mut d.remote_path)
-                                        .hint_text(tr("msg.remote_path_hint"))
-                                        .desired_width(w),
-                                );
+                                let path = ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut d.remote_path)
+                                            .hint_text(tr("msg.remote_path_hint"))
+                                            .desired_width(w),
+                                    )
+                                    .labelled_by(caption);
                                 if focus == Some(3) {
                                     path.request_focus();
                                 }
@@ -9651,12 +9699,15 @@ impl OxideMergeApp {
                     for (i, (p, answer)) in
                         a.challenge.prompts.iter().zip(&mut a.answers).enumerate()
                     {
-                        ui.label(p.text.trim());
-                        let field = ui.add(
-                            egui::TextEdit::singleline(answer)
-                                .password(!p.echo)
-                                .desired_width(widgets::field_width(ui, REMOTE_FIELD, 0.0)),
-                        );
+                        let caption = ui.label(p.text.trim()).id;
+                        let width = widgets::field_width(ui, REMOTE_FIELD, 0.0);
+                        let field = ui
+                            .add(
+                                egui::TextEdit::singleline(answer)
+                                    .password(!p.echo)
+                                    .desired_width(width),
+                            )
+                            .labelled_by(caption);
                         if focus && i == 0 {
                             field.request_focus();
                         }
@@ -10609,12 +10660,14 @@ impl OxideMergeApp {
                 if widgets::dialog_title(ui, &plain(tr("menu.save_workspace"))) {
                     cancel = true;
                 }
-                let field = ui.add(
-                    egui::TextEdit::singleline(name)
-                        .char_limit(MAX_WORKSPACE_NAME)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(tr("msg.workspace_name_hint")),
-                );
+                let field = ui
+                    .add(
+                        egui::TextEdit::singleline(name)
+                            .char_limit(MAX_WORKSPACE_NAME)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(tr("msg.workspace_name_hint")),
+                    )
+                    .accessible_name(tr("msg.workspace_name_hint"));
                 if *focus {
                     field.request_focus();
                     *focus = false;
@@ -11845,22 +11898,21 @@ impl OxideMergeApp {
                 .num_columns(2)
                 .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
-                    let field = |ui: &mut egui::Ui, text: &mut String| {
+                    let field = |ui: &mut egui::Ui, caption: &'static str, text: &mut String| {
+                        let caption = ui.label(tr(caption)).id;
                         ui.add(
                             egui::TextEdit::singleline(text)
                                 .code_editor()
                                 .desired_width(widgets::field_width(ui, RULE_FIELD, 0.0)),
-                        );
-                    };
-                    ui.label(tr(a));
-                    field(ui, &mut d.draft.a);
-                    ui.end_row();
-                    if let Some(b) = b {
-                        ui.label(tr(b));
-                        field(ui, &mut d.draft.b);
+                        )
+                        .labelled_by(caption);
                         ui.end_row();
+                    };
+                    field(ui, a, &mut d.draft.a);
+                    if let Some(b) = b {
+                        field(ui, b, &mut d.draft.b);
                     }
-                    ui.label(tr("rules.file"));
+                    let caption = ui.label(tr("rules.file")).id;
                     let shown = rules::display_name(&d.target).to_string();
                     egui::ComboBox::from_id_salt("rule_target")
                         .icon(widgets::combo_chevron)
@@ -11870,11 +11922,14 @@ impl OxideMergeApp {
                             for name in &d.names {
                                 widgets::combo_value(ui, &mut d.target, name.clone(), name);
                             }
-                        });
+                        })
+                        .response
+                        .labelled_by(caption);
                     ui.end_row();
-                    ui.label(tr("rules.new_file"));
+                    let caption = ui.label(tr("rules.new_file")).id;
                     let w = widgets::field_width(ui, RULE_FIELD, 0.0);
-                    ui.add(egui::TextEdit::singleline(&mut d.target).desired_width(w));
+                    ui.add(egui::TextEdit::singleline(&mut d.target).desired_width(w))
+                        .labelled_by(caption);
                     ui.end_row();
                 });
             let shown_name = rules::display_name(&d.target);
@@ -14655,13 +14710,13 @@ impl OxideMergeApp {
                     // The buttons after each field are as wide as a control is tall, so the
                     // fields stop at one edge and the buttons line up in columns.
                     let button_w = widgets::icon_button_size(ui).x + ui.spacing().item_spacing.x;
-                    ui.label(tr("label.path"));
+                    let caption = ui.label(tr("label.path")).id;
                     widgets::button_row(ui, |ui| {
-                        path_r = Some(ui.add(
-                            egui::TextEdit::singleline(&mut d.path).desired_width(
-                                widgets::field_width(ui, f32::INFINITY, 2.0 * button_w),
-                            ),
-                        ));
+                        let width = widgets::field_width(ui, f32::INFINITY, 2.0 * button_w);
+                        path_r = Some(
+                            ui.add(egui::TextEdit::singleline(&mut d.path).desired_width(width))
+                                .labelled_by(caption),
+                        );
                         if widgets::icon_button(ui, Icon::File, tr("btn.browse_file")).clicked() {
                             if let Some(p) = rfd::FileDialog::new().ask_file() {
                                 d.path = p.display().to_string();
@@ -14675,13 +14730,16 @@ impl OxideMergeApp {
                         }
                     });
                     ui.end_row();
-                    ui.label(tr("label.revision"));
+                    let caption = ui.label(tr("label.revision")).id;
                     widgets::button_row(ui, |ui| {
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut d.rev)
-                                .hint_text(d.rev_hint)
-                                .desired_width(widgets::field_width(ui, f32::INFINITY, button_w)),
-                        );
+                        let width = widgets::field_width(ui, f32::INFINITY, button_w);
+                        let r = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut d.rev)
+                                    .hint_text(d.rev_hint)
+                                    .desired_width(width),
+                            )
+                            .labelled_by(caption);
                         if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             go = true;
                         }
@@ -15254,6 +15312,7 @@ impl OxideMergeApp {
             has_source: tab.is_some_and(|t| t.source.len() >= 2),
             folder_busy: matches!(view, Some(Content::Folder(v)) if v.is_running()),
             folder_job: matches!(view, Some(Content::Folder(v)) if v.has_file_job()),
+            unsaved: tab.is_some_and(Tab::is_modified),
             web: matches!(tab.map(|t| &t.content), Some(Content::Web(_))),
             formatted: matches!(view, Some(Content::Web(w)) if w.formatted.is_some()),
             tabs: self.tabs.len(),
@@ -15347,10 +15406,11 @@ impl OxideMergeApp {
                     })
                 })
                 .sum();
+            // A button is up to two points wider than its title and padding: its outline, and
+            // the title's width rounded up.
             let spaced = |ui: &egui::Ui| {
-                titles
-                    + MENUS.len() as f32
-                        * (2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x)
+                let s = ui.spacing();
+                titles + MENUS.len() as f32 * (2.0 * s.button_padding.x + s.item_spacing.x + 2.0)
             };
             // The buttons at the right end, all shown: search, open, theme, settings and help.
             let icon_slot = widgets::icon_button_size(ui).x + ui.spacing().item_spacing.x;
@@ -15372,8 +15432,8 @@ impl OxideMergeApp {
                 }
             }
             // Long titles in a narrow window sit closer together, so that the last one, Help
-            // in most languages, stays in the window.
-            if ui.available_width() < spaced(ui) + f32::from(theme::space::LG) {
+            // in most languages, stays in the window, and the search icon after it.
+            if ui.available_width() < spaced(ui) + icon_slot.max(f32::from(theme::space::LG)) {
                 ui.spacing_mut().button_padding.x = 4.0;
                 ui.spacing_mut().item_spacing.x = 2.0;
             }
@@ -18521,24 +18581,6 @@ impl OxideMergeApp {
                 );
                 ui.ctx().request_repaint();
             }
-            for (k, part) in s.split("  |  ").enumerate() {
-                if k > 0 {
-                    ui.label(
-                        egui::RichText::new("•")
-                            .color(p.border_strong)
-                            .size(theme::size::caption()),
-                    );
-                }
-                let text = egui::RichText::new(part).size(theme::size::small());
-                // Read out when it changes: the difference selected, the conflicts left, a
-                // comparison's progress.
-                let shown = ui.label(if k == 0 {
-                    text.color(p.text)
-                } else {
-                    text.color(p.text_dim)
-                });
-                widgets::announce(ui, &shown, false);
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let lang = i18n::languages()
                     .iter()
@@ -18565,6 +18607,27 @@ impl OxideMergeApp {
                         leave_focus = true;
                     }
                 }
+                // The text gets the room that is left: what does not fit ends in an ellipsis,
+                // with the whole of it in the tooltip, and never runs over the language.
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.shrink_clip_rect(ui.max_rect().expand2(vec2(0.0, 4.0)));
+                    for (k, part) in s.split("  |  ").enumerate() {
+                        if k > 0 {
+                            ui.label(
+                                egui::RichText::new("•")
+                                    .color(p.border_strong)
+                                    .size(theme::size::caption()),
+                            );
+                        }
+                        let text = egui::RichText::new(part)
+                            .size(theme::size::small())
+                            .color(if k == 0 { p.text } else { p.text_dim });
+                        // Read out when it changes: the difference selected, the conflicts left,
+                        // a comparison's progress.
+                        let shown = ui.add(egui::Label::new(text).truncate());
+                        widgets::announce(ui, &shown, false);
+                    }
+                });
             });
         });
         (leave_focus, open_switch)
@@ -19206,8 +19269,15 @@ impl OxideMergeApp {
                 );
                 let slots = self.start_slots();
                 let sides = slots.len();
+                // The widest side name sets the column, so the fields start at one edge.
+                let chip_w = (0..sides)
+                    .map(|k| {
+                        let name = crate::core::report::side_name(k, sides);
+                        widgets::chip_size(&widgets::chip_galley(ui, name, p.text)).x
+                    })
+                    .fold(60.0, f32::max);
                 // Side chip, gaps, and the browse and swap buttons around the path field.
-                let field_w = ui.available_width() - 60.0 - 4.0 - 8.0 - 4.0 * 30.0 - 20.0 - 40.0;
+                let field_w = ui.available_width() - chip_w - 4.0 - 8.0 - 4.0 * 30.0 - 20.0 - 40.0;
                 let hovered_files = ui.input(|i| i.raw.hovered_files.len());
                 let target = (hovered_files == 1)
                     .then(|| self.start_drop_slot(self.start_drop_pointer))
@@ -19219,13 +19289,14 @@ impl OxideMergeApp {
                     let row = widgets::button_row(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let chip = ui.allocate_ui_with_layout(
-                            vec2(60.0, 28.0),
+                            vec2(chip_w, 28.0),
                             Layout::left_to_right(Align::Center),
                             |ui| widgets::side_chip(ui, k, sides),
                         );
-                        ui.add_space((60.0 - chip.response.rect.width()).max(0.0));
+                        ui.add_space((chip_w - chip.response.rect.width()).max(0.0));
                         let field = comparison_path_field(
                             ui,
+                            chip.inner.id,
                             &mut self.start_paths[s],
                             &self.pending_remote,
                             field_w,
@@ -19452,15 +19523,20 @@ impl OxideMergeApp {
                             continue;
                         }
                         let side_idx = if !d.three_way && s == 2 { 1 } else { s };
-                        widgets::side_chip(ui, side_idx, sides);
+                        let chip = widgets::side_chip(ui, side_idx, sides).id;
                         // Centered on the buttons after the field, which are taller than it.
                         widgets::button_row(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = f32::from(theme::space::XXS);
                             let trailing =
                                 ui.data(|m| m.get_temp::<f32>(trailing_id)).unwrap_or(150.0);
                             let w = *field_w.get_or_insert(ui.available_width() - trailing - 16.0);
-                            let field =
-                                comparison_path_field(ui, &mut d.paths[s], &self.pending_remote, w);
+                            let field = comparison_path_field(
+                                ui,
+                                chip,
+                                &mut d.paths[s],
+                                &self.pending_remote,
+                                w,
+                            );
                             if first_path.is_none() {
                                 first_path = Some(field.clone());
                             }
@@ -19546,7 +19622,10 @@ impl OxideMergeApp {
                     .num_columns(2)
                     .spacing(widgets::FORM_SPACING)
                     .show(ui, |ui| {
-                        ui.label(egui::RichText::new(tr("label.filter")).color(p.text_dim));
+                        let caption = |ui: &mut egui::Ui, text: &str| {
+                            ui.label(egui::RichText::new(text).color(p.text_dim)).id
+                        };
+                        let filter = caption(ui, tr("label.filter"));
                         // The filter's field and list button set the width of the lists
                         // below, for their right edges to line up.
                         let row_width = ui
@@ -19554,9 +19633,11 @@ impl OxideMergeApp {
                                 // The list button is square, as tall as a control.
                                 let list_w = widgets::icon_button_size(ui).y;
                                 let trailing = list_w + ui.spacing().item_spacing.x;
-                                ui.add(egui::TextEdit::singleline(&mut d.filter).desired_width(
-                                    widgets::field_width(ui, f32::INFINITY, trailing),
-                                ));
+                                let width = widgets::field_width(ui, f32::INFINITY, trailing);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut d.filter).desired_width(width),
+                                )
+                                .labelled_by(filter);
                                 egui::ComboBox::from_id_salt("open_filters")
                                     .icon(widgets::combo_chevron)
                                     .selected_text("")
@@ -19567,13 +19648,15 @@ impl OxideMergeApp {
                                                 d.filter = f.clone();
                                             }
                                         }
-                                    });
+                                    })
+                                    .response
+                                    .labelled_by(filter);
                             })
                             .response
                             .rect
                             .width();
                         ui.end_row();
-                        ui.label(egui::RichText::new(tr("label.method")).color(p.text_dim));
+                        let method = caption(ui, tr("label.method"));
                         egui::ComboBox::from_id_salt("open_method")
                             .icon(widgets::combo_chevron)
                             .width(row_width)
@@ -19582,9 +19665,11 @@ impl OxideMergeApp {
                                 for m in CompareMethod::ALL {
                                     widgets::combo_value(ui, &mut d.method, m, tr(m.key()));
                                 }
-                            });
+                            })
+                            .response
+                            .labelled_by(method);
                         ui.end_row();
-                        ui.label(egui::RichText::new(tr("label.rules")).color(p.text_dim));
+                        let rules = caption(ui, tr("label.rules"));
                         let names: Vec<&str> = d.rule_names.iter().map(String::as_str).collect();
                         let picked = rules::chosen(&d.rules, &names).map(str::to_string);
                         let shown = match &picked {
@@ -19610,6 +19695,7 @@ impl OxideMergeApp {
                                 }
                             })
                             .response
+                            .labelled_by(rules)
                             .on_hover_text(tr("tip.rules"));
                         ui.end_row();
                         ui.label(egui::RichText::new(tr("label.compare_as")).color(p.text_dim));
@@ -20298,7 +20384,8 @@ impl OxideMergeApp {
                                             );
                                             ui.add_enabled_ui(c.syntax_highlight, |ui| {
                                                 ui.horizontal(|ui| {
-                                                    ui.label(tr("opt.highlight_limit"));
+                                                    let caption =
+                                                        ui.label(tr("opt.highlight_limit")).id;
                                                     ui.add(
                                                         egui::DragValue::new(
                                                             &mut c.highlight_limit_mb,
@@ -20306,6 +20393,7 @@ impl OxideMergeApp {
                                                         .range(1..=1024)
                                                         .suffix(" MB"),
                                                     )
+                                                    .labelled_by(caption)
                                                     .on_hover_text(tr("opt.highlight_limit_tip"));
                                                 });
                                             });
@@ -20352,7 +20440,8 @@ impl OxideMergeApp {
                                             .on_hover_text(tr("opt.recovery_tip"));
                                             if c.recovery {
                                                 ui.horizontal(|ui| {
-                                                    ui.label(tr("opt.recovery_keep"));
+                                                    let caption =
+                                                        ui.label(tr("opt.recovery_keep")).id;
                                                     let mut keep =
                                                         c.recovery_keep.clamp(1, 50) as i32;
                                                     if ui
@@ -20361,6 +20450,7 @@ impl OxideMergeApp {
                                                                 .range(1..=50)
                                                                 .speed(0.2),
                                                         )
+                                                        .labelled_by(caption)
                                                         .changed()
                                                     {
                                                         c.recovery_keep = keep as usize;
@@ -20477,19 +20567,21 @@ impl OxideMergeApp {
                                             );
                                         });
                                     ui.horizontal(|ui| {
-                                        widgets::checkbox(
+                                        let caption = widgets::checkbox(
                                             ui,
                                             &mut o.numeric_tolerance_enabled,
                                             tr("opt.numeric_tolerance"),
                                         )
-                                        .on_hover_text(tr("opt.numeric_tolerance_hint"));
+                                        .on_hover_text(tr("opt.numeric_tolerance_hint"))
+                                        .id;
                                         ui.add_enabled(
                                             o.numeric_tolerance_enabled,
                                             egui::DragValue::new(&mut o.numeric_tolerance)
                                                 .range(0.0..=f64::MAX)
                                                 .speed(0.0001)
                                                 .max_decimals(9),
-                                        );
+                                        )
+                                        .labelled_by(caption);
                                     });
                                 }
                                 OptTab::Theme => unreachable!("theme editor has its own dialog"),
@@ -20550,12 +20642,13 @@ impl OxideMergeApp {
                                         );
                                     }
                                     ui.horizontal(|ui| {
-                                        ui.label(tr("opt.open_diff_tabs_limit"));
+                                        let caption = ui.label(tr("opt.open_diff_tabs_limit")).id;
                                         ui.add(
                                             egui::DragValue::new(&mut d.cfg.open_diff_tabs_limit)
                                                 .range(0..=usize::MAX)
                                                 .speed(0.2),
                                         )
+                                        .labelled_by(caption)
                                         .on_hover_text(tr("opt.open_diff_tabs_limit_tip"));
                                     })
                                     .response
@@ -20633,12 +20726,16 @@ impl OxideMergeApp {
                                         .striped(true)
                                         .show(ui, |ui| {
                                             ui.label("");
-                                            ui.label(tr("opt.pattern"));
-                                            ui.label(tr("opt.command"));
+                                            let pattern = ui.label(tr("opt.pattern")).id;
+                                            let command = ui.label(tr("opt.command")).id;
                                             ui.label("");
                                             ui.end_row();
                                             for (i, u) in d.cfg.unpackers.iter_mut().enumerate() {
-                                                widgets::checkbox(ui, &mut u.enabled, "")
+                                                let name = trf(
+                                                    "plugins.convert",
+                                                    &[("pattern", u.pattern.trim().to_string())],
+                                                );
+                                                widgets::bare_checkbox(ui, &mut u.enabled, name)
                                                     .on_hover_text(
                                                         u.check_dependency()
                                                             .map(|_| {
@@ -20650,11 +20747,13 @@ impl OxideMergeApp {
                                                 ui.add_sized(
                                                     [pattern_w, h],
                                                     egui::TextEdit::singleline(&mut u.pattern),
-                                                );
+                                                )
+                                                .labelled_by(pattern);
                                                 ui.add_sized(
                                                     [command_w, h],
                                                     egui::TextEdit::singleline(&mut u.command),
                                                 )
+                                                .labelled_by(command)
                                                 .on_hover_text(u.command.as_str());
                                                 if widgets::icon_button(
                                                     ui,
@@ -21026,13 +21125,14 @@ impl OxideMergeApp {
                 .num_columns(2)
                 .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
-                    ui.label(tr("patch.output"));
+                    let caption = ui.label(tr("patch.output")).id;
                     widgets::button_row(ui, |ui| {
                         path_r = Some(
                             ui.add(
                                 egui::TextEdit::singleline(&mut d.path)
                                     .desired_width(ui.available_width() - 40.0),
-                            ),
+                            )
+                            .labelled_by(caption),
                         );
                         if widgets::icon_button(ui, Icon::Folder, tr("dlg.save_as")).clicked() {
                             if let Some(p) = rfd::FileDialog::new()
@@ -21727,6 +21827,21 @@ impl eframe::App for OxideMergeApp {
                 raw.events.push(egui::Event::PointerGone);
             }
         }
+        if self.screenshot.is_some() {
+            // A picture is of the window in use, whichever window has the keyboard, and what is
+            // typed meanwhile is not for it: the steps' own keys come later too.
+            raw.focused = true;
+            raw.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::WindowFocused(false)
+                        | egui::Event::Key { .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::Ime(_)
+                )
+            });
+        }
         self.input_frame = !raw.events.is_empty()
             || !raw.dropped_files.is_empty()
             || !raw.hovered_files.is_empty();
@@ -21752,6 +21867,7 @@ impl eframe::App for OxideMergeApp {
 
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
         push_window_pin(root.ctx());
+        self.scale_watch.follow(root.ctx(), frame);
         // Drawn in software, a window may have no vsync (Mesa before 21 cannot set it), and an
         // animation such as a spinner, which asks for the next frame at once, would then draw
         // as fast as the processor allows. Frames are kept apart there, and further apart on a
@@ -22808,6 +22924,17 @@ impl OxideMergeApp {
             }
             return;
         }
+        // A picture of an error is not the one that was asked for: say so rather than save it.
+        if let Some(error) = self.toasts.iter().find(|t| t.error) {
+            eprintln!(
+                "{}: the window shows an error: {}",
+                shot.path.display(),
+                error.text
+            );
+            SCREENSHOT_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.finish_screenshot(ctx);
+            return;
+        }
         let saved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         shot.taken = Some(saved.clone());
         // Counted again from here, so the time allowed for saving is not spent waiting.
@@ -22838,7 +22965,7 @@ impl OxideMergeApp {
                                 image::imageops::FilterType::Lanczos3,
                             );
                         }
-                        i.save(&path).map_err(|e| e.to_string())
+                        save_picture(&i, &path).map_err(|e| e.to_string())
                     })
                     .unwrap_or_else(|| Err("bad image size".into()));
                 if let Err(e) = result {
@@ -22848,6 +22975,28 @@ impl OxideMergeApp {
                 saved.store(true, std::sync::atomic::Ordering::Release);
             }),
         ));
+    }
+}
+
+/// Saves a picture of the window. A PNG is packed as small as it goes, without its alpha channel
+/// when every pixel is opaque: the documentation keeps dozens of them. The pixels stay the same.
+fn save_picture(img: &image::RgbaImage, path: &Path) -> image::ImageResult<()> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder as _;
+    if path.extension().is_none_or(|e| e != "png") {
+        return img.save(path);
+    }
+    let (w, h) = img.dimensions();
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let encoder = PngEncoder::new_with_quality(file, CompressionType::Best, FilterType::Adaptive);
+    if img.pixels().all(|p| p.0[3] == 255) {
+        let rgb: Vec<u8> = img
+            .pixels()
+            .flat_map(|p| [p.0[0], p.0[1], p.0[2]])
+            .collect();
+        encoder.write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)
+    } else {
+        encoder.write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgba8)
     }
 }
 
@@ -22915,6 +23064,27 @@ mod tests {
             &mut image::RgbaImage::from_pixel(20, 20, bg),
             1.0
         ));
+    }
+
+    /// A saved picture has the pixels it was given, opaque or not.
+    #[test]
+    fn saved_pictures_keep_every_pixel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("window.png");
+        for alpha in [255, 128] {
+            let img = image::RgbaImage::from_fn(40, 30, |x, y| {
+                image::Rgba([
+                    x as u8 * 6,
+                    y as u8 * 8,
+                    (x * y) as u8,
+                    if x == 7 { alpha } else { 255 },
+                ])
+            });
+            save_picture(&img, &path).unwrap();
+            let read = image::open(&path).unwrap();
+            assert_eq!(read.color().has_alpha(), alpha != 255);
+            assert_eq!(read.to_rgba8(), img);
+        }
     }
 
     /// Adds the macOS window buttons to the pictures of the documentation taken before the

@@ -2049,10 +2049,7 @@ impl BinaryView {
             ui.add_space(f32::from(theme::space::XS));
             widgets::inline_icon(ui, Icon::Search, dim);
             ui.add_space(f32::from(theme::space::XS));
-            let r = ui.add(widgets::bar_field(
-                &mut self.find.query,
-                tr("label.find_bytes"),
-            ));
+            let r = widgets::bar_field(ui, &mut self.find.query, tr("label.find_bytes"));
             if self.find.focus {
                 r.request_focus();
                 widgets::select_all(ui.ctx(), r.id, &self.find.query);
@@ -2106,13 +2103,15 @@ impl BinaryView {
             let close = widgets::dialog_title_close(ui, tr("cmd.goto_offset"));
             open &= !close.clicked();
             let field = ui.horizontal(|ui| {
-                ui.label(tr("label.offset"));
+                let caption = ui.label(tr("label.offset")).id;
                 let hint = format!("0 – 0x{:X}", max_len.saturating_sub(1));
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut g)
-                        .hint_text(hint)
-                        .desired_width(f32::INFINITY),
-                );
+                let r = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut g)
+                            .hint_text(hint)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(caption);
                 // Enter takes the keys from the field: look before giving them back.
                 if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     go = true;

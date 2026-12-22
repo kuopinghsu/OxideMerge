@@ -301,7 +301,6 @@ impl SyncDialog {
                     });
                 }
                 State::Planning { .. } => {
-                    self.policy_picker(ui, &mut action, true);
                     let planning = |ui: &mut Ui| {
                         ui.add(
                             egui::Label::new(
@@ -320,7 +319,10 @@ impl SyncDialog {
                         // buttons of a preview: only what is listed changes when the new
                         // one is there.
                         Some(plan) => {
-                            ui.add_enabled_ui(false, |ui| self.preview(ui, &plan));
+                            widgets::dialog_body(ui, dialog_id, |ui| {
+                                self.policy_picker(ui, &mut action, true);
+                                ui.add_enabled_ui(false, |ui| self.preview(ui, &plan));
+                            });
                             widgets::dialog_footer(ui, |ui| {
                                 // The same button, out of reach.
                                 ui.add_enabled_ui(false, |ui| {
@@ -337,6 +339,7 @@ impl SyncDialog {
                             });
                         }
                         None => {
+                            self.policy_picker(ui, &mut action, true);
                             ui.add_space(theme::space::SM as f32);
                             widgets::dialog_footer(ui, |ui| {
                                 if cancel(ui) {
@@ -364,8 +367,10 @@ impl SyncDialog {
                 }
                 State::Preview(plan) => {
                     let plan = plan.clone();
-                    self.policy_picker(ui, &mut action, true);
-                    self.preview(ui, &plan);
+                    widgets::dialog_body(ui, dialog_id, |ui| {
+                        self.policy_picker(ui, &mut action, true);
+                        self.preview(ui, &plan);
+                    });
                     widgets::dialog_footer(ui, |ui| {
                         let apply = ui.add_enabled_ui(plan.changes() > 0, |ui| {
                             apply_button(ui, tr("folder_sync.apply"), plan.deletions() > 0)

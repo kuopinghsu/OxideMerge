@@ -346,6 +346,23 @@ mod tests {
         }
     }
 
+    /// winit draws the title bar on GNOME with Wayland. The copy of its library in `vendor/` finds
+    /// a font for the characters that GNOME's title font lacks: the arrow, and Chinese, Japanese
+    /// and Korean names. An update of winit can bring back the original without an error.
+    #[test]
+    fn the_title_bar_is_drawn_by_the_patched_library() {
+        let lock = include_str!("../../Cargo.lock").replace("\r\n", "\n");
+        let entry = lock
+            .split("[[package]]")
+            .find(|p| p.contains("name = \"sctk-adwaita\""))
+            .expect("sctk-adwaita in Cargo.lock");
+        assert!(
+            !entry.contains("source = ") && lock.matches("name = \"sctk-adwaita\"").count() == 1,
+            "winit no longer uses vendor/sctk-adwaita: see \"Patched title bar library\" in \
+             docs/development.md\n{entry}"
+        );
+    }
+
     #[test]
     fn titles_of_the_proposed_examples() {
         let unsaved = {

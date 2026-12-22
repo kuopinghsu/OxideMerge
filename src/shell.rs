@@ -869,7 +869,7 @@ mod imp {
 
     fn digest(bytes: &[u8]) -> String {
         use sha2::Digest;
-        format!("{:x}", sha2::Sha256::digest(bytes))
+        crate::core::fsutil::hex(&sha2::Sha256::digest(bytes))
     }
 
     /// Whether the icon is one registering wrote, or is gone since. The mark holds a digest a
@@ -1124,7 +1124,7 @@ mod tests {
         std::fs::write(&icon, b"old logo").unwrap();
         std::fs::write(
             d.join("oxidemerge/shell-icon.sha256"),
-            format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"old logo")),
+            crate::core::fsutil::hex(&<sha2::Sha256 as sha2::Digest>::digest(b"old logo")),
         )
         .unwrap();
         register();
@@ -1143,8 +1143,8 @@ mod tests {
 
         // Stopped between marking and writing, or before the mark lost the old digest.
         let mark = d.join("oxidemerge/shell-icon.sha256");
-        let old = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"old logo"));
-        let new = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(logo));
+        let old = crate::core::fsutil::hex(&<sha2::Sha256 as sha2::Digest>::digest(b"old logo"));
+        let new = crate::core::fsutil::hex(&<sha2::Sha256 as sha2::Digest>::digest(logo));
         for left in [&b"old logo"[..], logo] {
             std::fs::create_dir_all(icon.parent().unwrap()).unwrap();
             std::fs::create_dir_all(mark.parent().unwrap()).unwrap();

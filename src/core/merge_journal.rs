@@ -16,10 +16,11 @@
 //! while it is still running, not from this journal.
 
 use super::folder_sync::ObjectId;
+use super::fsutil::hex;
 use crate::i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -115,24 +116,11 @@ pub struct Change {
 /// The SHA-256 of the file at `path`, without following a symbolic link there.
 fn file_sha256(path: &Path) -> std::io::Result<String> {
     let mut file = super::fsutil::open_regular(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex(&hasher.finalize()))
+    Ok(hex(&super::fsutil::sha256_of(&mut file)?))
 }
 
 pub fn bytes_sha256(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// What `path` holds now.

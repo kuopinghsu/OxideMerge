@@ -146,7 +146,7 @@ impl ThemeEditor {
             // than the taller control growing only downward.
             ui.set_min_height(widgets::segmented_height());
             ui.spacing_mut().item_spacing.x = f32::from(theme::space::SM);
-            ui.label(
+            let caption = ui.label(
                 RichText::new(tr("theme.name")).font(FontId::proportional(theme::size::control())),
             );
             let slot = ui.scope_id().with("theme_appearance_w");
@@ -164,6 +164,7 @@ impl ThemeEditor {
                         .min_size(Vec2::new(0.0, widgets::segmented_height()))
                         .align(egui::Align2::LEFT_CENTER),
                 )
+                .labelled_by(caption.id)
                 .changed();
             if changed {
                 let name = theme.name.clone();
@@ -384,7 +385,10 @@ impl ThemeEditor {
                         }
                     }
                 });
-            let list = shown.response.on_hover_text(tr("theme.presets_tip"));
+            let list = shown
+                .response
+                .accessible_name(tr("theme.presets"))
+                .on_hover_text(tr("theme.presets_tip"));
             if list.clicked() {
                 // Opened: files put in the folder since show.
                 self.refresh_folder();
@@ -645,7 +649,9 @@ impl ThemeEditor {
                         // Wide enough for `#RRGGBBAA`; as tall as the color button.
                         let hex_w = ui.fonts_mut(|f| f.glyph_width(mono, '0')) * 9.0
                             + f32::from(theme::space::MD) * 2.0;
-                        let r = ui.add_sized([hex_w, ui.spacing().interact_size.y], edit);
+                        let r = ui
+                            .add_sized([hex_w, ui.spacing().interact_size.y], edit)
+                            .accessible_name(names(section, key).0);
                         if r.has_focus() {
                             if r.changed() {
                                 if let Some(c) = theme_file::parse_color(text.trim()) {

@@ -283,7 +283,7 @@ pub(crate) fn verified_plain_docs(
         if item.size[i] != Some(bytes.len() as u64)
             || bytes.len() as u64 > LIMIT
             || item.byte_sha256[i].as_deref()
-                != Some(format!("{:x}", Sha256::digest(&bytes)).as_str())
+                != Some(super::fsutil::hex(&Sha256::digest(&bytes)).as_str())
             || super::text::looks_binary(&bytes)
         {
             return None;

@@ -537,6 +537,139 @@ fn binary_files_report_the_ranges_that_differ() {
     assert_eq!(same.code, 0);
 }
 
+/// Images are compared by their pixels, as in the window, unless another way is asked for.
+#[test]
+fn images_are_compared_by_their_pixels() {
+    let d = tmp();
+    let d = d.path();
+    let oxidemerge = |d, args: &[&str]| oxidemerge(d, &[&["--lang", "en"], args].concat());
+    let plain = image::RgbImage::from_pixel(64, 48, image::Rgb([10, 20, 30]));
+    let mut marked = plain.clone();
+    for (x, y) in (10..20).flat_map(|x| (5..9).map(move |y| (x, y))) {
+        marked.put_pixel(x, y, image::Rgb([200, 0, 0]));
+    }
+    plain.save(d.join("a.png")).unwrap();
+    plain.save(d.join("a.bmp")).unwrap();
+    marked.save(d.join("b.png")).unwrap();
+    image::RgbImage::from_pixel(128, 96, image::Rgb([10, 20, 30]))
+        .save(d.join("large.png"))
+        .unwrap();
+
+    for args in [&["--cli"][..], &["--cli", "-t", "image"]] {
+        let run = oxidemerge(d, &[args, &["a.png", "b.png"]].concat());
+        assert_eq!(run.code, 1, "{}", run.stderr);
+        assert_eq!(
+            run.stdout,
+            "40 different pixels (1.302%), 1 regions\nAdded: 10×4 @ 10, 5 · 40 px\n"
+        );
+        // Another format with the same pixels.
+        let run = oxidemerge(d, &[args, &["a.png", "a.bmp"]].concat());
+        assert_eq!(run.code, 0, "{}", run.stdout);
+        assert_eq!(run.stdout, "The images are identical\n");
+        assert!(run.stderr.contains("the files are not"), "{}", run.stderr);
+    }
+    let run = oxidemerge(d, &["--cli", "a.png", "b.png", "a.bmp"]);
+    assert_eq!(run.code, 1);
+    assert!(run.stdout.starts_with("40 different"), "{}", run.stdout);
+
+    // The same picture in another size is not the same image.
+    let run = oxidemerge(d, &["--cli", "a.png", "large.png"]);
+    assert_eq!((run.code, run.stdout.as_str()), (1, "64×48 ↔ 128×96\n"));
+
+    // The bytes, when they are asked for, and an image with another file as before.
+    let run = oxidemerge(d, &["--cli", "-t", "binary", "a.png", "a.bmp"]);
+    assert_eq!(run.code, 1);
+    assert!(run.stdout.contains("0x00000000-"), "{}", run.stdout);
+    files(
+        d,
+        &[("t.txt", "text\n"), ("bad.png", "x"), ("worse.png", "y")],
+    );
+    for args in [["a.png", "t.txt"], ["-ttext", "a.png"]] {
+        let run = oxidemerge(d, &[&["--cli", "b.png"][..], &args].concat());
+        assert_eq!(run.code, 1);
+        assert!(!run.stdout.contains("pixels"), "{}", run.stdout);
+    }
+
+    // No report or patch of images: it is said, and no file is left.
+    let out = ["--report", "r.html", "--patch", "p.diff"];
+    let run = oxidemerge(d, &[&["a.png", "b.png"][..], &out].concat());
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("--report is not written"));
+    assert!(run.stderr.contains("--patch is not written"));
+    assert!(!d.join("r.html").exists() && !d.join("p.diff").exists());
+
+    // A file that is an image only by its name: its bytes tell whether it differs.
+    let run = oxidemerge(d, &["--cli", "bad.png", "worse.png"]);
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("bad.png"), "{}", run.stderr);
+    assert!(run.stdout.contains("0x00000000-0x00000000 differ"));
+    let run = oxidemerge(d, &["--cli", "bad.png", "bad.png"]);
+    assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+    let run = oxidemerge(d, &["--cli", "-t", "image", "bad.png", "worse.png"]);
+    assert_eq!(run.code, 2);
+    let run = oxidemerge(d, &["--cli", "a.png", "missing.png"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stderr.contains("missing.png"), "{}", run.stderr);
+
+    // A job goes by the same rules.
+    files(
+        d,
+        &[(
+            "a.oxjob",
+            r#"{"version": 1, "jobs": [
+                {"name": "same", "kind": "compare", "left": "a.png", "right": "a.bmp"},
+                {"name": "changed", "kind": "compare", "left": "a.png", "right": "b.png"}]}"#,
+        )],
+    );
+    let job = oxidemerge(d, &["--job", "a.oxjob"]);
+    let summary: serde_json::Value = serde_json::from_str(&job.stdout).unwrap();
+    assert_eq!(summary["jobs"][0]["exit_code"], 0, "{summary}");
+    assert_eq!(summary["jobs"][1]["exit_code"], 1, "{summary}");
+}
+
+/// A plugin set up to read images as text goes before the comparison of their pixels.
+#[cfg(unix)]
+#[test]
+fn images_that_a_plugin_reads_are_compared_as_its_text() {
+    let d = tmp();
+    let d = d.path();
+    files(
+        d,
+        &[
+            ("a.png", "one\n"),
+            ("b.png", "two\n"),
+            (
+                ".config/config.json",
+                r#"{"unpackers": [{"enabled": true, "pattern": "*.png", "command": "cat ${file}"}]}"#,
+            ),
+        ],
+    );
+    let run = oxidemerge(d, &["--cli", "a.png", "b.png"]);
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(run.stdout.contains("-one") && run.stdout.contains("+two"));
+    let run = oxidemerge(d, &["--cli", "-t", "image", "a.png", "b.png"]);
+    assert_eq!(run.code, 2, "{}", run.stdout);
+    // It reads only one of these: its text is not set against the bytes of the other.
+    let image = image::RgbImage::new(4, 4);
+    image.save(d.join("c.png")).unwrap();
+    image.save(d.join("c.bmp")).unwrap();
+    let run = oxidemerge(d, &["--cli", "c.png", "c.bmp"]);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+}
+
+/// How different two pixels must be is set in Options, for the console too.
+#[test]
+fn images_compare_with_the_color_threshold_of_the_settings() {
+    let d = tmp();
+    let d = d.path();
+    let image = |red| image::RgbImage::from_pixel(8, 8, image::Rgb([red, 0, 0]));
+    image(100).save(d.join("a.png")).unwrap();
+    image(103).save(d.join("b.png")).unwrap();
+    assert_eq!(oxidemerge(d, &["--cli", "a.png", "b.png"]).code, 1);
+    files(d, &[(".config/config.json", r#"{"image_threshold": 5}"#)]);
+    assert_eq!(oxidemerge(d, &["--cli", "a.png", "b.png"]).code, 0);
+}
+
 #[test]
 fn web_pages_compare_their_visible_text() {
     let d = tmp();
@@ -3251,27 +3384,132 @@ fn version_control_tools_keep_a_draft_unresolved_and_take_a_finished_merge() {
     }
 }
 
+/// The samples compare as `samples/README.md` says, for the results that the command line can
+/// give: each sentence below stands there, and its result is checked with the files themselves.
+/// Change the sentence, the sample and the result here together. Tests of the window check the
+/// table, rules and folder samples (`src/ui/guide_workflow_tests.rs`).
+#[test]
+fn samples_compare_as_their_readme_says() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    let page = read(samples.join("README.md"))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let d = tmp();
+    // The exit code, and the lines removed and added.
+    let compare = |file: &str, options: &[&str]| {
+        let sides = ["left", "right"].map(|s| samples.join(s).join(file).display().to_string());
+        let mut args = vec!["--cli", &sides[0], &sides[1]];
+        args.extend(options);
+        let run = oxidemerge(d.path(), &args);
+        assert!(run.code < 2, "{file}: {}", run.stderr);
+        let lines = |mark: char, header: &str| -> Vec<String> {
+            run.stdout
+                .lines()
+                .filter(|l| l.starts_with(mark) && !l.starts_with(header))
+                .map(|l| l[1..].trim().to_string())
+                .collect()
+        };
+        (run.code, lines('-', "--- "), lines('+', "+++ "))
+    };
+    let says = |sentence: &str| {
+        assert!(
+            page.contains(sentence),
+            "samples/README.md no longer says: {sentence}"
+        );
+    };
+    let differ =
+        |file: &str| assert_eq!(compare(file, &[]).0, 1, "{file} is the same on both sides");
+    let equal = |file: &str, options: &[&str]| {
+        let (code, removed, added) = compare(file, options);
+        assert_eq!(code, 0, "{file} {options:?}: {removed:?} {added:?}");
+    };
+
+    says("With **Ignore comment changes** and **Whitespace: Ignore all** the files compare equal.");
+    differ("src/queue.c");
+    equal("src/queue.c", &["--ignore-comments", "--ignore-ws", "all"]);
+
+    says("With **Format JSON and XML before comparing** (`--prettify`) only the two changed values remain.");
+    let (_, removed, added) = compare("config/app.json", &["--prettify"]);
+    assert_eq!(removed, [r#""export": false,"#, r#""timeout_s": 30"#]);
+    assert_eq!(added, [r#""export": true,"#, r#""timeout_s": 45"#]);
+
+    says("The same for XML: formatted, only the added `<column>` remains.");
+    let (_, removed, added) = compare("config/layout.xml", &["--prettify"]);
+    assert_eq!(
+        (removed.len(), added.len()),
+        (0, 1),
+        "{removed:?} {added:?}"
+    );
+    assert!(added[0].starts_with("<column "), "{added:?}");
+
+    says("2,000 lines with a few scattered changes");
+    assert_eq!(
+        read(samples.join("left/logs/large.log")).lines().count(),
+        2000
+    );
+    let (_, removed, added) = compare("logs/large.log", &[]);
+    assert!(
+        (3..=20).contains(&removed.len().max(added.len())),
+        "{removed:?} {added:?}"
+    );
+
+    says("equal with **Ignore case**, **Ignore numbers** and **Ignore blank lines**");
+    differ("text/case-and-numbers.txt");
+    equal(
+        "text/case-and-numbers.txt",
+        &["--ignore-case", "--ignore-numbers", "--ignore-blank"],
+    );
+
+    says("The same text with Windows (CRLF) and Unix (LF) line endings. It compares equal by default");
+    says("The same text in ISO-8859-1 and in UTF-8 with a byte order mark. It compares equal by default");
+    for file in ["text/line-endings.txt", "text/encoding.txt"] {
+        let [a, b] = ["left", "right"].map(|s| std::fs::read(samples.join(s).join(file)).unwrap());
+        assert_ne!(a, b, "{file} has the same bytes on both sides");
+        equal(file, &[]);
+    }
+
+    says("`left_conflict.txt` and `right_conflict.txt` change the same line of `base.txt` in two ways");
+    let three = ["left_conflict.txt", "base.txt", "right_conflict.txt"]
+        .map(|f| samples.join("three").join(f).display().to_string());
+    let run = oxidemerge(d.path(), &["--cli", &three[0], &three[1], &three[2]]);
+    assert_eq!(
+        (run.code, run.stdout.lines().count()),
+        (1, 1),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("4-4"), "{}", run.stdout);
+}
+
 /// The script for continuous integration in both user guides, run as they say, with
 /// `oxidemerge` on `PATH` the program built for these tests: `0` for identical folders, `1` with
-/// the report written for different ones, and `2` when a folder is missing.
-#[cfg(unix)]
+/// the report written for different ones, and `2` when a folder is missing. On Windows, the one
+/// for PowerShell, in the PowerShell 5.1 every Windows has. A debug build has a console there, so
+/// this does not see a missing pipe: PowerShell waits for such a program anyway.
 #[test]
 fn the_user_guides_ci_script_tells_identical_different_and_failed_apart() {
+    let (open, first, name) = if cfg!(windows) {
+        ("[source,powershell]\n----\n", "param(", "ci.ps1")
+    } else {
+        ("[source,sh]\n----\n", "#!/bin/sh\n", "ci.sh")
+    };
     for guide in ["docs/user-guide.adoc", "docs/user-guide.zh-TW.adoc"] {
         let text = read(Path::new(env!("CARGO_MANIFEST_DIR")).join(guide)).replace("\r\n", "\n");
-        let open = "[source,sh]\n----\n";
         let start = text
-            .find(&format!("{open}#!/bin/sh\n"))
-            .unwrap_or_else(|| panic!("{guide} has no /bin/sh script"))
+            .find(&format!("{open}{first}"))
+            .unwrap_or_else(|| panic!("{guide} has no script that starts with {first}"))
             + open.len();
         let end = text[start..].find("\n----\n").unwrap() + 1;
+        let script = &text[start..start + end];
         let d = tmp();
         let d = d.path();
-        let bin = d.join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_oxidemerge"), bin.join("oxidemerge"))
+        let bin = Path::new(env!("CARGO_BIN_EXE_oxidemerge"))
+            .parent()
             .unwrap();
-        std::fs::write(d.join("ci.sh"), &text[start..start + end]).unwrap();
+        // The byte order mark is for PowerShell 5.1, as the guides say.
+        let mark = if cfg!(windows) { "\u{feff}" } else { "" };
+        std::fs::write(d.join(name), format!("{mark}{script}")).unwrap();
         files(
             d,
             &[
@@ -3280,15 +3518,24 @@ fn the_user_guides_ci_script_tells_identical_different_and_failed_apart() {
                 ("changed/a.txt", "two\n"),
             ],
         );
-        let path = format!(
-            "{}:{}",
-            bin.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
+        let old = std::env::var_os("PATH").unwrap_or_default();
+        let path = [bin.to_path_buf()]
+            .into_iter()
+            .chain(std::env::split_paths(&old));
+        let path = std::env::join_paths(path).unwrap();
         let run = |folder: &str| {
             let _ = std::fs::remove_file(d.join("diff.html"));
-            let out = Command::new("/bin/sh")
-                .args(["ci.sh", folder])
+            let (shell, options): (_, &[&str]) = if cfg!(windows) {
+                (
+                    "powershell.exe",
+                    &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
+                )
+            } else {
+                ("/bin/sh", &[])
+            };
+            let out = Command::new(shell)
+                .args(options)
+                .args([name, folder])
                 .current_dir(d)
                 .env("PATH", &path)
                 .env_remove("OXIDEMERGE_CONFIG_DIR")

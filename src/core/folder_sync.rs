@@ -353,7 +353,7 @@ fn link_hash(target: &Path) -> Option<String> {
     let mut h = Sha256::new();
     h.update(b"symlink\0");
     h.update(text.as_bytes());
-    Some(format!("{:x}", h.finalize()))
+    Some(super::fsutil::hex(&h.finalize()))
 }
 
 /// The target of the link `path`, refused unless it is still the planned `expected` one.
@@ -496,7 +496,7 @@ fn copy_hashing(
         hash.update(&buffer[..count]);
         to.write_all(&buffer[..count])?;
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(super::fsutil::hex(&hash.finalize()))
 }
 
 /// A file's identity, size, and time must still match just before it is overwritten.
@@ -4217,8 +4217,8 @@ fn undone_in_removed_folder(
 fn directory_receipt(journal: &Path, rel: &str) -> PathBuf {
     use sha2::Digest;
     journal.join(format!(
-        "restored-dir-{:x}.json",
-        Sha256::digest(rel.as_bytes())
+        "restored-dir-{}.json",
+        super::fsutil::hex(&Sha256::digest(rel.as_bytes()))
     ))
 }
 
@@ -8494,7 +8494,7 @@ mod tests {
         std::fs::write(f.roots[1].join("big.bin"), &big).unwrap();
         let items = scan(&f.roots);
         use sha2::Digest;
-        let want = format!("{:x}", sha2::Sha256::digest(text));
+        let want = crate::core::fsutil::hex(&sha2::Sha256::digest(text));
         let small = items.iter().find(|it| it.name == "a.txt").unwrap();
         assert_eq!(small.byte_sha256[0].as_deref(), Some(want.as_str()));
         assert_eq!(small.byte_sha256[0], small.byte_sha256[1]);

@@ -95,9 +95,14 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Ve
     })
 }
 
+/// The first line that says something: p4 puts the reason it cannot reach a server under a
+/// line of its own, `Perforce client error:`.
 fn first_line(text: &str) -> String {
     text.lines()
-        .find(|l| !l.trim().is_empty())
+        .find(|l| {
+            let l = l.trim();
+            !l.is_empty() && !matches!(l, "Perforce client error:" | "Perforce server error:")
+        })
         .unwrap_or(text)
         .trim()
         .to_string()
@@ -105,8 +110,21 @@ fn first_line(text: &str) -> String {
 
 /// Empty stderr, or a listing that simply found nothing.
 fn stderr_ok(stderr: &str) -> bool {
-    let t = stderr.trim();
-    t.is_empty() || t.contains("no such file") || t.contains("not in label")
+    stderr.trim().is_empty() || nothing_there(stderr)
+}
+
+/// Whether p4 says that a path has no file at a revision: a file added after a changelist or
+/// a date is told apart from one never there. A file revision past the last, such as `#9`, is
+/// not among them: that revision does not exist.
+fn nothing_there(text: &str) -> bool {
+    [
+        "no such file",
+        "not in label",
+        "no file(s) at that changelist number",
+        "no file(s) as of that date",
+    ]
+    .iter()
+    .any(|said| text.contains(said))
 }
 
 fn explain(e: anyhow::Error) -> anyhow::Error {
@@ -115,6 +133,10 @@ fn explain(e: anyhow::Error) -> anyhow::Error {
         e.context("Perforce: not signed in to the server (run p4 login)")
     } else if text.contains("Connect to server failed") || text.contains("TCP connect") {
         e.context("Perforce: the server could not be reached")
+    } else if text.contains("The authenticity of") {
+        // p4's own first line ends in the middle of a sentence. A key that changed is another
+        // message, which is shown as it is: trusting that one needs a second thought.
+        anyhow::anyhow!("Perforce: the server's key is not trusted yet (run p4 trust)")
     } else {
         e
     }
@@ -202,6 +224,14 @@ pub fn is_depot_path(path: &Path) -> bool {
     {
         depot
     }
+}
+
+/// The last name of a depot path, as written on disk. Windows takes `//depot/proj` for a
+/// share of a network server, which has no file name.
+pub fn depot_name(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let last = text.trim_end_matches('/').rsplit('/').next();
+    unescape(last.unwrap_or_default())
 }
 
 /// A depot filespec: each name escaped, and `/...` on a folder.
@@ -412,14 +442,24 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
     let suffix = rev_suffix(rev)?;
     let dir = work_dir(path);
     let depot = is_depot_path(path);
-    let name = path
-        .file_name()
-        .map(|n| unescape(&n.to_string_lossy()))
-        .unwrap_or_else(|| "depot".into());
+    let name = if depot {
+        depot_name(path)
+    } else {
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    // One that cannot be a name here, such as `a*b` on Windows, must not lead elsewhere.
+    let name = if safe_name(&name) {
+        name
+    } else {
+        "depot".into()
+    };
     let temp = tempfile::Builder::new()
         .prefix("oxidemerge-p4-")
         .tempdir()?;
     let copy = temp.path().join(&name);
+    let printed = temp.path().join(".p4-print");
     let mut skipped = Vec::new();
     if !folder {
         let file = if depot {
@@ -442,6 +482,7 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
         print(
             &dir,
             &print_spec(&listed, &file_rev, &suffix),
+            &printed,
             &copy,
             cancel,
         )?;
@@ -532,7 +573,8 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
             std::fs::create_dir_all(parent)?;
         }
         // The very revision listed, so a change submitted meanwhile is not mixed in.
-        print(&dir, &print_spec(&file, &file_rev, &suffix), &dest, cancel)?;
+        let spec = print_spec(&file, &file_rev, &suffix);
+        print(&dir, &spec, &printed, &dest, cancel)?;
         count += 1;
         bytes += std::fs::symlink_metadata(&dest).map_or(0, |m| m.len());
         if count > MAX_FILES || bytes > MAX_BYTES {
@@ -572,8 +614,7 @@ fn files(dir: &Path, spec: &str, cancel: &AtomicBool) -> Result<Vec<(String, Str
     let out = match run(dir, &["-ztag", "files", spec], cancel) {
         Ok(out) => out,
         Err(e) => {
-            let text = format!("{e:#}");
-            if text.contains("no such file") || text.contains("not in label") {
+            if nothing_there(&format!("{e:#}")) {
                 return Ok(Vec::new());
             }
             return Err(e);
@@ -592,11 +633,13 @@ fn files(dir: &Path, spec: &str, cancel: &AtomicBool) -> Result<Vec<(String, Str
 /// Writes the file of `spec` to `dest` with `p4 print -o`, which keeps the depot type:
 /// a symlink is a real link, a `utf16` file stays UTF-16, and `+x` is kept. Stdout would
 /// turn those into UTF-8 text. Bounded like the other systems' exports.
-fn print(dir: &Path, spec: &str, dest: &Path, cancel: &AtomicBool) -> Result<()> {
-    // `-o` is a filespec: `@ # * %` in the destination must be escaped or p4 reads
-    // them as a revision, a wildcard, or an escape.
-    let dest_arg = escape(&dest.display().to_string());
-    let mut cmd = command(dir, &["print", "-q", "-o", &dest_arg, spec]);
+///
+/// p4 writes to `printed`, which is then moved to `dest`. It takes the name after `-o` as it
+/// is, without the escapes of a filespec, but still reads `*`, `...` and `%%1` in it as
+/// wildcards, so not every name a depot has can be given there.
+fn print(dir: &Path, spec: &str, printed: &Path, dest: &Path, cancel: &AtomicBool) -> Result<()> {
+    let printed_arg = printed.display().to_string();
+    let mut cmd = command(dir, &["print", "-q", "-o", &printed_arg, spec]);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -610,13 +653,13 @@ fn print(dir: &Path, spec: &str, dest: &Path, cancel: &AtomicBool) -> Result<()>
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = remove_written(dest);
+            let _ = remove_written(printed);
             bail!("p4 was stopped");
         }
-        if std::fs::symlink_metadata(dest).is_ok_and(|m| m.len() > MAX_BYTES) {
+        if std::fs::symlink_metadata(printed).is_ok_and(|m| m.len() > MAX_BYTES) {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = remove_written(dest);
+            let _ = remove_written(printed);
             bail!(
                 "stopped after {} GB; export a smaller revision or folder",
                 MAX_BYTES >> 30
@@ -630,7 +673,7 @@ fn print(dir: &Path, spec: &str, dest: &Path, cancel: &AtomicBool) -> Result<()>
     let _ = stdout.join();
     let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
     if !status.success() || !stderr.trim().is_empty() {
-        let _ = remove_written(dest);
+        let _ = remove_written(printed);
     }
     if !status.success() {
         bail!("{}: {}", spec, first_line(&stderr));
@@ -638,16 +681,17 @@ fn print(dir: &Path, spec: &str, dest: &Path, cancel: &AtomicBool) -> Result<()>
     if !stderr.trim().is_empty() {
         bail!("{}: {}", spec, first_line(&stderr));
     }
-    let written = std::fs::symlink_metadata(dest)
+    let written = std::fs::symlink_metadata(printed)
         .with_context(|| dest.display().to_string())?
         .len();
     if written > MAX_BYTES {
-        let _ = remove_written(dest);
+        let _ = remove_written(printed);
         bail!(
             "stopped after {} GB; export a smaller revision or folder",
             MAX_BYTES >> 30
         );
     }
+    std::fs::rename(printed, dest).with_context(|| dest.display().to_string())?;
     Ok(())
 }
 
@@ -675,6 +719,20 @@ fn as_file_text(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows sees a server and its share in the first two names, not a file name.
+    #[test]
+    fn a_depot_path_is_named_after_its_last_folder_on_every_system() {
+        for (path, name) in [
+            ("//depot/proj", "proj"),
+            ("//depot/proj/", "proj"),
+            ("//depot/proj/sub", "sub"),
+            ("//depot/x%40y", "x@y"),
+            ("//depot", "depot"),
+        ] {
+            assert_eq!(depot_name(Path::new(path)), name, "{path}");
+        }
+    }
 
     #[test]
     fn revisions_are_written_as_perforce_reads_them() {

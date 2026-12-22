@@ -6,6 +6,12 @@ description = "OxideMerge - a cross-platform differencing and merging tool for W
 license = "MIT"
 repository = "https://github.com/kuopinghsu/OxideMerge"
 
+# The root package alone is built and tested, unless `-p oxidemerge-launcher` asks for
+# `oxidemerge.com`, the small program of the Windows packages that waits for this one.
+[workspace]
+members = ["launcher"]
+default-members = ["."]
+
 [[bin]]
 name = "oxidemerge"
 path = "src/main.rs"
@@ -45,7 +51,9 @@ toml = { version = "1.1", default-features = false, features = ["std", "parse"] 
 yaml-rust = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }
-sha2 = "0.10"
+# 0.11 uses the SHA-256 instructions of Arm processors too; 0.10 used only those of x86, which made
+# folder merges of large files 8 times slower on a Mac (docs/benchmarks.md).
+sha2 = "0.11"
 # Already built for egui; its `HashTable` lets line interning store 4-byte ids alone.
 hashbrown = { version = "0.17", default-features = false }
 aho-corasick = "1"
@@ -90,10 +98,13 @@ libc = "0.2"
 # glibc and the Windows system allocator are slow for the many small strings a
 # compare builds (a line, a table cell, a key). Linux and Windows use mimalloc.
 mimalloc = { version = "0.1.52", default-features = false }
+raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-raw-window-handle = "0.6"
-winit = { version = "0.30", default-features = false, features = ["x11"] }
+# GNOME gives a Wayland window no title bar. `wayland-csd-adwaita` draws one in GNOME's style, with
+# the window's title; without it winit draws a bare dark strip.
+# `[patch.crates-io]` below replaces the crate that does it.
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland-csd-adwaita"] }
 x11-dl = "2.21"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -104,6 +115,13 @@ objc2-foundation = { version = "0.2", default-features = false, features = ["std
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# The title bar library with one change: a character the title font lacks, such as a Chinese one, is
+# drawn with another font instead of an empty box. Its `crossfont` feature does the same but links
+# Fontconfig, and without that library not even the command line would start. See "Patched title bar
+# library" in docs/development.md.
+[patch.crates-io]
+sctk-adwaita = { path = "vendor/sctk-adwaita" }
 
 [dev-dependencies]
 # An xz coder of its own, so that tests check `.tar.xz` files against another one.

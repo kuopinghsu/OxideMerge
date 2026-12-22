@@ -13,6 +13,7 @@ Tick what this change needed, or write "none" and why.
 - [ ] The supported formats pages, the analysis guide or `SECURITY.md`, if they own what changed
 - [ ] A dated review note in the feature comparison, if a rating could change
 - [ ] The row of each capability the README names that changed, in `docs/feature-evidence.md`
+- [ ] The samples, and every result the documents give for them, if one changed
 - [ ] The pictures the change makes wrong, in `docs/images/en/` and `docs/images/zh-TW/`
 - [ ] Tests for the change
 

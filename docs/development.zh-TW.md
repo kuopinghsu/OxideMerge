@@ -109,6 +109,29 @@ macOS 與 Linux 的程式位於 `target/release/oxidemerge`，Windows 則為
 DejaVu Sans 字型。指令碼會自動下載所需的 Noto Sans CJK 字型。使用 Docker 的目標會在容器內提供
 這些相依套件。
 
+### Windows 啟動器
+
+Windows 的發行版本會開啟視窗，而 PowerShell 與 `cmd` 提示字元不會等待這類程式。`oxidemerge.com` 來自
+`launcher/` 中的套件 `oxidemerge-launcher`，是它們會先找到（`PATHEXT` 中 `.COM` 排在 `.EXE` 之前）並會
+等待的主控台程式。它以相同的參數啟動旁邊的 `oxidemerge.exe`，並以相同的結束代碼結束。
+
+Cargo 無法將程式命名為 `.com`，因此在 Windows 上，`make release`、`make opt-size`、`make install` 與
+`make dist` 會建置 `oxidemerge-launcher.exe`，再複製成該名稱；單獨執行 `cargo build` 則不會。偵錯版本本身
+就有主控台，不需要啟動器。
+
+- 參數由 `oxidemerge.exe` 解析，因此新增選項時不必修改啟動器。視窗開啟後，它會設定啟動器在
+  `OXIDEMERGE_LAUNCHER` 中指定的事件（`src/console.rs`）；合併則不會，因為呼叫它的程式需要結束代碼。
+- 之後，啟動器只在命令殼層原本就不會等待 `oxidemerge.exe` 時結束：由 PowerShell 啟動，或 `cmd` 的主控台標題
+  結尾是這個命令，而不是批次檔的名稱。無法判斷時一律等待，因為批次檔或其他程式接著可能會讀取或刪除檔案。
+- 視窗開啟後，`oxidemerge.exe` 會離開主控台，因此在提示字元按 `Ctrl+C` 或關閉終端機時，不會一併結束它。
+
+`cargo test -p oxidemerge-launcher` 會執行測試，其中大多只在 Windows 上執行。在 `make release` 之後，
+下列命令會從 PowerShell 與 `cmd` 執行 OxideMerge；CI 會對 Windows 套件執行這兩者：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/launcher-smoke.ps1 target/release
+```
+
 ## 結果的命名方式
 
 凡是可能不是單純成功的功能，都要回報它屬於七種結果中的哪一種。`core::problem::Problem`
@@ -142,6 +165,9 @@ DejaVu Sans 字型。指令碼會自動下載所需的 Noto Sans CJK 字型。�
   中的隨機測試也會產生差異、合併與修補案例進行驗證。
 - **介面操作：** 在沒有顯示器的情況下操作實際的檢視畫面，涵蓋選單、編輯、拖放檔案與儲存結果。
   視窗測試失敗時，會將詳細資訊寫入 `target/gui-tests/<test>.txt`。
+  畫面上若有欄位、清單或核取方塊沒有供螢幕閱讀器使用的名稱，任何視窗測試都會失敗：旁邊有標題時請用
+  `labelled_by`，沒有標題時請用 `accessible_name`；欄位的內容、提示文字與工具提示都不算名稱。
+  沒有標題的核取方塊請用 `widgets::bare_checkbox`，並傳入名稱。
 - **命令列行為：** `tests/cli.rs` 中的測試會執行程式，檢查結束代碼、報告、修補檔與錯誤訊息。
 
 測試使用獨立的設定資料夾，不會變更您的設定。其他不應影響設定的測試，也可以將 `OXIDEMERGE_CONFIG_DIR`
@@ -150,7 +176,7 @@ DejaVu Sans 字型。指令碼會自動下載所需的 Noto Sans CJK 字型。�
 版本控制的測試會使用實際的程式：Git、Subversion 的 `svn` 與 `svnadmin`，以及 Mercurial 的 `hg`。
 找不到 Subversion 或 Mercurial 時，相關測試會印出已略過並視為通過，因此請先安裝它們再執行這些測試。
 持續整合工作流程不會安裝 Subversion 或 Mercurial，只有執行環境本身已有時才會執行；
-[Docker 測試環境](#docker-測試環境)則兩者都會安裝。Perforce 沒有自動化測試。
+[Docker 測試環境](#docker-測試環境)則兩者都會安裝。Perforce 只以模擬的 `p4` 測試；沒有測試會啟動真正的伺服器。
 
 ### 已保存的報告
 
@@ -201,7 +227,8 @@ cargo test --locked i18n::
   檔案；每個 `#fragment` 也都指向該檔案中的標題或錨點（Markdown 依 GitHub 產生標題片段的方式，
   AsciiDoc 則看明確定義的錨點）。指向 `{repo-url}/blob/main/…` 或
   `https://github.com/kuopinghsu/OxideMerge/blob/main/…` 的連結，會當作它所指的本機檔案檢查。
-  每份 AsciiDoc 文件中的每個錨點只能定義一次；
+  每份 AsciiDoc 文件中的每個錨點只能定義一次；附有連結文字的網址，前面必須是空格或 ASCII 標點符號，
+  若緊接在全形字元之後，頁面會直接顯示網址，而不是連結；
 - 兩份使用者指南的 `:revnumber:` 都是 `Cargo.toml` 中的版本，且 `CHANGELOG.md` 有該版本的段落；
 - 每個 JSON 範例都符合它所示範的格式：程式能無誤讀取的工作檔或比較規則檔、能匯入的佈景主題檔，或
   `--job` 與 `--merge-recover` 的輸出，且不含程式不會寫出的鍵。範例前註明是範例檔
@@ -209,15 +236,30 @@ cargo test --locked i18n::
 - 文件中提到的每個 `--選項` 都是本程式的選項，或測試中列出的其他程式的選項（Git、Subversion、cargo 等）；
   `--help` 顯示的每個選項，兩份使用者指南都有說明。`CHANGELOG.md` 只讀取 `Cargo.toml` 中版本的段落，
   因為較舊的段落記載的是當時的選項名稱；
+- 在使用者指南的選項表格中，每個選項的值名稱與 `--help` 相同（`--report <FILE>`），開關選項不帶值，
+  有預設值的選項，其說明會寫出預設值；
+- 支援的格式頁面列出的副檔名與程式實際使用的完全相同，包括哪些有「格式化」檢視、哪些是已簽章的套件；
+  「可試用的範例」中的每一組檔案都會如頁面所述開啟；各影像格式的儲存方式，以及各種文件是否納入註解與
+  註腳，也與頁面相符。讀我檔案、功能比較與指南中關於檔案類型的各章，不會提到其他副檔名；
 - 兩份使用者指南以相同的順序顯示相同的圖片，各自取自該語言的資料夾；`docs/images/en/` 與
-  `docs/images/zh-TW/` 中的每張圖片都有顯示，且都是 `scripts/doc-screenshots.sh` 會拍攝的圖片，或三張以手動
-  拍攝的 P4V 圖片；兩份讀我檔案顯示相同的圖片；
+  `docs/images/zh-TW/` 中的每張圖片都有顯示，且都是 `scripts/doc-screenshots.sh` 會拍攝的圖片，或五張以手動
+  拍攝的圖片之一（三張 P4V 圖片、`windows.png` 與 `linux.png`）；每張圖片都有標題、供螢幕閱讀器朗讀的文字（含半形逗號時須加上引號，否則 AsciiDoc 會把
+  逗號之後當成寬度），並在 `docs/images/pictures.tsv` 中占一行；兩份讀我檔案顯示相同的圖片；
+- 使用者指南中提到的每個 `samples/…` 路徑都存在，且「工作流程逐步說明」的各節在兩種語言中使用相同的
+  範例。步驟中關於範例的描述（例如差異數量），由 `src/ui/guide_workflow_tests.rs` 與
+  `src/core/folder_sync.rs` 中的測試檢查，並由 `cargo test` 執行：變更範例時，請一併修改步驟；
+- `samples/` 中的每個範例，或它所在的資料夾，都在其中一份 README 中有說明；在命令列比較範例的結果，也與
+  `samples/README.md` 所述相同；
+- 文件中提到的每個選單路徑（例如「檢視 → 自動換行」），都與該語言的介面文字相同。其他程式的選單列在測試中；
+- 兩份使用者指南的快速鍵表格列出程式的每個按鍵，且沒有多餘的按鍵；
 - 使用者指南中供持續整合使用的指令碼，以 `/bin/sh` 和測試建置的程式執行時，會以 `0`、`1`（並寫出報告）
-  與 `2` 結束；
+  與 `2` 結束；在 Windows 上，PowerShell 版的指令碼以 Windows PowerShell 5.1 執行時也是如此；
 - 每日的持續整合執行，在只變更文件、只變更圖片、只變更功能比較、重新命名，以及同時變更程式碼時，
   都會選擇執行文件檢查（`scripts/classify-changes.sh`）；
 - [功能佐證清冊](feature-evidence.md)的每一列都有已知的狀態、列出存在的原始檔與測試，並連結到說明它的
-  位置；沒有測試的列標示為 *unverified*；
+  位置；沒有測試的列標示為 *unverified*；功能比較的每一列在清冊中也都有佐證。標示 ᴺ 的列
+  （尚未發行的版本新增）必須以尚未發行的功能為依據；
+- 兩份功能比較對相同的列給予相同的評等，版本與說明編號也相同；
 - 讀我檔案中的工作範例可以當作工作執行。
 
 ```sh
@@ -334,20 +376,38 @@ OXIDEMERGE_SCREENSHOT=changes-tooltip.png \
 
 在 macOS、Linux，或在 Windows（Git Bash，或 PowerShell／cmd；後者的 `bash` 通常是 WSL）上，
 於已安裝 GNU Make 的環境從儲存庫根目錄執行 `make update-snapshots`，即可建置發行版並更新英文與
-繁體中文使用手冊的畫面截圖。與 `--ui-test` 相同，腳本會把 `samples/` 複製到固定名稱的私有樹
-（`oxidemerge-doc-fixtures/…`，與 ui-test 的樹分開）並蓋上固定的修改時間、清除懸停（`hover:` 步驟停住指標時除外），並傳入
-`--geometry`，因此連續執行的畫面會一致（仍可能有一般的作業系統字型／GPU 差異）。路徑列顯示的是
-該私有樹的絕對路徑，不是相對的 `samples/…`。英文截圖若已存在於頂層的 `images/`（README 用圖），
-也會一併更新到該處。若只要更新兩種語言的指定圖片，請執行
+繁體中文使用手冊的畫面截圖。與 `--ui-test` 相同，腳本會把 `samples/` 複製到固定名稱的資料夾
+（`/tmp/oxidemerge-doc`，Windows 上是 `Public` 資料夾中的 `oxidemerge-doc`，與 ui-test 的樹分開）並蓋上固定的
+修改時間、清除懸停（`hover:` 步驟停住指標時除外），並傳入 `--geometry`，因此連續執行的畫面會一致（仍可能有一般的
+作業系統字型／GPU 差異）。圖片中顯示的是該資料夾的路徑，不含使用者名稱，也不在家目錄中。設定 `GEOMETRY=none`
+的圖片不傳入 `--geometry`：`p4 resolve` 的四個檔案必須單獨傳入，才會視為合併。英文截圖若已存在於頂層的
+`images/`（README 用圖），也會一併更新到該處。若只要更新兩種語言的指定圖片，請執行
 `make update-snapshots ARGS="start text"`。指令會先檢查指定的圖片名稱，等所有截圖都成功後才替換
-手冊中的圖片。在沒有顯示器的 Linux 上，腳本會啟動 Xvfb（請安裝 `xvfb` 或
+手冊中的圖片。
+
+兩種語言會同時拍攝，在 Mac 上拍完全部圖片約需一分鐘。拍攝時，程式會當作視窗正在接收鍵盤輸入，並忽略系統傳來的
+按鍵，因此您可以繼續工作，但請不要遮住這些視窗：macOS 不會繪製被遮住的視窗。沒有完成的拍攝會再試一次。
+視窗若顯示錯誤訊息，就不會存成圖片：程式會印出該訊息，並以 2 結束。PNG 檔案經過壓縮，不會損失任何像素。
+
+`docs/images/pictures.tsv` 為每張圖片記錄一行：拍攝所用的程式與系統、日期，以及比較的檔案（步驟在腳本中）。
+重新拍攝後內容相同的圖片會保留原來那一行。手動拍攝的圖片，其各行請自行更新。含有未提交變更的建置會記錄為 `-dirty`，
+因此若需要確切的原始碼，請以發行版的提交建置後再拍攝。
+
+在沒有顯示器的 Linux 上，腳本會啟動 Xvfb（請安裝 `xvfb` 或
 `xorg-x11-server-Xvfb`），並使用 Mesa 軟體繪製。若 Windows 未安裝 GNU Make，請先執行
 `cargo build --release`，再執行 `bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`。
 從 WSL 執行時跑的是 Windows 版程式：腳本會透過 `WSLENV` 傳入 `OXIDEMERGE_SCREENSHOT` 與其餘截圖
 設定，並使用 Windows 路徑，視窗才會拍照並關閉。若單次擷取超過約兩分鐘仍未結束，Windows 會以
 `taskkill` 結束行程（Git Bash 無法對原生 `.exe` 送出 `SIGKILL`，WSL 的行程編號也不是 Win32 pid），
 其他平台則用 `kill -KILL`；若視窗關閉被忽略，程式也會依牆上時間期限自行結束。三張 P4V 圖片需在
-Perforce 中手動擷取。
+Perforce 中手動擷取。`windows.png` 需在 Windows 上、`linux.png` 需在使用 GNOME 與 Wayland 的 Ubuntu 上，
+以兩種語言手動擷取，因為腳本拍攝的圖片不含標題列：
+請使用 `--geometry 1280x820+100+60`、淺色主題，並比較 `samples/left/src/main.rs` 與
+`samples/right/src/main.rs`，再將圖片縮放為 1600 像素寬。
+
+發行前，也請在最窄的視窗（640 × 400）與 1.5 倍字型下，以德文或其他用字較長的語言檢視主要的檢視與對話框：
+按鈕不可被截斷，文字也不可互相遮蓋。可在 `OXIDEMERGE_CONFIG_DIR` 的 `config.json` 中設定 `ui_font` 與
+`code_font`，並在直接擷取時傳入 `--geometry 640x400+100+100`。
 
 OxideMerge 會將使用手冊的截圖儲存為 1600 像素寬，並維持原始長寬比。直接使用
 `OXIDEMERGE_SCREENSHOT` 擷取時，預設採用視窗實際繪製的大小，也可用
@@ -380,8 +440,8 @@ OxideMerge 會將使用手冊的截圖儲存為 1600 像素寬，並維持原始
 `diff.anchors`、`diff.align`（`anchors`）、`diff.moved`，接著是 `compare.formats`、
 `compare.columns`、`compare.table`、`compare.layout` 與 `compare.prettify`。`diff.compute`
 （`total=1`）是這些差異步驟的合計，`diff.rediff`（`total=1`）則是差異再加上其後的工作。自動合併以
-`merge.auto`（`total=1`）記錄整次命令，`merge.endings` 記錄換行，`merge.apply`（`blocks`、
-`merged`）記錄寫入區塊。資料夾比較以 `folder.compare`（`total=1`、`roots`、`items`）記錄掃描，並為
+`merge.auto`（`total=1`）記錄整次命令，`merge.missing` 記錄尋找結果缺少的變更，`merge.apply`
+（`blocks`）記錄寫入這些變更。資料夾比較以 `folder.compare`（`total=1`、`roots`、`items`）記錄掃描，並為
 每個耗時 20ms 以上的檔案寫 `folder.compare.file`（`total=1`、`path`、`method`、`bytes`）。多個工作
 同時進行時，這些檔案列的時間會重疊。資料夾合併以 `folder.merge`（`total=1`、`steps`、`done`）記錄。
 一幀的時間涵蓋該視覺幀內每一次 egui 版面配置 pass。切換離開分頁時會釋放可重建的版面、inline／
@@ -417,7 +477,9 @@ Cargo 以離線方式執行，使用已下載到 `~/.cargo/registry` 的套件�
 
 效能測試不包含在 `cargo test` 中。請執行 `make bench`（套件用的 `release-size` 設定檔）或
 `make bench-quick`（`--release`），或參閱 [效能測試說明](benchmarks.md)（英文）了解方法、變數與參考
-結果。輸出寫入 `target/bench/`。`SAVE=path` 會寫入基準，並附上機器、commit 與本次執行的設定；`BASELINE=path` 只與基準比較，不會改寫該檔。文字檢視工作負載在計時階段後會附帶 idle CPU 取樣。
+結果。輸出寫入 `target/bench/`。`SAVE=path` 會寫入基準，並附上機器、commit 與本次執行的設定；`BASELINE=path` 只與基準比較，不會改寫該檔。
+`target/bench/results.md` 的表格列出中位數，表格下方則列出每次執行回報的內容。文字檢視工作負載在計時階段後會附帶
+閒置 CPU 取樣；folder-merge 與 merge-verify 工作負載會寫入檔案並等待寫入磁碟，因此也會量到磁碟機的速度。
 
 ## 持續整合
 
@@ -461,8 +523,8 @@ gh workflow run ci.yml --ref <branch>
 
 推送發行標籤，以及開啟 `packages` 的手動執行，都會產生並驗證下列套件：
 
-- **Windows x64 與 Arm64：** ZIP 套件包含 `oxidemerge.exe`、`LICENSE`，以及 `assets/themes`
-  中的主題檔（放在 `themes` 資料夾）。會檢查每個程式的處理器架構，並實際啟動。
+- **Windows x64 與 Arm64：** ZIP 套件包含 `oxidemerge.exe`、`oxidemerge.com`（[啟動器](#windows-啟動器)）、
+  `LICENSE`，以及 `assets/themes` 中的主題檔（放在 `themes` 資料夾）。會檢查兩個程式的處理器架構，並實際啟動。
 - **Linux x64 與 Arm64：** 在 Ubuntu 22.04 上建置的 TAR.GZ 套件。會實際啟動程式，
   並確認不會變更設定。
 - **Linux AppImage：** 在使用 glibc 2.28 的 AlmaLinux 8 上建置。套件內含 X11 擴充、Wayland 游標與鍵盤函式庫，
@@ -581,6 +643,32 @@ SHA-1，PDF 必須完整。之後會將 `SHA256SUMS` 與套件一併發布。
 若 glutin 本身修正了此問題，請刪除修補檔、指令稿，以及 `.github/workflows/ci.yml` 與
 `docker/appimage.Dockerfile` 中執行它的步驟。
 
+### 修補過的標題列程式庫
+
+GNOME 不會為 Wayland 視窗提供標題列，因此由 winit 以 sctk-adwaita 這個 crate 繪製。原版只使用 GNOME
+的標題字型：中文、日文與韓文名稱，以及 Ubuntu 上名稱之間的 `↔`，都會顯示為空白方框。
+`vendor/sctk-adwaita` 是 0.10.1 版的複本，遇到標題字型沒有的字元時，會以 Fontconfig 的 `fc-match`
+找出可用的字型。`Cargo.toml` 中的 `[patch.crates-io]` 讓每次建置都使用它，因此所有套件都包含此修補。
+
+- 此 crate 本身的 `crossfont` 功能也能顯示這些名稱，但會連結 Fontconfig：缺少該程式庫時，連命令列都
+  無法啟動，而套件必須能啟動（請參閱[套件](#套件)）。
+- 變更位於 `src/title/ab_glyph_renderer.rs`。`src/lib.rs` 會關閉複本的警告；Cargo 只會隱藏下載的 crate
+  的警告，否則每次在 Linux 上建置都會顯示這些警告。複本不含此 crate 的範例與變更記錄，並有自己的 README。
+  若要查看與原版的所有差異：
+
+  ```sh
+  mkdir -p /tmp/sctk && cd /tmp/sctk
+  curl -fsSL https://static.crates.io/crates/sctk-adwaita/sctk-adwaita-0.10.1.crate | tar -xz
+  diff -ru sctk-adwaita-0.10.1 <repository>/vendor/sctk-adwaita
+  ```
+
+- 此 crate 的後續版本可自行找出其他字型（`cosmic-text`，自 0.11.1 起），但 winit 0.30 使用 0.10 版。
+  winit 改用後續版本時，Cargo 會停止使用此複本而不顯示錯誤，此時測試
+  `the_title_bar_is_drawn_by_the_patched_library` 會失敗。屆時請改用此 crate 本身的功能，並刪除
+  `vendor/sctk-adwaita`、`[patch.crates-io]` 與該測試，或將此變更移植到新版本。
+- 變更此處後，請在使用 Wayland 的 GNOME 上，以中文、日文與韓文檔名，在淺色與深色主題、100% 與 200%
+  縮放下查看標題列。沒有測試會繪製它。
+
 ## 文件維護
 
 ### 各文件負責的內容
@@ -592,14 +680,14 @@ SHA-1，PDF 必須完整。之後會將 `SHA256SUMS` 與套件一併發布。
 | `docs/user-guide.adoc`、`docs/user-guide.zh-TW.adoc` | 每個檢視、選單命令與選項的用法；結束代碼；與版本控制系統的整合；已知限制 |
 | `docs/supported-formats.md`、`docs/supported-formats.zh-TW.md` | 各種檔案類型的比較方式、哪些可以編輯與儲存，以及其限制 |
 | `docs/analysis-guide.md` | 分析工具、合併檢查與資料夾合併復原的確切規則與限制 |
-| `docs/OxideMerge_Feature_Comparison.md` | 與其他產品的比較評等，以及每項評等附上日期的依據 |
+| `docs/OxideMerge_Feature_Comparison.md`、`docs/OxideMerge_Feature_Comparison.zh-TW.md` | 與其他產品的比較評等；每次變更附上日期的依據與資料來源只列在英文版 |
 | `docs/benchmarks.md` | 量測到的效能，以及每次執行的機器、建置與方法 |
 | `CHANGELOG.md` | 各版本的變更，以及尚未發行的內容 |
 | `README.md`、`README_zh-TW.md` | 附連結的簡短概覽；不放其他文件沒有的細節 |
 | `docs/development.md`、`docs/development.zh-TW.md` | 建置、測試、持續整合與版本發布 |
 | `SECURITY.md` | 信任的外部程式、憑證，以及如何回報安全性漏洞 |
 | `docs/terminology.md` | 介面標籤以外的英文與繁體中文用語對照 |
-| `docs/feature-evidence.md` | 讀我檔案提到的每項功能：是否已發行、背後的程式碼與測試、說明它的章節，以及尚待處理的文件問題 |
+| `docs/feature-evidence.md` | 讀我檔案或功能比較提到的每項功能：是否已發行、背後的程式碼與測試、說明它的章節，以及尚待處理的文件問題 |
 
 ### 功能變更時
 
@@ -607,13 +695,14 @@ SHA-1，PDF 必須完整。之後會將 `SHA256SUMS` 與套件一併發布。
 
 1. 在 `CHANGELOG.md` 的 `Unreleased` 下新增項目。
 2. 同時更新英文與繁體中文使用者指南中負責該功能的章節，選單名稱請依各語言介面的顯示（`lang/*.json`）。
-3. 若檔案類型、檢視或可儲存的內容有所變更，請更新支援的格式頁面。
+3. 若檔案類型、檢視或可儲存的內容有所變更，請更新支援的格式頁面；新增檔案類型時，也請在其
+   「可試用的範例」中加入一組範例。
 4. 若保證或限制有所變更（驗證、復原、分析規則），請更新分析指南與兩份使用者指南的限制，並確認讀我檔案
    仍然一致。
 5. 若評等可能改變，請在功能比較中新增附日期的修訂說明。只有在查閱其他產品目前的文件後，才能修改該產品
-   的欄位，並記錄所查閱的版本。評等描述的是已發布的版本；只在 `main` 上的內容請寫在說明中，並標示為
-   尚未發行。
-6. 若讀我檔案提到的功能有新增、變更或移除，請更新[功能佐證清冊](feature-evidence.md)中的該列：狀態、
+   的欄位，並記錄所查閱的版本。評等描述的是已發布的版本；只在 `main` 上的內容，請在該評等後加上 ᴺ，
+   並在說明中標示為尚未發行。中文版也要做相同的變更；修訂紀錄與資料來源只有英文版。
+6. 若讀我檔案或功能比較提到的功能有新增、變更或移除，請更新[功能佐證清冊](feature-evidence.md)中的該列：狀態、
    程式碼、測試與說明它的位置。
 7. 更新因這次變更而不再正確的圖片（`make update-snapshots` 請參閱[視窗測試](#視窗測試)），
    `docs/images/en/` 與 `docs/images/zh-TW/` 中的檔名要相同。
@@ -621,8 +710,27 @@ SHA-1，PDF 必須完整。之後會將 `SHA256SUMS` 與套件一併發布。
 
 合併請求會列出這些步驟（[合併請求範本](../.github/pull_request_template.md)）。
 
-讀我檔案與使用者指南描述的是 `main`。差異會造成影響時，請明確說明（如讀我檔案中關於尚未發行版本的提示），
-而不要留下使用最新發行版本的使用者無法重現的說法。
+讀我檔案與使用者指南描述的是 `main`。差異會造成影響時，請明確說明，而不要留下使用最新發行版本的使用者
+無法重現的說法：在讀我檔案中，請為最新發行版本沒有的功能標上版本，例如 *（0.9.13）*，檔案開頭的提示會說明其意義。
+
+讀我檔案依讀者的目標說明 OxideMerge 的功能，每項一兩行，並連結到有詳細說明的章節。新的選項、表格或限制請寫在
+使用者指南中，而不是讀我檔案。
+
+### 維持文件正確
+
+`make docs-check` 的測試只能找出程式可以判斷的問題，其餘由人在下列時機檢視：
+
+| 項目 | 時機 | 做法 |
+|---|---|---|
+| 範例，以及文件所述的範例結果 | 範例或其結果改變時 | 既有的範例保持不變：工作流程、圖片與他人的筆記都依賴它們。新功能請新增範例，並在 `samples/README.md` 加上說明。若程式現在得出不同的結果，請在同一個提交中，修改每份文件裡提到該結果的句子與測試中的預期結果，並記錄在變更紀錄中 |
+| 功能比較中的其他產品 | 發行之前（只修正錯誤的版本除外）。上次審閱早於前一個版本的發行日期時，`make release-check` 會發出警告 | 在「資料來源」所列的頁面，查看各產品自產品表格所列版本以來的變更，並檢查受影響的列。記錄版本與日期；每個改變的欄位都要在英文版的 *Revision notes* 中加上一列，寫明原本與新的評等，以及作為依據的頁面。保留較舊的紀錄。沒有頁面能確認的評等請標示為 `?`，不要猜測 |
+| 入門步驟與「疑難排解」 | 發行之前 | 以剛取得套件的新使用者身分，照著讀我檔案的快速入門與指南的「第一次比較」操作一遍。閱讀上次發行以來新增的議題與討論，將文件本來可以解答的議題加上 `documentation` 標籤，並修正讀者最先查看的地方。只有在有人遇到某個症狀，或程式會顯示某個訊息時，才在「疑難排解」中新增項目 |
+| 效能評測 | 變更使某項工作明顯變快或變慢時 | 在同一部機器上輪流執行兩個版本的程式（請參閱[效能評測](benchmarks.md#time-gate)），並註明日期、提交與建置方式 |
+| [功能佐證清冊](feature-evidence.md)中的狀態 | 每次發行時 | 將這次發行加入的功能設為 *released*，並確認所列的測試仍然檢查該列所述的內容 |
+
+**出現在多份文件中的表格**以人工撰寫，再由測試比對，而不是自動產生：兩份功能比較、兩份支援的格式頁面，
+以及兩份指南中的選項與快速鍵。這些表格的附註是兩種語言的句子，GitHub 也會直接顯示原始檔案，而測試已能指出
+不一致的欄位。只有在第三個地方也需要相同內容時，才考慮自動產生。
 
 ### 寫作風格
 
@@ -677,10 +785,12 @@ AppImage 一律用於 Linux，所以依 AppImage 的命名慣例，檔名只標�
    格式的發行日期。將兩份使用者指南開頭的 `:revnumber:` 與 `:revdate:` 改為該版本與日期，GitHub 會顯示這兩項。
 3. 執行 `make fmt-check ci`，並以 `scripts/release-notes.sh 0.9.13` 檢查發行說明。接著檢查文件
    （請參閱[文件維護](#文件維護)）：
-   - 從兩份讀我檔案、兩份使用者指南（包括修訂紀錄中 0.9.13 的那一列）、支援的格式頁面與功能比較的開頭，
-     移除將 0.9.13 標示為尚未發行的說明。`make release-check` 會列出仍有這類說明的行。
+   - 從兩份讀我檔案（包括功能旁的 *（0.9.13）* 標記）、兩份使用者指南（包括修訂紀錄中 0.9.13 的那一列）、支援的格式頁面與兩份功能比較的開頭，
+     移除將 0.9.13 標示為尚未發行的說明（標示 ᴺ 的列請重新評等，並從圖例中移除 ᴺ）。
+     兩份功能比較的產品表格也要改為新版本與其發行日期。`make release-check` 會列出尚未處理的部分。
    - 檢視自上次發行以來有變更之處的圖片；不再符合目前程式的圖片，請以 `make update-snapshots` 重新拍攝。
    - 這次發行改變的每項評等，都要在功能比較中加上註明日期的審查說明。
+   - 依照[維持文件正確](#維持文件正確)，檢查其他產品、入門步驟與「疑難排解」。
    - 執行 `make docs-html` 並檢視頁面，再執行 `make docs-links`。
    - 執行 `make user-guide-pdf`，讓 `docs/dist/` 中的指南顯示新版本。
 4. 提交並推送到 `main`。在 `main` 上手動執行持續整合工作流程（會檢查所有平台與套件），並等待它通過：
@@ -699,7 +809,8 @@ AppImage 一律用於 Linux，所以依 AppImage 的命名慣例，檔名只標�
    ```
 
    `make release-check` 會執行持續整合在打包標籤前做的檢查：標籤必須與 `Cargo.toml` 中的版本相符，
-   `CHANGELOG.md` 有該版本的說明與發行日期，且文件已不再將該版本標示為尚未發行。`HEAD` 有這個標籤後，`make ci` 也會執行這項檢查。
+   `CHANGELOG.md` 有該版本的說明與發行日期，文件已不再將該版本標示為尚未發行，且兩份功能比較評等的是該版本。
+   若其他產品上次檢查的日期早於前一個版本，只會發出警告，不會失敗。`HEAD` 有這個標籤後，`make ci` 也會執行這項檢查。
 
 6. 工作流程完成後，檢查 GitHub 上的新發行版本，確認所有套件與 PDF 指南都已提供。
 7. 在 `CHANGELOG.md` 中為下一個版本加入 `Unreleased` 段落，之後的變更都記錄在這裡。

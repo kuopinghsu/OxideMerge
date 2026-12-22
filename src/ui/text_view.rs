@@ -4,6 +4,7 @@ use crate::config::{Config, TextLayout};
 use crate::core::comments;
 use crate::core::diff::{self, BlockKind, DiffOptions, DiffResult, InlineMode, SyncPoint};
 use crate::core::edit;
+use crate::core::merge_changes::{self, Missing};
 use crate::core::merge_session::{self, Blocker};
 use crate::core::patch::{self, PatchStyle};
 use crate::core::prettify;
@@ -1356,6 +1357,8 @@ pub enum MergeNotice {
     ConfirmOverwrite(std::path::PathBuf),
     /// The result cannot be finalized for these reasons; saving it makes a draft.
     ConfirmDraft(Vec<Blocker>),
+    /// The result lacks this many changes that need no decision.
+    ConfirmMissing(usize),
     /// Saving this pane (left or right) would write over an input the merge reads.
     ConfirmInputSave(usize),
     /// What *Verify result* found.
@@ -1389,8 +1392,11 @@ pub struct MergeSession {
     save_as_revert: Option<Option<std::path::PathBuf>>,
     /// Whether the result was already unsaved when that Save As started.
     save_as_was_modified: Option<bool>,
-    /// The result lines when the merge opened, so an untouched result is not finalized.
-    opened_lines: Vec<String>,
+    /// The result when the merge opened, which is the base: what is still as it was there is
+    /// not merged yet. None before the view has its text.
+    opened_as: Option<TextDoc>,
+    /// Missing changes that finalizing was confirmed without; see [`Missing::keys`].
+    missing_ok: HashSet<u64>,
 }
 
 impl MergeSession {
@@ -1408,7 +1414,8 @@ impl MergeSession {
             stale: (None, false),
             save_as_revert: None,
             save_as_was_modified: None,
-            opened_lines: Vec::new(),
+            opened_as: None,
+            missing_ok: HashSet::new(),
         }
     }
 
@@ -1484,15 +1491,33 @@ fn verification_text(v: &merge_session::Verification) -> String {
             &[("format", format.to_uppercase()), ("error", error.clone())],
         ),
     };
-    let ready = if v.blockers.is_empty() {
-        tr("merge.verify_ready").to_string()
-    } else {
-        trf(
+    let mut parts = Vec::new();
+    if !v.blockers.is_empty() {
+        parts.push(trf(
             "merge.verify_blocked",
             &[("reasons", blocker_text(&v.blockers))],
-        )
-    };
-    format!("{ready} · {syntax}")
+        ));
+    }
+    if v.missing_changes > 0 {
+        parts.push(missing_text(v.missing_changes));
+    }
+    if parts.is_empty() {
+        parts.push(tr("merge.verify_ready").to_string());
+    }
+    parts.push(syntax);
+    parts.join(" · ")
+}
+
+/// That the result lacks `n` changes without a conflict.
+fn missing_text(n: usize) -> String {
+    trf(
+        if n == 1 {
+            "merge.missing_changes_one"
+        } else {
+            "merge.missing_changes"
+        },
+        &[("n", n.to_string())],
+    )
 }
 
 /// Why a result is a draft, for the merge bar and the status line.
@@ -2307,11 +2332,13 @@ fn key_picker_ui(
             i.consume_key(Modifiers::NONE, Key::Enter),
         )
     });
-    let field = ui.add(
-        egui::TextEdit::singleline(&mut picker.filter)
-            .hint_text(tr("table.key_filter"))
-            .desired_width(f32::INFINITY),
-    );
+    let field = ui
+        .add(
+            egui::TextEdit::singleline(&mut picker.filter)
+                .hint_text(tr("table.key_filter"))
+                .desired_width(f32::INFINITY),
+        )
+        .accessible_name(tr("table.key_filter"));
     if std::mem::take(&mut picker.focus) {
         field.request_focus();
     }
@@ -2522,13 +2549,14 @@ fn match_options_ui(
     }
     ui.separator();
     ui.horizontal(|ui| {
-        ui.label(tr("table.tolerance"));
+        let caption = ui.label(tr("table.tolerance")).id;
         let response = ui
             .add(
                 egui::TextEdit::singleline(tolerance)
                     .desired_width(64.0)
                     .hint_text("0"),
             )
+            .labelled_by(caption)
             .on_hover_text(tr("tip.table_tolerance"));
         if response.changed() {
             if let Some((abs, rel)) = parse_tolerance(tolerance) {
@@ -2713,7 +2741,6 @@ enum FormattedKind {
     Presentation,
 }
 
-/// Whether `path` can be shown in the Formatted view, and as what.
 /// The name a pane's header gives its file, and the folder shown beside it: its description
 /// when it has one (a web page's address, a file in an archive), or its file name.
 pub(crate) fn pane_name(doc: &TextDoc) -> (String, String) {
@@ -2762,6 +2789,7 @@ impl ViewMode {
     }
 }
 
+/// Whether `path` can be shown in the Formatted view, and as what.
 fn formatted_kind(path: &std::path::Path) -> Option<FormattedKind> {
     match text::extension(path).as_str() {
         "docx" | "docm" | "dotx" | "dotm" => Some(FormattedKind::Document),
@@ -2770,6 +2798,12 @@ fn formatted_kind(path: &std::path::Path) -> Option<FormattedKind> {
         "pptx" | "pptm" | "potx" => Some(FormattedKind::Presentation),
         _ => None,
     }
+}
+
+/// Whether files such as `path` have a Formatted view.
+#[cfg(test)]
+pub(crate) fn has_formatted_view(path: &std::path::Path) -> bool {
+    formatted_kind(path).is_some()
 }
 
 /// A file's size and time of last change, when they can be read.
@@ -3175,7 +3209,7 @@ impl TextView {
             ));
             // After rediff above, so conflict opens (no set_merge_sources) still get a total.
             session.opened = v.conflicts_left();
-            session.opened_lines = v.panes[1].doc.lines.clone();
+            session.opened_as = Some(v.panes[1].doc.clone());
             v.merge_session = Some(Box::new(session));
         }
         perf.set("rows", v.diff.rows.len());
@@ -3190,7 +3224,7 @@ impl TextView {
                 paths.iter().map(|p| p.as_path()),
             ));
             session.opened = self.conflicts_left();
-            session.opened_lines = self.panes[1].doc.lines.clone();
+            session.opened_as = Some(self.panes[1].doc.clone());
             self.merge_session = Some(Box::new(session));
         }
     }
@@ -3246,6 +3280,7 @@ impl TextView {
         self.commit_pending_edit();
         self.settle_diff();
         let conflicts = self.conflicts_left();
+        let missing = self.missing_changes().count();
         let bytes = self.result_bytes();
         let doc = &self.panes[1].doc;
         let text = doc.text();
@@ -3253,7 +3288,8 @@ impl TextView {
         let dest = doc.path.as_deref();
         // The input the result replaces is not one it can be stale against.
         let sources = dest.map_or_else(|| session.sources.clone(), |d| session.sources.without(d));
-        let v = merge_session::verify(conflicts, &doc.lines, &bytes, &text, dest, &sources);
+        let mut v = merge_session::verify(conflicts, &doc.lines, &bytes, &text, dest, &sources);
+        v.missing_changes = missing;
         session.stale = (None, false);
         session.verified = Some((self.layout_gen, v.clone()));
         session.notice = Some(MergeNotice::Verified(v.clone()));
@@ -3384,6 +3420,7 @@ impl TextView {
                 Some(
                     MergeNotice::ConfirmOverwrite(_)
                         | MergeNotice::ConfirmDraft(_)
+                        | MergeNotice::ConfirmMissing(_)
                         | MergeNotice::ConfirmInputSave(_)
                 )
             )
@@ -3399,7 +3436,43 @@ impl TextView {
             .is_some_and(|s| s.state != merge_session::State::Finalized)
             && self.conflicts_left() == 0
             && !self.panes[1].doc.read_only
-            && !self.auto_merge_pending()
+            && !self.merge_still_unapplied()
+    }
+
+    /// The changes of one side, or the same on both, that the result still lacks.
+    fn missing_changes(&self) -> Missing {
+        let Some(base) = self
+            .merge_session
+            .as_ref()
+            .filter(|_| self.n() == 3)
+            .and_then(|s| s.opened_as.as_ref())
+        else {
+            return Missing::default();
+        };
+        merge_changes::missing(
+            [&self.panes[0].doc, base, &self.panes[2].doc],
+            &self.panes[1].doc,
+            &self.opts,
+            self.comment_syntax(),
+            &self.sync_points,
+        )
+    }
+
+    /// How many changes without a conflict the result lacks that finalizing was not confirmed
+    /// without.
+    fn missing_unconfirmed(&self) -> usize {
+        let missing = self.missing_changes();
+        let confirmed = self.merge_session.as_ref().is_some_and(|s| {
+            missing
+                .keys(&self.panes[0].doc, &self.panes[2].doc)
+                .iter()
+                .all(|k| s.missing_ok.contains(k))
+        });
+        if confirmed {
+            0
+        } else {
+            missing.count()
+        }
     }
 
     /// A one-sided or identical change that *Auto-merge* would still copy into the result.
@@ -3438,11 +3511,13 @@ impl TextView {
             && self
                 .merge_session
                 .as_ref()
-                .is_some_and(|s| s.opened_lines == self.panes[1].doc.lines)
+                .and_then(|s| s.opened_as.as_ref())
+                .is_some_and(|base| base.lines == self.panes[1].doc.lines)
     }
 
-    /// Saves the merge result, first asking before it replaces one of the inputs, and before
-    /// it saves a draft that cannot count as a finished merge.
+    /// Saves the merge result, first asking before it replaces one of the inputs, before it
+    /// saves a draft that cannot count as a finished merge, and before it finalizes a result
+    /// that lacks changes *Auto-merge* would add.
     pub fn request_merge_save(&mut self) -> anyhow::Result<()> {
         self.commit_pending_edit();
         self.settle_diff();
@@ -3482,8 +3557,13 @@ impl TextView {
             session.notice = Some(MergeNotice::ConfirmDraft(blockers));
             return Ok(());
         }
-        session.notice = None;
-        self.save_pane(1)?;
+        let missing = self.missing_unconfirmed();
+        if let Some(session) = &mut self.merge_session {
+            session.notice = (missing > 0).then_some(MergeNotice::ConfirmMissing(missing));
+        }
+        if missing == 0 {
+            self.save_pane(1)?;
+        }
         Ok(())
     }
 
@@ -5287,7 +5367,6 @@ impl TextView {
                 .is_some_and(|b| self.diff.blocks.get(b).is_some_and(|b| !b.ignored))
     }
 
-    /// Three-way: merges all non-conflicting changes into the middle pane.
     /// Run the same merge on an isolated in-memory view; never save or modify this view.
     pub fn preview_merge(
         &self,
@@ -5314,119 +5393,61 @@ impl TextView {
         ))
     }
 
+    /// Three-way: merges all non-conflicting changes into the middle pane that it does not have
+    /// yet. What was decided or edited there stays.
     pub fn auto_merge(&mut self) {
         if self.n() != 3 || !self.writable(1) {
             return;
         }
-        // One line for the whole merge. The diff, the line endings and the block
-        // writes are their own lines, so a slow local merge names which of them it was.
+        // One line for the whole merge. Finding the changes and writing them are their own
+        // lines, so a slow local merge names which of them it was.
         let mut perf = crate::perf_monitor::op("merge.auto").always().total();
         let lines = self.panes.iter().map(|p| p.doc.lines.len()).sum::<usize>();
         perf.set("lines", lines);
-        fn merge<T: PartialEq + Clone>(left: &T, base: &T, right: &T) -> T {
-            if left == base {
-                right.clone()
-            } else if right == base || left == right {
-                left.clone()
-            } else {
-                base.clone()
-            }
-        }
-        let formats: Vec<_> = self.panes.iter().map(|p| format_of(&p.doc)).collect();
-        let refs: Vec<&[String]> = self.panes.iter().map(|p| p.doc.lines.as_slice()).collect();
-        self.diff =
-            diff::compute_synced(&refs, &self.opts, self.comment_syntax(), &self.sync_points);
-        // Building one terminator per line, then walking the alignment when endings count.
-        let endings_perf = crate::perf_monitor::op("merge.endings");
-        let mut endings: Vec<Vec<Eol>> = self
-            .panes
-            .iter()
-            .map(|p| {
-                (0..p.doc.lines.len())
-                    .map(|i| p.doc.line_eol(i).unwrap_or(p.doc.eol))
-                    .collect()
-            })
-            .collect();
-        // Reuse text alignment, so terminator changes on retained lines also follow
-        // insertions/deletions. Missing sides do not invent a terminator change.
-        if !self.opts.ignore_eol {
-            for row in &self.diff.rows {
-                if let Some(base) = row.line(1) {
-                    let b = endings[1][base];
-                    let l = row
-                        .line(0)
-                        .and_then(|i| self.panes[0].doc.line_eol(i))
-                        .unwrap_or(b);
-                    let r = row
-                        .line(2)
-                        .and_then(|i| self.panes[2].doc.line_eol(i))
-                        .unwrap_or(b);
-                    let merged = merge(&l, &b, &r);
-                    for (p, line) in row.lines().iter().enumerate() {
-                        if let Some(i) = line {
-                            endings[p][*i] = merged;
-                        }
-                    }
-                }
-            }
-        }
-        drop(endings_perf);
-        let mut output_endings = endings[1].clone();
+        let missing = {
+            let _perf = crate::perf_monitor::op("merge.missing");
+            self.missing_changes()
+        };
         self.push_undo();
         let was_empty = self.panes[1].doc.lines.is_empty();
-        let blocks: Vec<(usize, BlockKind)> = self
-            .significant()
-            .map(|b| (b, self.diff.blocks[b].kind))
-            .collect();
-        let mut merged = 0;
-        // Of the first block merged, as the blocks are merged from the end.
-        let mut first_from = 0;
+        let merged = missing.changes.len();
         let mut apply = crate::perf_monitor::op("merge.apply");
-        apply.set("blocks", blocks.len());
-        for &(b, kind) in blocks.iter().rev() {
-            let from = match kind {
-                BlockKind::LeftOnly | BlockKind::BothSame => 0,
-                BlockKind::RightOnly => 2,
-                _ => continue,
-            };
-            let block = &self.diff.blocks[b];
-            output_endings.splice(
-                block.ranges[1].clone(),
-                endings[from][block.ranges[from].clone()].iter().copied(),
-            );
-            self.replace_block_lines(b, from, 1);
-            first_from = from;
-            merged += 1;
+        apply.set("blocks", merged);
+        let old = format_of(&self.panes[1].doc);
+        let doc = &self.panes[1].doc;
+        let mut endings: Vec<Eol> = (0..doc.lines.len())
+            .map(|i| doc.line_eol(i).unwrap_or(doc.eol))
+            .collect();
+        for &(line, eol) in &missing.endings {
+            endings[line] = eol;
         }
-        apply.set("merged", merged);
+        // From the end, so the places of those before stay.
+        for c in missing.changes.iter().rev() {
+            let lines = self.panes[c.from].doc.lines[c.source.clone()].to_vec();
+            self.panes[1].doc.lines.splice(c.at.clone(), lines);
+            endings.splice(c.at.clone(), c.endings.iter().copied());
+        }
         drop(apply);
-        self.take_format(first_from, 1, was_empty);
-        let [l, b, r] = [&formats[0], &formats[1], &formats[2]];
+        self.take_format(missing.changes.first().map_or(0, |c| c.from), 1, was_empty);
         let d = &mut self.panes[1].doc;
         // These are independent properties: a text edit need not conflict with a BOM edit.
         if !self.opts.ignore_codepage {
-            d.encoding = merge(&l.encoding, &b.encoding, &r.encoding);
-            d.bom = merge(&l.bom, &b.bom, &r.bom);
+            d.encoding = missing.encoding.unwrap_or(old.encoding);
+            d.bom = missing.bom.unwrap_or(old.bom);
         }
-        d.final_newline = merge(&l.final_newline, &b.final_newline, &r.final_newline);
+        d.final_newline = missing.final_newline.unwrap_or(old.final_newline);
         if !self.opts.ignore_eol {
-            let last = output_endings.len().saturating_sub(1);
-            let terminators: Vec<_> = output_endings
+            let last = endings.len().saturating_sub(1);
+            let terminators: Vec<_> = endings
                 .iter()
                 .enumerate()
-                .map(|(i, &eol)| {
-                    if i == last && !d.final_newline {
-                        None
-                    } else {
-                        Some(eol)
-                    }
-                })
+                .map(|(i, &eol)| (i != last || d.final_newline).then_some(eol))
                 .collect();
             let mut counts = text::EolCounts::default();
             for &eol in &terminators {
                 counts.add(eol);
             }
-            d.eol = counts.dominant().unwrap_or(b.eol);
+            d.eol = counts.dominant().unwrap_or(old.eol);
             d.mixed_eol = counts.mixed();
             d.original_eols = if d.mixed_eol { terminators } else { Vec::new() };
             // A successful mixed-EOL merge must retain those edits when it is saved.
@@ -5434,8 +5455,8 @@ impl TextView {
                 d.preserve_eols = true;
             }
         }
-        if format_of(d) != formats[1] {
-            self.undo.last_mut().unwrap().formats[1].get_or_insert(formats[1].clone());
+        if format_of(d) != old {
+            self.undo.last_mut().unwrap().formats[1].get_or_insert(old);
         }
         self.mark_changed(&[1]);
         self.cur_block = None;
@@ -6936,6 +6957,7 @@ impl TextView {
             }
         }
         if !reloaded.is_empty() {
+            self.base_reloaded();
             self.typing_group = false;
             self.rediff();
             self.status = trf("msg.reloaded", &[("file", reloaded.join(", "))]);
@@ -6993,7 +7015,24 @@ impl TextView {
                 Err(e) => self.status = e.to_string(),
             }
         }
+        self.base_reloaded();
         self.rediff();
+    }
+
+    /// After panes were read again: while nothing was saved, a middle pane that shows the base
+    /// file as it is now is what the merge starts from.
+    fn base_reloaded(&mut self) {
+        let doc = &self.panes[1].doc;
+        let Some(session) = &mut self.merge_session else {
+            return;
+        };
+        let is_base = doc.path.as_deref().is_some_and(|path| {
+            let mut inputs = session.sources.inputs.iter();
+            inputs.any(|f| f.role == "base" && merge_session::same_file(&f.path, path))
+        });
+        if is_base && !doc.modified && session.state == merge_session::State::Pristine {
+            session.opened_as = Some(doc.clone());
+        }
     }
 
     pub fn save_pane_as(&mut self, p: usize) -> anyhow::Result<bool> {
@@ -9494,7 +9533,9 @@ impl TextView {
             widgets::toolbar_end(ui, save_width, |ui| {
                 ui.add_space(SAVE_INSET);
                 let r = widgets::bar_button(ui, can_save, None, save, left == 0);
-                let room = ui.cursor().max.x - row_left - ui.spacing().item_spacing.x;
+                // Clear of the button, which is filled once the merge can be finalized.
+                let gap = f32::from(theme::space::MD);
+                let room = ui.cursor().max.x - row_left - ui.spacing().item_spacing.x - gap;
                 let tip = Cmd::Save.tip_if(keys);
                 if room >= text_w(ui, &destination).min(36.0) {
                     r.clone().on_hover_text(tip);
@@ -9506,6 +9547,7 @@ impl TextView {
                     } else {
                         pal.text_dim
                     };
+                    ui.add_space(gap);
                     let shown = ui
                         .scope(|ui| {
                             ui.set_max_width(room);
@@ -9560,6 +9602,7 @@ impl TextView {
                 ),
                 tr("merge.save_draft"),
             ),
+            MergeNotice::ConfirmMissing(n) => (missing_text(*n), tr("merge.finalize_anyway")),
             MergeNotice::ConfirmInputSave(p) => (
                 trf(
                     "merge.confirm_input_save",
@@ -9570,7 +9613,9 @@ impl TextView {
             MergeNotice::Verified(_) => return,
         };
         let elsewhere = matches!(notice, MergeNotice::ConfirmOverwrite(_));
+        let lacking = matches!(notice, MergeNotice::ConfirmMissing(_));
         let (mut proceed, mut cancel, mut accept, mut save_as) = (false, false, false, false);
+        let mut add = false;
         widgets::toolbar(ui, |ui| {
             let pal = widgets::pal(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -9585,6 +9630,11 @@ impl TextView {
                 if elsewhere {
                     save_as = widgets::ghost_button(ui, tr("merge.save_result_as"))
                         .on_hover_text(tr("merge.save_result_as_tip"))
+                        .clicked();
+                }
+                if lacking {
+                    add = widgets::ghost_button(ui, tr("merge.add_missing"))
+                        .on_hover_text(tr("merge.add_missing_tip"))
                         .clicked();
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -9602,6 +9652,10 @@ impl TextView {
         }
         if cancel {
             self.cancel_merge_notice();
+        } else if add {
+            // Shown before it is saved: finalizing is asked for again.
+            self.cancel_merge_notice();
+            self.auto_merge();
         } else if save_as {
             if let Some(session) = &mut self.merge_session {
                 session.notice = None;
@@ -9618,8 +9672,13 @@ impl TextView {
             }
             self.status = tr("merge.inputs_accepted").to_string();
         } else if proceed {
+            let keys = lacking.then(|| {
+                self.missing_changes()
+                    .keys(&self.panes[0].doc, &self.panes[2].doc)
+            });
             if let Some(session) = &mut self.merge_session {
                 session.notice = None;
+                session.missing_ok.extend(keys.into_iter().flatten());
                 if matches!(notice, MergeNotice::ConfirmOverwrite(_)) {
                     session.overwrite_ok = true;
                 }
@@ -9628,7 +9687,9 @@ impl TextView {
                 }
             }
             let result = match notice {
-                MergeNotice::ConfirmOverwrite(_) => self.request_merge_save(),
+                MergeNotice::ConfirmOverwrite(_) | MergeNotice::ConfirmMissing(_) => {
+                    self.request_merge_save()
+                }
                 MergeNotice::ConfirmDraft(_) => self.save_pane_with(1, true).map(|_| ()),
                 MergeNotice::ConfirmInputSave(_) => self.save_command(),
                 MergeNotice::Verified(_) => Ok(()),
@@ -10160,7 +10221,7 @@ impl TextView {
             ui.add_space(f32::from(theme::space::XS));
             widgets::inline_icon(ui, Icon::Search, dim);
             ui.add_space(f32::from(theme::space::XS));
-            let r = ui.add(widgets::bar_field(&mut self.find.query, hint));
+            let r = widgets::bar_field(ui, &mut self.find.query, hint);
             if self.find.focus {
                 r.request_focus();
                 widgets::select_all(ui.ctx(), r.id, &self.find.query);
@@ -10193,11 +10254,13 @@ impl TextView {
                 r.on_hover_text(e);
             }
             ui.add_space(f32::from(theme::space::XS));
-            let case =
-                widgets::toggle_button(ui, &mut self.find.match_case, "Aa", tr("label.match_case"));
-            let word =
-                widgets::toggle_button(ui, &mut self.find.whole_word, "ab", tr("label.whole_word"));
-            let regex = widgets::toggle_button(ui, &mut self.find.regex, ".*", tr("label.regex"));
+            // Each shows a sign, which says nothing read out: its tooltip names it.
+            let toggle = |ui: &mut Ui, on: &mut bool, sign: &str, key: &'static str| {
+                widgets::toggle_button_named(ui, on, None, sign, tr(key), tr(key))
+            };
+            let case = toggle(ui, &mut self.find.match_case, "Aa", "label.match_case");
+            let word = toggle(ui, &mut self.find.whole_word, "ab", "label.whole_word");
+            let regex = toggle(ui, &mut self.find.regex, ".*", "label.regex");
             if regex.clicked() {
                 self.find.retake_query();
             }
@@ -10237,10 +10300,7 @@ impl TextView {
         widgets::toolbar(ui, |ui| {
             // Under the find field: the room the search icon and the spaces around it take.
             ui.add_space(widgets::find_icon_room(ui));
-            let r = ui.add(widgets::bar_field(
-                &mut self.find.replace,
-                tr("label.replace_with"),
-            ));
+            let r = widgets::bar_field(ui, &mut self.find.replace, tr("label.replace_with"));
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 self.replace_next();
                 r.request_focus();
@@ -10937,11 +10997,13 @@ impl TextView {
                 ui,
                 &format!("{} {} {}", self.side(p), tr("label.line"), l + 1),
             );
-            let r = ui.add(
-                egui::TextEdit::multiline(&mut text)
-                    .desired_rows(4)
-                    .desired_width(f32::INFINITY),
-            );
+            let r = ui
+                .add(
+                    egui::TextEdit::multiline(&mut text)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                )
+                .accessible_name(tr("dlg.bookmark_comment"));
             if focus {
                 r.request_focus();
             }
@@ -11734,7 +11796,7 @@ impl TextView {
                 if widgets::dialog_title(ui, tr("table.edit_cell")) {
                     open = false;
                 }
-                ui.label(format!(
+                let caption = ui.label(format!(
                     "{} · {} {} · {} {}",
                     self.panes[edit.pane].doc.title(),
                     tr("table.record"),
@@ -11742,11 +11804,13 @@ impl TextView {
                     tr("table.column"),
                     edit.column + 1
                 ));
-                let response = ui.add(
-                    egui::TextEdit::multiline(&mut edit.value)
-                        .desired_rows(5)
-                        .desired_width(widgets::dialog_size::SMALL),
-                );
+                let response = ui
+                    .add(
+                        egui::TextEdit::multiline(&mut edit.value)
+                            .desired_rows(5)
+                            .desired_width(widgets::dialog_size::SMALL),
+                    )
+                    .labelled_by(caption.id);
                 if edit.focus {
                     response.request_focus();
                     edit.focus = false;
@@ -14139,12 +14203,15 @@ impl TextView {
                     let close = widgets::dialog_title_close(ui, tr("dlg.goto"));
                     open &= !close.clicked();
                     let field = ui.horizontal(|ui| {
-                        ui.label(tr("label.line"));
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut g)
-                                .hint_text(format!("{} · 1 – {max}", tr("dlg.goto_hint_location")))
-                                .desired_width(f32::INFINITY),
-                        );
+                        let caption = ui.label(tr("label.line")).id;
+                        let hint = format!("{} · 1 – {max}", tr("dlg.goto_hint_location"));
+                        let r = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut g)
+                                    .hint_text(hint)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(caption);
                         // Enter takes the keys from the field: look before giving them back.
                         if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             go = true;
@@ -14572,6 +14639,7 @@ impl TextView {
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 )
+                .accessible_name(tr("workspace.comment"))
                 .changed();
             changed |= ui
                 .add(
@@ -14580,6 +14648,7 @@ impl TextView {
                         .char_limit(4096)
                         .desired_width(f32::INFINITY),
                 )
+                .accessible_name(tr("workspace.rationale"))
                 .changed();
             if ambiguous || decision.stale {
                 ui.colored_label(ui.visuals().warn_fg_color, tr("workspace.ambiguous"));
@@ -16932,6 +17001,11 @@ impl TextView {
             let b = &self.layout.panes[e.pane].boundaries;
             Some((b.get(v0), b.get(v1)))
         });
+        // What a screen reader calls it: the side and the line, as a bookmark's comment does.
+        let edit_name = self.edit.as_ref().map(|e| {
+            let line = self.line_range(e.pane, e.row, e.row).start + 1;
+            format!("{} {} {line}", self.side(e.pane), tr("label.line"))
+        });
         if let Some(e) = &mut self.edit {
             let mut done: Option<bool> = None;
             match edit_line.filter(|&(v0, _)| {
@@ -16945,7 +17019,9 @@ impl TextView {
                     let te = egui::TextEdit::singleline(&mut e.text)
                         .font(font.clone())
                         .desired_width(text_w);
-                    let r = ui.put(rect, te);
+                    let r = ui
+                        .put(rect, te)
+                        .accessible_name(edit_name.unwrap_or_default());
                     if e.focus {
                         r.request_focus();
                         e.focus = false;
@@ -23912,6 +23988,126 @@ beta
         );
         assert_eq!(merge_session::external_exit_code(&out), 0);
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "a\nL\nc\nR\n");
+    }
+
+    #[test]
+    fn auto_merge_after_a_decision_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(
+            dir.path(),
+            "a\nleft\nc\nd\nl\n",
+            "a\nb\nc\nd\ne\n",
+            "a\nright\nc\nd\ne\n",
+        );
+        let mut v = merge_view(&paths, Some(&dir.path().join("out.txt")));
+        assert_eq!(v.conflicts_left(), 1);
+        v.next_diff(true);
+        let b = v.cur_block.unwrap();
+        v.copy_block(b, 0, 1);
+        assert_eq!(v.panes[1].doc.lines, ["a", "left", "c", "d", "e"]);
+        v.auto_merge();
+        assert_eq!(v.panes[1].doc.lines, ["a", "left", "c", "d", "l"]);
+    }
+
+    /// A conflict, a change of the left and one of the right, as a merge tool opens them.
+    fn merge_with_a_conflict(dir: &std::path::Path) -> (TextView, std::path::PathBuf) {
+        let paths = merge_files(
+            dir,
+            "a\nleft\nc\nd\nL\nf\ng\n",
+            "a\nb\nc\nd\ne\nf\ng\n",
+            "a\nright\nc\nd\ne\nf\nR\n",
+        );
+        let out = dir.join("merged.txt");
+        (merge_view(&paths, Some(&out)), out)
+    }
+
+    fn take_conflict(v: &mut TextView, from: usize) {
+        v.cursor_row = None;
+        v.next_diff(true);
+        v.copy_block(v.cur_block.unwrap(), from, 1);
+        assert_eq!(v.conflicts_left(), 0);
+    }
+
+    fn missing_asked(v: &TextView) -> Option<usize> {
+        match v.merge_session.as_ref().unwrap().notice {
+            Some(MergeNotice::ConfirmMissing(n)) => Some(n),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn finalizing_asks_while_changes_without_a_conflict_are_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut v, out) = merge_with_a_conflict(dir.path());
+        take_conflict(&mut v, 0);
+        assert_eq!(v.verify_merge().unwrap().missing_changes, 2);
+        v.request_merge_save().unwrap();
+        assert_eq!(missing_asked(&v), Some(2));
+        assert!(v.merge_confirm_pending());
+        assert!(!out.exists(), "written before the question was answered");
+        assert_eq!(merge_session::external_exit_code(&out), 1);
+        // Added, they keep what was decided, and one undo takes them back.
+        v.cancel_merge_notice();
+        v.auto_merge();
+        let merged = ["a", "left", "c", "d", "L", "f", "R"];
+        assert_eq!(v.panes[1].doc.lines, merged);
+        v.undo();
+        assert_eq!(v.panes[1].doc.lines[1], "left");
+        assert_eq!(v.missing_changes().count(), 2);
+        v.redo();
+        let verified = v.verify_merge().unwrap();
+        assert!(verified.passed() && verified.missing_changes == 0);
+        v.request_merge_save().unwrap();
+        assert_eq!(missing_asked(&v), None);
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "a\nleft\nc\nd\nL\nf\nR\n"
+        );
+        assert_eq!(merge_session::external_exit_code(&out), 0);
+    }
+
+    #[test]
+    fn a_change_left_out_on_purpose_is_asked_about_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut v, out) = merge_with_a_conflict(dir.path());
+        take_conflict(&mut v, 2);
+        v.request_merge_save().unwrap();
+        let keys = v.missing_changes().keys(&v.panes[0].doc, &v.panes[2].doc);
+        // As *Finalize anyway* does.
+        v.merge_session.as_mut().unwrap().missing_ok.extend(keys);
+        v.request_merge_save().unwrap();
+        assert_eq!(missing_asked(&v), None);
+        assert_eq!(merge_session::external_exit_code(&out), 0);
+        // An edit elsewhere does not bring the question back; what it was about is still told.
+        v.panes[1].doc.lines.insert(0, "note".into());
+        v.panes[1].doc.modified = true;
+        v.rediff();
+        v.request_merge_save().unwrap();
+        assert_eq!(missing_asked(&v), None);
+        assert!(std::fs::read_to_string(&out)
+            .unwrap()
+            .starts_with("note\na\nright\n"));
+        assert_eq!(v.verify_merge().unwrap().missing_changes, 2);
+        // Another change of a side is a new question.
+        v.panes[0].doc.lines[4] = "L2".into();
+        v.panes[1].doc.modified = true;
+        v.rediff();
+        v.request_merge_save().unwrap();
+        assert_eq!(missing_asked(&v), Some(2));
+    }
+
+    #[test]
+    fn a_base_read_again_is_what_the_merge_starts_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\n", "a\nb\nc\n", "a\nb\nc\n");
+        let mut v = merge_view(&paths, None);
+        std::fs::write(&paths[1], "a\nb\nc\nnew\n").unwrap();
+        v.disk_changed = vec![1];
+        v.reload_changed();
+        assert_eq!(v.panes[1].doc.lines, ["a", "b", "c", "new"]);
+        assert!(v.merge_still_unapplied());
+        // The last line is now one that both sides took away.
+        assert_eq!(v.missing_changes().count(), 2);
     }
 
     #[test]

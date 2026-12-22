@@ -778,10 +778,10 @@ mod tests {
             *g = None;
         }
         drain_pending_sections();
-        // Samples were restored to PENDING.
+        // Samples were restored to PENDING. Tests that compare meanwhile leave theirs too.
         let pending = take_pending();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].name, "orphan");
+        let orphans = pending.iter().filter(|s| s.name == "orphan").count();
+        assert_eq!(orphans, 1);
         force_for_test(false);
     }
 

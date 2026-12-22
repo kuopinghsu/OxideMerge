@@ -32,7 +32,7 @@ pub fn json<T: Serialize>(value: &T) -> Result<String> {
     Ok(String::from_utf8(output.0)?)
 }
 pub fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    super::fsutil::hex(&Sha256::digest(bytes))
 }
 pub fn identity<T: Serialize>(value: &T) -> String {
     digest(&serde_json::to_vec(value).expect("serializable analysis identity"))

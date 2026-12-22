@@ -346,6 +346,13 @@ pub fn find<'a>(opts: &'a super::diff::DiffOptions, path: &Path) -> Option<Conve
     super::extract::Kind::of(path).map(Converter::BuiltIn)
 }
 
+/// Whether `paths` are compared as images: every one is named as an image, and no converter
+/// reads them all. One that reads only some would set its text against the bytes of the rest.
+pub fn are_images<P: AsRef<Path>>(opts: &super::diff::DiffOptions, paths: &[P]) -> bool {
+    paths.iter().all(|p| super::text::is_image_path(p.as_ref()))
+        && !paths.iter().all(|p| find(opts, p.as_ref()).is_some())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

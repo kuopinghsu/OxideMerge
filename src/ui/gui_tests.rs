@@ -165,6 +165,13 @@ impl Gui {
             self.widgets = widgets_of(tree);
             self.controls = controls_of(tree);
             self.focus = focused_of(tree);
+            let unnamed = unnamed_fields(tree);
+            assert!(
+                unnamed.is_empty(),
+                "{}: fields a screen reader has no name for (use `labelled_by` or \
+                 `accessible_name`): {unnamed:#?}",
+                self.name
+            );
         }
         for v in out.viewport_output.values() {
             for c in &v.commands {
@@ -298,7 +305,8 @@ impl Gui {
 
     /// Picks an item of the menu bar: `["File", "Export", "Generate patch..."]`. Items are told
     /// from buttons of the same name by where they are: under their menu, or beside it. A menu
-    /// too tall for the window under its button opens beside it instead.
+    /// too tall for the window under its button opens beside it instead. A submenu opens on the
+    /// right, or on the left where the window ends too soon, as it does with a wide font.
     fn menu(&mut self, path: &[&str]) {
         let mut anchor = self.click_menu(path[0]);
         for (depth, item) in path.iter().enumerate().skip(1) {
@@ -321,7 +329,10 @@ impl Gui {
             let found = if depth == 1 {
                 find(&below).or_else(|| find(&|r| beside(r) && r.top() > anchor.top()))
             } else {
-                find(&beside)
+                let on_left = |r: egui::Rect| {
+                    r.right() >= anchor.left() - 24.0 && r.right() <= anchor.left() + 4.0
+                };
+                find(&beside).or_else(|| find(&on_left))
             };
             let Some(w) = found else {
                 panic!("{}: no item {item:?} in the menu", self.name);
@@ -689,6 +700,56 @@ fn widgets_of(tree: &accesskit::TreeUpdate) -> Vec<Widget> {
         });
     }
     out
+}
+
+/// The fields to type or choose in of an accessibility tree, check boxes and radio buttons
+/// included, that have no name of their own. What a field holds and its hint are not names, nor
+/// is its tooltip, which egui names a field by when nothing else does. A check box may go by its
+/// tooltip, though: a toolbar's toggles are check boxes to a screen reader, and their tooltips
+/// are their names. (One without a caption is a [`widgets::bare_checkbox`], which takes a name.)
+fn unnamed_fields(tree: &accesskit::TreeUpdate) -> Vec<String> {
+    use accesskit::Role;
+    let text = |id: &accesskit::NodeId| {
+        let (_, n) = tree.nodes.iter().find(|(i, _)| i == id)?;
+        n.label().or(n.value())
+    };
+    let says = |name: &str| name.chars().any(char::is_alphanumeric);
+    // A row to pick is a check box too, and may be all signs: the filter `*.*`.
+    let shows = |name: &str| !name.trim().is_empty();
+    tree.nodes
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|n| {
+            matches!(
+                n.role(),
+                Role::TextInput
+                    | Role::MultilineTextInput
+                    | Role::PasswordInput
+                    | Role::ComboBox
+                    | Role::SpinButton
+                    | Role::Slider
+                    | Role::CheckBox
+                    | Role::RadioButton
+            )
+        })
+        .filter(|n| {
+            let toggle = matches!(n.role(), Role::CheckBox | Role::RadioButton);
+            let tooltip = !toggle && n.label().is_some() && n.label() == n.description();
+            let own = n.label().filter(|_| !tooltip);
+            !own.or_else(|| n.labelled_by().iter().find_map(text))
+                .is_some_and(|name| if toggle { shows(name) } else { says(name) })
+        })
+        .map(|n| {
+            format!(
+                "{:?} holding {:?}, hint {:?}, tooltip {:?}, at {:?}",
+                n.role(),
+                n.value(),
+                n.placeholder(),
+                n.description(),
+                n.bounds()
+            )
+        })
+        .collect()
 }
 
 /// The controls of an accessibility tree, with the name a screen reader gives each ("" for none).
@@ -1646,8 +1707,25 @@ fn recovery_restores_only_the_comparisons_selected() {
     // Leave only the second comparison checked.
     offer.selected[0][0] = false;
     let mut gui = Gui::start("recovery_pick_restore", None);
+    let titles: Vec<String> = offer.found[0]
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .tabs
+        .iter()
+        .map(|t| t.tab.paths.join(" ↔ "))
+        .collect();
     gui.app.recovery_offer = Some(offer);
     gui.frames(2);
+    // Each check box goes by the comparison beside it, and says whether it is on.
+    let boxes: Vec<(String, bool)> = gui
+        .widgets
+        .iter()
+        .filter(|w| w.role == accesskit::Role::CheckBox && titles.contains(&w.label))
+        .map(|w| (w.label.clone(), w.toggled == Some(accesskit::Toggled::True)))
+        .collect();
+    let expected: Vec<(String, bool)> = titles.iter().cloned().zip([false, true]).collect();
+    assert_eq!(boxes, expected, "{}", gui.describe());
     assert!(
         gui.shows(tr("recovery.restore_selected")),
         "{}",
@@ -3355,6 +3433,68 @@ fn folder_merges_are_previewed_then_carried_out() {
     );
 }
 
+/// The synchronization preview keeps its title and its buttons in a window too short for all
+/// of it, in every language: what is between them scrolls.
+#[test]
+fn the_sync_previews_buttons_stay_in_a_short_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let files: Vec<(String, &str)> = (0..12)
+        .flat_map(|i| {
+            [
+                (format!("left/n{i}.txt"), "new\n"),
+                (format!("right/o{i}.txt"), "old\n"),
+            ]
+        })
+        .collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+    write(d, &files);
+    let roots = [d.join("left"), d.join("right")];
+    for lang in i18n::languages().iter().map(|l| l.code.clone()) {
+        for (screen, size) in [
+            (egui::vec2(640.0, 400.0), 13.0),
+            (egui::vec2(960.0, 600.0), 19.5),
+        ] {
+            let cfg = Config {
+                language: lang.clone(),
+                ui_font: crate::config::FontChoice {
+                    size,
+                    ..Default::default()
+                },
+                ..Config::default()
+            };
+            let mut gui = Gui::with_config("sync_short_window", cfg, compare_folders(&roots));
+            gui.wait_until("the compare", |g| !g.busy());
+            // The larger font of some systems leaves no room for the button on the toolbar.
+            if !gui.shows(tr("cmd.sync_folders")) {
+                gui.click(tr("toolbar.more"));
+            }
+            gui.click(tr("cmd.sync_folders"));
+            gui.wait_until("the plan", |g| {
+                g.widgets
+                    .iter()
+                    .any(|w| w.enabled && w.label == tr("folder_sync.apply"))
+            });
+            gui.screen = screen;
+            gui.settle();
+            let window = Rect::from_min_size(Pos2::ZERO, screen);
+            for label in ["folder_sync.apply", "folder_sync.export", "btn.close"] {
+                let shown: Vec<Rect> = gui
+                    .widgets
+                    .iter()
+                    .filter(|w| w.role == accesskit::Role::Button && w.label == tr(label))
+                    .map(|w| w.rect)
+                    .collect();
+                assert!(
+                    !shown.is_empty() && shown.iter().all(|r| window.contains_rect(*r)),
+                    "{lang} {screen:?}: {label} at {shown:?}\n{}",
+                    gui.describe()
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn folders_are_synchronized_after_a_preview_and_a_confirmation() {
     let dir = tempfile::tempdir().unwrap();
@@ -4058,6 +4198,80 @@ fn next_conflict_in_a_tab_opened_from_a_folder_goes_on_to_files_with_open_confli
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
 }
 
+/// *Save* in the tab that compares two archives writes what was copied in its list, from the menu
+/// and with the key, also into an archive slow to write, which another thread does.
+#[test]
+fn save_writes_the_archives_of_the_tab_that_compares_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let pack = |name: &str, content: &str| {
+        let folder = dir.path().join(format!("{name}-{}", content.trim()));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), content).unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        tar.append_dir_all(".", &folder).unwrap();
+        let tar = tar.into_inner().unwrap();
+        let path = dir.path().join(format!("{}-{name}", content.trim()));
+        let bytes = if name.ends_with(".xz") {
+            let mut xz = Vec::new();
+            lzma_rs::xz_compress(&mut tar.as_slice(), &mut xz).unwrap();
+            xz
+        } else {
+            tar
+        };
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let can_save = |gui: &Gui| gui.app.menus().enabled(Cmd::Save);
+    for (name, by_key) in [("a.tar", false), ("b.tar", true), ("c.tar.xz", true)] {
+        let files = [pack(name, "left\n"), pack(name, "right\n")];
+        let before = files.each_ref().map(|p| std::fs::read(p).unwrap());
+        let mut gui = Gui::start("archive_tab_save", compare(&files));
+        gui.settle();
+        assert!(!can_save(&gui), "{name}: nothing to save yet");
+        gui.click("a.txt");
+        press(&mut gui, Cmd::CopyRight);
+        gui.settle();
+        gui.click(tr("btn.copy"));
+        gui.settle();
+        assert!(gui.app.tabs[0].is_modified(), "{name}: {}", gui.describe());
+        assert_eq!(std::fs::read(&files[1]).unwrap(), before[1], "{name}");
+        assert!(can_save(&gui), "{name}");
+        if by_key {
+            press(&mut gui, Cmd::Save);
+        } else {
+            gui.menu(&[tr("menu.file"), tr(Cmd::Save.label())]);
+        }
+        gui.settle();
+        let after = archive::extract_to_temp(&files[1]).unwrap();
+        assert_eq!(read(&after.path().join("a.txt")), "left\n", "{name}");
+        assert_eq!(std::fs::read(&files[0]).unwrap(), before[0], "{name}");
+        assert!(!gui.app.tabs[0].is_modified(), "{name}");
+        assert!(!can_save(&gui), "{name}: all is saved");
+        assert!(gui.errors().is_empty(), "{name}: {:?}", gui.errors());
+    }
+}
+
+/// A plain folder is written as it is changed, so its tab never has anything to save.
+#[test]
+fn save_is_off_in_the_tab_of_two_plain_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let sides = ["left", "right"].map(|side| {
+        let folder = dir.path().join(side);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), side).unwrap();
+        folder
+    });
+    let mut gui = Gui::start("folder_tab_save", compare(&sides));
+    gui.settle();
+    gui.click("a.txt");
+    press(&mut gui, Cmd::CopyRight);
+    gui.settle();
+    gui.click(tr("btn.copy"));
+    gui.settle();
+    assert_eq!(read(&sides[1].join("a.txt")), "left");
+    assert!(!gui.app.menus().enabled(Cmd::Save));
+}
+
 #[test]
 fn saving_a_file_opened_from_an_archive_compare_repacks_the_archive_right_away() {
     let dir = tempfile::tempdir().unwrap();
@@ -4458,6 +4672,24 @@ fn a_workspace_leaves_out_temporary_copies_and_is_not_saved_empty() {
     assert!(gui
         .errors()
         .contains(&tr("msg.workspace_nothing").to_string()));
+}
+
+/// *View → Focus on differences* hides the tabs and the location pane; Escape brings back what
+/// was shown, and only then closes the tab.
+#[test]
+fn focus_on_differences_hides_the_tabs_until_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("a.txt", "one\ntwo\n"), ("b.txt", "one\n2\n")]);
+    let mut gui = Gui::start("focus", compare(&[d.join("a.txt"), d.join("b.txt")]));
+    let tab = "Close — a.txt ↔ b.txt";
+    let shown = |gui: &Gui| (gui.shows(tab), gui.app.cfg.show_location_pane);
+    assert_eq!(shown(&gui), (true, true), "{}", gui.describe());
+    gui.key(ALT, Key::F);
+    assert_eq!(shown(&gui), (false, false), "{}", gui.describe());
+    gui.key(Modifiers::NONE, Key::Escape);
+    assert_eq!(shown(&gui), (true, true), "{}", gui.describe());
+    assert_eq!(gui.app.tabs.len(), 1);
 }
 
 #[test]
@@ -5047,9 +5279,10 @@ fn a_folder_fetched_from_the_start_page_is_written_back_on_save_and_reloads_from
     std::fs::write(root.join("a.txt"), "edited here").unwrap();
     std::fs::write(root.join("new.txt"), "new").unwrap();
     std::fs::remove_file(root.join("old.txt")).unwrap();
+    assert!(!gui.app.menus().enabled(Cmd::Save), "nothing to save yet");
     remote_folder_view(&mut gui).mark_remote_dirty(0);
     assert!(gui.app.tabs[0].is_modified());
-    gui.app.run(Cmd::Save, &gui.ctx);
+    press(&mut gui, Cmd::Save);
     gui.frames(3);
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
     assert_eq!(
@@ -5845,7 +6078,7 @@ fn the_connection_dialog_offers_ftp_with_a_warning_and_sftp_with_ssh_agent() {
     assert!(matches!(d.conn().unwrap().auth, remote::Auth::Agent));
 
     // FTP signs in with a password only, on its own port, and warns it is not encrypted.
-    gui.click(protocol_name(remote::Protocol::Sftp));
+    gui.click_a(accesskit::Role::ComboBox, tr("label.remote_protocol"));
     gui.frames(2);
     gui.click(protocol_name(remote::Protocol::Ftp));
     gui.frames(2);
@@ -6157,8 +6390,7 @@ fn a_second_connection_starts_from_the_last_ones_server_but_not_its_password() {
     // *Recent* lists the servers; picking one fills in its fields and wipes a password
     // typed for the other.
     gui.app.remote_dlg.as_mut().unwrap().password = "typed".to_string();
-    assert!(gui.shows(tr("label.recent")));
-    gui.click("ftp://bob@files.example:21");
+    gui.click_a(accesskit::Role::ComboBox, tr("label.recent"));
     gui.click("sftp://ann@example.com:2222");
     gui.frames(2);
     {
@@ -7335,6 +7567,62 @@ fn copying_into_a_locked_side_is_disabled_and_says_why() {
     assert!(!gui.widget(tr("cmd.auto_merge")).enabled);
 }
 
+/// The captions of a toolbar's groups stand on one line, in the middle of the buttons beside
+/// them: *Compare* and *Copy*, with a "p" and a "y", sat higher than *Edit* and *View*.
+#[test]
+fn toolbar_captions_stand_on_one_line_in_every_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, &[("a.txt", "one\ntwo\n"), ("b.txt", "one\n2\n")]);
+    for lang in i18n::languages().iter().map(|l| l.code.clone()) {
+        let cfg = Config {
+            language: lang.clone(),
+            ..config()
+        };
+        let open = compare(&[d.join("a.txt"), d.join("b.txt")]);
+        let mut gui = Gui::with_config("toolbar_captions", cfg, open);
+        // Wide enough for the captions in any language.
+        gui.screen.x = 1900.0;
+        gui.settle();
+        let row = gui.widget(&Cmd::FirstDiff.tip()).rect;
+        let names = [
+            "toolbar.differences",
+            "compare.profile",
+            "toolbar.copy",
+            "menu.edit",
+            "menu.view",
+        ];
+        // The menus above have the same names.
+        let captions: Vec<(String, f32, f32)> = gui
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                let egui::Shape::Text(t) = &shape.shape else {
+                    return None;
+                };
+                let line = t.galley.rows.first()?;
+                let baseline = t.pos.y + line.pos.y + line.row.glyphs.first()?.pos.y;
+                (names.iter().any(|k| t.galley.text() == tr(k)) && row.y_range().contains(baseline))
+                    .then(|| {
+                        let middle = t.pos.y + t.galley.mesh_bounds.center().y;
+                        (t.galley.text().to_string(), baseline, middle)
+                    })
+            })
+            .collect();
+        assert_eq!(captions.len(), names.len(), "{lang}: {captions:?}");
+        for (name, baseline, middle) in &captions {
+            assert!(
+                (baseline - captions[0].1).abs() < 0.01,
+                "{lang}: {name} is not on the line of the others: {captions:?}"
+            );
+            assert!(
+                (middle - row.center().y).abs() < 2.0,
+                "{lang}: {name} is not in the middle of {row:?}: {captions:?}"
+            );
+        }
+    }
+}
+
 /// A three-way merge calls its middle the base when it is the common ancestor, keeps conflict
 /// navigation with the other navigation, offers to take only a side that would change the
 /// result, and says where the result is saved and whether it is.
@@ -7384,6 +7672,20 @@ fn a_merge_names_its_base_and_says_where_the_result_goes() {
     // Only the left changed in the first difference: the base already has the right's lines.
     let saves = trf("merge.saved_to", &[("file", "base.txt".into())]);
     assert!(gui.shows(&saves), "{}", gui.describe());
+    // Clear of the button beside it, in a window that cuts it short as well.
+    let wide = gui.screen.x;
+    for width in [wide, 800.0, 700.0] {
+        gui.screen.x = width;
+        gui.settle();
+        let (text, button) = (
+            gui.widget(&saves).rect,
+            gui.widget(tr("merge.finalize")).rect,
+        );
+        let gap = button.left() - text.right();
+        assert!((8.0..=14.0).contains(&gap), "{gap} at {width}");
+    }
+    gui.screen.x = wide;
+    gui.settle();
     assert!(gui.widget(tr("merge.take_left")).enabled);
     assert!(!gui.widget(tr("merge.take_right")).enabled);
     gui.click(tr("merge.take_left"));
@@ -7391,6 +7693,12 @@ fn a_merge_names_its_base_and_says_where_the_result_goes() {
     assert!(!gui.widget(tr("merge.take_left")).enabled);
     assert!(gui.shows(&trf("merge.unsaved_to", &[("file", "base.txt".into())])));
     save_merge_result(&mut gui);
+    // The change of the right is not in it.
+    let lacks = trf("merge.missing_changes_one", &[("n", "1".into())]);
+    assert!(gui.shows(&lacks), "{}", gui.describe());
+    assert_eq!(read(&d.join("base.txt")), "a\nb\nc\nd\ne\n");
+    gui.click(tr("merge.finalize_anyway"));
+    assert!(!gui.shows(&lacks));
     assert!(gui.shows(&trf("merge.finalized_to", &[("file", "base.txt".into())])));
     assert_eq!(read(&d.join("base.txt")), "a\nB\nc\nd\ne\n");
 
@@ -7404,6 +7712,51 @@ fn a_merge_names_its_base_and_says_where_the_result_goes() {
         "{html}"
     );
     assert_eq!(crate::core::report::side_name(1, 3), tr("side.base"));
+}
+
+/// *Finalize merge* says when changes without a conflict are missing. *Add them* puts them in and
+/// leaves the conflict as it was decided, *Cancel* changes nothing, and *Verify* says it too.
+#[test]
+fn finalizing_a_merge_offers_to_add_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let base = "a\nb\nc\nd\ne\nf\ng\n";
+    write(
+        d,
+        &[
+            ("mine.txt", "a\nmine\nc\nd\nM\nf\ng\n"),
+            ("base.txt", base),
+            ("theirs.txt", "a\ntheirs\nc\nd\ne\nf\nT\n"),
+        ],
+    );
+    let mut gui = Gui::start(
+        "merge_missing",
+        compare(&[d.join("mine.txt"), d.join("base.txt"), d.join("theirs.txt")]),
+    );
+    gui.click(tr("merge.next_conflict"));
+    gui.click(tr("merge.take_left"));
+    let lacks = trf("merge.missing_changes", &[("n", "2".into())]);
+    gui.click(tr("merge.verify"));
+    assert!(
+        gui.shows(&format!("{lacks} · {}", tr("merge.syntax_not_checked"))),
+        "{}",
+        gui.describe()
+    );
+    gui.click(tr("btn.close"));
+    save_merge_result(&mut gui);
+    assert!(gui.shows(&lacks), "{}", gui.describe());
+    gui.click(tr("btn.cancel"));
+    assert!(!gui.shows(&lacks));
+    assert_eq!(gui.text_view().panes[1].doc.lines[4], "e");
+    save_merge_result(&mut gui);
+    gui.click(tr("merge.add_missing"));
+    assert!(!gui.shows(&lacks));
+    let merged = ["a", "mine", "c", "d", "M", "f", "T"];
+    assert_eq!(gui.text_view().panes[1].doc.lines, merged);
+    assert_eq!(read(&d.join("base.txt")), base, "saved without being asked");
+    save_merge_result(&mut gui);
+    assert!(gui.shows(&trf("merge.finalized_to", &[("file", "base.txt".into())])));
+    assert_eq!(read(&d.join("base.txt")), "a\nmine\nc\nd\nM\nf\nT\n");
 }
 
 /// A conflict file with the base's text calls its middle the base; one without it (diff2
@@ -9957,7 +10310,12 @@ fn theme_editor_name_and_appearance_stay_on_one_row_without_overlap() {
     crate::i18n::set_language("zh-TW");
     gui.app.open_theme_editor();
     gui.frames(12);
-    let name_label = gui.widget(tr("theme.name")).rect;
+    let name_label = gui
+        .widgets
+        .iter()
+        .find(|w| w.role == accesskit::Role::Label && named(w, tr("theme.name")))
+        .unwrap_or_else(|| panic!("name label\n{}", gui.describe()))
+        .rect;
     let name = gui
         .widgets
         .iter()
@@ -10201,8 +10559,7 @@ fn ready_made_and_folder_themes_are_listed_and_load_with_their_colors_counted() 
         r##"{"name": "Gui Test Dusk", "light": {}, "dark": {"ui": {"background": "#202020"}}}"##,
     )
     .unwrap();
-    // The list is named by its tooltip for screen readers.
-    gui.click(tr("theme.presets_tip"));
+    gui.click_a(accesskit::Role::ComboBox, tr("theme.presets"));
     gui.settle();
     // The open list is the editor's: keys go to it.
     assert!(widgets::modal_open(&gui.ctx));
@@ -11571,6 +11928,148 @@ fn converted_documents_stay_read_only_in_file_and_all_differences_views() {
     folder.app.run(Cmd::Save, &folder.ctx);
     folder.settle();
     assert_eq!(read(&d.join("right/a.docx")), "\0container\nNEW\n");
+}
+
+/// Two folders of an image whose last line, after its pixels, is text that a plugin reads.
+#[cfg(unix)]
+fn images_with_text(d: &Path) -> Config {
+    for (side, text) in [("left", "camera A"), ("right", "camera B")] {
+        std::fs::create_dir(d.join(side)).unwrap();
+        for name in ["a.png", "a.jpg"] {
+            let path = d.join(side).join(name);
+            image::RgbImage::new(4, 4).save(&path).unwrap();
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.extend(format!("\n{text}\n").as_bytes());
+            std::fs::write(&path, bytes).unwrap();
+        }
+    }
+    let mut cfg = config();
+    cfg.unpackers = vec![Unpacker {
+        enabled: true,
+        pattern: "*.png".into(),
+        command: "tail -n 1 ${file}".into(),
+    }];
+    cfg
+}
+
+/// A plugin set up for images shows their text, unless images are asked for or there is a
+/// result to write.
+#[cfg(unix)]
+#[test]
+fn images_that_a_plugin_reads_open_as_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let cfg = images_with_text(d);
+    let [a, b] = ["left", "right"].map(|side| d.join(side).join("a.png"));
+    let open = |cfg: &Config, change: &dyn Fn(&mut OpenRequest)| {
+        let mut request = compare(&[a.clone(), b.clone()]).unwrap();
+        change(&mut request);
+        let mut gui = Gui::with_config("image_plugin", cfg.clone(), Some(request));
+        gui.settle();
+        assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+        gui
+    };
+    let is_image = |gui: &Gui| matches!(gui.app.tabs[0].content, Content::Image(_));
+
+    let gui = open(&cfg, &|_| ());
+    let panes = &gui.text_view().panes;
+    assert_eq!(panes[0].doc.lines, ["camera A"]);
+    assert_eq!(panes[1].doc.lines, ["camera B"]);
+    assert!(panes.iter().all(|p| p.doc.read_only));
+    // A side that is not there is an empty text.
+    let gui = open(&cfg, &|r| {
+        r.paths[1] = d.join("right/none.png");
+        r.missing = vec![false, true];
+    });
+    assert_eq!(gui.text_view().panes[0].doc.lines, ["camera A"]);
+
+    // Asked for, or with a result to write, which the text could not be saved to.
+    assert!(is_image(&open(&cfg, &|r| r.kind = Some(FileKind::Image))));
+    assert!(is_image(&open(&cfg, &|r| {
+        r.output = Some(d.join("merged.png"));
+        r.wait = true;
+    })));
+    // The plugin reads only one of the two.
+    assert!(is_image(
+        &open(&cfg, &|r| r.paths[1] = d.join("right/a.jpg"))
+    ));
+    let mut off = cfg.clone();
+    off.unpackers[0].enabled = false;
+    assert!(is_image(&open(&off, &|_| ())));
+}
+
+/// The same from a folder compare, in its docked preview, and in a review saved from it, which
+/// holds the text and not the image.
+#[cfg(unix)]
+#[test]
+fn images_that_a_plugin_reads_open_as_its_text_from_folders_and_reviews() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let mut cfg = images_with_text(d);
+    cfg.folder_file_pane = true;
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::with_config("image_plugin_folder", cfg.clone(), compare(&roots));
+    gui.settle();
+    let review = d.join("kept.oxmreview");
+    let Content::Folder(view) = &gui.app.tabs[0].content else {
+        panic!("folder expected");
+    };
+    view.save_review(&review, false).unwrap();
+    // The review is read without the plugin.
+    let plain = Config {
+        folder_file_pane: true,
+        ..config()
+    };
+    let reopened = Gui::with_config("image_plugin_review", plain, compare(&[review]));
+    for mut gui in [gui, reopened] {
+        gui.settle();
+        gui.click("a.png");
+        gui.wait_until("the preview", |g| {
+            matches!(&g.app.tabs[0].content, Content::Folder(f)
+                if f.docked().is_some_and(|(shown, _)| shown == "a.png"))
+        });
+        gui.click("a.png");
+        gui.click("a.png");
+        gui.settle();
+        assert!(gui.errors().is_empty(), "{}: {:?}", gui.name, gui.errors());
+        assert_eq!(gui.text_view().panes[0].doc.lines, ["camera A"]);
+        assert_eq!(gui.text_view().panes[1].doc.lines, ["camera B"]);
+    }
+}
+
+/// The text of a revision of an image, too.
+#[cfg(unix)]
+#[test]
+fn a_revision_of_an_image_that_a_plugin_reads_is_compared_as_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let cfg = images_with_text(d);
+    let root = d.join("left");
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !git(&["init", "-q"]) {
+        return; // git is not installed
+    }
+    assert!(git(&["add", "."]) && git(&["commit", "-q", "-m", "first"]));
+    std::fs::copy(d.join("right/a.png"), root.join("a.png")).unwrap();
+    let mut gui = Gui::with_config("image_plugin_revision", cfg, None);
+    gui.app.open(OpenRequest {
+        paths: vec![root.join("a.png")],
+        git_rev: Some("HEAD".into()),
+        ..Default::default()
+    });
+    gui.wait_until("the revision", |g| g.app.rev_load.is_none());
+    gui.settle();
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+    assert_eq!(gui.text_view().panes[0].doc.lines, ["camera A"]);
+    assert_eq!(gui.text_view().panes[1].doc.lines, ["camera B"]);
 }
 
 #[cfg(unix)]
@@ -13014,13 +13513,7 @@ fn a_font_size_is_typed_or_picked_from_the_scale_stops() {
     let mut gui = Gui::start("font_size_scale", None);
     let system = crate::ui::system_fonts::code();
     let range = FontChoice::SIZES;
-    let size_box = trf(
-        "opt.font_size_tip",
-        &[
-            ("min", points(f64::from(*range.start()))),
-            ("max", points(f64::from(*range.end()))),
-        ],
-    );
+    let size_box = format!("{} \u{2013} {}", tr("opt.code_font"), tr("col.size"));
     let slider = format!("{} \u{2013} {}", tr("opt.code_font"), tr("opt.font_scale"));
     let open = |gui: &mut Gui| {
         gui.app.open_options(OptTab::General);
@@ -13983,6 +14476,360 @@ fn every_control_is_named_for_screen_readers() {
         }
     }
     assert!(found.is_empty(), "controls without a name: {found:#?}");
+}
+
+/// A field's own text or hint does not say what the field is for: each one of *Compare two
+/// revisions* has the name of its caption, in every mode of the form.
+#[test]
+fn the_two_revisions_form_names_its_fields_by_their_captions() {
+    use accesskit::Role;
+    let mut gui = Gui::start("named_revision_fields", None);
+    gui.click(tr("start.task_revisions"));
+    let fields = |gui: &Gui| -> Vec<(Role, String)> {
+        let fields = [Role::TextInput, Role::ComboBox, Role::SpinButton];
+        // In the dialog alone: the start page behind it has fields of its own.
+        let top = gui.widget(tr("revisions.mode_two")).rect.bottom();
+        let bottom = gui.widget(tr("btn.cancel")).rect.top();
+        gui.widgets
+            .iter()
+            .filter(|w| fields.contains(&w.role) && w.rect.top() > top && w.rect.bottom() < bottom)
+            .map(|w| (w.role, w.label.clone()))
+            .collect()
+    };
+    let named = |names: &[(Role, &'static str)]| -> Vec<(Role, String)> {
+        names.iter().map(|(r, n)| (*r, tr(n).to_string())).collect()
+    };
+    let two = named(&[
+        (Role::TextInput, "label.path"),
+        (Role::ComboBox, "revisions.provider"),
+        (Role::TextInput, "revisions.left"),
+        (Role::TextInput, "revisions.right"),
+    ]);
+    assert_eq!(fields(&gui), two);
+    gui.click(tr("revisions.mode_merge_base"));
+    assert_eq!(fields(&gui), two);
+    gui.click(tr("revisions.mode_commit"));
+    assert_eq!(
+        fields(&gui),
+        named(&[
+            (Role::TextInput, "label.path"),
+            (Role::ComboBox, "revisions.provider"),
+            (Role::TextInput, "revisions.commit"),
+            (Role::SpinButton, "revisions.parent"),
+        ])
+    );
+}
+
+/// Every frame of every test here fails if a field has no name (see [`unnamed_fields`]). This
+/// opens the dialogs and bars that no other test does, and checks that each of their fields goes
+/// by its own caption rather than by another's.
+#[test]
+fn fields_of_the_less_used_dialogs_and_bars_go_by_their_captions() {
+    use crate::ui::commands::Cmd;
+    use accesskit::Role;
+    fn check(gui: &Gui, fields: &[(Role, &str)]) {
+        for (role, name) in fields {
+            assert!(
+                gui.widgets
+                    .iter()
+                    .any(|w| w.role == *role && w.label == *name),
+                "{}: no {role:?} named {name:?}\n{}",
+                gui.name,
+                gui.describe()
+            );
+        }
+    }
+    let right_click = |gui: &mut Gui, pos: Pos2| {
+        gui.events.push(Event::PointerMoved(pos));
+        gui.frame();
+        for pressed in [true, false] {
+            gui.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            gui.frame();
+        }
+        gui.settle();
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "one\ntwo\nthree\n"),
+            ("right/a.txt", "one\n2\nthree\n"),
+        ],
+    );
+    for (name, shade) in [("a.png", 10u8), ("b.png", 200)] {
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([shade, 0, 0, 255]))
+            .save(d.join(name))
+            .unwrap();
+    }
+    std::fs::write(d.join("a.bin"), [0u8, 1, 2, 255]).unwrap();
+    std::fs::write(d.join("b.bin"), [0u8, 9, 2, 255]).unwrap();
+
+    // Options: a font's list and size, the snapshots to keep, a rules file and a converter.
+    let cfg = Config {
+        recovery: true,
+        unpackers: vec![Unpacker {
+            enabled: false,
+            pattern: "*.ext".into(),
+            command: "tool ${file}".into(),
+        }],
+        ..config()
+    };
+    let mut gui = Gui::with_config("named_fields_options", cfg, None);
+    gui.app.open_options(OptTab::General);
+    gui.frames(4);
+    let sizes = ["opt.ui_font", "opt.code_font"]
+        .map(|font| format!("{} \u{2013} {}", tr(font), tr("col.size")));
+    check(
+        &gui,
+        &[
+            (Role::ComboBox, tr("opt.ui_font")),
+            (Role::TextInput, &sizes[0]),
+            (Role::ComboBox, tr("opt.code_font")),
+            (Role::TextInput, &sizes[1]),
+            (Role::SpinButton, tr("opt.recovery_keep")),
+        ],
+    );
+    gui.click_a(Role::ComboBox, tr("opt.ui_font"));
+    gui.frames(3);
+    check(&gui, &[(Role::TextInput, tr("folder.search_hint"))]);
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.app.open_options(OptTab::Rules);
+    gui.frames(4);
+    gui.click(tr("rules.new"));
+    gui.frames(4);
+    check(
+        &gui,
+        &[
+            (Role::TextInput, tr("col.name")),
+            (Role::TextInput, tr("filters.desc")),
+            (Role::MultilineTextInput, tr("rules.lines")),
+            (Role::MultilineTextInput, tr("rules.substitutions")),
+            (Role::MultilineTextInput, tr("rules.blocks")),
+        ],
+    );
+    gui.app.open_options(OptTab::Plugins);
+    gui.frames(4);
+    check(
+        &gui,
+        &[
+            (
+                Role::CheckBox,
+                &trf("plugins.convert", &[("pattern", "*.ext".into())]),
+            ),
+            (Role::TextInput, tr("opt.pattern")),
+            (Role::TextInput, tr("opt.command")),
+        ],
+    );
+
+    // Text: the find bar with its replacement, a bookmark's comment, a line being edited, and a
+    // rule made from the selection.
+    let files = [d.join("left/a.txt"), d.join("right/a.txt")];
+    let mut gui = Gui::start("named_fields_text", compare(&files));
+    gui.settle();
+    gui.app.run(Cmd::Replace, &gui.ctx);
+    gui.frames(3);
+    let find = tr("label.find").trim_end_matches([':', '\u{ff1a}']);
+    check(
+        &gui,
+        &[
+            (Role::TextInput, find),
+            (Role::CheckBox, tr("label.match_case")),
+            (Role::CheckBox, tr("label.whole_word")),
+            (Role::CheckBox, tr("label.regex")),
+            (Role::TextInput, tr("label.replace_with")),
+        ],
+    );
+    let text = gui
+        .widgets
+        .iter()
+        .find(|w| w.role == Role::Document)
+        .unwrap_or_else(|| panic!("no text\n{}", gui.describe()))
+        .rect;
+    let second_line = Pos2::new(text.left() + 100.0, text.top() + 30.0);
+    right_click(&mut gui, second_line);
+    gui.click(tr("cmd.bookmark_comment"));
+    gui.frames(3);
+    check(
+        &gui,
+        &[(Role::MultilineTextInput, tr("dlg.bookmark_comment"))],
+    );
+    gui.click(tr("btn.cancel"));
+    gui.frames(3);
+    right_click(&mut gui, second_line);
+    gui.click(tr("cmd.edit_line"));
+    gui.frames(3);
+    let line = format!("{} {} 2", tr("side.left"), tr("label.line"));
+    check(&gui, &[(Role::TextInput, &line)]);
+    for (kind, first, second) in [
+        (RuleKind::IgnoreLine, "rules.lines", None),
+        (RuleKind::Substitute, "rules.find", Some("rules.replace")),
+        (
+            RuleKind::IgnoreBlock,
+            "rules.block_start",
+            Some("rules.block_end"),
+        ),
+    ] {
+        let (a, b) = ("two".to_string(), "2".to_string());
+        gui.app.open_rule_dialog(0, RuleDraft { kind, a, b });
+        gui.frames(3);
+        check(
+            &gui,
+            &[
+                (Role::TextInput, tr(first)),
+                (Role::ComboBox, tr("rules.file")),
+                (Role::TextInput, tr("rules.new_file")),
+            ],
+        );
+        if let Some(second) = second {
+            check(&gui, &[(Role::TextInput, tr(second))]);
+        }
+    }
+
+    // Folders: the share of changes to list, the filter, a change's location, a file's comment,
+    // and where a job writes its plan. The list of all differences has a location dialog too.
+    let folders = [d.join("left"), d.join("right")];
+    let mut gui = Gui::start("named_fields_folders", compare_folders(&folders));
+    gui.settle();
+    gui.menu(&[
+        tr("menu.view"),
+        tr("view.folder_menu"),
+        tr("view.columns"),
+        tr("folder.stats_options"),
+    ]);
+    // Without room beside its menu, this one opens over it.
+    gui.click(tr("folder.stats_filter"));
+    gui.frames(3);
+    check(
+        &gui,
+        &[
+            (Role::SpinButton, tr("folder.stats_filter_min")),
+            (Role::SpinButton, tr("folder.stats_filter_max")),
+        ],
+    );
+    // Once more than it takes would close the tab.
+    while egui::Popup::is_any_open(&gui.ctx) {
+        gui.key(Modifiers::NONE, Key::Escape);
+        gui.frames(2);
+    }
+    let chip = gui
+        .widgets
+        .iter()
+        .find(|w| w.label.starts_with(tr("label.filter")))
+        .expect("the filter's chip")
+        .rect;
+    gui.click_at(chip.center());
+    gui.frames(3);
+    check(&gui, &[(Role::TextInput, tr("label.filter"))]);
+    gui.key(Modifiers::NONE, Key::Escape);
+    gui.frames(2);
+    gui.app.run(Cmd::GotoLine, &gui.ctx);
+    gui.frames(3);
+    check(&gui, &[(Role::TextInput, tr("dlg.goto_location"))]);
+    gui.click(tr("btn.cancel"));
+    gui.frames(3);
+    let row = gui.widget("a.txt").rect.center();
+    right_click(&mut gui, row);
+    gui.click(tr("dlg.bookmark_comment"));
+    gui.frames(3);
+    check(
+        &gui,
+        &[(Role::MultilineTextInput, tr("dlg.bookmark_comment"))],
+    );
+    gui.click(tr("btn.cancel"));
+    gui.frames(3);
+    gui.menu(&[
+        tr("menu.file"),
+        tr("menu.projects_jobs"),
+        tr("menu.save_job"),
+    ]);
+    gui.click(tr("job.kind_sync_plan"));
+    gui.frames(3);
+    check(
+        &gui,
+        &[
+            (Role::TextInput, tr("job.name")),
+            (Role::TextInput, tr("job.plan")),
+        ],
+    );
+    gui.click(tr("btn.cancel"));
+    gui.frames(3);
+    gui.app.run(Cmd::AllDiffs, &gui.ctx);
+    gui.settle();
+    gui.app.run(Cmd::GotoLine, &gui.ctx);
+    gui.frames(3);
+    check(&gui, &[(Role::TextInput, tr("dlg.goto_location"))]);
+
+    // Images: the opacity of the overlay, and the size of a block when it is not automatic.
+    let mut gui = Gui::start(
+        "named_fields_images",
+        compare(&[d.join("a.png"), d.join("b.png")]),
+    );
+    gui.settle();
+    gui.click(tr("img.overlay"));
+    gui.frames(3);
+    check(&gui, &[(Role::Slider, tr("img.alpha"))]);
+    gui.click(tr("img.advanced"));
+    gui.frames(3);
+    if !gui.shows(tr("img.block_size")) {
+        panic!("no image options\n{}", gui.describe());
+    }
+    gui.click_a(Role::CheckBox, tr("img.block_auto"));
+    gui.frames(3);
+    check(
+        &gui,
+        &[
+            (Role::SpinButton, tr("img.threshold")),
+            (Role::SpinButton, tr("img.block_size")),
+        ],
+    );
+
+    // Binary files: the find bar.
+    let mut gui = Gui::start(
+        "named_fields_binary",
+        compare(&[d.join("a.bin"), d.join("b.bin")]),
+    );
+    gui.settle();
+    gui.app.run(Cmd::Find, &gui.ctx);
+    gui.frames(3);
+    check(&gui, &[(Role::TextInput, tr("label.find_bytes"))]);
+}
+
+/// Neither what a field holds, its hint nor its tooltip counts as its name.
+#[test]
+fn a_field_named_only_by_its_text_hint_or_tooltip_is_reported_as_unnamed() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut text = "typed".to_string();
+    let mut number = 3;
+    let mut fields = |ui: &mut egui::Ui, name: bool| {
+        let caption = ui.label("Caption").id;
+        let named = |r: egui::Response| if name { r.labelled_by(caption) } else { r };
+        named(ui.add(egui::TextEdit::singleline(&mut text)));
+        let mut empty = String::new();
+        named(ui.add(egui::TextEdit::singleline(&mut empty).hint_text("a hint")));
+        named(ui.add(egui::DragValue::new(&mut number))).on_hover_text("a tooltip");
+        let list = egui::ComboBox::from_id_salt("list").selected_text("chosen");
+        named(list.show_ui(ui, |_| {}).response);
+        let mut on = false;
+        named(ui.checkbox(&mut on, ""));
+        let own = ui.add(egui::TextEdit::multiline(&mut empty));
+        if name {
+            own.accessible_name("Its own name");
+        }
+    };
+    let mut unnamed = |name: bool| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| fields(ui, name));
+        out.textures_delta.clear();
+        unnamed_fields(&out.platform_output.accesskit_update.unwrap()).len()
+    };
+    assert_eq!(unnamed(false), 6);
+    assert_eq!(unnamed(true), 0);
 }
 
 /// A tree is one stop in the Tab order, as a tree widget should be: the keyboard reaches it
@@ -18957,6 +19804,129 @@ fn a_narrow_window_shows_a_search_icon_in_place_of_the_box() {
     );
 }
 
+/// The narrowest window keeps the search icon in every language, however long its menu titles.
+#[test]
+fn the_narrowest_window_keeps_the_search_icon_in_every_language() {
+    let codes: Vec<String> = crate::i18n::languages()
+        .iter()
+        .map(|l| l.code.clone())
+        .collect();
+    assert!(codes.len() > 10, "{codes:?}");
+    for code in codes {
+        let cfg = Config {
+            language: code.clone(),
+            ..Config::default()
+        };
+        let mut gui = Gui::with_config("title_search_narrowest", cfg, None);
+        gui.screen = egui::vec2(640.0, 400.0);
+        gui.settle();
+        let search = title_search(&gui);
+        assert!(search.rect.right() <= 640.0, "{code}: {:?}", search.rect);
+        let help = tr("menu.help");
+        let last = gui
+            .widgets
+            .iter()
+            .find(|w| w.role == accesskit::Role::Button && w.label == help)
+            .unwrap_or_else(|| panic!("{code}: no {help} menu\n{}", gui.describe()));
+        assert!(
+            last.rect.right() <= search.rect.left(),
+            "{code}: {:?} {:?}",
+            last.rect,
+            search.rect
+        );
+    }
+}
+
+/// A status line longer than the window ends before the language, whole for a screen reader.
+#[test]
+fn a_long_status_line_leaves_the_language_in_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left/a.txt", "one\ntwo\nthree\n"),
+            ("right/a.txt", "one\n2\nthree\nfour\n"),
+        ],
+    );
+    let cfg = Config {
+        language: "en".into(),
+        ..Config::default()
+    };
+    let mut gui = Gui::with_config(
+        "status_narrow",
+        cfg,
+        Some(OpenRequest {
+            paths: vec![d.join("left"), d.join("right")],
+            ..Default::default()
+        }),
+    );
+    gui.screen = egui::vec2(640.0, 400.0);
+    gui.settle();
+    let cfg = gui.app.cfg.clone();
+    match gui.app.tabs[0].content.view_mut() {
+        Content::Folder(f) => assert!(f.select_rel("a.txt", &cfg)),
+        _ => panic!("not a folder compare"),
+    }
+    gui.settle();
+    // Drawn from the left: the texts of the status bar, the language last.
+    let bottom = gui.screen.y - 30.0;
+    let texts: Vec<(String, Rect, Rect)> = gui
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.pos.y > bottom => Some((
+                t.galley.text().to_string(),
+                t.visual_bounding_rect(),
+                s.clip_rect,
+            )),
+            _ => None,
+        })
+        .collect();
+    let language = texts
+        .iter()
+        .find(|(text, ..)| text == "English")
+        .unwrap_or_else(|| panic!("no language in {texts:?}"));
+    assert!(language.1.right() <= 640.0, "{language:?}");
+    let long: Vec<_> = texts
+        .iter()
+        .filter(|(text, ..)| text != "English")
+        .collect();
+    assert!(
+        long.iter().any(|(text, ..)| text.contains("Unchanged")),
+        "the line is no longer long: {texts:?}"
+    );
+    for (text, rect, clip) in long {
+        assert!(
+            rect.intersect(*clip).right() <= language.1.left(),
+            "{text:?} runs over the language: {rect:?} {language:?}"
+        );
+    }
+}
+
+/// The path fields of the start page start at one edge however wide the sides' names are.
+#[test]
+fn the_start_pages_path_fields_line_up_with_a_large_font() {
+    let cfg = Config {
+        language: "de".into(),
+        ui_font: crate::config::FontChoice {
+            size: 19.5,
+            ..Default::default()
+        },
+        ..Config::default()
+    };
+    let mut gui = Gui::with_config("start_large_font", cfg, None);
+    gui.settle();
+    let fields: Vec<Rect> = gui
+        .widgets
+        .iter()
+        .filter(|w| w.role == accesskit::Role::TextInput)
+        .map(|w| w.rect)
+        .collect();
+    assert_eq!(fields.len(), 2, "{}", gui.describe());
+    assert_eq!(fields[0].left(), fields[1].left(), "{fields:?}");
+}
+
 /// `?` typed into the search box searches for it: Help, which `?` opens elsewhere, stays shut.
 #[test]
 fn a_question_mark_typed_into_the_search_box_does_not_open_help() {
@@ -19314,3 +20284,9 @@ fn folder_change_statistics_fit_the_smallest_window_scaled_displays_and_color_bl
         assert_eq!(gui.ctx.pixels_per_point(), scale, "{case}");
     }
 }
+
+#[path = "guide_workflow_tests.rs"]
+mod guide_workflows;
+
+#[path = "format_tests.rs"]
+mod formats;

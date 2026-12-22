@@ -2,6 +2,7 @@
 
 use crate::config::{Config, ImageBackground, ImageViewPrefs};
 use crate::core::image_cmp::{self, ImageDiff};
+use crate::core::image_save;
 use crate::i18n::{tr, trf};
 use crate::ui::commands::Cmd;
 use crate::ui::theme::Colors;
@@ -87,6 +88,14 @@ struct RegionInfo {
     pixels: u64,
 }
 
+impl RegionInfo {
+    /// The size and place of the region, and how many of its pixels differ.
+    fn detail(&self) -> String {
+        let [x, y, w, h] = self.bounds;
+        format!("{w}×{h} @ {x}, {y} · {} px", self.pixels)
+    }
+}
+
 pub struct ImageView {
     pub paths: Vec<PathBuf>,
     /// Shown instead of the file names in the pane headers.
@@ -95,6 +104,8 @@ pub struct ImageView {
     /// Original pixels, kept when [`scale_shared_aspect`] shrinks `images` for compare.
     /// Saving writes these, so a mergetool result is not downscaled.
     originals: Vec<RgbaImage>,
+    /// What else saving keeps of the file each image was read from.
+    forms: Vec<image_save::Form>,
     textures: Vec<Option<TextureHandle>>,
     diff_tex: Option<TextureHandle>,
     /// The pixels that differ, white on nothing, tinted over the images where frames would
@@ -184,9 +195,12 @@ pub struct ImageView {
 impl ImageView {
     pub fn load(paths: Vec<PathBuf>, cfg: &Config) -> anyhow::Result<Self> {
         let mut images = Vec::new();
+        let mut forms = Vec::new();
         for p in &paths {
-            let img = image::open(p).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
-            images.push(img.to_rgba8());
+            let error = |e| anyhow::anyhow!("{}: {e}", p.display());
+            images.push(image::open(p).map_err(error)?.to_rgba8());
+            // The image is shown even where only this could not be read.
+            forms.push(image_save::Form::of(p).unwrap_or_default());
         }
         let sizes_differed = images
             .windows(2)
@@ -206,6 +220,7 @@ impl ImageView {
             descriptions: vec![None; n],
             images,
             originals,
+            forms,
             textures: vec![None; n],
             diff_tex: None,
             mask_tex: Vec::new(),
@@ -532,10 +547,9 @@ impl ImageView {
                 continue;
             }
             anyhow::ensure!(!self.read_only[i], "{}", tr("msg.readonly"));
-            let format = image::ImageFormat::from_path(&self.paths[i])?;
-            let mut bytes = std::io::Cursor::new(Vec::new());
-            self.originals[i].write_to(&mut bytes, format)?;
-            let warning = crate::core::fsutil::write_atomic(&self.paths[i], bytes.get_ref())?;
+            let path = &self.paths[i];
+            let bytes = image_save::encode(&self.originals[i], path, &self.forms[i])?;
+            let warning = crate::core::fsutil::write_atomic(path, &bytes)?;
             // Undo snapshots must describe dirtiness relative to this save, not the
             // disk contents that existed when the snapshot was taken.
             for (images, originals, modified) in &mut self.undo {
@@ -588,21 +602,44 @@ impl ImageView {
         }
     }
 
-    pub fn status_line(&self) -> String {
+    /// How many pixels and regions differ.
+    fn summary(&self) -> String {
+        if self.diff.diff_pixels == 0 {
+            return tr("msg.images_identical").to_string();
+        }
         let total = (self.diff.width as u64 * self.diff.height as u64).max(1);
         let pct = self.diff.diff_pixels as f64 * 100.0 / total as f64;
-        let mut s = if self.diff.diff_pixels == 0 {
-            tr("msg.images_identical").to_string()
-        } else {
-            trf(
-                "msg.image_diff",
-                &[
-                    ("pixels", self.diff.diff_pixels.to_string()),
-                    ("pct", format!("{pct:.3}")),
-                    ("regions", self.diff.regions.len().to_string()),
-                ],
-            )
-        };
+        trf(
+            "msg.image_diff",
+            &[
+                ("pixels", self.diff.diff_pixels.to_string()),
+                ("pct", format!("{pct:.3}")),
+                ("regions", self.diff.regions.len().to_string()),
+            ],
+        )
+    }
+
+    /// What a compare without a window prints, a line each: the sizes where they differ, how
+    /// much differs, and up to `regions` of the regions, as their list shows them. Nothing for
+    /// images of one size with the same pixels: those of two sizes are not the same, though
+    /// they are scaled to one to be compared.
+    pub fn differences(&self, regions: usize) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.sizes_differed {
+            let size = |i: &RgbaImage| format!("{}×{}", i.width(), i.height());
+            let sizes: Vec<_> = self.originals.iter().map(size).collect();
+            lines.push(sizes.join(" ↔ "));
+        }
+        if self.diff.diff_pixels > 0 {
+            lines.push(self.summary());
+            let shown = self.region_info.iter().take(regions);
+            lines.extend(shown.map(|r| format!("{}: {}", r.kind.label(), r.detail())));
+        }
+        lines
+    }
+
+    pub fn status_line(&self) -> String {
+        let mut s = self.summary();
         if let Some(c) = self.cur {
             s.push_str(&format!(
                 "  |  {}",
@@ -881,8 +918,10 @@ impl ImageView {
                 });
                 if self.mode == ImgMode::Overlay {
                     ui.add_space(f32::from(crate::ui::theme::space::SM));
-                    ui.label(egui::RichText::new(tr("img.alpha")).color(pal.text_dim));
-                    ui.add(egui::Slider::new(&mut self.overlay_alpha, 0.0..=1.0).show_value(false));
+                    let caption = egui::RichText::new(tr("img.alpha")).color(pal.text_dim);
+                    let caption = ui.label(caption).id;
+                    ui.add(egui::Slider::new(&mut self.overlay_alpha, 0.0..=1.0).show_value(false))
+                        .labelled_by(caption);
                 }
                 widgets::tool_group(ui, group_caption("toolbar.differences"), |ui| {
                     if widgets::icon_button_hint(
@@ -1479,16 +1518,17 @@ impl ImageView {
                         .num_columns(2)
                         .spacing([12.0, 6.0])
                         .show(ui, |ui| {
-                            ui.label(tr("img.threshold"));
+                            let caption = ui.label(tr("img.threshold")).id;
                             let r = ui
                                 .add_sized(
                                     field,
                                     egui::DragValue::new(&mut self.threshold).range(0..=255),
                                 )
+                                .labelled_by(caption)
                                 .on_hover_text(tr("img.threshold"));
                             recompute |= settled(r);
                             ui.end_row();
-                            ui.label(tr("img.block_size"));
+                            let caption = ui.label(tr("img.block_size")).id;
                             ui.horizontal(|ui| {
                                 let mut auto = self.block == image_cmp::AUTO_BLOCK;
                                 let r = widgets::checkbox(ui, &mut auto, tr("img.block_auto"))
@@ -1503,6 +1543,7 @@ impl ImageView {
                                             field,
                                             egui::DragValue::new(&mut self.block).range(1..=256),
                                         )
+                                        .labelled_by(caption)
                                         .on_hover_text(tr("img.block_size"));
                                     recompute |= settled(r);
                                 }
@@ -1728,9 +1769,8 @@ impl ImageView {
                     for i in first..last {
                         let r = card_of(i);
                         let info = &self.region_info[i];
-                        let [x, y, w, h] = info.bounds;
                         let title = format!("{:02} · {}", i + 1, info.kind.label());
-                        let detail = format!("{w}×{h} @ {x}, {y} · {} px", info.pixels);
+                        let detail = info.detail();
                         let selected = self.cur == Some(i);
                         let resp = ui.interact(r, self.id.with(("region", i)), Sense::click());
                         let name = format!("{title}, {detail}");

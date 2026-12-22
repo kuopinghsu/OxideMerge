@@ -166,7 +166,11 @@ jobs:
       # The code is the same on both architectures, so lint once.
       - name: Clippy
         if: matrix.arch == 'x64'
-        run: cargo clippy --locked --all-targets -- -D warnings
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked -p oxidemerge-launcher --all-targets -- -D warnings
 
       # Built apart from running them: building alone takes 20 minutes on a cold cache
       # (OpenSSL for libssh2 is compiled from source).
@@ -183,6 +187,18 @@ jobs:
       - name: Build
         run: cargo build --profile release-size --locked --target ${{ matrix.target }}
 
+      # oxidemerge.com, which waits for the program on a command line (launcher/). Cargo cannot
+      # give a program that name.
+      - name: Launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          options=(--profile release-size --locked --target "$TARGET" -p oxidemerge-launcher)
+          cargo test "${options[@]}"
+          cargo build "${options[@]}"
+          cd "target/$TARGET/release-size"
+          cp oxidemerge-launcher.exe oxidemerge.com
+
       - name: Command line smoke test
         shell: bash
         run: |
@@ -194,6 +210,12 @@ jobs:
           code=0
           "$bin" --cli -r samples/left samples/right >/dev/null || code=$?
           test "$code" -eq 1 || { echo "::error::Expected exit code 1 for differing folders, got $code"; exit 1; }
+
+      # PowerShell and cmd find oxidemerge.com first and wait for it: the exit code is that of
+      # this command, not of one before it, and the text goes where it is sent.
+      - name: Command line smoke test in PowerShell and cmd
+        shell: pwsh
+        run: scripts/launcher-smoke.ps1 "target/$env:TARGET/release-size"
 
       # Hosted Windows runners have no OpenGL beyond 1.1, so Mesa's llvmpipe
       # renders in software. Its opengl32.dll goes next to a copy of the
@@ -267,7 +289,7 @@ jobs:
         id: package
         shell: pwsh
         run: |
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $version = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq oxidemerge).version
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             if ($env:GITHUB_REF_NAME -ne "v$version") {
               Write-Error "Tag $env:GITHUB_REF_NAME does not match version $version in Cargo.toml"
@@ -278,34 +300,41 @@ jobs:
             $label = "$version-$($env:GITHUB_SHA.Substring(0, 7))"
           }
           $name = "oxidemerge-$label-windows-$env:ARCH"
-          $exe = "target/$env:TARGET/release-size/oxidemerge.exe"
+          $programs = 'oxidemerge.exe', 'oxidemerge.com' | ForEach-Object { "target/$env:TARGET/release-size/$_" }
 
           # The machine field of the PE header: 0x8664 for x64, 0xAA64 for arm64.
-          $bytes = [IO.File]::ReadAllBytes($exe)
-          $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 4)
           $expected = @{ x64 = 0x8664; arm64 = 0xAA64 }[$env:ARCH]
-          if ($machine -ne $expected) {
-            Write-Error ("oxidemerge.exe is for machine 0x{0:X4}, not {1}" -f $machine, $env:ARCH)
-            exit 1
+          foreach ($program in $programs) {
+            $bytes = [IO.File]::ReadAllBytes($program)
+            $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 4)
+            if ($machine -ne $expected) {
+              Write-Error ("{0} is for machine 0x{1:X4}, not {2}" -f $program, $machine, $env:ARCH)
+              exit 1
+            }
           }
 
-          # The .zip holds oxidemerge.exe, LICENSE and the theme files of assets/themes
-          # in a themes folder beside them, and nothing else.
+          # The .zip holds oxidemerge.exe, oxidemerge.com, LICENSE and the theme files of
+          # assets/themes in a themes folder beside them, and nothing else.
           New-Item -ItemType Directory -Force -Path dist, "staging/$name" | Out-Null
-          Copy-Item $exe, LICENSE "staging/$name/"
+          Copy-Item ($programs + 'LICENSE') "staging/$name/"
           Copy-Item -Recurse assets/themes "staging/$name/themes"
           Compress-Archive -Path "staging/$name/*" -DestinationPath "dist/$name.zip"
           Expand-Archive "dist/$name.zip" -DestinationPath check
           # @() keeps an empty listing a list, and names are compared case and all.
-          $want = @(@('oxidemerge.exe', 'LICENSE') + @(Get-ChildItem assets/themes | ForEach-Object { "themes/$($_.Name)" }) | Sort-Object)
+          $want = @(@('oxidemerge.exe', 'oxidemerge.com', 'LICENSE') + @(Get-ChildItem assets/themes | ForEach-Object { "themes/$($_.Name)" }) | Sort-Object)
           $files = @(Get-ChildItem -Recurse -File -Force check |
             ForEach-Object { [IO.Path]::GetRelativePath((Resolve-Path check).Path, $_.FullName) -replace '\\', '/' } | Sort-Object)
           if ($files.Count -eq 0 -or (Compare-Object -CaseSensitive $want $files)) {
-            Write-Error "$name.zip should hold oxidemerge.exe, LICENSE and themes/, not: $($files -join ', ')"
+            Write-Error "$name.zip should hold oxidemerge.exe, oxidemerge.com, LICENSE and themes/, not: $($files -join ', ')"
             exit 1
           }
-          & check/oxidemerge.exe --version
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          foreach ($program in 'check/oxidemerge.exe', 'check/oxidemerge.com') {
+            $said = & $program --version | Out-String
+            if ($LASTEXITCODE -ne 0 -or -not $said.Contains($version)) {
+              Write-Error "${program} --version: exit code $LASTEXITCODE, $said"
+              exit 1
+            }
+          }
 
           Get-ChildItem dist | Format-Table Name, Length
           "name=$name" >> $env:GITHUB_OUTPUT
@@ -406,7 +435,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "oxidemerge").version')
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             # The release notes come from CHANGELOG.md; fail before packaging, not after.
             # make release-check runs the same check before the tag is pushed.
@@ -549,7 +578,7 @@ jobs:
         id: package
         run: |
           set -euo pipefail
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "oxidemerge").version')
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             if [ "$GITHUB_REF_NAME" != "v$version" ]; then
               echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
@@ -966,7 +995,7 @@ jobs:
           MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
         run: |
           set -euo pipefail
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "oxidemerge").version')
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             if [ "$GITHUB_REF_NAME" != "v$version" ]; then
               echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
@@ -1346,7 +1375,7 @@ jobs:
             echo "## Downloads"
             echo
             cat <<'EOF'
-          **Windows (x64 or Arm64):** download `oxidemerge-*-windows-x64.zip` (Intel and AMD PCs) or `oxidemerge-*-windows-arm64.zip` (Arm PCs such as Snapdragon laptops), unzip it, and run `oxidemerge.exe`; there is nothing to install. Beside it are `LICENSE` and a `themes` folder of ready-made theme files to import in the theme editor. Run `oxidemerge --register-shell` once to add the Explorer context menu.
+          **Windows (x64 or Arm64):** download `oxidemerge-*-windows-x64.zip` (Intel and AMD PCs) or `oxidemerge-*-windows-arm64.zip` (Arm PCs such as Snapdragon laptops), unzip it, and run `oxidemerge.exe`; there is nothing to install. Beside it are `oxidemerge.com`, which makes PowerShell and `cmd` wait for OxideMerge when you type `oxidemerge` (keep the two in one folder), `LICENSE`, and a `themes` folder of ready-made theme files to import in the theme editor. Run `oxidemerge --register-shell` once to add the Explorer context menu.
 
           **Linux (x64 or Arm64):** pick `oxidemerge-*-x86_64.AppImage` or `oxidemerge-*-linux-x64.tar.gz` for Intel and AMD machines, and `oxidemerge-*-aarch64.AppImage` or `oxidemerge-*-linux-arm64.tar.gz` for 64-bit Arm. The AppImage runs without installing anything on Ubuntu 20.04, RHEL 8, Debian 10, and newer: `chmod +x` it, then run it. It carries the libraries OxideMerge needs besides glibc, libstdc++, the graphics driver and the base X11 and Wayland client libraries that every desktop has. Without FUSE, start it with `--appimage-extract-and-run`. To update it in place later, run [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) on it (`appimageupdatetool oxidemerge-*.AppImage`): it downloads only what changed, using the `.AppImage.zsync` file published here. Its theme files come out with `--appimage-extract 'usr/share/oxidemerge/themes/*'`, into `squashfs-root/usr/share/oxidemerge/themes`. `oxidemerge-*-linux-<arch>.tar.gz` holds the bare program instead, with a desktop file, an icon and a `themes` folder of theme files. File dialogs use the XDG desktop portal (`xdg-desktop-portal`).
 

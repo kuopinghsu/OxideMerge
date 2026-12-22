@@ -1303,11 +1303,13 @@ impl DiffsView {
             let close = widgets::dialog_title_close(ui, tr("dlg.goto_location"));
             keep &= !close.clicked();
             widgets::dialog_hint(ui, tr("hint.goto_location"));
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut text)
-                    .hint_text("oxidemerge:v1:file:…")
-                    .desired_width(f32::INFINITY),
-            );
+            let r = ui
+                .add(
+                    egui::TextEdit::singleline(&mut text)
+                        .hint_text("oxidemerge:v1:file:…")
+                        .desired_width(f32::INFINITY),
+                )
+                .accessible_name(tr("dlg.goto_location"));
             if !moved && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 run = true;
             }

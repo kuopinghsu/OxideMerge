@@ -349,22 +349,41 @@ fn face_index(bytes: &[u8], prefs: &[&str]) -> u32 {
     0
 }
 
+/// The faces of a Han font collection to draw `lang` with, best first: PingFang's on macOS, Noto
+/// Sans CJK's on Linux. The faces of one file differ in regional shapes, so `，` and `。` are in
+/// the middle of their square in Taiwan and at its lower left in Japan and mainland China.
 fn han_face_prefs(lang: &str) -> &'static [&'static str] {
     match lang {
         "zh-TW" => &[
             "PingFangTC-Regular",
             "PingFangSC-Regular",
             "PingFangHK-Regular",
+            "NotoSansCJKtc-Regular",
         ],
         "zh-HK" => &[
             "PingFangHK-Regular",
             "PingFangTC-Regular",
             "PingFangSC-Regular",
+            "NotoSansCJKhk-Regular",
+            "NotoSansCJKtc-Regular",
+        ],
+        "ja" => &[
+            "PingFangSC-Regular",
+            "PingFangTC-Regular",
+            "PingFangHK-Regular",
+            "NotoSansCJKjp-Regular",
+        ],
+        "ko" => &[
+            "PingFangSC-Regular",
+            "PingFangTC-Regular",
+            "PingFangHK-Regular",
+            "NotoSansCJKkr-Regular",
         ],
         _ => &[
             "PingFangSC-Regular",
             "PingFangTC-Regular",
             "PingFangHK-Regular",
+            "NotoSansCJKsc-Regular",
         ],
     }
 }
@@ -1401,6 +1420,37 @@ mod tests {
             factor > 0.2,
             "Hiragino has to move down onto the San Francisco baseline, factor={factor}"
         );
+    }
+
+    /// Noto Sans CJK holds the faces of every region in one file, the Japanese one first.
+    #[test]
+    fn noto_draws_each_language_with_the_shapes_of_its_region() {
+        for (lang, face) in [
+            ("zh-TW", "NotoSansCJKtc"),
+            ("zh-CN", "NotoSansCJKsc"),
+            ("ja", "NotoSansCJKjp"),
+            ("ko", "NotoSansCJKkr"),
+            ("en", "NotoSansCJKsc"),
+        ] {
+            let regular = format!("{face}-Regular");
+            let named = han_face_prefs(lang)
+                .iter()
+                .find(|name| name.starts_with("NotoSansCJK"));
+            assert_eq!(named.copied(), Some(regular.as_str()), "{lang}");
+            // Where it is installed, that face is the one loaded, and the titles' bold one is
+            // of the same region.
+            let loaded = fallbacks(lang).into_iter().chain(bold_fallbacks(lang));
+            for font in loaded.filter(|font| font.path.contains("NotoSansCJK-")) {
+                let name = ttf_parser::Face::parse(&font.bytes, font.index)
+                    .ok()
+                    .and_then(|face| postscript_name(&face));
+                assert!(
+                    name.as_deref().is_some_and(|name| name.starts_with(face)),
+                    "{lang}: {name:?} of {}",
+                    font.path
+                );
+            }
+        }
     }
 
     #[test]

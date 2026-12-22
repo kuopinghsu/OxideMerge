@@ -690,11 +690,14 @@ impl XmlTreeView {
                     self.collapse_unchanged(diff);
                 }
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(tr("analysis.tree_expand_level")).small());
-                    let level = ui.add_sized(
-                        [36.0 * theme::ui_scale().max(1.0), 24.0 + theme::grow()],
-                        egui::DragValue::new(&mut self.level).range(0..=64),
-                    );
+                    let caption = egui::RichText::new(tr("analysis.tree_expand_level")).small();
+                    let caption = ui.label(caption).id;
+                    let level = ui
+                        .add_sized(
+                            [36.0 * theme::ui_scale().max(1.0), 24.0 + theme::grow()],
+                            egui::DragValue::new(&mut self.level).range(0..=64),
+                        )
+                        .labelled_by(caption);
                     if level.changed() {
                         self.expand_to_level(diff, self.level);
                     }

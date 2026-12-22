@@ -12,11 +12,14 @@
 # is started (install `xvfb` / `xorg-x11-server-Xvfb`) with Mesa software rendering. A Windows build launched from WSL is
 # given Windows paths and the OXIDEMERGE_* variables via WSLENV; otherwise the window opens as
 # a normal session and never takes the picture or closes.
-# Each run copies samples/ into a fixed-name private tree with stamped mtimes (repo fixtures are
-# never written), clears hover via OXIDEMERGE_SCREENSHOT (a `hover:` step rests the pointer on
-# one widget instead, for its tooltip), and uses --geometry so captures stay identical across runs. The steps of OXIDEMERGE_SCREENSHOT_COMMAND set up what each picture
-# shows; see "Window tests" in docs/development.md. The three P4V pictures are of Perforce's
-# own program and are not taken here.
+# Each run copies samples/ into a folder with a fixed, neutral name, /tmp/oxidemerge-doc or
+# oxidemerge-doc in Windows' Public folder, with stamped mtimes (repo fixtures are never written),
+# clears hover via OXIDEMERGE_SCREENSHOT (a `hover:` step rests the pointer on one widget instead,
+# for its tooltip), and uses --geometry so captures stay identical across runs. The steps of
+# OXIDEMERGE_SCREENSHOT_COMMAND set up what each picture shows; see "Window tests" in
+# docs/development.md. The three P4V pictures are of Perforce's own program and are not taken here;
+# nor are windows.png and linux.png, which show the title bars of Windows and of GNOME.
+# docs/images/pictures.tsv says which build and system each picture came from, and on what day.
 set -euo pipefail
 
 exe=
@@ -40,10 +43,11 @@ case "$(uname -s)" in
     ;;
 esac
 
-# Keep generated fixture paths out of the home folder shown in the screenshots.
-# On WSL the folder is on the Windows drive, so the .exe gets a drive path rather than \\wsl$.
-# Fixture copies use a fixed directory name (no mktemp suffix) so path chrome stays identical
-# across runs; config/logs/pngs still go under a disposable work dir.
+# The pictures show the paths of the compared files, so the copies of the samples go to a short
+# folder with a fixed name that says nothing about who takes them: neither a home folder nor a
+# personal temporary one, which on macOS and Windows is the user's own. Settings, logs and PNGs
+# go under a disposable work dir. On WSL both are on the Windows drive, so the .exe gets drive
+# paths rather than \\wsl$.
 if [ "$wsl_windows" = 1 ]; then
   win_temp=$(cmd.exe /c 'echo %TEMP%')
   win_temp=${win_temp//$'\r'/}
@@ -53,19 +57,20 @@ if [ "$wsl_windows" = 1 ]; then
   [ -n "$win_temp" ] || { echo "could not find the Windows TEMP folder" >&2; exit 2; }
   win_temp_u=$(wslpath -u "$win_temp" | tr -d '\r\n')
   work=$(mktemp -d "$win_temp_u/oxidemerge-shots.XXXXXX")
-  fixtures=$win_temp_u/oxidemerge-doc-fixtures
-  short=$win_temp_u/oxidemerge-doc
+  shared=$(cmd.exe /c 'echo %PUBLIC%' | tr -d '\r\n')
+  shared=$(wslpath -u "$shared" | tr -d '\r\n')
+elif [ -n "$exe" ]; then
+  work=$(mktemp -d)
+  shared=$(cygpath -u "${PUBLIC:-C:/Users/Public}")
 else
   work=$(mktemp -d)
-  tmp=${TMPDIR:-/tmp}
-  fixtures=${tmp%/}/oxidemerge-doc-fixtures
-  # Pictures of recovery material show its paths in full: a short folder keeps each on a line.
-  short=/tmp/oxidemerge-doc
+  shared=/tmp
 fi
+fixtures=$shared/oxidemerge-doc
 xvfb=
 cleanup() {
   [ -z "$xvfb" ] || kill "$xvfb" 2>/dev/null || true
-  rm -rf "$work" "$fixtures" "$short"
+  rm -rf "$work" "$fixtures"
 }
 trap cleanup EXIT
 
@@ -108,11 +113,9 @@ fi
 
 native_work=$work
 native_fixtures=$fixtures
-native_short=$short
 if [ -n "$exe" ]; then
   native_work=$(cygpath -am "$work")
   native_fixtures=$(cygpath -am "$fixtures")
-  native_short=$(cygpath -am "$short")
   # The app receives native paths for absolute arguments and keeps the screenshot steps verbatim
   # (including `select:src/...` and `click:...` values that look like Unix paths to MSYS).
   export MSYS2_ARG_CONV_EXCL='*'
@@ -120,8 +123,6 @@ if [ -n "$exe" ]; then
 elif [ "$wsl_windows" = 1 ]; then
   native_work=$(wslpath -w "$work" | tr -d '\r\n')
   native_fixtures=$(wslpath -w "$fixtures" | tr -d '\r\n')
-  mkdir -p "$short"
-  native_short=$(wslpath -w "$short" | tr -d '\r\n')
   # Already Windows paths. A /p flag would translate them a second time.
   # Screenshot steps stay verbatim: `select:src/...` must not be rewritten as a path.
   spec="OXIDEMERGE_CONFIG_DIR:OXIDEMERGE_SCREENSHOT:OXIDEMERGE_SCREENSHOT_WIDTH:OXIDEMERGE_SCREENSHOT_COMMAND"
@@ -256,11 +257,11 @@ sha256() {
   if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
 
-# What an automatic merge of samples/three/folders, copied to the short folder, leaves in the
+# What an automatic merge of samples/three/folders, copied to the top of the fixtures, leaves in the
 # settings folder when the program ends partway: the journal of four of its six changes, the
 # last not yet made, for Operation History to list. SEED functions get the settings folder.
 seed_merge_journal() {
-  local F=$short nF=$native_short sep=/ dir=$1/merge-recovery/merge-Q7f3kD9xL2pW8nB4
+  local F=$fixtures nF=$native_fixtures sep=/ dir=$1/merge-recovery/merge-Q7f3kD9xL2pW8nB4
   [ "$wsl_windows" = 0 ] || sep='\'
   rm -rf "$F/left" "$F/base" "$F/right"
   mkdir -p "$F"
@@ -296,50 +297,94 @@ failed=0
 # OXIDEMERGE_SCREENSHOT_COMMAND ("" for none). RULES=1 adds the Build logs rules file. SEED=FUNC
 # runs FUNC with the settings folder first, which is then a fixed one, as the picture shows it.
 # GEOMETRY=WxH sizes the window (1280x820 by default); the picture keeps the others' scale, so a
-# narrower window gives a narrower picture.
+# narrower window gives a narrower picture. GEOMETRY=none gives the program no --geometry, only
+# ARGS, and leaves the window at its own 1280x820: p4's four files are known for a merge only
+# when they come alone. Both languages are taken at the same time where nothing is shared. One that
+# does not finish is tried once more, alone: a window covered meanwhile, or left on another
+# desktop, is not drawn on macOS.
 shot() {
-  local name=$1 extra=$2 steps=$3 size=${GEOMETRY:-1280x820}
-  local width=$((1600 * ${size%x*} / 1280))
-  shift 3
+  local name=$1 lang pid status at=0 pids=() stuck=()
   contains_name "$name" "${selected[@]}" || return 0
-  local lang
   for lang in en zh-TW; do
-    local cfg=$work/$name-$lang ncfg=$native_work/$name-$lang log=$work/$name-$lang.log status=0
-    if [ -n "${SEED:-}" ]; then
-      cfg=$short/settings ncfg=$native_short/settings
-      rm -rf "$cfg"
-    fi
-    mkdir -p "$cfg"
-    if [ -n "${RULES:-}" ]; then
-      mkdir -p "$cfg/Rules"
-      cp "samples/rules/Build logs.oxrules" "$cfg/Rules/"
-    fi
-    echo "{\"language\":\"$lang\",\"theme\":\"Light\",\"recovery\":false,\"restore_session\":false${extra:+,$extra}}" \
-      > "$cfg/config.json"
-    [ -z "${SEED:-}" ] || "$SEED" "$cfg"
-    # A merge closed without saving ends with 1, as p4 expects: the picture says how it went.
-    OXIDEMERGE_CONFIG_DIR="$ncfg" \
-      OXIDEMERGE_SCREENSHOT="$native_work/$name-$lang.png" OXIDEMERGE_SCREENSHOT_WIDTH="$width" \
-      OXIDEMERGE_SCREENSHOT_COMMAND="$steps" "$bin" --geometry "$size+100+100" "$@" >/dev/null 2>"$log" &
-    local pid=$! deadline=$((SECONDS + 120))
-    while pid_alive "$pid" && [ "$SECONDS" -lt "$deadline" ]; do
-      sleep 0.25
-    done
-    if pid_alive "$pid"; then
-      echo "FAILED $lang/$name: OxideMerge did not finish after 120 seconds. Check the desktop session." >&2
-      cat "$log" >&2
-      if ! stop_pid "$pid"; then
-        echo "FAILED $lang/$name: process $pid is still running after kill; end oxidemerge.exe in Task Manager if needed." >&2
-      fi
-      exit 1
-    fi
-    wait "$pid" || status=$?
-    if [ "$status" -gt 1 ] || [ ! -s "$work/$name-$lang.png" ]; then
-      echo "FAILED $lang/$name (exit $status):" >&2
-      cat "$log" >&2
-      failed=1
+    if [ -n "${SEED:-}" ] || [ "$wsl_windows" = 1 ]; then
+      status=0
+      capture "$lang" "$@" || status=$?
+      if [ "$status" -eq 3 ]; then stuck+=("$lang"); elif [ "$status" -ne 0 ]; then failed=1; fi
+    else
+      capture "$lang" "$@" &
+      pids+=("$!")
     fi
   done
+  for pid in ${pids[@]+"${pids[@]}"}; do
+    lang=en
+    [ "$at" -eq 0 ] || lang=zh-TW
+    at=$((at + 1))
+    status=0
+    wait "$pid" || status=$?
+    if [ "$status" -eq 3 ]; then stuck+=("$lang"); elif [ "$status" -ne 0 ]; then failed=1; fi
+  done
+  for lang in ${stuck[@]+"${stuck[@]}"}; do
+    echo "Trying $lang/$name once more" >&2
+    status=0
+    capture "$lang" "$@" || status=$?
+    [ "$status" -ne 3 ] || exit 1
+    [ "$status" -eq 0 ] || failed=1
+  done
+}
+
+# capture LANG NAME SETTINGS STEPS [ARGS...]: one picture of shot. Ends with 1 when the program
+# gave none, or one that shows an error, and with 3 when it did not finish.
+capture() {
+  local lang=$1 name=$2 extra=$3 steps=$4 size=${GEOMETRY:-1280x820} corner=+100+100
+  shift 4
+  # For the list of the pictures: what was compared, without the folder of the copies.
+  local compared="$*" folder=${native_fixtures//\\//}/
+  compared=${compared//\\//}
+  compared=${compared//"$folder"/}
+  [ "$lang" = zh-TW ] || printf '%s' "$compared" > "$work/$name.compared"
+  # A window that another one covers whole is drawn late or not at all on macOS.
+  [ "$lang" = en ] || corner=+160+140
+  local place=(--geometry "$size$corner")
+  if [ "$size" = none ]; then
+    size=1280x820
+    place=()
+  fi
+  local width=$((1600 * ${size%x*} / 1280))
+  local cfg=$work/$name-$lang ncfg=$native_work/$name-$lang log=$work/$name-$lang.log status=0
+  if [ -n "${SEED:-}" ]; then
+    cfg=$fixtures/settings ncfg=$native_fixtures/settings
+    rm -rf "$cfg"
+  fi
+  mkdir -p "$cfg"
+  if [ -n "${RULES:-}" ]; then
+    mkdir -p "$cfg/Rules"
+    cp "samples/rules/Build logs.oxrules" "$cfg/Rules/"
+  fi
+  echo "{\"language\":\"$lang\",\"theme\":\"Light\",\"recovery\":false,\"restore_session\":false${extra:+,$extra}}" \
+    > "$cfg/config.json"
+  [ -z "${SEED:-}" ] || "$SEED" "$cfg"
+  # A merge closed without saving ends with 1, as p4 expects: the picture says how it went.
+  OXIDEMERGE_CONFIG_DIR="$ncfg" \
+    OXIDEMERGE_SCREENSHOT="$native_work/$name-$lang.png" OXIDEMERGE_SCREENSHOT_WIDTH="$width" \
+    OXIDEMERGE_SCREENSHOT_COMMAND="$steps" "$bin" ${place[@]+"${place[@]}"} "$@" >/dev/null 2>"$log" &
+  local pid=$! deadline=$((SECONDS + 120))
+  while pid_alive "$pid" && [ "$SECONDS" -lt "$deadline" ]; do
+    sleep 0.25
+  done
+  if pid_alive "$pid"; then
+    echo "FAILED $lang/$name: OxideMerge did not finish after 120 seconds. Check the desktop session." >&2
+    cat "$log" >&2
+    if ! stop_pid "$pid"; then
+      echo "FAILED $lang/$name: process $pid is still running after kill; end oxidemerge.exe in Task Manager if needed." >&2
+    fi
+    return 3
+  fi
+  wait "$pid" || status=$?
+  if [ "$status" -gt 1 ] || [ ! -s "$work/$name-$lang.png" ]; then
+    echo "FAILED $lang/$name (exit $status):" >&2
+    cat "$log" >&2
+    return 1
+  fi
 }
 
 # Use the same recipes to validate requests and to take the pictures.
@@ -352,9 +397,21 @@ guide_shots() {
   local xml=$native_fixtures/samples/xml p4=$native_fixtures/p4demo
   local moved=$native_fixtures/samples/moved-rows
   local revisions="\"recent_compares\":[[\"oxidemerge-revisions:$(json_path "$native_fixtures/repo/inventory")\",\"v1.0\",\"main\",\"changed\"],${recent#*:[}"
+  # The tabs of the session before, opened again: a pinned folder, three texts, a merge and an image.
+  local j
+  j=$(json_path "$native_fixtures/samples")
+  local tabs="\"restore_session\":true,\"session_active\":1,\"session\":[
+    {\"paths\":[\"$j/left\",\"$j/right\"],\"pinned\":true},
+    {\"paths\":[\"$j/left/src/queue.c\",\"$j/right/src/queue.c\"],\"kind\":\"text\"},
+    {\"paths\":[\"$j/left/src/main.rs\",\"$j/right/src/main.rs\"],\"kind\":\"text\"},
+    {\"paths\":[\"$j/three/left.txt\",\"$j/three/base.txt\",\"$j/three/right.txt\"],\"kind\":\"text\"},
+    {\"paths\":[\"$j/left/config/service.toml\",\"$j/right/config/service.toml\"],\"kind\":\"text\"},
+    {\"paths\":[\"$j/left/picture.png\",\"$j/right/picture.png\"],\"kind\":\"image\"}]"
   "$recipe" start "$recent" ""
   "$recipe" dialog "$recent" "menu.open"
   "$recipe" sftp-connect "$recent,$remote" "menu.open_remote"
+  "$recipe" vertical-tabs "\"tab_layout\":\"vertical\",$tabs" ""
+  "$recipe" command-palette "$recent" "click:palette.title;type:theme" "$L/src/main.rs" "$R/src/main.rs"
   "$recipe" text "" "" "$L/src/main.rs" "$R/src/main.rs"
   "$recipe" inline "" "click:cmd.inline_view" "$L/src/main.rs" "$R/src/main.rs"
   "$recipe" p4-diff "" "" --dl Depot --dr Workspace "$L/src/main.rs" "$R/src/main.rs"
@@ -367,7 +424,7 @@ guide_shots() {
     "$three/settings/left.ini" "$three/settings/base.ini" "$three/settings/right.ini" \
     -o "$three/settings/merged.ini"
   "$recipe" conflict "" "" "$three/conflict.txt"
-  "$recipe" p4-merge "" "" "$p4/tmp.4821.base.txt" "$p4/tmp.4821.theirs.txt" \
+  GEOMETRY=none "$recipe" p4-merge "" "" "$p4/tmp.4821.base.txt" "$p4/tmp.4821.theirs.txt" \
     "$p4/yours.txt" "$p4/tmp.4821.result.txt"
   "$recipe" folder "" "" "$L" "$R"
   "$recipe" docked '"folder_file_pane":true' "select:src/main.rs" "$L" "$R"
@@ -387,12 +444,16 @@ guide_shots() {
   "$recipe" settings-transfer "" "menu.options;click:opt.settings_transfer"
   "$recipe" binary-compact '"text_layout":"Compact"' "" "$L/bin/firmware.bin" "$R/bin/firmware.bin"
   "$recipe" binary-aligned '"text_layout":"Aligned"' "" "$L/bin/firmware.bin" "$R/bin/firmware.bin"
+  "$recipe" workbook "" "" "$L/docs/budget.xlsx" "$R/docs/budget.xlsx"
+  "$recipe" document "" "" "$L/docs/report.docx" "$R/docs/report.docx"
   "$recipe" image "" "" "$L/picture.png" "$R/picture.png"
   "$recipe" image-rows-off '"image_align_rows":false' "" "$moved/left.png" "$moved/right.png"
   "$recipe" image-rows-on '"image_align_rows":true' "" "$moved/left.png" "$moved/right.png"
   "$recipe" web "" "" "$web/left.html" "$web/right.html"
   "$recipe" rules-off "" "" "$L/logs/build.log" "$R/logs/build.log"
   RULES=1 "$recipe" rules-on '"rules":"Build logs"' "" "$L/logs/build.log" "$R/logs/build.log"
+  RULES=1 "$recipe" diagnostics '"rules":"Build logs"' "menu.comparison_diagnostics" \
+    "$L/logs/build.log" "$R/logs/build.log"
   RULES=1 "$recipe" rules '"rules":"Build logs"' "cmd.edit_rules" "$L/logs/build.log" "$R/logs/build.log"
   RULES=1 "$recipe" rules-editor '"rules":"Build logs"' "cmd.edit_rules;click:btn.edit" \
     "$L/logs/build.log" "$R/logs/build.log"
@@ -437,15 +498,45 @@ fi
 guide_shots shot
 [ "$failed" -eq 0 ] || exit 1
 
+# The system the pictures are taken on, for the list of the pictures.
+system_name() {
+  if [ -n "$exe" ] || [ "$wsl_windows" = 1 ]; then
+    echo Windows
+  elif [ "$(uname -s)" = Darwin ]; then
+    echo "macOS $(sw_vers -productVersion)"
+  else
+    (. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-Linux}") || echo Linux
+  fi
+}
+
 # Keep the existing guides intact until every requested image has been captured.
 readme_images=${OXIDEMERGE_README_IMAGE_DIR:-images}
 mkdir -p "$output/en" "$output/zh-TW"
+list=$output/pictures.tsv
+[ -f "$list" ] || printf 'picture\tprogram\tsystem\ttaken\tcompared\n' > "$list"
+program=$("$bin" --version | tr -d '\r')
+system=$(system_name)
+today=$(date +%Y-%m-%d)
 for name in "${available[@]}"; do
   contains_name "$name" "${selected[@]}" || continue
+  changed=0
   for lang in en zh-TW; do
+    cmp -s "$work/$name-$lang.png" "$output/$lang/$name.png" || changed=1
     mv -f "$work/$name-$lang.png" "$output/$lang/$name.png"
     echo "$output/$lang/$name.png"
   done
+  # A picture that came out the same keeps its line: it was right all along.
+  if [ "$changed" = 1 ] || ! cut -f1 "$list" | grep -qx "$name"; then
+    {
+      head -n 1 "$list"
+      {
+        tail -n +2 "$list" | awk -F'\t' -v name="$name" '$1 != name'
+        printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$program" "$system" "$today" \
+          "$(cat "$work/$name.compared")"
+      } | LC_ALL=C sort
+    } > "$work/pictures.tsv"
+    cp -f "$work/pictures.tsv" "$list"
+  fi
   # README screenshots live in images/ (English only); refresh those that are already there.
   if [ -f "$readme_images/$name.png" ]; then
     cp -f "$output/en/$name.png" "$readme_images/$name.png"

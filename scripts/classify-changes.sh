@@ -24,10 +24,11 @@ while IFS= read -r f; do
     # guides.
     docs/dist/* | docs/pdf/*) ;;
     README.md | README_zh-TW.md | CHANGELOG.md | SECURITY.md | samples/README.md | \
+      samples/web/README.md | samples/jobs/README.md | \
       docs/* | scripts/doc-screenshots.sh | scripts/docs-html.sh) docs=true ;;
     scripts/gui-smoke.sh | scripts/release-latest.sh) code=true ;;
     # Notes on the test files; no test reads them.
-    samples/web/README.md | tests/fixtures/*/README.md) ;;
+    tests/fixtures/*/README.md) ;;
     # Used only by release-tag jobs, by hand, or not by a check at all.
     scripts/* | docker/* | .github/* | LICENSE | \
       Makefile | .gitignore | .gitattributes | .vscode/* | .claude/*) ;;

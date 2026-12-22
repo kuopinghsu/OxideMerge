@@ -113,6 +113,33 @@ on Linux or macOS requires Asciidoctor PDF, `curl`, `shasum`, Python 3 with `fon
 and the DejaVu Sans font. The script downloads the Noto Sans CJK fonts that it needs. The Docker
 targets provide these dependencies inside the container.
 
+### The Windows launcher
+
+A release build for Windows opens windows, and PowerShell and the `cmd` prompt do not wait for such a
+program. `oxidemerge.com`, from the package `oxidemerge-launcher` in `launcher/`, is a console program
+that they find first (`.COM` stands before `.EXE` in `PATHEXT`) and wait for. It starts
+`oxidemerge.exe` beside it with the same arguments and ends with its exit code.
+
+Cargo cannot name a program `.com`, so on Windows `make release`, `make opt-size`, `make install` and
+`make dist` build `oxidemerge-launcher.exe` and copy it to that name; `cargo build` alone does not. A
+debug build has a console and needs no launcher.
+
+- `oxidemerge.exe` reads the arguments, so the launcher needs no change for a new option. Once its
+  window is open, it sets the event that the launcher named in `OXIDEMERGE_LAUNCHER`
+  (`src/console.rs`), but not for a merge, whose caller reads the exit code.
+- The launcher then ends only where the shell would not have waited for `oxidemerge.exe`: PowerShell
+  started it, or `cmd` shows this command, not the name of a batch file, at the end of its console's
+  title. When in doubt it waits: a batch file or another program may go on to read or delete the files.
+- Once its window is open, `oxidemerge.exe` leaves the console, so that neither `Ctrl+C` at the
+  prompt nor closing the terminal ends it.
+
+`cargo test -p oxidemerge-launcher` runs the tests, most of them on Windows only. After
+`make release`, this runs OxideMerge from PowerShell and `cmd`; CI runs both for the Windows packages:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/launcher-smoke.ps1 target/release
+```
+
 ## How outcomes are named
 
 Every feature that can end in something other than plain success reports which of seven outcomes it
@@ -148,7 +175,10 @@ taxonomy says what kind of thing happened, not what happened.
   `src/core/regress.rs` also check generated diff, merge and patch cases.
 - **Interface behavior:** the tests use the real views without a display. They cover menus, editing,
   dropped files and saved results. When a window test fails, it writes details to
-  `target/gui-tests/<test>.txt`.
+  `target/gui-tests/<test>.txt`. Every window test also fails if a field, list or check box on
+  screen has no name for screen readers: use `labelled_by` with the caption beside it, or
+  `accessible_name` when there is none. A field's contents, hint or tooltip do not count as a name.
+  A check box without a caption is a `widgets::bare_checkbox`, which takes a name.
 - **Command-line behavior:** the tests in `tests/cli.rs` run the program and check exit codes,
   reports, patches and error messages.
 
@@ -160,7 +190,7 @@ The version-control tests use the real programs: Git, `svn` and `svnadmin` from 
 from Mercurial. When Subversion or Mercurial is missing, its tests print that they were skipped and
 pass, so install both to run them. The CI workflow does not install Subversion or Mercurial, so
 there these tests run only where the runner already has them; the
-[Docker test environment](#docker-test-environment) installs both. Perforce has no automated test.
+[Docker test environment](#docker-test-environment) installs both. Perforce is tested only with a stand-in for `p4`; no test starts a real server.
 
 ### Saved reports
 
@@ -214,7 +244,9 @@ job runs. They take seconds once the tests are built, and need no network:
   that exists with exactly that letter case, and every `#fragment` to a heading or anchor there
   (GitHub's heading fragments for Markdown, explicit anchors for AsciiDoc). A link to
   `{repo-url}/blob/main/…` or `https://github.com/kuopinghsu/OxideMerge/blob/main/…` is checked as
-  the local file it names. An AsciiDoc document defines each anchor once;
+  the local file it names. An AsciiDoc document defines each anchor once, and has a space or ASCII
+  punctuation before an address with a link text: after a full-width character, the page shows the
+  address instead of a link;
 - both user guides name the version in `Cargo.toml` in `:revnumber:`, and `CHANGELOG.md` has a
   section for it;
 - every JSON example is what it shows: a job or rules file that the program reads without error, a
@@ -225,17 +257,38 @@ job runs. They take seconds once the tests are built, and need no network:
   lists (Git, Subversion, cargo and others), and both user guides describe each option that
   `--help` shows. Of the changelog, only the section for the version in `Cargo.toml` is read: the
   older sections name options as they were then;
+- in the user guides' option tables, each option takes the value `--help` names (`--report
+  <FILE>`), a switch takes none, and the description of an option with a default gives it;
+- the supported formats pages list exactly the extensions the program goes by, and which have a
+  Formatted view or are signed packages; every pair in their *Samples to try* opens as they say; each
+  image format saves, and each document takes in comments and notes, as they say. The READMEs, the
+  feature comparison and the guides' chapters on file types name no other extension;
 - both user guides show the same pictures in the same order, each from its own language's folder;
   every picture in `docs/images/en/` and `docs/images/zh-TW/` is shown, and is one that
-  `scripts/doc-screenshots.sh` takes or one of the three P4V pictures, which are taken by hand;
-  both READMEs show the same pictures;
+  `scripts/doc-screenshots.sh` takes or one of the five taken by hand: three of P4V, `windows.png` and
+  `linux.png`;
+  each has a caption, a text for screen readers (in quotes when it has a comma, or AsciiDoc takes
+  the rest for a width) and one line in `docs/images/pictures.tsv`; both READMEs show the same
+  pictures;
+- each `samples/…` path that the user guides name exists, and the sections of *Step-by-step
+  workflows* name the same samples in both languages. What the steps say that the samples show, such
+  as the number of differences, is checked by the tests in `src/ui/guide_workflow_tests.rs` and
+  `src/core/folder_sync.rs`, which `cargo test` runs: when a sample changes, change the steps too;
+- a README in `samples/` names every sample, or the folder it is in, and the samples compare on the
+  command line as `samples/README.md` says;
+- every menu path the documents name, such as *View → Word wrap*, is written as the interface of that
+  language writes it. The menus of other programs are listed in the test;
+- the shortcut tables of both user guides have every key of the program and no other;
 - the user guides' script for continuous integration, run with `/bin/sh` and the program the tests
-  built, exits with `0`, `1` (with its report) and `2`;
+  built, exits with `0`, `1` (with its report) and `2`; on Windows, the one for PowerShell does, in
+  Windows PowerShell 5.1;
 - the daily CI run picks the document checks for documents alone, pictures alone, the feature
   comparison alone, a rename and a change with code (`scripts/classify-changes.sh`);
 - each row of the [feature evidence register](feature-evidence.md) has a known status, names
   source files and tests that exist, and links to its description; a row without a test is marked
-  *unverified*;
+  *unverified*; and every row of the feature comparison has its evidence in the register. A row
+  marked ᴺ (added in a version not released yet) rests on something unreleased;
+- both feature comparisons rate the same rows alike, for the same versions, with the same notes;
 - the README's job example runs as a job.
 
 ```sh
@@ -375,14 +428,31 @@ OXIDEMERGE_SCREENSHOT=changes-tooltip.png \
 Run `make update-snapshots` from the repository root on macOS, Linux, or on Windows (Git Bash, or
 PowerShell or cmd, where `bash` is often WSL) with GNU Make installed. It builds the release binary
 and refreshes the English and Traditional Chinese user guide screenshots. As with `--ui-test`, the
-script copies `samples/` into a fixed-name private tree (`oxidemerge-doc-fixtures/…`, separate
-from the ui-test tree) with stamped mtimes, clears hover (except where a `hover:` step rests the
-pointer), and uses `--geometry`, so consecutive
-runs match aside from normal OS font/GPU variance. Path chrome shows that absolute fixture tree,
-not relative `samples/…`. English captures that also appear in the top-level `images/` folder
+script copies `samples/` into a folder with a fixed name (`/tmp/oxidemerge-doc`, or
+`oxidemerge-doc` in Windows' `Public` folder, separate from the ui-test tree) with stamped mtimes,
+clears hover (except where a `hover:` step rests the pointer), and uses `--geometry`, so
+consecutive runs match aside from normal OS font/GPU variance. The pictures show the paths of that
+folder, which name neither the user nor a home folder. A recipe with `GEOMETRY=none` leaves
+`--geometry` out: the four files of `p4 resolve` are taken for a merge only when they come alone.
+English captures that also appear in the top-level `images/` folder
 (the README screenshots) are copied there too. Run `make update-snapshots ARGS="start text"` to
 refresh selected images in both languages. The command validates the requested names before
-capturing and replaces the guide images after all requested captures succeed. On Linux without a
+capturing and replaces the guide images after all requested captures succeed.
+
+Both languages are taken at the same time, and all pictures take about a minute on a Mac. While a
+picture is taken the program behaves as if its window had the keyboard and ignores keys from the
+system, so you can keep working, but leave the windows in view: macOS does not draw a covered one.
+A capture that does not finish is tried once more. A window that shows an error message gives no
+picture: the program prints the message and ends with 2. The PNG files are packed without losing a
+pixel.
+
+`docs/images/pictures.tsv` has one line for each picture: the program and system it was taken with,
+the day, and what was compared (the steps are in the script). A picture that comes out the same
+keeps its line. Update the lines of the pictures taken by hand yourself. A build with uncommitted changes is
+recorded as `-dirty`, so take the pictures of a release from its commit when you want the exact
+source.
+
+On Linux without a
 display, the script starts Xvfb (install `xvfb` or `xorg-x11-server-Xvfb`) and uses Mesa software
 rendering. On Windows without GNU Make, run `cargo build --release`, then
 `bash scripts/doc-screenshots.sh target/release/oxidemerge.exe`. From WSL that command runs the
@@ -391,7 +461,15 @@ Windows build: the script shares `OXIDEMERGE_SCREENSHOT` and the other capture s
 not finish within about two minutes is ended with `taskkill` on Windows (Git Bash cannot `SIGKILL`
 a native `.exe`; WSL's process id is not a Win32 pid either) and with `kill -KILL` elsewhere; the
 program also ends itself after a wall-clock deadline if the window close is ignored. The three P4V
-pictures are taken by hand in Perforce.
+pictures are taken by hand in Perforce. `windows.png` is taken by hand on Windows, and `linux.png` on
+Ubuntu with GNOME and Wayland, in each language, because the script's pictures leave out the title
+bar: use `--geometry 1280x820+100+60`, the light theme and `samples/left/src/main.rs` with
+`samples/right/src/main.rs`, and scale the picture to 1600 pixels wide.
+
+Before a release, also look at the main views and dialogs in the narrowest window (640 × 400) and
+with fonts at 1.5×, in German or another language with long words: no button may be cut off and no
+text may cover another. Set `ui_font` and `code_font` in the `config.json` of an
+`OXIDEMERGE_CONFIG_DIR` and pass `--geometry 640x400+100+100` to a direct capture.
 
 OxideMerge saves guide screenshots at 1600 pixels wide while preserving their aspect ratio.
 Direct captures with `OXIDEMERGE_SCREENSHOT` use the window's rendered size unless
@@ -428,8 +506,8 @@ A step of 20ms or more is its own line: `diff.prepare`, `diff.intern`, `diff.anc
 `diff.align` (`anchors`), `diff.moved`, then `compare.formats`, `compare.columns`,
 `compare.table`, `compare.layout`, and `compare.prettify`. `diff.compute` (`total=1`) is those diff
 steps together, and `diff.rediff` (`total=1`) is the compute plus the work after it. Auto-merge logs
-`merge.auto` (`total=1`) for the command, `merge.endings` for the line endings, and `merge.apply`
-(`blocks`, `merged`) for writing the blocks. A folder compare logs `folder.compare` (`total=1`,
+`merge.auto` (`total=1`) for the command, `merge.missing` for finding the changes the result lacks, and
+`merge.apply` (`blocks`) for writing them. A folder compare logs `folder.compare` (`total=1`,
 `roots`, `items`) for the scan, and `folder.compare.file` (`total=1`, `path`, `method`, `bytes`)
 for each file that takes 20ms or more. Those file lines overlap when several workers run. A folder
 merge logs `folder.merge` (`total=1`, `steps`, `done`). A frame's time spans every egui layout pass
@@ -473,8 +551,9 @@ Benchmarks are not part of `cargo test`. Run `make bench` (package `release-size
 `make bench-quick` (`--release`), or see [Benchmarks](benchmarks.md) for the method, variables and
 reference results. Output lands in `target/bench/`. `SAVE=path` writes a baseline, including the
 machine, commit and run; `BASELINE=path` compares with one and does not change that file.
-Text-view workloads include an idle-CPU sample
-after the timed stages.
+The table in `target/bench/results.md` has the medians, and the list under it what each run
+reported. Text-view workloads include an idle-CPU sample after the timed stages, and the
+folder-merge and merge-verify workloads write and flush files, so they also measure the drive.
 
 ## Continuous integration
 
@@ -521,9 +600,9 @@ Some more details:
 
 Release tags and manual runs with `packages` build and check these packages:
 
-- **Windows x64 and Arm64:** ZIP packages with `oxidemerge.exe`, `LICENSE` and the theme files of
-  `assets/themes` in a `themes` folder. Each program is checked for the right processor and is
-  started.
+- **Windows x64 and Arm64:** ZIP packages with `oxidemerge.exe`, `oxidemerge.com`
+  ([the launcher](#the-windows-launcher)), `LICENSE` and the theme files of `assets/themes` in a
+  `themes` folder. Both programs are checked for the right processor and are started.
 - **Linux x64 and Arm64:** TAR.GZ packages built on Ubuntu 22.04. The program is started, and the
   check confirms that it does not change the settings.
 - **Linux AppImage:** packages built on AlmaLinux 8 with glibc 2.28. They include the X11 extension,
@@ -663,6 +742,35 @@ new version:
 If glutin fixes the problem itself, remove the patch, the script and the step that runs it in
 `.github/workflows/ci.yml` and `docker/appimage.Dockerfile`.
 
+### Patched title bar library
+
+GNOME gives a Wayland window no title bar, so winit draws one with the crate sctk-adwaita. The
+original writes the title with GNOME's title font alone: Chinese, Japanese and Korean names, and the
+`↔` between names on Ubuntu, show as empty boxes. `vendor/sctk-adwaita` is a copy of version 0.10.1
+that asks Fontconfig's `fc-match` for a font for each character the title font lacks.
+`[patch.crates-io]` in `Cargo.toml` puts it in every build, so all packages have it.
+
+- The crate's own `crossfont` feature shows these names too, but links Fontconfig: without that
+  library not even the command line starts, which the packages must do (see
+  [Packages](#packages)).
+- The change is in `src/title/ab_glyph_renderer.rs`. `src/lib.rs` turns off the copy's warnings, which
+  every Linux build would show, as Cargo hides only those of downloaded crates. The copy leaves out
+  the crate's examples and change log and has a README of its own. To see every difference from the
+  original:
+
+  ```sh
+  mkdir -p /tmp/sctk && cd /tmp/sctk
+  curl -fsSL https://static.crates.io/crates/sctk-adwaita/sctk-adwaita-0.10.1.crate | tar -xz
+  diff -ru sctk-adwaita-0.10.1 <repository>/vendor/sctk-adwaita
+  ```
+
+- Later versions of the crate can find other fonts themselves (`cosmic-text`, since 0.11.1), but winit
+  0.30 uses 0.10. When winit moves to one of them, Cargo stops using the copy without an error, and
+  the test `the_title_bar_is_drawn_by_the_patched_library` fails. Then turn on the crate's own way and
+  remove `vendor/sctk-adwaita`, `[patch.crates-io]` and the test, or bring the change to that version.
+- After a change here, look at the title bar on GNOME with Wayland, with Chinese, Japanese and Korean
+  file names, in the light and dark themes, at 100% and 200%. No test draws it.
+
 ## Documentation
 
 ### Which document says what
@@ -675,14 +783,14 @@ that a change is made in one place.
 | `docs/user-guide.adoc`, `docs/user-guide.zh-TW.adoc` | How to use every view, menu command and option; exit codes; integration with version control systems; known limitations |
 | `docs/supported-formats.md`, `docs/supported-formats.zh-TW.md` | Which file types are compared how, which can be edited and saved, and their limits |
 | `docs/analysis-guide.md` | The exact rules and limits of the analysis tools, merge checks and folder-merge recovery |
-| `docs/OxideMerge_Feature_Comparison.md` | Ratings against other products, with dated evidence for each |
+| `docs/OxideMerge_Feature_Comparison.md`, `docs/OxideMerge_Feature_Comparison.zh-TW.md` | Ratings against other products; the English page also has the dated evidence for each change and the sources |
 | `docs/benchmarks.md` | Measured performance, with the machine, build and method of each run |
 | `CHANGELOG.md` | What changed in each version, and what is not released yet |
 | `README.md`, `README_zh-TW.md` | A short overview with links; no detail found nowhere else |
 | `docs/development.md`, `docs/development.zh-TW.md` | Building, testing, continuous integration and releases |
 | `SECURITY.md` | Trusted external programs, credentials and how to report a vulnerability |
 | `docs/terminology.md` | The English and Traditional Chinese terms used around interface labels |
-| `docs/feature-evidence.md` | For each capability the README names: whether it is released, the code and tests behind it, the section that describes it, and open documentation issues |
+| `docs/feature-evidence.md` | For each capability the README or the feature comparison names: whether it is released, the code and tests behind it, the section that describes it, and open documentation issues |
 
 ### When a feature changes
 
@@ -691,14 +799,16 @@ In the same change as the code:
 1. Add the entry under `Unreleased` in `CHANGELOG.md`.
 2. Update the user guide chapter that owns it, in English and Traditional Chinese together, with
    the menu names as each language's interface shows them (`lang/*.json`).
-3. If a file type, a view or what can be saved changed, update the supported formats pages.
+3. If a file type, a view or what can be saved changed, update the supported formats pages, and give
+   a new file type a pair of samples in their *Samples to try*.
 4. If a guarantee or a limit changed (verification, recovery, analysis rules), update the analysis
    guide and the limitations in both user guides, and check that the README still agrees.
 5. If a rating could change, add a dated revision note to the feature comparison. Change another
    product's cell only after checking its current documentation, and record the version checked.
-   A rating describes the published release; describe what is only on `main` in the notes, marked
-   unreleased.
-6. If a capability the README names was added, changed or removed, update its row in the
+   A rating describes the published release. Mark what is only on `main` with ᴺ after that rating
+   and call it unreleased in the notes. Make the same change to the Chinese page; the revision
+   notes and the sources are in English only.
+6. If a capability the README or the feature comparison names was added, changed or removed, update its row in the
    [feature evidence register](feature-evidence.md): status, code, tests and where it is described.
 7. Update the pictures the change makes wrong (see [Window tests](#window-tests) for
    `make update-snapshots`), with the same file names in `docs/images/en/` and
@@ -707,9 +817,31 @@ In the same change as the code:
 
 A pull request lists these steps ([pull request template](../.github/pull_request_template.md)).
 
-The README and the guides describe `main`. Say so where a difference matters, as the README's
-note on the unreleased version does, rather than leaving a claim a user of the last release cannot
-reproduce.
+The README and the guides describe `main`. Say so where a difference matters, rather than leaving a
+claim a user of the last release cannot reproduce: in the READMEs, mark a feature that the last
+release lacks with the version, as *(0.9.13)*, which the note at their top explains.
+
+The README names what OxideMerge does by the reader's goal, in a line or two each, and links to the
+chapter with the details. Put a new option, table or limit in the guide, not there.
+
+### Keep the documents true
+
+The tests of `make docs-check` find what a program can find. A person looks at the rest, at these
+times:
+
+| What | When | How |
+|---|---|---|
+| Samples, and the results the documents give for them | When a sample, or a result for it, changes | Leave the samples as they are: workflows, pictures and other people's notes rely on them. For a new feature add a sample, with a line in `samples/README.md`. When the program now gives another result, change the sentence in every document that states it and the expected result in the test, in the same commit, and say so in the changelog |
+| Other products in the feature comparison | Before a release, unless it only fixes errors. `make release-check` warns when the last review is older than the release before | Read what each product changed since the version in the table of products, on the pages under *Sources*, and check the rows it touches. Record the version, the date and, for each changed cell, a line in *Revision notes* with the old and the new rating and the page that says so. Keep the older notes. Rate what no page settles with `?`, never by guessing |
+| First steps and *Troubleshooting* | Before a release | Follow the README's quick start and the guide's *Your first comparison* as a new user of the package would. Read the issues and discussions opened since the last release, and label those the documents could have answered `documentation`. Correct the place where the reader looked first. Add an entry to *Troubleshooting* only for a symptom that somebody met, or for a message the program shows |
+| Benchmarks | When a change makes a workload clearly faster or slower | Run both programs in turn on one machine (see the [benchmarks](benchmarks.md#time-gate)), and give the date, commit and build |
+| Statuses in the [feature evidence register](feature-evidence.md) | At each release | Set what the release brings to *released*, and check that each test named still tests what its row says |
+
+**Tables that stand in more than one document** are written by hand and compared by a test, not
+generated: the two feature comparisons, the two supported formats pages, and the options and
+shortcuts in both guides. Their notes are sentences in two languages, GitHub shows the source files as
+they are, and a test already names the cell that differs. Think of generating one only if the same
+facts are needed in a third place.
 
 ### Style
 
@@ -770,12 +902,16 @@ These steps use version `0.9.13` as an example. Use the version that you want to
    guides to the version and that date, as GitHub shows them there.
 3. Run `make fmt-check ci`. Check the release notes with `scripts/release-notes.sh 0.9.13`. Then
    check the documents (see [Documentation](#documentation)):
-   - Remove the notes that call 0.9.13 unreleased from both READMEs, both user guides (with the
-     0.9.13 row of their revision history), the supported formats pages and the header of the
-     feature comparison. `make release-check` lists the lines that still do.
+   - Remove the notes that call 0.9.13 unreleased from both READMEs (with the *(0.9.13)* marks beside
+     features), both user guides (with the 0.9.13 row of their revision history), the supported formats pages and the header of the
+     feature comparisons (with the ᴺ marks: rate those rows again, and take ᴺ out of the legend).
+     Put the new version and its date in the comparisons' table of products.
+     `make release-check` lists what is left.
    - Look at the pictures of what changed since the last release, and take again with
      `make update-snapshots` those that no longer show the program as it is.
    - Add a dated review note to the feature comparison for each rating that this release changes.
+   - Check the other products, the first steps and *Troubleshooting*, as
+     [Keep the documents true](#keep-the-documents-true) says.
    - Run `make docs-html` and look at the pages, and `make docs-links`.
    - Run `make user-guide-pdf`, so that the guides in `docs/dist/` show the new version.
 4. Commit, and push to `main`. Start a manual run of the CI workflow on `main`, which checks all
@@ -795,8 +931,9 @@ These steps use version `0.9.13` as an example. Use the version that you want to
    ```
 
    `make release-check` runs the check that CI runs before it packages a tag: the tag names the
-   version in `Cargo.toml`, `CHANGELOG.md` has notes and a release date for it, and the documents no
-   longer call it unreleased. Once `HEAD` carries the tag, `make ci` runs it too.
+   version in `Cargo.toml`, `CHANGELOG.md` has notes and a release date for it, the documents no
+   longer call it unreleased, and the feature comparisons rate it. It warns, without failing, when
+   the other products were last checked before the previous release. Once `HEAD` carries the tag, `make ci` runs it too.
 
 6. When the workflow finishes, check the new GitHub release. Make sure that all packages and PDF
    guides are there.

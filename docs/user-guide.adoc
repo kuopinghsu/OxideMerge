@@ -63,7 +63,7 @@ German, French, Spanish, Russian, Brazilian Portuguese and Italian.
 === How to use this guide
 
 . Install OxideMerge, then follow <<first-comparison>> for a short walkthrough.
-. Find the chapter for your task in <<workflows>>.
+. Find your task in <<workflows>>, or follow its steps in <<step-by-step>>.
 . Open the chapter for the kind of comparison you need
   (<<text-comparison>> through <<remote-sftp>>).
 . Use <<differences-shown>>, <<reports>> and <<analysis>> when you need to focus, share or analyze
@@ -82,6 +82,12 @@ Conventions in this guide:
 NOTE: *Keyboard shortcuts on macOS.* This guide names keys as on Windows and Linux. On macOS use
 Command (kbd:[⌘]) for kbd:[Ctrl], and Option (kbd:[⌥]) for kbd:[Alt]. The exception is
 kbd:[Ctrl+Tab], which still uses Control. Menus and tooltips always show your system's shortcuts.
+
+NOTE: *Pictures.* The pictures were taken on macOS with the light theme, except those in
+<<install-windows>> and <<install-linux>>, and most of them show the files in `samples/`. On macOS the
+window's buttons are beside the menus, and shortcuts read like kbd:[⌘K]. On Windows and Linux a title
+bar with your system's buttons is above the menus, and shortcuts read like kbd:[Ctrl+K]. The rest of
+the window is laid out the same.
 
 === Key terms
 
@@ -196,11 +202,22 @@ Added the first comparison walkthrough, workflows and synchronization points.
 |First edition.
 |===
 
+[[installation]]
 == Installation
 
 Download the package for your system and processor from
 https://github.com/kuopinghsu/OxideMerge/releases[GitHub Releases]. Each release includes this guide
-as a PDF (English and Traditional Chinese). The release page lists the SHA-256 digest of each file.
+as a PDF (English and Traditional Chinese). The release page lists the SHA-256 digest of each file, and
+the `SHA256SUMS` file lists them all. To check a download, run this in the folder that holds both
+(on Linux and in Git Bash, `sha256sum` instead of `shasum -a 256`):
+
+[source,sh]
+----
+shasum -a 256 -c --ignore-missing SHA256SUMS
+----
+
+In PowerShell, `Get-FileHash` followed by the file's name shows its digest, to compare with the one
+in `SHA256SUMS`.
 
 [cols="1,3"]
 |===
@@ -220,9 +237,20 @@ For Intel and AMD processors, choose `oxidemerge-<version>-x86_64.AppImage` or
 or `oxidemerge-<version>-linux-arm64.tar.gz`.
 |===
 
+[[install-windows]]
 === Windows
 
-OxideMerge for Windows needs no installer. Extract the ZIP file and run `oxidemerge.exe`.
+OxideMerge for Windows needs no installer. Extract the ZIP file and run `oxidemerge.exe`. Keep
+`oxidemerge.com` beside it: PowerShell and `cmd` use it when you type `oxidemerge` (see
+<<windows-shells>>).
+
+* The window is drawn at the scale set for the display it is on, and follows a change of that scale
+  while it is open.
+* Files and folders whose path is longer than 260 characters are compared and synchronized like any
+  other, and reports and patches are saved there, whether or not long paths are turned on in Windows.
+
+.The window on Windows
+image::windows.png["The OxideMerge window on Windows 11 with the system's title bar above the menus and two versions of main.rs compared below them"]
 
 === macOS
 
@@ -240,6 +268,7 @@ To run it from Terminal, use the full path, or link `oxidemerge` into a folder o
 sudo ln -s /Applications/OxideMerge.app/Contents/MacOS/oxidemerge /usr/local/bin/oxidemerge
 ----
 
+[[install-linux]]
 === Linux
 
 * Use an X11 or Wayland desktop session.
@@ -250,6 +279,12 @@ sudo ln -s /Applications/OxideMerge.app/Contents/MacOS/oxidemerge /usr/local/bin
   (for example `appimageupdatetool oxidemerge-*.AppImage`); it downloads only what changed.
 * File dialogs need `xdg-desktop-portal` (included in most desktops).
 * For Chinese, Japanese or Korean text, install a CJK font such as Noto Sans CJK.
+* To give the `.tar.gz` version its icon and a place in the application menu, put its folder on your
+  `PATH`, then copy `oxidemerge.desktop` to `~/.local/share/applications/` and `oxidemerge.png` to
+  `~/.local/share/icons/hicolor/256x256/apps/`.
+
+.The window on Linux
+image::linux.png["The OxideMerge window on Ubuntu with a title bar in GNOME's style above the menus and two versions of main.rs compared below them"]
 
 === Building from source
 
@@ -270,7 +305,7 @@ With no comparison open, OxideMerge shows the start page. Use it to begin a comp
 one, resolve a conflict file, or compare two releases.
 
 .The start page
-image::start.png[The OxideMerge start page]
+image::start.png["The start page with a path field for the left and the right side, the start buttons below them and four recent comparisons"]
 
 Compare form:: Enter paths and click *Compare*.
 +
@@ -356,6 +391,10 @@ When the tabs do not all fit, the controls at the ends of the row, or at the top
 list, scroll a page of tabs. When the current tab is out of view, the control on its side brings it
 back (*Show current tab*). The *Switch tab* search button at the start of the tab row opens the
 tab menu.
++
+.Vertical tabs
+image::vertical-tabs.png["Six open tabs in a list on the left, the first one pinned, with the comparison of the current tab beside it"]
+
 Status bar:: Shows whether the sides are different, and the current line or offset.
 The interface language is at the right end. The numbers of differences and items are shown in the
 toolbar and in the folder chips.
@@ -380,6 +419,10 @@ To work with tabs:
   the right* and *Close all* leave it open; kbd:[Ctrl+W] and the menu's *Close* still close it. Pinned
   tabs stay before the others when you drag tabs, and stay pinned in the next session and in saved
   workspaces. Choose *Unpin tab* to make it an ordinary tab again.
+* *View → Focus on differences* (kbd:[Alt+F]) hides the tabs and the location pane and leaves their
+  room to the comparison. kbd:[Alt+F] again, kbd:[Esc] or the button at the right end of the status
+  bar brings them back; the button beside it opens the *Switch tab* menu meanwhile. The *Formatted*
+  view has no such mode.
 
 To change the interface language, use *Options → General*, or start OxideMerge with `--lang`.
 
@@ -410,7 +453,7 @@ Pick the path that fits your work:
 The *Select files or folders* dialog holds paths and settings for a new comparison.
 
 .The Select files or folders dialog
-image::dialog.png[The Select files or folders dialog]
+image::dialog.png["The Select files or folders dialog with a path for each side, the filter, the compare method, the rules and the Compare as choice"]
 
 To use the *Select files or folders* dialog:
 
@@ -488,12 +531,13 @@ first one that matches:
 . Every side is an archive: the archives are extracted and compared as folders.
 . Every file has an image extension, such as `.png`, `.jpg`, `.gif`, `.bmp`, `.tif` or `.webp`:
   image comparison.
-. A file has a zero byte in its first 8 KB: binary comparison. Exception: UTF-16 text with a byte
-  order mark is still text.
+. A file has a zero byte in its first 8 KiB: binary comparison. Exceptions: UTF-16 text with a byte
+  order mark, and an image compared with a text file, are still text.
 . Anything else: text comparison.
 
 To choose the type yourself, use *Compare as* in the dialog, *Compare → Compare as* in an open tab,
-or `-t` on the command line.
+or `-t` on the command line. A merge with an output file works on the files themselves: a document
+opens as bytes, and a notebook as its JSON text.
 
 [[workflows]]
 === Choosing a workflow
@@ -526,23 +570,23 @@ To keep the text and your review notes as they are now, save the comparison inst
 (see <<saved-comparisons>>).
 |===
 
-For each kind of task, the chapter that walks through it and the sections to read next (the file
-types are listed in the {repo-url}/blob/main/docs/supported-formats.md[supported formats
-reference]):
+For each kind of task, the chapter to start with and the sections to read next. A task that is a
+link has its steps, with an example, in <<step-by-step>>. (The file types are listed in the {repo-url}/blob/main/docs/supported-formats.md[supported formats
+reference].)
 
 [cols="2,3,3",options="header"]
 |===
 |Task |Start with |Then read
 
-|Compare two text files
+|<<wf-text,Compare two text files>>
 |<<first-comparison>>, <<text-comparison>>
 |<<compare-options>>, <<compare-rules>>, <<saving-files>>
 
-|Compare two folders
+|<<wf-folders,Compare two folders>>
 |<<folder-comparison>>
 |<<filters>>, <<compare-methods>>, <<all-differences>>
 
-|Resolve a Git, Subversion, Mercurial or Perforce conflict
+|<<wf-conflict,Resolve a Git, Subversion, Mercurial or Perforce conflict>>
 |<<git>>, <<other-vcs>>
 |<<three-way-merge>>, <<safe-merge>>
 
@@ -554,7 +598,7 @@ reference]):
 |<<git-revision>>
 |<<two-revisions>> for two revisions, neither the working copy
 
-|Compare two releases, tags or commits
+|<<wf-releases,Compare two releases, tags or commits>>
 |<<two-revisions>>
 |<<baselines>>, <<impact>>, <<review-workspace>>
 
@@ -562,27 +606,31 @@ reference]):
 |<<folder-merge>>
 |<<operation-history>> after an interrupted merge
 
-|Synchronize two folders
+|<<wf-sync,Synchronize two folders>>
 |<<folder-sync>>
 |<<operation-history>> after an interrupted synchronization
 
-|Compare JSON, XML, TOML or YAML by structure
+|<<wf-config,Compare JSON, XML, TOML or YAML by structure>>
 |<<semantic>>
 |<<tree>>, <<limitations>>
 
-|Compare CSV files or measurement tables
+|<<wf-csv,Compare CSV files or measurement tables>>
 |<<table-compare>>
 |<<table-keys>>, <<compare-rules>>
 
-|Compare Office documents, workbooks, PDF files or ELF programs
+|<<wf-documents,Compare Office documents and PDF files>>
 |<<documents>>
-|<<documents-formatted>>, <<documents-limits>>, <<table-compare>> for workbooks
+|<<documents-formatted>>, <<documents-limits>>
 
-|Compare binary files
+|<<wf-workbooks,Compare Excel workbooks>>
+|<<documents>>
+|<<table-compare>>, <<table-keys>>
+
+|<<wf-binary,Compare binary files and ELF programs>>
 |<<binary-comparison>>
 |<<documents>> for ELF headers, sections and symbols
 
-|Compare images
+|<<wf-images,Compare images>>
 |<<image-comparison>>
 |<<compare-options>>
 
@@ -594,19 +642,19 @@ reference]):
 |<<archives>>
 |<<archives-saving>>, <<archives-read-only>>
 
-|Compare files on an SFTP or FTP server
+|<<wf-remote,Compare files on an SFTP or FTP server>>
 |<<remote-sftp>>
 |<<remote-security>>, <<remote-save-files>>, <<remote-command-line>>
 
-|Review the changes of a folder or release
+|<<wf-review,Review the changes of a folder or release>>
 |<<review-workspace>>
 |<<folder-reviews>>, <<baselines>>, <<impact>>
 
-|Run a repeatable comparison or report
+|<<wf-repeat,Run a repeatable comparison or report>>
 |<<scripting>>
 |<<jobs>>, <<reports>>, <<command-line>>
 
-|Move settings to another computer
+|<<wf-settings,Move settings to another computer>>
 |<<settings-transfer>>
 |<<configuration>>
 
@@ -625,6 +673,487 @@ reference]):
   settings show their current state. In another interface language, the English names match too: typing `import` finds *Import Settings…* under its translated
   name, with the English name shown beside it.
 
+.The command palette with a search for “theme”
+image::command-palette.png["The command palette with the word theme typed in it and six matching commands and settings, of which Theme: Light is on"]
+
+[[step-by-step]]
+== Step-by-step workflows
+
+Each section here is one task from start to finish: what you need, the steps, what you end up with
+and what to do when something goes wrong. The chapters they link to explain every option and show
+the pictures.
+
+The examples use the {repo-url}/tree/main/samples[`samples` folder] of the source code, which the
+downloads do not include. Several steps save files, so work on a copy of that folder. The paths and
+commands below start from the folder that holds `samples`.
+
+NOTE: Version 0.9.13 is not released yet. In 0.9.12, <<wf-releases>> and <<wf-settings>> are missing,
+a merge has no *Finalize merge*, and an image comparison has no *Line up moved rows*. To compare two
+releases there, use `git difftool --dir-diff`, and for a Git merge, read the caution in <<git>>.
+
+[[wf-text]]
+=== Compare two text files
+
+Use it when:: You have two versions of a text file and want some of the changes of one in the other.
+You need:: Two text files. Example: `samples/left/src/inventory.py` and
+`samples/right/src/inventory.py`.
+What is written:: Only a side that you save. Both sides start writable; to protect one, open *More
+options…* before you compare and turn on *Read-only* for it.
+
+//-
+
+. On the start page, enter the older file as *Left* and the newer one as *Right*, then click
+  *Compare*. The example opens at the first of 11 differences.
+. If white space, comments or line endings get in the way, click the *Compare* chip on the toolbar
+  and choose what to ignore (see <<compare-options>>). For your own patterns, such as timestamps,
+  use <<compare-rules,compare rules>>.
+. Press kbd:[Alt+↓] and kbd:[Alt+↑] to go through the differences (see <<text-comparison>>).
+. Press kbd:[Alt+→] to copy the current difference to the right, or kbd:[Alt+←] to copy it to the
+  left. You can also type in a pane, and kbd:[Ctrl+Z] takes back a step.
+. Press kbd:[Ctrl+S] to save the changed side, or use *File → Save as* to write a new file.
+
+//-
+
+Result:: The saved file has the changes you copied. The other side is as it was.
+If something goes wrong:: Until you save, closing the tab without saving leaves both files alone. To
+keep the old content of every file you save over, turn on *Keep a .bak copy when saving over a file*
+in *Options → General* first. See <<saving-files>>, <<ts-editing>> and, after a crash, <<recovery>>.
+
+[[wf-folders]]
+=== Compare two folders
+
+Use it when:: You want to know what changed between two copies of a project or a data folder.
+You need:: Two folders. Example: `samples/left` and `samples/right`.
+What is written:: Copying or deleting in the folder list changes the disk at once, with no *Undo*. A
+file that is copied over leaves no `.bak` copy; a deleted one goes to the recycle bin, unless you
+turned that off. In a file opened from the list, and in *All differences*, nothing is written until
+you save.
+
+//-
+
+. Enter the two folders on the start page and click *Compare*. In the example, 29 files differ and
+  6 are on one side only. <<folder-comparison>> explains the list.
+. Click the *Identical* chip above the list to hide the files that are the same. To leave out whole
+  kinds of files, such as build output, choose *Tools → Filters...* (see <<filters>>).
+. Select a file and press kbd:[Space] for a quick preview, or press kbd:[Enter] to open it in its own
+  tab. kbd:[Alt+↓] goes on to the next changed file after the last difference of this one.
+. To read every changed text file in one tab, click *All differences* (see <<all-differences>>).
+. To copy an item to the other side, select it, press kbd:[Alt+→] or kbd:[Alt+←], and check the names
+  in the confirmation.
+. Press kbd:[F5] to compare again.
+
+//-
+
+Result:: A list of what differs, and on the side you copied to, the files you chose.
+If something goes wrong:: To try copies first, work on a copy of the destination folder, or use
+<<wf-sync>>, which shows a plan and can undo an interrupted run. An *Error* in the list names the
+file that could not be read; it never counts as identical. If files you expect are missing, check
+the filter and the chips (see <<ts-results>>).
+
+[[wf-conflict]]
+=== Resolve a Git conflict
+
+Use it when:: `git merge`, `git pull` or `git rebase` stopped at a conflict.
+You need:: OxideMerge set up as Git's merge tool (see <<git>>). Without a repository, try it with
+the sample files:
++
+[source,sh]
+----
+oxidemerge samples/three/settings/left.ini samples/three/settings/base.ini \
+  samples/three/settings/right.ini -o merged.ini
+----
+What is written:: Only the file that Git names, or the one after `-o`. The left pane is your version
+(`LOCAL`), the right pane the incoming one (`REMOTE`) and the middle pane their common base, where the
+result is made. The setup in <<git>> makes the left and right panes read-only. During a rebase, Git
+swaps the two: `LOCAL` is the branch you rebase onto.
+
+//-
+
+. Run `git mergetool`. Git opens the conflicted files one after the other.
+. Choose *Merge → Auto merge*. It applies every change that does not conflict and goes to the first
+  conflict. In the example, 4 changes are applied and 2 conflicts are left.
+. Click *Take left*, *Take both* or *Take right*, or edit the middle pane and click *Mark resolved*.
+  *Next conflict* goes to the next one.
+. When the merge bar says *No conflicts left*, click *Verify* to check the result for leftover
+  markers and broken syntax.
+. Click *Finalize merge* and close the window. Git goes on to the next file.
+. Build and test the merged files, then run `git commit`, or `git rebase --continue`.
+
+//-
+
+Result:: Git takes a file as resolved only after *Finalize merge*. Anything else you save is a
+_draft_ (see <<safe-merge>>), and Git then puts its own conflicted file back in place of it.
+If something goes wrong:: To stop for now, write the middle pane to another file with *File → Save as*
+and close the window; the file stays unmerged. If an input changed while you worked, saving makes a
+draft: OxideMerge loads the file again, and a conflict next to the change can be open once more.
+Resolve it, click the save button and choose *Use changed inputs*. `git merge --abort` goes back to
+before the merge. See <<ts-merging>>, and <<other-vcs>> for Subversion, Mercurial and Perforce.
+
+[[wf-releases]]
+=== Compare two releases
+
+Use it when:: You want to see what changed between two tags, branches or commits.
+You need:: A working copy that has both. Example: a clone of the OxideMerge source code, with its
+tags `v0.9.11` and `v0.9.12`.
+What is written:: Nothing. Both sides are read-only copies, removed when you close the tab; your
+working copy stays as it is.
+
+//-
+
+. Choose *File → More comparisons → Compare two revisions...*, or *Compare revisions* on the start
+  page.
+. Enter the folder of the working copy in *Path*, `v0.9.11` as *Left revision* and `v0.9.12` as
+  *Right revision*. The button beside each field lists the recent commits. To see what one commit
+  changed, choose *Commit and parent* instead.
+. Leave *Changed files only* on to list only the files that differ, or turn it off to see the whole
+  tree. Click *Compare*.
+. Go through the files as in <<wf-folders>>. The heading of each side names its commit, and says how
+  many unchanged files were left out.
+. To hand the list to someone else, write a report:
++
+[source,sh]
+----
+oxidemerge --cli --rev-left v0.9.11 --rev-right v0.9.12 --revision-scope changed \
+  --report changes.html
+----
+
+//-
+
+Result:: The files that differ, each side labeled with its commit. A file listed here can still show
+*Identical*: only its line endings or its encoding changed, which the default options ignore.
+If something goes wrong:: If a revision cannot be read, the form comes back with the reason. A missing
+tag is usually one that was not fetched: run `git fetch --tags`. See <<two-revisions>>. To judge the
+changes file by file, go on with <<wf-review>>.
+
+[[wf-sync]]
+=== Synchronize folders
+
+Use it when:: One folder is to be brought up to date with another, for example a backup.
+You need:: Two folders, neither inside the other. Example: `samples/sync/source` and
+`samples/sync/destination`.
+What is written:: Only the destination, and only after you confirm. *Mirror left → right* also deletes
+what only the destination has; *Update right from left* deletes nothing. The trash is not used.
+
+//-
+
+. In *Options → Folder*, make sure that *Include subfolders* and *Include contents of unique
+  subfolders* are on. Compare the two folders and wait until the comparison ends.
+. Click *Synchronize folders...* and choose the direction. The preview changes nothing.
+. Read the list. The example creates 1 folder, copies 2 files, replaces 1 and deletes 2.
+  *Conflict* marks what is left alone.
+. To have the plan checked first, save it with *Export plan…*.
+. Click *Apply changes…*, check the destination that is named, and confirm with *Apply changes*.
+
+//-
+
+Result:: The message says how many changes were made and checked. Compare again: a mirrored folder
+shows no differences.
+If something goes wrong:: If a file changed after the preview, nothing is applied: preview again.
+*Stop*, or a failed write, undoes what was done so far. If OxideMerge itself ended partway, it offers
+at the next start to undo the changes; so do *Tools → Operation History...* and
+`oxidemerge --sync-recover`. See <<folder-sync>> and <<operation-history>>. Three folders are merged
+in the same careful way with <<folder-merge>>.
+
+[[wf-config]]
+=== Compare structured configuration
+
+Use it when:: Two JSON, YAML, TOML or XML files hold nearly the same settings, and their layout or
+order hides what really changed.
+You need:: Two files of one format. Example: `samples/left/config/service.toml` and
+`samples/right/config/service.toml`.
+What is written:: Only a side that you save. Copying a value changes only the text of that value;
+comments and layout stay.
+
+//-
+
+. Compare the two files and click *Semantic* above the panes. The example lists 7 changes, because
+  the workers are paired by their position.
+. Type `id` in *Array matching key*. The list shrinks to 5: one worker was added, one only moved,
+  and the others are a new setting and two changed values.
+. To see both files side by side as a tree, click *Tree*. It pairs array elements by `id`, `name` or
+  `key` by itself; for other keys, and for XML, write a rule under *Matching*, such as `book@id`.
+. To take a value over, click *Copy value to left* or *Copy value to right* beside the change in the
+  Semantic view.
+. Press kbd:[Ctrl+S] to save.
+
+//-
+
+Result:: The changes by path, such as `$["server"]["timeout_s"]`, without those of layout, comments
+or key order.
+If something goes wrong:: Changes marked *ambiguous* have more than one reading: check them yourself.
+Moves are not copied; make them in the Text view. If a file does not parse, the view says why and
+offers the text. With three files, *Merge non-conflicting changes* applies only what is clear and
+leaves the rest to you. See <<semantic>>, <<tree>> and <<limitations>>.
+
+[[wf-csv]]
+=== Compare measurement CSVs
+
+Use it when:: Two CSV or TSV tables hold the same records in another order, or numbers that differ a
+little.
+You need:: Two tables with a column that names each record. Example:
+`samples/tables/orders-left.csv` and `samples/tables/orders-right.csv`.
+What is written:: Only a side that you save. Ambiguous records are never copied.
+
+//-
+
+. Compare the two files. They open in the *Table* view, matched by position, and nearly every row of
+  the example differs.
+. Click *Match rows by order_id*, which the bar offers, or choose *Match rows by → Key columns* and
+  tick the columns.
+. Click *Options* beside it. Type `0.01` in *Numeric tolerance*, so that 75.50 and 75.505 count as
+  equal, and turn on *Ignore row order* if the order does not matter.
+. Go through the differences with kbd:[Alt+↓]. The chips list only the *Added*, *Removed* or
+  *Modified* records.
+. Click *Next ambiguous row*. In the example, order 1006 is on the right side twice, so you decide
+  which of the two belongs to the left one.
+. Click *Export HTML* for a report that also names the key and the tolerance. *File → Projects and
+  jobs → Save as project...* keeps the settings for the next time.
+
+//-
+
+Result:: One changed, one added and one removed record, and two to check, in place of a table that
+differs everywhere. The sample `samples/tables/orders.oxmproj` opens with these settings.
+If something goes wrong:: If a key column is missing on one side, or a key is empty or repeated, the
+line above the table says so: choose another column, or add a second one. The tolerance here applies
+to the table only; *Treat numbers as equal within* in <<compare-options>> is for the text view and
+for scripts. See <<table-compare>> and <<table-keys>>.
+
+[[wf-workbooks]]
+=== Compare Excel workbooks
+
+Use it when:: Two versions of a workbook differ, and you want to know in which cells.
+You need:: Two `.xlsx`, `.xlsm` or `.ods` files. Example: `samples/left/docs/budget.xlsx` and
+`samples/right/docs/budget.xlsx`.
+What is written:: Nothing. Workbooks are read-only here: make the changes in your spreadsheet program.
+
+//-
+
+. Compare the two files. They open in the *Table* view, with a tab below the table for each sheet and
+  its number of changed rows.
+. Click a sheet, then a changed cell. The panel below the table shows what each side has there.
+. Turn *Formatted values* off to see the stored values, which are what is compared.
+. If rows were added or sorted, click *Compare this sheet by key* and tick the key columns, as in
+  <<wf-csv>>. The sheet opens in a tab of its own.
+. To see the sheets as pages with their headings and pictures, click *Formatted*.
+
+//-
+
+Result:: The changed cells of every sheet. A sheet that only one file has is shown as a whole
+difference.
+If something goes wrong:: Fonts, colors, the formulas themselves and charts are not compared: a
+formula shows the result it was saved with, so open and save the workbook in your spreadsheet program
+if that looks old. The older `.xls` format needs a converter. See <<documents>> and
+<<documents-limits>>.
+
+[[wf-binary]]
+=== Compare binary and ELF files
+
+Use it when:: Two firmware images, data files or programs differ, and you want to know where.
+You need:: Two files. Examples: `samples/left/bin/firmware.bin` and
+`samples/right/bin/firmware.bin`; for ELF, `samples/left/prog/prog.elf` and
+`samples/right/prog/prog.elf`.
+What is written:: Only a side that you save. The text of an ELF file is read-only.
+
+//-
+
+. Compare the two firmware files. They open byte by byte.
+. Look at the count beside *Moved blocks*, which is on unless you turned it off. One extra byte at
+  offset `0x20` moved everything after it; the 18 blocks that only moved are shaded.
+. Click *Aligned rows* to see each block beside its match. *Go to matching block* jumps from a
+  shaded byte to the other side.
+. Press kbd:[Ctrl+G] to go to an offset, such as `0x20`.
+. To change bytes, click one and type. Typing replaces bytes; *Insert* on the toolbar adds them. Save
+  with kbd:[Ctrl+S].
+. Compare the two ELF files. They open as text: the headers, segments, sections and symbols, one per
+  line. Search for a symbol with kbd:[Ctrl+F] to see how its address and size changed.
+
+//-
+
+Result:: The offsets that differ, and for programs, the sections and symbols that grew, moved or are
+gone.
+If something goes wrong:: To see an ELF file as bytes, choose *Compare → Compare as* and the binary
+type. A repeated run, such as padding, is not marked as moved. See <<binary-comparison>> and
+<<documents>>.
+
+[[wf-documents]]
+=== Compare Office and PDF documents
+
+Use it when:: Two versions of a report, a contract or a presentation differ in their words.
+You need:: Two Word, PowerPoint, OpenDocument text, RTF or PDF files. Example:
+`samples/left/docs/report.docx` and `samples/right/docs/report.docx`.
+What is written:: Nothing. The documents are read-only: make the changes in the program that wrote
+them.
+
+//-
+
+. Compare the two files. Word, PowerPoint and PDF files open in the *Formatted* view, with their
+  headings, lists and tables.
+. Press kbd:[Alt+↓] to go through the changed blocks. In each, the changed words are marked.
+. Click *Text* to compare the plain words line by line, one line for each paragraph or heading.
+. Click *Export HTML* to send the changes to someone who does not have OxideMerge.
+
+//-
+
+Result:: The changed paragraphs and table cells, whatever the page layout.
+If something goes wrong:: Page layout, fonts, headers, footers and comments are not compared, so two
+documents can look different and still show no difference. For a PDF file, *Formatted (inferred)*
+means that its headings were guessed; a scanned page needs OCR first. The older `.doc` and `.ppt`
+formats need a converter. See <<documents-formatted>> and <<documents-limits>>.
+
+[[wf-images]]
+=== Compare images
+
+Use it when:: Two screenshots, icons or renderings look alike, and you want every changed spot.
+You need:: Two pictures. Example: `samples/moved-rows/left.png` and `samples/moved-rows/right.png`,
+where a banner moved the rest of the window down.
+What is written:: Only a side that you save.
+
+//-
+
+. Compare the two files. *Difference regions* below the pictures lists 23 regions, because everything
+  under the banner has moved.
+. Click *Comparison options* and turn on *Line up moved rows*. 6 regions are left: the banner, a
+  switch and a label that was reworded.
+. Go through the regions with kbd:[Alt+↓], or click one in the list.
+. For small changes, choose *Blink*, *Swipe* or *Difference*. To leave out faint differences, such as
+  those of a compressed picture, raise *Color distance threshold*.
+. To copy a region to the other picture, press kbd:[Alt+→] or kbd:[Alt+←], then save.
+
+//-
+
+Result:: A list of the regions that changed, with their place and size.
+If something goes wrong:: *Line up moved rows* needs pictures of the same width and only follows
+content that moved up or down. While it is on, rows that one picture lacks cannot be copied. If there
+are too many regions, set a larger *Block size*. See <<image-comparison>>.
+
+[[wf-remote]]
+=== Compare remote files
+
+Use it when:: A file or folder is on a server that you reach over SFTP or FTP.
+You need:: The address and a way to sign in: a password, a private key or an SSH agent. There is no
+sample: use a server and a test file of your own.
+What is written:: Only what you save, and it goes to the server. An FTP server's file is written in
+place; over SFTP, a checked copy replaces it.
+
+//-
+
+. Choose *File → Files on a server → Compare over SFTP/FTP...*, or the globe beside a path on the start
+  page.
+. Choose the *Protocol*, enter *Host* and *User*, and choose how to sign in. Leave *Remote path* empty
+  to pick the file from a list. Click *Connect*.
+. The first time, OxideMerge shows the server's fingerprint. Compare it with the one that the
+  server's administrator gives you before you click *Trust and connect*. <<remote-sftp>> shows the
+  dialog.
+. Set the other side, a file on this computer or on a server. If the comparison does not start by
+  itself, click *Compare*.
+. Copy or edit as in <<wf-text>>, and press kbd:[Ctrl+S]. The file is uploaded in the background.
+. To fetch the server's file again later, choose *File → Files on a server → Reload from server*.
+
+//-
+
+Result:: The server's file has your changes. The tab counts as unsaved until the upload has ended.
+If something goes wrong:: If somebody changed the server's file after you fetched it, the upload is
+refused and your edits stay in the tab. A key that no longer matches stops the connection: ask the
+administrator before you remove the old one. *Cancel* before the upload writes leaves the server's
+file as it was. See <<remote-save-files>>, <<remote-security>> and <<ts-remote>>.
+
+[[wf-review]]
+=== Review a release
+
+Use it when:: Somebody has to look at every change of a release or a large pull request and record the
+decision.
+You need:: Two folders, or two revisions compared as in <<wf-releases>>. Example: `samples/left` and
+`samples/right`.
+What is written:: Nothing in the compared folders. Decisions are kept only in the `.oxmreview` file you
+save, which holds copies of all the files.
+
+//-
+
+. Compare the two folders and click *Side panel* at the right end of the toolbar.
+. Open *Release summary / Compare baselines*. The two folders are filled in already; for two Git
+  revisions, enter `git:v0.9.11:` and `git:v0.9.12:` instead, each followed by the path of the working
+  copy. Turn on *Potential impact*, type what to look at first in *Important path fragments
+  (separate with ;)*, such as `config`, and click *Compare baselines*.
+. Read the *High priority* rows first. A finding under *Potential impact* shows the line that names a
+  changed file; it is a hint, not proof.
+. Open *Review workspace*, select a file, and choose its state. Add a *Review comment* when needed.
+. Click *Next unreviewed* until nothing remains.
+. Choose *File → Save comparison...* to keep the decisions, and *More → Export review summary…* for a
+  summary.
+
+//-
+
+Result:: A review file that opens without the original folders and holds every decision.
+If something goes wrong:: Files that changed after the comparison are refused when you save: refresh
+it first. For the next version, *Update review inputs…* keeps the decisions that still apply
+and marks the others for another look. Limits: 10,000 items and 256 MiB. See <<review-workspace>>,
+<<baselines>>, <<impact>> and <<folder-reviews>>.
+
+[[wf-repeat]]
+=== Run a repeatable report
+
+Use it when:: The same comparison runs every night, or a build must stop at a difference.
+You need:: OxideMerge on the computer that runs it; no window is opened. Example: `samples/left` and
+`samples/right`.
+What is written:: The report. A job that synchronizes changes folders only when it is run with `--yes`.
+
+//-
+
+. Try the comparison once:
++
+[source,sh]
+----
+oxidemerge --cli -r samples/left samples/right --report report.html
+----
+. Look at the exit code: `0` means identical, `1` different and `2` an error. In a script, `1` is a
+  result, not a failure.
+. To keep the settings, save them as a job. Compare the folders in the window, choose *File → Projects
+  and jobs → Save as job...*, pick *Compare and write a report* and save it, here as `nightly.oxjob`.
+. Check what the job will read and write, then run it:
++
+[source,sh]
+----
+oxidemerge --job nightly.oxjob --dry-run
+oxidemerge --job nightly.oxjob
+----
+. Run the second command from cron, the Task Scheduler or your build server.
+
+//-
+
+Result:: A new report at every run. The exit code says whether anything differs.
+If something goes wrong:: Your saved options apply to a job as well: for the same result everywhere,
+point `OXIDEMERGE_CONFIG_DIR` at a folder of its own. `--dry-run` does not check that the inputs
+exist. See <<scripting>> for a script that tells the exit codes apart, <<jobs>> for synchronization
+jobs and <<reports>> for the report formats.
+
+[[wf-settings]]
+=== Transfer settings
+
+Use it when:: You move to another computer, or want the same rules, filters and themes on several.
+You need:: OxideMerge on both computers, and a way to move one file.
+What is written:: On the second computer, the preferences, and the rules, filters, themes and language
+files that have the same name. The old ones are kept in a `settings-backup-…` folder beside the
+settings file.
+
+//-
+
+. On the first computer, open *File → Settings transfer*. Turn on *Include recent comparisons, servers,
+  and workspaces* only if the history is to go along: it holds paths and server names.
+. Choose *Export Settings…* and save the `.oxsettings` file. Passwords are never in it.
+. On the second computer, choose *File → Settings transfer → Import Settings…*, pick the file and read
+  the confirmation.
+. Restart OxideMerge if the file held a language pack. Everything else applies at once.
+. If you use converters or unpackers, look at their commands in *Options → Plugins* and turn them on;
+  an import leaves them off.
+
+//-
+
+Result:: The same preferences and files on both computers. Open tabs, and the history unless you
+included it, stay as they are on the second one.
+If something goes wrong:: A file that cannot be read is refused and changes nothing. To go back, quit
+OxideMerge and copy `config.json` and the other files from the backup folder; the next import removes
+that backup. See <<settings-transfer>> and <<configuration>>.
+
 [[text-comparison]]
 == Comparing text files
 
@@ -636,7 +1165,7 @@ This chapter covers plain text. For PDFs, documents, spreadsheets, Jupyter noteb
 programs, which OxideMerge also reads as text, see <<documents>>.
 
 .A two-way text comparison
-image::text.png[Two-way text comparison]
+image::text.png["Two versions of main.rs side by side, with the changed words marked and the first of three differences selected"]
 
 === The text comparison window
 
@@ -730,8 +1259,8 @@ Compact rows:: The default. Each side shows its own lines, without empty space.
 Aligned rows:: Empty space is added opposite inserted and deleted lines, so that the lines after
 them stay side by side.
 
-The layout applies to all open two-way and three-way text comparisons and is saved for the next
-session. The same setting lays out the moved blocks of a binary comparison (see
+In both layouts, the sides scroll together. The layout applies to all open two-way and three-way text
+comparisons and is saved for the next session. The same setting lays out the moved blocks of a binary comparison (see
 <<binary-comparison>>). The toolbar buttons are unavailable in the inline view and the table view,
 which show no empty space either way. The layout does not change the files or the compare rules.
 
@@ -742,7 +1271,7 @@ In a two-way comparison, use the *Inline view* button next to *Word wrap* to sho
 single column. The command palette offers the same command.
 
 .The inline view
-image::inline.png[Inline view]
+image::inline.png["Both versions of main.rs in one column, with the removed lines in red above the added lines in green"]
 
 * Removed lines come first, followed by the lines that replace them. Each line shows both its old
   and its new line number.
@@ -933,8 +1462,8 @@ Edit any pane that is not read-only. Click in the text and type as in a normal e
 * On macOS, while the cursor is in the text, kbd:[Option+←] and kbd:[Option+→] move by word instead
   of copying the difference; press kbd:[Esc] to leave the text, or use the copy buttons. Because
   kbd:[Option] with a letter, a digit or a symbol types a character (kbd:[Option+S] types ß),
-  kbd:[Alt+C], kbd:[Alt+Z], kbd:[Alt+P] and kbd:[Alt+S] wait until the cursor leaves the text; their
-  commands remain available in the menus.
+  kbd:[Alt+C], kbd:[Alt+F], kbd:[Alt+P], kbd:[Alt+S] and kbd:[Alt+Z] wait until the cursor leaves the
+  text; their commands remain available in the menus.
 * Each press of kbd:[Esc] does one thing, the first of these that applies:
 . Closes an open menu.
 . Closes a dialog, or a field you are typing in.
@@ -1227,7 +1756,7 @@ can be compared with a `.csv`, and a copied value is written with the delimiter 
 to. A quote inside a field that does not start with one, as in `55" screen`, is part of the value.
 
 .The table view of two CSV files
-image::csv.png[Table view of two CSV files]
+image::csv.png["Two order lists in one table, with the left and right values of each column side by side and the selected cell shown in full below"]
 
 The table looks like a spreadsheet: a grid with numbered rows and columns headed by their letters,
 or by their names when the first row is the header.
@@ -1399,7 +1928,7 @@ configuration are cleared, and Git LFS files come from the local LFS store, neve
 {repo-url}/blob/main/SECURITY.md[SECURITY]). The list of recent revisions, which is read while you type, skips that
 file; skipping it needs Mercurial 5.4 or later. When you compare the top folder of a working copy,
 the `.git`, `.svn` or `.hg` folder is listed on the right only; the *Exclude Source Control* filter
-hides it. Exporting a revision's folder is refused if it would exceed 8 GB or 500,000 files, the
+hides it. Exporting a revision's folder is refused if it would exceed 8 GiB or 500,000 files, the
 same limit that <<archives,archive extraction>> already has, so that a mistaken or very large
 revision cannot fill the disk. Git stops as soon as the copy reaches the limit; Subversion and
 Mercurial write the whole copy first, and it is then deleted.
@@ -1432,7 +1961,7 @@ default; name one for a working copy nested inside another), then one of:
 * *Since branch point* (Git): what the right revision changed since it branched from the left one.
 
 .The Compare two revisions dialog with its list of recent commits
-image::two-revisions.png[The Compare two revisions dialog comparing v1.0 with main, with the list of INDEX, WORKTREE and recent commits open]
+image::two-revisions.png["The Compare two revisions dialog comparing v1.0 with main, with the list of INDEX, WORKTREE and recent commits open"]
 
 *Changed files only* (folders, on by default) keeps only the files that differ. With Git a side may also be
 `INDEX`, what is staged, or `WORKTREE`, a snapshot of the working tree with the untracked files
@@ -1516,8 +2045,10 @@ OxideMerge exits.
   `#head`), a changelist (`@4512`, or just `4512`) or a label, client or date (`@rel-1.0`, or just
   `rel-1.0`). The path is a depot path or a local one in the current workspace. Each file is read
   with `p4 print` at the revision `p4 files` listed, so nothing is synced or opened in the
-  workspace; deleted files are not on that side. When `p4` is not signed in, the error says to run
-  `p4 login`.
+  workspace; deleted files are not on that side. Shelved changes hold only the files that were
+  shelved, so compare them one file at a time: in a folder, every other file would be on the other
+  side only. When `p4` is not signed in, or does not trust the server's key yet, the error says to
+  run `p4 login` or `p4 trust`.
 
 A compare of two revisions can be saved as a project (*File → Projects and jobs → Save as project...*) or kept in a
 workspace. Either keeps the commits the revisions resolved to (Git), and reads those again when
@@ -1525,8 +2056,8 @@ reopened, so it compares the same revisions however the branches have moved sinc
 still named as typed. In the project file, `"floating": true` under `revisions` resolves the names
 again instead. A recent comparison is captured again by its names.
 
-A revision that cannot be read, a stopped capture, or a failure to authenticate is an error, never
-an identical result.
+A revision that cannot be read, a path that is in neither revision, a stopped capture, or a failure
+to authenticate is an error, never an identical result.
 
 See also <<integration>>: you can also set up OxideMerge as the diff and merge tool of Git,
 Subversion, Mercurial or Perforce, so that they invoke it themselves instead of you opening a
@@ -1579,7 +2110,7 @@ same three-way view.
 === Three-way merge
 
 .A three-way comparison
-image::three.png[Three-way text comparison]
+image::three.png["The left, base and right versions of a text file in three panes, with line 2 changed on the left and line 5 on the right"]
 
 Open three files in this order: your version, the base, and the other version. OxideMerge compares
 left and right against the base and combines changes in the middle pane. In every three-way
@@ -1628,8 +2159,13 @@ cannot be finalized and asks you to confirm; a draft is written where you asked,
 reported to Git, Subversion, Mercurial or Perforce as a resolved merge.
 
 .A draft: *Save draft* with two conflicts left
-image::merge-draft.png[The merge bar with two conflicts left, asking to confirm before it saves a draft]
+image::merge-draft.png["The merge bar with two conflicts left, asking to confirm before it saves a draft"]
 
+* *Missing changes.* Before finalizing, OxideMerge checks that the result has every change that does
+  not conflict: those made on one side only, and those made the same way on both. If some are missing,
+  because *Auto merge* was not used or you took one out again, the bar says how many. *Add them* puts
+  them into the middle pane, where you can look at them before you finalize; what you decided or
+  edited stays. *Finalize anyway* leaves them out, and the bar does not ask about them again.
 * *Writing over an input asks first.* When the result would replace one of the merged files, the
   base above all when no separate output was given, the bar asks once per comparison before
   anything is written: choose *Overwrite input* or *Cancel*. Merges started by a version-control
@@ -1661,7 +2197,7 @@ and how many changes *Auto merge* applied, and a warning when an input changed o
 verification failed. Undoing a resolution opens its conflict again.
 
 *Verify* checks the result as it is, unsaved edits included, without writing anything: open
-conflicts, markers, changed inputs and the syntax above. Its bar offers *Export evidence...*, which runs the check again and saves a JSON
+conflicts, markers, changed inputs, missing changes and the syntax above. Its bar offers *Export evidence...*, which runs the check again and saves a JSON
 report: the merge phase and the destination, the SHA-256 of every input when it was opened and now,
 the SHA-256 of the result in the window and of the file on disk (`saved` says whether they are the
 same), the conflicts resolved by hand and automatically, what the verification found and what it
@@ -1673,7 +2209,8 @@ How each tool takes the exit code, as checked with Git 2.5x, Mercurial 7 and Sub
 [cols="1,3",options="header"]
 |===
 |Tool |A draft or closing without finishing (exit 1)
-|Git (`trustExitCode true`) |The file stays unmerged.
+|Git (`trustExitCode true`) |The file stays unmerged, and `git mergetool` puts its own conflicted
+version back in place of a draft.
 |Mercurial (`[merge-tools]` above) |The file stays unresolved (`hg resolve --list` shows `U`).
 |Subversion (`--accept launch`) |The file stays conflicted; after exit 0 svn asks whether to mark it resolved.
 |p4 resolve |p4 suggests *e* rather than *ae* and the file stays unresolved.
@@ -1689,7 +2226,8 @@ The toolbar keeps going from difference to difference and from conflict to confl
 To merge the files:
 
 . Choose *Merge → Auto merge*. OxideMerge copies two kinds of changes to the middle pane: changes
-  made on one side only, and the same change made on both sides.
+  made on one side only, and the same change made on both sides. Where you already took a side or
+  edited the middle pane, it changes nothing, so you can also choose it later.
 . Go to each remaining conflict with kbd:[Alt+PgDn] and kbd:[Alt+PgUp].
 . Copy the change that you need from the left or the right, or edit the middle pane.
 . To keep both changes, right-click the difference and choose *Take left, then right* or *Take
@@ -1703,7 +2241,7 @@ the result, and run the checks that your project needs, before you use it.
 === Resolving conflict files
 
 .A conflict file in the three-way view
-image::conflict.png[Conflict file in the three-way view]
+image::conflict.png["A conflict file in three panes, with my change on the left, their change on the right and the merged result between them"]
 
 A conflict file contains version-control markers: `<<<<<<<`, `|||||||`, `=======` and `>>>>>>>`.
 OxideMerge opens it in the three-way view so you can edit the merged result in the middle pane.
@@ -1729,7 +2267,7 @@ or release, open any changed file for a detailed comparison, and copy, synchroni
 between sides.
 
 .A folder comparison
-image::folder.png[Folder comparison]
+image::folder.png["Two folders in one list, with the result of each item, a bar and a percentage for its changes, and its size on both sides"]
 
 The list shows each item and how the sides differ. Results appear while the scan runs: OxideMerge
 compares files during the folder scan and lists each difference as soon as it finds it. If a long
@@ -1810,7 +2348,7 @@ columns narrow first. Their headings shorten only once the last column, usually 
 no room left to give them, and *Changes* gets that room before the others.
 
 .The folder list in the narrowest window
-image::folder-narrow.png[Folder list in the narrowest window]
+image::folder-narrow.png["The folder list in a window 640 pixels wide, with narrower columns and part of the toolbar moved into a menu"]
 
 Click *Changes* to sort by ratio; unknown values sort last in both directions. Right-click its
 header to sort by difference count, calculate statistics for all changed files, or open the
@@ -1953,7 +2491,7 @@ Selected rows have an outline in the accent color, so you can tell them from the
 pointer.
 
 .The file compare pane below the folder list
-image::docked.png[Folder comparison with the file compare pane]
+image::docked.png[A folder comparison with src/main.rs selected and its two versions compared in the pane below the list]
 
 The pane is a read-only preview for scanning many files quickly. The folder list stays dense above
 it. The preview opens the same kinds a tab would: text (including documents OxideMerge converts for
@@ -2128,7 +2666,7 @@ and the destination before you proceed.
 === Reviewing all differences
 
 .All differences
-image::alldiffs.png[All differences]
+image::alldiffs.png["The All differences tab, with the files that differ in a list on the left and their differences one after another on the right"]
 
 Open *All differences* to review every changed text file of a folder comparison in one tab. Click
 *All differences* on the toolbar, or choose *Compare → All differences*. The folder filter and
@@ -2233,6 +2771,10 @@ left as it is and listed, and undoing again is harmless. Undoing restores conten
 permissions; access lists and extended attributes are restored only by the undo done while the
 merge is still running. When the journal cannot be written, the merge does not start.
 
+The merge waits until each journal entry is on the drive, and checks files by their contents, so it
+takes longer than copying the same files would. It runs in the background, with *Stop* (see
+{repo-url}/blob/main/docs/benchmarks.md#merges-revisions-and-verification[measured times]).
+
 Journals are kept as follows: a finished merge, or one undone in full, removes its journal and its
 undo folder at once. An unfinished one is never removed by itself: it stays, with its copies,
 until you choose *Recover* or *Discard* for it in *Operation History*. Discarding forgets the
@@ -2252,7 +2794,8 @@ the plan and its number of steps, and the history shows how many of them were do
 In a two-way comparison, *Synchronize folders...* on the toolbar or *Merge* menu copies or deletes
 items so one side matches the other (or a two-way plan). Preview the plan, then apply it.
 
-image::sync.png[Synchronize folders preview]
+.The preview of a synchronization
+image::sync.png["The Synchronize folders dialog with its five modes, the six changes it would make and the Apply changes button"]
 
 ==== Modes
 
@@ -2457,7 +3000,8 @@ Saving preserves these skipped entries exactly as they were.
 
 When you copy, delete, merge or edit a file inside an archive and save, OxideMerge writes a new
 archive in place of the original and keeps its permissions. Only an archive whose files changed is
-written. The entries that you did not change are
+written. *Save* (kbd:[Ctrl+S]) writes them from the tab that compares the archives, for what you copied,
+deleted or merged there, and from the tab of a file you opened from it. The entries that you did not change are
 kept exactly as they were, with their dates, compression and order; changed entries get the current
 time. A changed ZIP entry keeps its compression method. An entry compressed with Deflate64 or LZMA,
 which can only be read, is compressed with Deflate instead, and so is an unchanged LZMA entry,
@@ -2499,7 +3043,7 @@ package:
   compare a RAR archive, and copy files out of it to a folder or to another kind of archive;
 * an archive inside one of these.
 
-OxideMerge refuses archives that would extract to more than 8 GB or more than 500,000 files.
+OxideMerge refuses archives that would extract to more than 8 GiB or more than 500,000 files.
 
 NOTE: RAR archives are read with the UnRAR library by Alexander Roshal, which comes under its own
 license: it may be used and distributed freely, but not to create a program that writes RAR
@@ -2527,9 +3071,9 @@ To change the number of bytes shown on each line, use *Bytes per line (binary)* 
 
 === Moved blocks
 
-Turn on *Moved blocks* on the binary toolbar when insertions, deletions or rearrangements shift
-identical bytes to different offsets. It highlights those blocks in the hex and text columns and in
-the location pane.
+Insertions, deletions and rearrangements shift identical bytes to different offsets. *Moved blocks*
+on the binary toolbar, which is on by default, highlights those blocks in the hex and text columns
+and in the location pane, and shows how many there are.
 
 In the location pane, each side has a column of its own. Moved blocks are shaded in a light color,
 and solid bars mark the bytes that changed: the differing bytes that no moved block accounts for,
@@ -2632,7 +3176,7 @@ an icon or a design asset. View modes help you spot large and subtle changes; co
 between sides and save the result.
 
 .An image comparison
-image::image.png[Image comparison]
+image::image.png["Two versions of a drawing side by side, with the two changed regions outlined and listed below"]
 
 Choose a view mode for the kind of change you are looking for:
 
@@ -2656,7 +3200,11 @@ To find and copy differences:
 * To unselect the region, click its card in the list again, click an empty part of the image, or
   press kbd:[Esc]. With no region selected, kbd:[Esc] closes the tab.
 * kbd:[Alt+→] and kbd:[Alt+←] copy the pixels inside the current region's frame to the other image.
-  *Undo* reverses the copy, and kbd:[Ctrl+S] saves the changed image.
+  *Undo* reverses the copy, and kbd:[Ctrl+S] saves the changed image in its own format. A JPEG image
+  keeps its quality, color profile and rotation, but each save can change all its pixels a little: to
+  keep every pixel, work on a PNG copy of it. An animation or a file of several pages is saved with
+  only the first, the one that is compared. The {repo-url}/blob/main/docs/supported-formats.md#images[supported
+  formats reference] lists what each format keeps.
 
 *Comparison options*, the button next to *Highlight differences*, sets how differences are found, and what the
 view shows:
@@ -2684,8 +3232,8 @@ view shows:
   the default, pixels are compared where they are. *Options → Image / Binary* sets it, with the
   threshold and the block size, for every image comparison, open ones included.
 * The comparison always uses each image at its own resolution, except when they share an aspect
-  ratio but differ in size (for example the same window captured at another width): the smaller
-  ones are scaled up first so difference markers line up with the same controls on every side.
+  ratio but differ in size (for example the same window captured at another width): the larger
+  ones are scaled down first so difference markers line up with the same controls on every side.
   Zooming and fitting change only how large the images are drawn.
 * *Link panes (pan together)* moves all images together when you drag one of them.
 * *Pixel inspector* marks the pixel under the pointer in every image and shows its colors.
@@ -2701,12 +3249,12 @@ title bar, which moves everything under it down 40 rows, one switch turned on an
 reworded. Compared where they are, every row below the banner is marked:
 
 .The moved-rows samples with *Line up moved rows* off
-image::image-rows-off.png[Two settings windows compared where they are: everything below the inserted banner is marked, in 23 regions]
+image::image-rows-off.png["Two settings windows compared where they are: everything below the inserted banner is marked, in 23 regions"]
 
 With *Line up moved rows* on, only the banner, the switch and the reworded label are marked:
 
 .The same samples with *Line up moved rows* on
-image::image-rows-on.png[The same windows with their rows lined up: only the banner, the switch and the reworded label are framed, in 6 regions]
+image::image-rows-on.png["The same windows with their rows lined up: only the banner, the switch and the reworded label are framed, in 6 regions"]
 
 To zoom and move:
 
@@ -2742,7 +3290,9 @@ If no text can be read, OxideMerge reports an error.
 |`.docx`, `.docm`, `.dotx`, `.dotm`, `.odt`, `.rtf`
 |The words of the document, one line per paragraph or heading.
 The cells of a table are separated by tabs, one row per line.
-Words shown as deleted and field codes are left out.
+Field codes and words shown as deleted are left out, as if all tracked changes were accepted.
+Comments and footnotes are left out of a Word file, but an `.odt` or `.rtf` file keeps some of them
+({repo-url}/blob/main/docs/supported-formats.md#documents-workbooks-and-presentations[which ones]).
 
 |`.pptx`, `.pptm`, `.potx`
 |The words of each slide in show order, one line per paragraph, with a blank line between slides.
@@ -2795,6 +3345,9 @@ A file read this way is *read-only*: the pane states what was read (for example
 extracted text does not include all the original file's information. Layout, fonts, formulas
 and other content that is not extracted are not compared.
 
+.A workbook in the Table view, with a tab for each sheet below it
+image::workbook.png["Two versions of a budget workbook in the Table view, with the sheet tabs and their counts of changed rows below the table"]
+
 [[documents-formatted]]
 === Formatted comparison
 
@@ -2813,6 +3366,9 @@ description with a short fingerprint of its picture, so a changed picture shows 
 when its description is the same. *Next difference* and *Previous difference* step through the
 changed blocks. As in the text, the Formatted view leaves out headers, footers, notes and comments,
 and shows tracked changes as accepted.
+
+.Two Word documents in the Formatted view
+image::document.png["Two versions of a report in the Formatted view, with changed words marked in its paragraphs, list and table"]
 
 For workbooks (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`), with one sheet or several, each sheet appears as a heading and a
 table. Sheets are matched by name, so a sheet that
@@ -2872,8 +3428,8 @@ extractor, set a converter under *Options → Plugins*.
 * The text read from one file can be at most 16 MiB, in the *Text* and the *Formatted* modes alike.
   PowerPoint comparisons report an error if this limit would leave the comparison incomplete.
   For other formats, the rest is left out, and a line at the end says so.
-* In the *Formatted* mode, a table shows at most 1,048,576 cells and 1,024 columns; the rows beyond
-  that are left out, with the same line at the end. PowerPoint tables that exceed the limit
+* In the *Formatted* mode, a table shows at most 1,048,576 cells and 1,024 columns, and a worksheet at
+  most 100,000 rows; the rows beyond that are left out, with the same line at the end. PowerPoint tables that exceed the limit
   are reported as an error. A part of more than 3 million elements is too large to show formatted
   and is reported; the *Text* mode still reads it.
 * A workbook in which none of the listed sheets can be found is reported rather than compared as
@@ -2914,7 +3470,7 @@ the last mode you used for online pages.
 |The text of each page, in the text comparison.
 Each heading, paragraph and list item is one line.
 The cells of a table row are on one line, separated by tabs.
-Hidden elements are not included.
+Hidden elements are not included, and a picture is shown by its alt text.
 Changed words are highlighted, and the comparison options, filters and reports all apply.
 
 |Formatted
@@ -2945,7 +3501,7 @@ this computer shows only pictures on this computer and never contacts a web serv
 loaded from the web never opens a file on this computer.
 
 .Two web pages in the Formatted mode
-image::web.png[Web page comparison in the Formatted mode]
+image::web.png["Two versions of a release page in the Formatted mode, with changed words marked and added paragraphs in green"]
 
 OxideMerge compares the pages block by block. A block is a heading, a paragraph, a list item, a
 table, a quote or a code block.
@@ -3051,7 +3607,8 @@ you include a password in the URL, percent-encode reserved characters such as `@
 opens, its addresses appear without passwords in the start page's recent list. Select the entry to
 connect and compare again.
 
-image::sftp-connect.png[SFTP connection dialog with the password field and visibility icon]
+.The connection dialog of an SFTP server
+image::sftp-connect.png["The SFTP connection dialog with the host, the user, the ways to sign in, the password field with its eye icon and the remote path"]
 
 [[remote-connect]]
 === Connecting to a server
@@ -3625,7 +4182,7 @@ Patterns use the regular expression syntax of the Rust `regex` crate.
 ==== Managing rules files
 
 .Options → Compare rules
-image::rules.png[Compare rules options]
+image::rules.png[The Compare rules page of the Options dialog with the Build logs rules file selected]
 
 You manage rules files in *Options → Compare rules*:
 
@@ -3705,7 +4262,7 @@ Without rules, nearly every line differs, because the build host, the date, ever
 load address are different each time.
 
 .The two build logs without rules
-image::rules-off.png[Two build logs compared without rules]
+image::rules-off.png["Two build logs without rules: the build host, the date and the time of every step are marked as changed"]
 
 To compare them with the *Build logs* rules, import `samples/rules/Build logs.oxrules` (*Options →
 Compare rules → Import...*), select it, and open the two files. Alternatively, choose the rules for
@@ -3734,7 +4291,7 @@ in grey, and the difference counter shows *1/1*. The timestamps on line 10 are n
 because the substitution makes them the same.
 
 .The same build logs with the Build logs rules
-image::rules-on.png[Two build logs compared with the Build logs rules]
+image::rules-on.png[The same build logs with the Build logs rules: only the line with the test results is marked]
 
 To see the same rules in the rules editor, one on each line, click *Edit* next to *Build logs* in
 *Options → Compare rules*. A substitution is written as `+find => replace+`. In the first
@@ -3828,6 +4385,10 @@ The following limits and rules apply:
 * Each conversion can run for at most 30 seconds, and each output stream can be at most 16 MiB.
 * If the program exits with a nonzero code, this is an error, even if it wrote some text.
 * If you stop a folder scan, its conversions stop too.
+* A plugin can also read images: `exiftool -EXIF:all ${file}`, for example, lists the camera data of
+  photos. When it reads every side, only its text is compared, so photos with the same camera data are
+  identical. To compare the pixels, or to copy regions, choose *Compare → Compare as → Image*
+  (`-t image`). A merge with an output file (`-o`) always works on the images themselves.
 
 [[reports]]
 == Saving, sharing and reporting
@@ -4228,6 +4789,9 @@ comparison was read and matched, without re-running the compare:
 * for a Tree view, how nodes were paired and any key warnings;
 * notes when a side came from an extracted document, ELF comparison or similar source.
 
+.The diagnostics of the build logs compared with the Build logs rules
+image::diagnostics.png["The Comparison diagnostics dialog: the raw bytes differ, the rules leave out two blocks and one difference counts"]
+
 [[operation-history]]
 ==== Operation History
 
@@ -4240,7 +4804,7 @@ the next startup prompt:
 * abandoned session snapshots from windows that did not close normally.
 
 .Operation History with an unfinished folder merge
-image::operation-history.png[Operation History listing an automatic folder merge that ended partway, with the changes its journal recorded in the preview]
+image::operation-history.png["Operation History listing an automatic folder merge that ended partway, with the changes its journal recorded in the preview"]
 
 In the preview of a folder merge, `+` marks a path that did not exist before the merge, `~` a file
 the merge changed, `d` a folder the merge changed, and `?` a file whose change was started but not
@@ -4462,7 +5026,7 @@ preview, for text files and for folders.
 Open the *Merge verification* tab in a three-way text comparison.
 
 .Merge verification after Preview merge
-image::verify.png[Merge verification]
+image::verify.png["The Merge verification panel after Preview merge, with two planned changes and a warning that both sides edit lines close together"]
 
 * *Preview merge* shows the result of the merge as a *Read-only preview*; the middle pane does not
   change. Conflicts keep the base text in the preview; you must resolve them yourself.
@@ -4517,7 +5081,7 @@ lists the same modes (*Show as text*, *Show semantic report*, *Show as tree*, an
 *Show as table* and *Show formatted*) that fit the open files.
 
 .Semantic comparison of two JSON files
-image::semantic.png[Semantic comparison]
+image::semantic.png["The Semantic view of two JSON files, with the old and new value of two members and buttons to show their source and copy them"]
 
 ==== What counts as a change
 
@@ -4607,7 +5171,8 @@ side. The view only reads the files, so the toolbar leaves out the copy, merge a
 and those commands do nothing while the tree is shown. The *?* button at the end of the tree's
 toolbar says what the view pairs and what it counts as a change.
 
-image::xml-tree.png[Tree view]
+.The Tree view of two XML files
+image::xml-tree.png["Two XML book catalogs as one aligned tree, with the added books in green and the details of the selected comment below"]
 
 The column between the sides tells you what each row is, even without color: `+` added, `−` removed,
 `~` modified, `↕` moved, `•` changes below, and `?` ambiguous. A folded node with changes inside
@@ -4705,7 +5270,8 @@ contain only text also have a text column. Choose the columns and filter by stat
 a row to select it in the tree. Entries that hold deeper objects, arrays, elements or mixed content
 are flagged, because the table does not show that content.
 +
-image::xml-collection.png[Collection table]
+.The books of both catalogs as a collection
+image::xml-collection.png["A table of the four books in the two catalogs, with the status of each book and its changed values shown as old and new"]
 
 Ambiguous rows:: A row is marked ambiguous when more than one pairing is equally reasonable.
 This can happen with repeated names, an unusable key rule, an addition beside an identical node,
@@ -4748,7 +5314,7 @@ by difference:
 * a name in *Reviewer (free-form name)*. This is free text, not a verified identity.
 
 .The review workspace
-image::review.png[Review workspace]
+image::review.png["The review workspace beside a folder comparison, with the progress, the state of the selected file and fields for the reviewer and a comment"]
 
 The panel shows, from top to bottom:
 
@@ -4804,7 +5370,7 @@ a saved review—and lists what changed between them. Open it from the start pag
 a folder comparison.
 
 .A release summary with potential impact turned on
-image::baseline.png[Release summary]
+image::baseline.png["The release summary beside a folder comparison, with the two captured sides, the numbers of changes and four high-priority files"]
 
 Choose each side directly; you do not need to compare two folders first. Each side is one of these
 sources:
@@ -5039,7 +5605,7 @@ With no arguments, `oxidemerge` opens the start page. Give two or three paths to
 folders; one path for a conflict file, project, or saved comparison. Quote paths that contain
 spaces.
 
-Examples use POSIX shell syntax; on Windows, use Git Bash or adapt them to your shell.
+Examples use POSIX shell syntax. On Windows, use Git Bash, or see <<windows-shells>>.
 
 [source,sh]
 ----
@@ -5072,7 +5638,8 @@ The options are grouped by purpose in the tables below.
 comparison.
 
 |`-t`, `--compare-as <KIND>`
-|Sets the comparison type: `text`, `binary`, `image` or `web`.
+|Sets the comparison type: `text`, `binary`, `image` or `web`. Without it, the files decide (see
+<<compare-types>>).
 
 |`-o`, `--output <PATH>`
 |Sets where *Save* writes the result: the right pane in a two-way comparison, or the middle pane
@@ -5119,7 +5686,7 @@ other options to the end of this table.
 
 |`--commit <REV>`, `--parent <N>`
 |Git and Mercurial: compares a commit with its parent, the first unless `--parent` names another.
-`--parent` counts from 1 and requires `--commit`.
+`--parent` counts from 1, the default, and requires `--commit`.
 
 |`--merge-base`
 |With `--rev-left`/`--rev-right`: compares their common ancestor with `--rev-right` (Git).
@@ -5369,7 +5936,8 @@ On Windows, OxideMerge also accepts WinMerge-style switches: `/r`, `/f`, `/o`, `
 switch's value is the next argument (`/f *.c`, not `/f:*.c`) and is one of OxideMerge's values, such
 as `/m quick` or `/t text`. `/e`, `/u`, `/x`, `/s`, `/minimize`, `/maximize`, `/noninteractive`,
 `/noprefs`, `/ub`, `/fl`, `/fm` and `/fr` are ignored, so `/x` does not close the window when the
-files are identical. Any other `/word` is read as a path. Test your scripts before you rely on them.
+files are identical. Any other `/word` is read as a path. In Git Bash, use the options that start with
+`-`: it turns `/r` into a drive. Test your scripts before you rely on them.
 
 [[scripting]]
 === Scripting and exit codes
@@ -5484,6 +6052,11 @@ When you script OxideMerge:
   <<configuration>>).
 * Reports are available for text and folder comparisons. For a binary or image comparison,
   OxideMerge prints a message instead of an HTML report.
+* Images are compared by their pixels, with the threshold and the other settings of *Options → Image /
+  Binary*: a PNG and a BMP file with the same pixels are identical, and images of two sizes are different.
+  `--cli` prints the regions that differ. Only the first frame of an animation and the first page of a
+  TIFF file are compared, so when the pixels are the same but the files are not, a note says so. To
+  compare the files byte by byte, use `-t binary`.
 
 [source,sh]
 ----
@@ -5525,9 +6098,75 @@ esac
 ----
 
 Run with `/bin/sh`, it exits with `0` for identical folders, `1` with the report written for
-different ones, and `2` when a folder is missing. In PowerShell, read `$LASTEXITCODE` after the
-command instead. In `cmd`, `^` is the escape character, so write `HEAD~1` rather than `HEAD^` in
-revision arguments.
+different ones, and `2` when a folder is missing. For PowerShell and `cmd`, see <<windows-shells>>.
+
+[[windows-shells]]
+=== PowerShell, cmd and Git Bash
+
+OxideMerge for Windows comes as two programs. `oxidemerge.exe` opens windows, and PowerShell and the
+`cmd` prompt go on without waiting for such a program. `oxidemerge.com` is a small one that they wait
+for: it runs `oxidemerge.exe` and passes on its text and its exit code. Keep both in one folder, add
+that folder to your `PATH`, and type `oxidemerge` without `.exe`: Windows takes `oxidemerge.com` first.
+
+[cols="1,3"]
+|===
+|Shell |What `oxidemerge` does
+
+|PowerShell, and `cmd` at the prompt
+|A command that opens no window, such as one with `--cli` or `--report`, runs to its end.
+`$LASTEXITCODE` in PowerShell and `%errorlevel%` in `cmd` then hold the exit code, and `> changes.txt`
+takes the text. When a window opens, the prompt comes back at once, except for a merge with
+`--output`, whose exit code says whether it was finished.
+
+|`cmd`, in a batch file
+|It always waits, for a window until you close it.
+
+|Git Bash
+|It always waits. The examples in this guide work as printed.
+|===
+
+In a PowerShell script, end the command with `| Out-Host` to wait until a window is closed. Do the same
+where there is only `oxidemerge.exe`, or you type its whole name: without the pipe, `$LASTEXITCODE`
+keeps the value it had. At the `cmd` prompt, put `start "" /wait` before the command instead.
+
+This is the script above for PowerShell, with the same exit codes. It runs in PowerShell 7 and in the
+Windows PowerShell 5.1 that comes with Windows:
+
+[source,powershell]
+----
+param([string] $built)
+$config = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
+$env:OXIDEMERGE_CONFIG_DIR = $config   # leave this computer's saved options out
+oxidemerge -r expected $built --report diff.html | Out-Host   # waits without oxidemerge.com too
+$result = $LASTEXITCODE
+Remove-Item Env:OXIDEMERGE_CONFIG_DIR
+if (Test-Path $config) { Remove-Item -Recurse $config }
+switch ($result) {
+  0 { 'No differences' }
+  1 { 'Differences found: see diff.html' }
+  default { 'Comparison failed' }
+}
+exit $result
+----
+
+The shells also read some arguments differently:
+
+* `cmd` drops a bare `^`, so `HEAD^` becomes `HEAD`: another revision is compared, without an error.
+  Write `HEAD~1`, or put the revision in double quotes.
+* In `cmd` and Windows PowerShell 5.1, a quoted folder must not end in `\`: `"C:\my files\"` takes
+  in the text after it. Write `"C:\my files"`.
+* Git Bash takes an argument that starts with one `/` for a path, so `/r` becomes `R:/`; use `-r`. In
+  the source `git:v1.0:/c/repo` it changes nothing, and Git then does not find the folder; write
+  `git:v1.0:C:/repo`.
+* `~` stands for your home folder only in Git Bash and PowerShell 7.
+* Windows PowerShell 5.1 leaves out the double quotes inside an argument. Run the `git config` lines of
+  <<git>> in Git Bash or PowerShell 7.
+* A command that this guide breaks with `\` goes on one line, or ends its lines with a backtick
+  in PowerShell and with `^` in `cmd`.
+* PowerShell reads the text it takes from a program in the system's code page. For names or
+  text beyond ASCII, set `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first. A report or
+  patch file that OxideMerge writes itself needs no such setting. For Windows PowerShell 5.1, save a
+  script that has such text as UTF-8 with a byte order mark (BOM).
 
 [[jobs]]
 === Jobs
@@ -5807,9 +6446,14 @@ valid file.
 +
 With `trustExitCode true`, Git goes by OxideMerge's exit code: the file is resolved only when the
 result was finalized (see <<safe-merge>>). A draft, or closing without finishing, leaves it
-unresolved. With `trustExitCode false`, the setting of earlier versions of this guide, Git looks
+unresolved, and Git then puts its own conflicted file back, so a draft is lost: to keep an unfinished
+merge, write the middle pane to another file with *File → Save as*. With `trustExitCode false`, the setting of earlier versions of this guide, Git looks
 only at whether the merged file changed, so a saved draft would count as resolved: change it to
 `true`.
++
+CAUTION: OxideMerge 0.9.12 and earlier always exit with `0` from a merge that Git starts, saved or
+not. With them, `true` takes even an untouched file as resolved, and `false` a saved draft: check
+the file before you commit it.
 
 [[other-vcs]]
 === Subversion, Mercurial and Perforce
@@ -5827,7 +6471,8 @@ yet; all but yours are p4's temporary files, named like `t1t2t3.tmp` on Windows 
 macOS and Linux. Four or five other files, such as a pattern like `*.txt` that matched them, are
 refused as too many paths, so a save never overwrites one of them. When the command line contains
 only those files, OxideMerge opens mine or yours on the left, the base in the middle and theirs on
-the right, and saves the middle pane to the result. Unless that result was finalized (see
+the right, and saves the middle pane to the result. In any of these merges, start with *Merge → Auto
+merge*: the middle pane starts as the base, and this adds the changes that do not conflict. Unless that result was finalized (see
 <<safe-merge>>) when the window closes, OxideMerge exits with code 1 and the conflict stays
 unresolved: an unchanged result, a draft, and a result written to since all leave it so. Any other option, including
 `-o`, turns this recognition off, and the arguments are used as they were written. A wrapper that
@@ -5969,8 +6614,7 @@ p4 set P4MERGE=oxidemerge
 +
 If `oxidemerge` is not on your `PATH`, give its full path, for example
 `/Applications/OxideMerge.app/Contents/MacOS/oxidemerge` on macOS. Do not add `--cli` to `P4DIFF`:
-with it, OxideMerge prints the differences instead of opening a window, and exits with 1 when the
-files differ, which p4 on macOS reports as *Execution Failed*.
+with it, OxideMerge prints the differences instead of opening a window.
 +
 `p4 set` stores the values in `~/.p4enviro` on macOS and Linux, and in the registry on Windows.
 . Check the settings with `p4 set`; both lines should name OxideMerge:
@@ -5998,7 +6642,7 @@ p4 set P4DIFF="oxidemerge --dl Depot --dr Workspace"
 p4 splits `P4DIFF` at spaces, so keep each title to one word.
 
 .`p4 diff` with the panes named Depot and Workspace
-image::p4-diff.png[OxideMerge opened by p4 diff]
+image::p4-diff.png["main.rs opened by p4 diff, with the panes named Depot and Workspace"]
 
 Compare your workspace file with a specific depot revision. With `P4DIFF` set above, this opens
 OxideMerge. The `-f` flag also includes a synced file that is not open for edit.
@@ -6071,6 +6715,8 @@ Accept(a) Edit(e) Diff(d) Merge (m) Skip(s) Help(?) e:
 . At the prompt, type *m* (merge). OxideMerge opens with *Yours* on the left, *Base* in the middle
   and *Theirs* on the right. The middle pane starts as the base, and saving writes it to the
   result file that p4 passed, never to the base.
+. Choose *Merge → Auto merge*. It applies every change that does not conflict, yours and theirs.
+  Without this step they are missing from the result, and *Finalize merge* offers to add them.
 . Resolve each conflict, either with *Next conflict* followed by *Take left*, *Take right* or *Take
   both*, or by editing the middle pane (then *Mark resolved*). Check that the toolbar says *No
   conflicts left*: while conflicts remain, saving makes a <<safe-merge,draft>>, which leaves the
@@ -6078,15 +6724,16 @@ Accept(a) Edit(e) Diff(d) Merge (m) Skip(s) Help(?) e:
 . Click *Finalize merge* and close the window.
 . Back at the prompt, p4 suggests *ae* (accept edit), or *at* (accept theirs) when the result is the
   same as theirs. Type *ae* to accept the merged file as you saved it. p4 then reports, for example,
-  `//ws/f.txt - edit from //depot/main/f.txt`.
+  `//ws/f.txt - edit from //depot/main/f.txt`. After *at*, it first asks you to confirm that this
+  overrides your changes.
 
 .A conflict opened by `p4 resolve`
-image::p4-merge.png[Three-way merge opened by p4 resolve]
+image::p4-merge.png["The panes Yours, Base and Theirs opened by p4 resolve, with one conflict left in the merge bar"]
 
 If you close the window without saving, OxideMerge exits with code 1 and the file stays unresolved:
-p4 suggests *e* rather than *ae* (on macOS and Linux it also reports *Execution Failed*; Linux then
-says *No such file or directory*, which is how it reports that exit code), and typing *ae* warns
-that the file still has change markers. Run `p4 resolve` again to start over.
+p4 suggests *e* rather than *ae*, and typing *ae* warns that the file still has change markers. On
+macOS and Linux it also reports *Execution Failed* and *No such file or directory*, which is how it
+reports that exit code. Run `p4 resolve` again to start over.
 
 ===== P4V
 
@@ -6148,8 +6795,8 @@ To merge a conflict:
 +
 .The P4V Resolve dialog
 image::p4v-resolve.png[P4V Resolve dialog with Run Merge Tool]
-. Resolve each conflict, click *Finalize merge*, and close the window once the merge bar says
-  *Finalized*. The result file that P4V passes
+. Choose *Merge → Auto merge*, which applies every change that does not conflict. Then resolve each
+  conflict, click *Finalize merge*, and close the window once the merge bar says *Finalized*. The result file that P4V passes
   already contains P4V's own conflict markers; saving replaces them. *Yours* is your workspace file
   itself rather than a copy; the arguments above open it read-only (`--wl`), so make your changes
   in the middle pane.
@@ -6162,7 +6809,8 @@ image::p4v-resolve.png[P4V Resolve dialog with Run Merge Tool]
 
 NOTE: Checked on Windows with SlikSVN 1.14.2, Mercurial 7.1.2 and p4/p4d 2026.1, and on Linux with
 Git 2.55.0, Subversion 1.14.5, Mercurial 7.2.4 and p4/p4d 2026.1 (3089746), using local repositories
-and a local Perforce server. *Compare with revision* covers Git, Subversion and Mercurial, including
+and a local Perforce server; on macOS the steps of the p4 command line, and two revisions compared
+with each other, with p4/p4d 2026.2 (3151160). *Compare with revision* covers Git, Subversion and Mercurial, including
 a Subversion file whose name is not ASCII (on Linux that path is passed to `svn` directly) and, on
 Windows, a Mercurial name the ANSI code page can spell. Merges from `git mergetool`,
 `svn update --accept launch`, `hg merge` and `p4 resolve` were tried with the settings above, both
@@ -6262,7 +6910,7 @@ You can also switch these three options from the command palette.
 Screen readers read out what changes without moving the keyboard: the difference counter
 (_Difference 3 of 12_), the merge status of a three-way comparison, the parts of the status bar and
 each message as it appears; error messages interrupt what is being read. Check boxes report whether
-they are on.
+they are on, and fields and lists are named by the caption beside them.
 Compare::
 The comparison options (see <<compare-options>>).
 Compare rules::
@@ -6482,7 +7130,8 @@ The picture below, `themes.png` in the same folder, shows the colors of every th
 sets them, light and dark side by side: the background, text, accent, line and search colors.
 ★ marks the ready-made ones built into OxideMerge, listed first.
 
-image::../../../assets/themes/themes.png[The background, text, accent, line and search colors of every theme file, light and dark]
+.The colors of every theme file
+image::../../../assets/themes/themes.png["The background, text, accent, line and search colors of every theme file, light and dark"]
 
 ==== Themes folder
 
@@ -6546,7 +7195,7 @@ language packs from their settings folders. Turn on *Include recent comparisons,
 workspaces* in the same menu to transfer that history as well. Review saved paths after moving to another machine.
 
 .The Settings transfer menu of the Options dialog
-image::settings-transfer.png[The Settings transfer menu in the title bar of the Options dialog, with Import Settings, Export Settings and Include recent comparisons, servers, and workspaces]
+image::settings-transfer.png["The Settings transfer menu in the title bar of the Options dialog, with Import Settings, Export Settings and Include recent comparisons, servers, and workspaces"]
 
 On the destination, choose *File → Settings transfer → Import Settings…*, select the file, and review the confirmation.
 The import replaces preferences, updates custom files with matching names, and keeps a
@@ -6603,25 +7252,32 @@ The configuration folder also contains these folders:
 Do not delete the recovery folders to fix a problem: they hold what is needed to undo an unfinished
 operation. Discard an entry in *Tools → Operation History...* instead.
 
+[[portable-configuration]]
 === Portable and separate configurations
 
 By default, settings use your user configuration folder. You can keep them beside the program or set
 `OXIDEMERGE_CONFIG_DIR`.
 
 Portable use:: Create an empty file named `oxidemerge.json` next to the program.
-OxideMerge then stores its options in this file, and the `Rules` folder is next to the program. The
-program folder must be writable.
+OxideMerge then stores its options in this file. The `Rules` folder, the snapshots of unsaved work
+(`recovery`), the settings kept from before an import and the server keys and certificates you
+trusted are next to the program too, and `Filters` and `Languages` folders there are read. The
+program folder must be writable. The journals of unfinished synchronizations and folder merges and
+the `themes` folder stay in your user configuration folder.
 Separate configuration:: Set the environment variable `OXIDEMERGE_CONFIG_DIR` to a folder.
-OxideMerge then uses the `config.json` in that folder. This setting has priority over portable use
-and over the default configuration folder. Use it for scripts and tests, or to keep separate work
-environments.
+OxideMerge then uses the `config.json` in that folder, and keeps all the folders listed above there.
+This setting has priority over portable use and over the default configuration folder. Use it for
+scripts and tests, or to keep separate work environments.
 
+[[adding-language]]
 === Adding a language
 
 Add a UI translation as follows:
 
 . Copy `lang/en.json` from the source code to a file named `<code>.json`, such as `nl.json`.
-. Translate the values. Keep each `{placeholder}` exactly as it is.
+. Set `_name` to the name of the language in that language, such as `Nederlands`. The language menu
+  shows it.
+. Translate the other values. Keep each `{placeholder}` exactly as it is.
 . Put the file in a `Languages` folder next to the program, or in the configuration folder.
 
 NOTE: Messages that are missing, and translations with missing or extra placeholders, are shown in
@@ -6633,7 +7289,8 @@ English.
 The tables list shortcuts by task. The full list, including mouse actions, is in *Help → Help &
 Shortcuts* (kbd:[F1]).
 
-NOTE: On macOS, use kbd:[⌘] for kbd:[Ctrl] and kbd:[⌥] for kbd:[Alt].
+NOTE: On macOS, use kbd:[⌘] for kbd:[Ctrl] and kbd:[⌥] for kbd:[Alt]. Only kbd:[Ctrl+Tab] and
+kbd:[Ctrl+Shift+Tab] still use Control.
 
 Comparisons work without a mouse: kbd:[Tab], kbd:[Enter], and kbd:[Space] move focus and activate
 controls; closing a dialog with kbd:[Esc] or a button returns focus to what opened it.
@@ -6659,6 +7316,7 @@ afterward.
 |kbd:[Ctrl+W], kbd:[Ctrl+F4], kbd:[Esc] |Close the tab. kbd:[Esc] first closes an open dialog, search bar or editor
 |kbd:[Ctrl+Tab], kbd:[Ctrl+Shift+Tab] |Next or previous tab
 |kbd:[Ctrl+Shift+A] |Switch tab: search open tabs, close one, or reopen a recently closed comparison
+|kbd:[Alt+F] |Focus on differences: hide the tabs and the location pane, or show them again
 |kbd:[Alt+F4] (kbd:[Cmd+Q] on macOS) |Exit. OxideMerge first asks about unsaved changes
 |kbd:[Ctrl+{plus}], kbd:[Ctrl+-], kbd:[Ctrl+0] |Zoom in, zoom out, reset the zoom
 |===
@@ -6792,7 +7450,9 @@ The AppImage does not start::
 _Solution:_ Make the AppImage executable with `chmod +x`. If the message mentions FUSE, start it
 with `--appimage-extract-and-run`. If no window opens, start the AppImage from a terminal to see
 the message. If it says the window needs the system's X11 or Wayland client libraries, install the
-packages it names, for example `libx11-6 libx11-xcb1 libxcb1` on Ubuntu.
+packages it names: `libx11-6 libx11-xcb1 libxcb1 libwayland-client0` on Debian and Ubuntu, or
+`libX11 libX11-xcb libxcb libwayland-client` on RHEL and Fedora. Every desktop has them; a server
+used over `ssh -X` may not. The command line and reports need none of them.
 
 The program stops at once with `GLIBC_2.xx not found`::
 _Cause:_ The AppImage needs glibc 2.28 or newer, and the TAR.GZ packages need a newer glibc than
@@ -6811,6 +7471,14 @@ example, may not have one.
 +
 _Solution:_ Start OxideMerge with `LIBGL_ALWAYS_SOFTWARE=1 oxidemerge`. This uses the Mesa software
 renderer.
+
+The program crashes as its window opens on RHEL 8.4 and similar systems::
+_Cause:_ In Mesa older than 21, OpenGL drawn in software (llvmpipe), as in a virtual machine or over
+a remote desktop, has a fault that ends the program. The AppImage from 0.9.10 on avoids it; a
+program built from source, and earlier AppImages, do not.
++
+_Solution:_ Use the current AppImage, update Mesa (RHEL 8.7 and newer are not affected), or use a
+Wayland session. The command line works in any case.
 
 OxideMerge responds slowly over `ssh -X`::
 _Cause:_ Over `ssh -X` or `ssh -Y`, every frame is the whole window sent across the network as
@@ -7127,8 +7795,8 @@ _Check:_ The message names the tool's error, for example _Perforce: not signed i
 (run p4 login)_. Run the same tool in a terminal to see more.
 +
 _Solution:_ For Git or Mercurial, get the revision into the local repository first (`git fetch`,
-`hg pull`). For Subversion and Perforce, sign in with `svn` or `p4 login` first. For a very large folder, compare a
-smaller part of it.
+`hg pull`). For Subversion and Perforce, sign in with `svn` or `p4 login` first. For a Perforce server
+whose key is not trusted yet, run `p4 trust`. For a very large folder, compare a smaller part of it.
 +
 _Limitation:_ A revision that cannot be read, or a stopped capture, is an error, never an identical
 result. The time-out message is in English. Stopping a capture ends `git`, `svn`, `hg` or `p4` at
@@ -7203,6 +7871,10 @@ the complete files.
   at the bottom right names the file and counts the seconds, and the rest of the window stays
   usable. *Cancel* in it stops the comparison, usually within a fraction of a second, and the tab is
   not opened.
+* Some large text comparisons open in the window itself, which does not respond until they are ready
+  and offers no *Cancel*: a file opened from a folder comparison, a merge with an output file (such
+  as one that Git starts), a comparison with a side missing, one that a restored session holds, and a
+  document that OxideMerge reads the text from. Binary and image comparisons always open that way.
 * Syntax highlighting is turned off for a file larger than *Highlight files up to* in *Options →
   General* (16 MB by default), or with more than 3,125 lines for each of those MB (50,000 lines at
   16 MB), and a message says which of the two limits the file is past. Raise the limit to highlight
@@ -7222,6 +7894,10 @@ these areas in a workflow.
 * Archives: OxideMerge supports ZIP-based formats, TAR (plain, gzip, bzip2, xz and Zstandard), 7z
   and RAR, including password-protected ZIP, 7z and RAR archives. RAR archives are read-only.
   Archives split into parts (`.zip.001`, `.7z.001`, `.part1.rar`) are not supported.
+* Documents, workbooks, presentations, PDF files and ELF programs are compared as the text OxideMerge
+  reads from them, read-only: page layout, fonts, formulas and charts are not compared. A PDF without
+  structure tags shows headings and paragraphs that OxideMerge infers, and a scan needs OCR first
+  (see <<documents-limits>>). `.doc`, `.xls` and `.ppt` need a converter (see <<unpackers>>).
 * The text panes are meant for reviewing and merging changes, not as a full editor. The inline view
   does not support editing.
 * Unpacker plugins use external commands. WinMerge plugin DLLs and scripts are not supported.
@@ -7235,13 +7911,19 @@ these areas in a workflow.
   pane are not merged automatically; review them yourself. Semantic comparison never moves array
   elements. A merged result is a text edit: saving it and finalizing it follow
   <<safe-merge>>, and a result that parses does not prove the configuration is correct.
-* Folder synchronization runs only when you start it; it does not watch for changes. Remote
-  synchronization works on downloaded copies and then uploads the result (see
+* Folder synchronization changes files one at a time and runs only when you start it; it does not watch
+  for changes. Remote synchronization works on downloaded copies and then uploads the result (see
   <<remote-command-line>>). Renames or moves that can be identified by content are listed as
   *Rename*. Otherwise, they appear as a deletion and a copy.
 * SFTP and FTP: FTP active mode does not go through a proxy, and rarely works from behind NAT. SSH
   host certificates signed with RSA SHA-1 or ECDSA P-521 are refused. `Match exec` and
   `Match canonical` in `~/.ssh/config` never match. A prompt on the terminal can be stopped only
   with `Ctrl+C`.
+* Perforce has no *Compare with revision*; *Compare two revisions* reads its depot and workspace paths
+  (see <<two-revisions>>). P4V does not read OxideMerge's exit code: choose *Accept Merged* only once
+  the merge bar says *Finalized*. For a Subversion or Perforce server that asks for a sign-in, sign in
+  with `svn` or `p4` first. On Windows, Mercurial opens only file names that the ANSI code page can
+  spell.
+* The AppImage needs glibc 2.28 or newer (see <<ts-install>>).
 * The translations were made with the help of machines and have not been reviewed by native
   speakers.

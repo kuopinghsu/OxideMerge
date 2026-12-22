@@ -174,12 +174,13 @@ impl SaveJob {
                 .num_columns(2)
                 .spacing(widgets::FORM_SPACING)
                 .show(ui, |ui| {
-                    ui.label(tr("job.name"));
+                    let caption = ui.label(tr("job.name")).id;
                     name_r = Some(
                         ui.add(
                             egui::TextEdit::singleline(&mut self.name)
                                 .desired_width(widgets::field_width(ui, FIELD_WIDTH, 0.0)),
-                        ),
+                        )
+                        .labelled_by(caption),
                     );
                     ui.end_row();
                     widgets::form_label_top(ui, tr("job.kind"));
@@ -211,19 +212,21 @@ impl SaveJob {
                     });
                     ui.end_row();
                     if self.kind != SaveKind::Sync {
-                        widgets::form_label_top(
+                        let caption = widgets::form_label_top(
                             ui,
                             if self.kind == SaveKind::Compare {
                                 tr("job.report")
                             } else {
                                 tr("job.plan")
                             },
-                        );
+                        )
+                        .id;
                         ui.vertical(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.output)
                                     .desired_width(widgets::field_width(ui, FIELD_WIDTH, 0.0)),
-                            );
+                            )
+                            .labelled_by(caption);
                             ui.label(
                                 RichText::new(if self.kind == SaveKind::Compare {
                                     tr("job.report_hint")

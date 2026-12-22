@@ -84,25 +84,32 @@ pub enum Kind {
     Presentation,
 }
 
+/// The extensions read as each kind. `docs/supported-formats.md` lists them too.
+pub const EXTENSIONS: &[(Kind, &[&str])] = &[
+    // Macro-enabled documents and templates are laid out as the documents are.
+    (Kind::Document, &["docx", "docm", "dotx", "dotm", "odt"]),
+    (Kind::Rtf, &["rtf"]),
+    (Kind::Pdf, &["pdf"]),
+    (Kind::Spreadsheet, &["xlsx", "xlsm", "xltx", "xltm", "ods"]),
+    (Kind::Presentation, &["pptx", "pptm", "potx"]),
+    (Kind::Notebook, &["ipynb"]),
+    (Kind::Elf, &["so", "o", "ko", "elf", "axf"]),
+];
+
 impl Kind {
     /// What the file at `path` is read as, from its name, or for a file without an extension
     /// from the four bytes it starts with. `None` for anything compared as it is.
     pub fn of(path: &Path) -> Option<Kind> {
         let extension = super::text::extension(path);
-        match extension.as_str() {
-            // Macro-enabled documents and templates are laid out as the documents are.
-            "docx" | "docm" | "dotx" | "dotm" | "odt" => Some(Kind::Document),
-            "rtf" => Some(Kind::Rtf),
-            "pdf" => Some(Kind::Pdf),
-            "xlsx" | "xlsm" | "xltx" | "xltm" | "ods" => Some(Kind::Spreadsheet),
-            "pptx" | "pptm" | "potx" => Some(Kind::Presentation),
-            "ipynb" => Some(Kind::Notebook),
-            "so" | "o" | "ko" | "elf" | "axf" => Some(Kind::Elf),
-            // A program on Unix usually has no extension of its own, so those are the only
-            // files whose first bytes are read; everything else is told by its name alone.
-            "" => elf_magic(path).then_some(Kind::Elf),
-            _ => None,
+        // A program on Unix usually has no extension of its own, so those are the only
+        // files whose first bytes are read; everything else is told by its name alone.
+        if extension.is_empty() {
+            return elf_magic(path).then_some(Kind::Elf);
         }
+        EXTENSIONS
+            .iter()
+            .find(|(_, names)| names.contains(&extension.as_str()))
+            .map(|&(kind, _)| kind)
     }
 
     /// The name of the kind, for the description of a converted file.
@@ -302,11 +309,7 @@ pub(super) fn archive_part_digest(
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(crate::core::fsutil::hex(&hasher.finalize()))
 }
 
 /// Namespaces, so that a document is read by what its elements mean rather than by the prefix
@@ -801,7 +804,7 @@ fn docx(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<String> {
 }
 
 /// The text of an OpenDocument `content.xml`: one line a paragraph or heading, a table row to a
-/// line with its cells separated by tabs.
+/// line with its cells separated by tabs. Tracked changes are read as accepted.
 fn odf_text(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<String> {
     let source = String::from_utf8_lossy(xml).into_owned();
     let mut reader = quick_xml::NsReader::from_str(&source);
@@ -812,6 +815,7 @@ fn odf_text(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<String> {
     let mut out = String::new();
     let mut cells = 0usize;
     let mut buf = Vec::new();
+    let mut skipped = Vec::new();
     for read in 0.. {
         if read % CHECK_EVERY == 0 {
             check(cancel)?;
@@ -820,6 +824,14 @@ fn odf_text(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<String> {
         match reader.read_event_into(&mut buf) {
             Ok(quick_xml::events::Event::Start(ref e)) => {
                 let (ns, local) = named(&reader, e.name());
+                // The list of changes at the start: what was deleted, and who changed what and
+                // when. Inserted text is in its place in the document.
+                if ns.as_deref() == Some(ODF_TEXT) && local == "tracked-changes" {
+                    let end = e.to_end().into_owned();
+                    skipped.clear();
+                    reader.read_to_end_into(end.name(), &mut skipped)?;
+                    continue;
+                }
                 match (ns.as_deref(), local.as_str()) {
                     (Some(ODF_TABLE), "table-cell") => cells += 1,
                     (Some(ODF_TEXT), "tab") => out.push('\t'),
@@ -1908,7 +1920,8 @@ fn ods(xml: &[u8], cancel: Option<&AtomicBool>, stored: bool) -> Result<String> 
 // ---------- Rich Text Format ----------
 
 /// The text of an RTF file: its control words read, its tables to tab separated lines, and the
-/// parts that describe fonts, colors and pictures rather than text left out.
+/// parts that describe fonts, colors and pictures rather than text left out. Tracked changes
+/// are read as accepted.
 fn rtf(path: &Path) -> Result<String> {
     let bytes = read_whole(path)?;
     Ok(tidy(rtf_text(&bytes)))
@@ -1935,25 +1948,35 @@ const RTF_SKIP: &[&str] = &[
     "filetbl",
 ];
 
+/// What is left out of an open group. A group inside it starts with the same.
+#[derive(Clone, Copy, Default)]
+struct RtfGroup {
+    /// Everything, as it is not part of the document.
+    skipped: bool,
+    /// The words that follow, which are shown as deleted, or as moved elsewhere, where they are
+    /// read.
+    deleted: bool,
+}
+
 fn rtf_text(bytes: &[u8]) -> String {
     let mut out = String::new();
-    // For each open group: how deep it is, and whether its contents are left out.
-    let mut skipping: Vec<bool> = vec![false];
+    let mut groups = vec![RtfGroup::default()];
     // How many characters follow a \uN that repeat it for readers that cannot show it.
     let mut skip_after_unicode = 1usize;
     let mut pending = 0usize;
     let mut i = 0usize;
     while i < bytes.len() && out.len() <= MAX_OUTPUT {
         let b = bytes[i];
-        let hidden = *skipping.last().unwrap_or(&false);
+        let group = groups.last().copied().unwrap_or_default();
+        let hidden = group.skipped || group.deleted;
         match b {
             b'{' => {
-                skipping.push(hidden);
+                groups.push(group);
                 i += 1;
             }
             b'}' => {
-                if skipping.len() > 1 {
-                    skipping.pop();
+                if groups.len() > 1 {
+                    groups.pop();
                 }
                 i += 1;
             }
@@ -1963,8 +1986,8 @@ fn rtf_text(bytes: &[u8]) -> String {
                 match word.as_str() {
                     // \* marks a group whose contents a reader that does not know it leaves out.
                     "*" => {
-                        if let Some(last) = skipping.last_mut() {
-                            *last = true;
+                        if let Some(last) = groups.last_mut() {
+                            last.skipped = true;
                         }
                     }
                     "" => {
@@ -1985,8 +2008,21 @@ fn rtf_text(bytes: &[u8]) -> String {
                         }
                     }
                     "uc" => skip_after_unicode = argument.unwrap_or(1).clamp(0, 32) as usize,
-                    "par" | "line" | "row" | "sect" if !hidden => out.push('\n'),
-                    "tab" | "cell" if !hidden => out.push('\t'),
+                    "par" | "line" | "sect" if !hidden => out.push('\n'),
+                    "tab" if !hidden => out.push('\t'),
+                    // The end of a deleted cell still parts those around it.
+                    "row" if !group.skipped => out.push('\n'),
+                    "cell" if !group.skipped => out.push('\t'),
+                    "deleted" | "mvf" => {
+                        if let Some(last) = groups.last_mut() {
+                            last.deleted = argument != Some(0);
+                        }
+                    }
+                    "plain" => {
+                        if let Some(last) = groups.last_mut() {
+                            last.deleted = false;
+                        }
+                    }
                     "'" => {
                         if pending > 0 {
                             pending -= 1;
@@ -1999,8 +2035,8 @@ fn rtf_text(bytes: &[u8]) -> String {
                         }
                     }
                     w if RTF_SKIP.contains(&w) => {
-                        if let Some(last) = skipping.last_mut() {
-                            *last = true;
+                        if let Some(last) = groups.last_mut() {
+                            last.skipped = true;
                         }
                     }
                     _ => {}
@@ -2594,6 +2630,53 @@ mod tests {
         assert_eq!(Kind::of(&path), Some(Kind::Document));
         let text = Kind::Document.read(&path, None).unwrap();
         assert_eq!(text, "Title\nA line\tand more\na1\tb1\n");
+    }
+
+    /// What was deleted is kept in a list at the start, with who changed what and when.
+    #[test]
+    fn the_tracked_changes_of_an_opendocument_text_are_read_as_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = "<office:change-info><dc:creator>Ann</dc:creator>\
+                    <dc:date>2026-01-02T03:04:05</dc:date></office:change-info>";
+        let content = format!(
+            "<office:document-content \
+             xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
+             xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+             xmlns:t=\"{ODF_TEXT}\"><office:body><office:text>\
+             <t:tracked-changes><t:changed-region t:id=\"c1\"><t:deletion>{info}\
+             <t:p>one<t:tab/></t:p><t:p>two</t:p></t:deletion></t:changed-region>\
+             <t:changed-region t:id=\"c2\"><t:insertion>{info}</t:insertion></t:changed-region>\
+             </t:tracked-changes><t:p>Kept <t:change t:change-id=\"c1\"/>and \
+             <t:change-start t:change-id=\"c2\"/>added<t:change-end t:change-id=\"c2\"/></t:p>\
+             <t:p>Last</t:p></office:text></office:body></office:document-content>"
+        );
+        let path = zipped(dir.path(), "a.odt", &[("content.xml", &content)]);
+        let text = Kind::Document.read(&path, None).unwrap();
+        assert_eq!(text, "Kept and added\nLast\n");
+    }
+
+    #[test]
+    fn the_tracked_changes_of_rich_text_are_read_as_accepted() {
+        for (source, text) in [
+            (
+                r"Kept {\deleted\revauthdel1 gone }{\revised new}\par",
+                "Kept new\n",
+            ),
+            (r"a\deleted b\deleted0 c\deleted1 d\plain e", "ace"),
+            // A group within has it too, and what follows the group has not.
+            (r"a{\deleted b{\b c}\'e9\u233?\tab d}\u233?e", "a\u{e9}e"),
+            // A paragraph whose end is deleted goes on with the next one.
+            (r"a{\deleted\par b\line}c\par", "ac\n"),
+            // The cells around a deleted one stay in their columns.
+            (r"a{\deleted b\cell}c\cell\row", "a\tc\t\n"),
+            // Text moved elsewhere is read where it is now.
+            (r"{\mvf moved}a {\mvt moved}", "a moved"),
+            // A list of what is not shown stays left out whatever it says.
+            (r"a{\info{\deleted b}\deleted0 c\cell\row}d", "ad"),
+        ] {
+            let source = format!(r"{{\rtf1\ansi {source}}}");
+            assert_eq!(rtf_text(source.as_bytes()), text, "{source}");
+        }
     }
 
     /// The prefix a document uses for a namespace is its own choice, so reading must go by the
