@@ -228,7 +228,8 @@ impl Gui {
         self.frames(3);
     }
 
-    /// Runs frames until `done`, such as a background report being shown.
+    /// Runs frames until `done`, such as a background report being shown. A window is not in its
+    /// place yet in the first frame that shows it, so a click there would miss.
     fn wait_until(&mut self, what: &str, done: impl Fn(&Gui) -> bool) {
         let start = Instant::now();
         while !done(self) {
@@ -240,6 +241,7 @@ impl Gui {
             std::thread::sleep(Duration::from_millis(1));
             self.frame();
         }
+        self.frames(3);
     }
 
     fn busy(&self) -> bool {
@@ -813,9 +815,11 @@ fn touch_later(p: &Path, secs: u64) {
         .unwrap();
 }
 
+/// `paths` as the command line opens them.
 fn compare(paths: &[PathBuf]) -> Option<OpenRequest> {
     Some(OpenRequest {
         paths: paths.to_vec(),
+        over_base: true,
         ..Default::default()
     })
 }
@@ -3126,6 +3130,122 @@ fn saving_the_session_during_revision_capture_keeps_the_focused_tab() {
     }
 }
 
+/// The result of a merge opened in the window goes to a file of its own, which the first save
+/// asks for: the base is written only when it is picked there and that is confirmed.
+#[test]
+fn a_merge_opened_in_the_window_keeps_its_base() {
+    use crate::ui::file_dialog;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let base = "a\nb\nc\n";
+    write(
+        d,
+        &[
+            ("left.txt", "a\nleft\nc\n"),
+            ("base.txt", base),
+            ("right.txt", base),
+        ],
+    );
+    let paths = ["left.txt", "base.txt", "right.txt"].map(|f| d.join(f));
+    let request = || OpenRequest {
+        paths: paths.to_vec(),
+        ..Default::default()
+    };
+    let mut gui = Gui::start("merge_kept_base", Some(request()));
+    gui.menu(&[tr("menu.merge"), tr("cmd.auto_merge")]);
+    assert!(gui.shows(tr("merge.save_asks")), "{}", gui.describe());
+
+    // No file picked: nothing is written, and closing with *Save* does not lose the result.
+    let asked = file_dialog::asked();
+    gui.click(tr("merge.finalize"));
+    assert_eq!(file_dialog::asked(), asked + 1);
+    assert!(!gui.shows(tr("merge.overwrite_input")));
+    assert!(gui.app.tabs[0].save().is_err());
+    assert!(gui.app.tabs[0].is_modified());
+    assert_eq!(read(&paths[1]), base);
+
+    let merged = d.join("merged.txt");
+    file_dialog::answer_save(&merged);
+    gui.click(tr("merge.finalize"));
+    assert_eq!(read(&merged), "a\nleft\nc\n");
+    assert_eq!(read(&paths[1]), base);
+    assert!(!gui.app.tabs[0].is_modified());
+    let done = trf("merge.finalized_to", &[("file", "merged.txt".into())]);
+    assert!(gui.shows(&done), "{}", gui.describe());
+    // Once it has a file it is saved there.
+    let asked = file_dialog::asked();
+    text_view_mut(&mut gui).panes[1].doc.modified = true;
+    gui.key(CMD, Key::S);
+    assert_eq!(file_dialog::asked(), asked);
+    assert!(!gui.app.tabs[0].is_modified());
+
+    // The base itself, picked in the dialog, is asked about as any input is.
+    gui.app.open(request());
+    gui.settle();
+    gui.menu(&[tr("menu.merge"), tr("cmd.auto_merge")]);
+    file_dialog::answer_save(&paths[1]);
+    gui.click(tr("merge.finalize"));
+    assert_eq!(read(&paths[1]), base);
+    gui.click(tr("btn.cancel"));
+    assert!(gui.shows(tr("merge.save_asks")), "{}", gui.describe());
+
+    // The option brings back the merge over the base, which asks to confirm it alone.
+    gui.app.close_tab(1, true);
+    gui.app.cfg.merge_over_base = true;
+    gui.app.open(request());
+    gui.settle();
+    gui.menu(&[tr("menu.merge"), tr("cmd.auto_merge")]);
+    let asked = file_dialog::asked();
+    save_merge_result(&mut gui);
+    assert_eq!(file_dialog::asked(), asked);
+    assert_eq!(read(&paths[1]), "a\nleft\nc\n");
+}
+
+/// The same for a merge of bytes and of images, whose bar has no confirmation of its own.
+#[test]
+fn a_binary_or_image_merge_opened_in_the_window_keeps_its_base() {
+    use crate::ui::file_dialog;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    for (name, byte) in [("left.bin", 1u8), ("base.bin", 2), ("right.bin", 2)] {
+        std::fs::write(d.join(name), [0, byte, 0, 255]).unwrap();
+    }
+    for (name, value) in [("left.png", 10u8), ("base.png", 90), ("right.png", 90)] {
+        let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([value, 0, 0, 255]));
+        image.save(d.join(name)).unwrap();
+    }
+    let mut gui = Gui::start("merge_kept_bytes", None);
+    for ext in ["bin", "png"] {
+        let paths = ["left", "base", "right"].map(|n| d.join(format!("{n}.{ext}")));
+        let before = std::fs::read(&paths[1]).unwrap();
+        gui.app.open(OpenRequest {
+            paths: paths.to_vec(),
+            ..Default::default()
+        });
+        gui.settle();
+        let tab = gui.app.tabs.last_mut().unwrap();
+        match &mut tab.content {
+            Content::Binary(v) => v.copy_all(true),
+            Content::Image(v) => {
+                v.first_diff();
+                v.copy_current(true);
+            }
+            _ => panic!("{ext}"),
+        }
+        assert!(tab.is_modified(), "{ext}");
+        let asked = file_dialog::asked();
+        assert!(tab.save().is_err(), "{ext}: no file was picked");
+        assert_eq!(file_dialog::asked(), asked + 1);
+        assert!(tab.is_modified(), "{ext}");
+        let merged = d.join(format!("merged.{ext}"));
+        file_dialog::answer_save(&merged);
+        tab.save().unwrap();
+        assert!(!tab.is_modified(), "{ext}");
+        assert!(merged.is_file(), "{ext}");
+        assert_eq!(std::fs::read(&paths[1]).unwrap(), before, "{ext}");
+    }
+}
+
 /// *Verify result* must not make a later save look like an unanswered confirmation.
 #[test]
 fn verifying_a_merge_does_not_block_saving_the_tab() {
@@ -4667,7 +4787,7 @@ fn a_workspace_leaves_out_temporary_copies_and_is_not_saved_empty() {
     gui.frame();
     assert!(gui.shows(tr("msg.workspace_nothing")));
     gui.app.workspace_save_dlg = None;
-    gui.app.save_workspace("Empty".into());
+    gui.app.save_workspace("Empty".into(), &gui.ctx);
     assert!(gui.app.cfg.workspaces.is_empty());
     assert!(gui
         .errors()
@@ -7814,10 +7934,10 @@ fn the_changes_list_goes_to_a_difference_and_headers_tell_each_sides_state() {
     );
     let mut gui = Gui::start("changes_list", compare(&[d.join("a.txt"), d.join("b.txt")]));
     let first = gui.text_view().cur_block;
-    gui.click(tr("drawer.toggle"));
-    let added = format!("— ↔ 5   {}", tr("changes.added"));
-    let removed = format!("6 ↔ —   {}", tr("changes.removed"));
-    let changed = format!("2 ↔ 2   {}", tr("changes.changed"));
+    press(&mut gui, crate::ui::commands::Cmd::ToggleOutline);
+    let added = format!("new, — ↔ 5, {}", tr("changes.added"));
+    let removed = format!("f, 6 ↔ —, {}", tr("changes.removed"));
+    let changed = format!("B, 2 ↔ 2, {}", tr("changes.changed"));
     assert!(gui.shows(&changed), "{}", gui.describe());
     assert!(gui.shows(&removed));
     gui.click(&added);
@@ -7825,7 +7945,8 @@ fn the_changes_list_goes_to_a_difference_and_headers_tell_each_sides_state() {
     assert_ne!(v.cur_block, first);
     let b = &v.diff.blocks[v.cur_block.unwrap()];
     assert!(b.ranges[0].is_empty() && b.ranges[1] == (4..5));
-    assert_eq!(gui.widget(&added).toggled, Some(accesskit::Toggled::True));
+    let list = gui.widgets.iter().find(|w| w.role == accesskit::Role::Tree);
+    assert_eq!(list.unwrap().label, "Outline: new");
 
     // Both sides are writable; a locked one says so in its header, and so does a changed one.
     let writable = gui
@@ -8666,6 +8787,7 @@ fn a_narrow_window_overlays_the_side_panel_so_the_compare_keeps_its_width() {
         "drawer_overlay_narrow",
         compare(&[d.join("a.txt"), d.join("b.txt")]),
     );
+    text_view_mut(&mut gui).review_decision = Some(Box::default());
     gui.settle();
     let pane_width = |gui: &Gui| {
         gui.widgets
@@ -8676,13 +8798,13 @@ fn a_narrow_window_overlays_the_side_panel_so_the_compare_keeps_its_width() {
     };
     gui.click(tr("drawer.toggle"));
     gui.settle();
-    assert!(gui.shows(tr("changes.title")) || gui.shows(tr("changes.changed")));
+    assert!(gui.shows(tr("workspace.hunk_title")));
     let wide_panes = pane_width(&gui);
     // Narrower than compare min + drawer min: the panel overlays instead of pushing.
     gui.screen.x = 700.0;
     gui.frames(6);
     assert!(
-        gui.shows(tr("changes.title")) || gui.shows(tr("changes.changed")),
+        gui.shows(tr("workspace.hunk_title")),
         "overlay drawer still open\n{}",
         gui.describe()
     );
@@ -9889,6 +10011,7 @@ fn settings_defaults_preserve_saved_workspaces_session_data_and_themes() {
     gui.app.cfg.session = vec![tab.clone(), tab.clone()];
     gui.app.cfg.session_active = 1;
     gui.app.cfg.workspaces = vec![crate::config::Workspace {
+        panels: Default::default(),
         name: "Saved comparison".into(),
         tabs: vec![tab],
     }];
@@ -10172,7 +10295,14 @@ fn theme_preview_follows_window_height_until_toggled() {
 
 #[test]
 fn settings_and_theme_actions_fit_at_the_minimum_window_size() {
-    settings_fit(0.0, crate::ui::theme::MIN_WINDOW);
+    settings_fit("", 0.0, crate::ui::theme::MIN_WINDOW);
+}
+
+/// The fonts of some systems are wider than others, so rows that just fit with one go past the
+/// dialog with another. Where this one is not installed, the desktop's is used.
+#[test]
+fn settings_fit_the_minimum_window_with_a_wide_font() {
+    settings_fit("Verdana", 0.0, crate::ui::theme::MIN_WINDOW);
 }
 
 /// At the largest interface font the smallest window grows with the text, and the settings
@@ -10184,7 +10314,7 @@ fn settings_fit_the_grown_minimum_window_at_the_largest_interface_font() {
     let size = crate::ui::theme::MIN_WINDOW * (px / crate::ui::system_fonts::CLASSIC_PX);
     // The inside of the smallest window at that size is no bigger than a 1280 × 720 screen.
     assert!(size.x <= 1280.0 && size.y <= 720.0, "{size:?}");
-    settings_fit(largest, size);
+    settings_fit("", largest, size);
     // On such a screen, the smallest window leaves room for its title bar and the panels.
     let screen = egui::vec2(1280.0, 720.0);
     let kept = crate::ui::theme::min_window_on(Some(screen));
@@ -10194,14 +10324,14 @@ fn settings_fit_the_grown_minimum_window_at_the_largest_interface_font() {
 }
 
 /// The Options dialog and the theme editor fit a window of `size` in every language, with the
-/// interface font `ui_pt` points (0 = the desktop's).
-fn settings_fit(ui_pt: f32, size: egui::Vec2) {
+/// interface font `family` at `ui_pt` points (empty and 0 = the desktop's).
+fn settings_fit(family: &str, ui_pt: f32, size: egui::Vec2) {
     let viewport = Rect::from_min_size(Pos2::ZERO, size).expand(1.0);
     for language in i18n::languages().iter().map(|l| l.code.clone()) {
         let cfg = Config {
             language: language.clone(),
             ui_font: crate::config::FontChoice {
-                family: String::new(),
+                family: family.into(),
                 size: ui_pt,
             },
             ..config()
@@ -12030,8 +12160,7 @@ fn images_that_a_plugin_reads_open_as_its_text_from_folders_and_reviews() {
             matches!(&g.app.tabs[0].content, Content::Folder(f)
                 if f.docked().is_some_and(|(shown, _)| shown == "a.png"))
         });
-        gui.click("a.png");
-        gui.click("a.png");
+        gui.double_click("a.png");
         gui.settle();
         assert!(gui.errors().is_empty(), "{}: {:?}", gui.name, gui.errors());
         assert_eq!(gui.text_view().panes[0].doc.lines, ["camera A"]);
@@ -12438,6 +12567,142 @@ fn table_rows_matched_by_key_from_the_toolbar_copy_and_reopen_from_a_project() {
     assert!(gui.shows("(row order ignored)"));
 }
 
+/// The measurements panel counts what is near enough, its rules can be changed there, and a
+/// profile brings them back.
+#[test]
+fn table_measurements_are_judged_by_rules_that_a_profile_keeps() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/measurements");
+    let mut gui = Gui::start(
+        "table_measurements",
+        compare(&[samples.join("left.csv"), samples.join("right.csv")]),
+    );
+    gui.click(tr("table.measure"));
+    assert!(gui.shows(tr("table.measure_need_key")));
+    let profile = samples.join("readings.profile.json");
+    let load = |gui: &mut Gui, path: &Path| {
+        match &mut gui.app.tabs[0].content {
+            Content::Text(v) => v.load_profile(path),
+            _ => panic!(),
+        }
+        gui.settle();
+    };
+    load(&mut gui, &profile);
+    let file = profile.display().to_string();
+    assert!(gui.shows(&trf("table.profile_loaded", &[("file", file)])));
+    let left_out = [("added", "1"), ("removed", "1"), ("ambiguous", "0")];
+    let left_out = left_out.map(|(k, v)| (k, v.to_string()));
+    assert!(gui.shows(&trf("table.measure_excluded", &left_out)));
+    assert!(gui.shows("temp [°C]") && gui.shows("⚠ 1") && gui.shows("0.12"));
+    let where_temp = [("outside", "1"), ("count", "4"), ("value", "0.12")];
+    let where_temp = where_temp.map(|(k, v)| (k, v.to_string()));
+    let strip = format!("temp [°C]: {}", trf("table.measure_stretch", &where_temp));
+    // The strip has a place for each row, of which that of A2 is the third.
+    let place = gui.widget(&strip).rect;
+    gui.click_at(place.left_center() + egui::vec2(place.width() * 2.5 / 8.0, 0.0));
+    let told = [
+        trf("table.difference", &[("value", "+0.12 °C".into())]),
+        "+0.555%".to_string(),
+        trf("table.tolerance_is", &[("value", "±0.1 °C".into())]),
+        tr("table.verdict_outside").to_string(),
+    ];
+    for told in told {
+        assert!(gui.shows(&told), "{told}: {}", gui.describe());
+    }
+    // Only what is out of its tolerance.
+    gui.click(&format!("{}  (2)", tr("table.filter_outside")));
+    assert_eq!(gui.text_view().listed_rows(), 2);
+
+    // Another limit for the column takes both back in.
+    gui.click(tr("table.measure"));
+    gui.click("temp [°C]");
+    let field = gui.widget(tr("table.rule_absolute")).rect;
+    gui.click_at(field.center());
+    gui.key(Modifiers::COMMAND, Key::A);
+    gui.type_text("0.2");
+    gui.click(tr("table.rule_apply"));
+    let limit = |gui: &Gui| gui.text_view().table_match.rules[0].absolute.clone();
+    assert_eq!(limit(&gui).unwrap().to_string(), "0.2");
+    assert_eq!(gui.text_view().listed_rows(), 1);
+    let lines = gui.text_view().report_lines().join("\n");
+    assert!(lines.contains("temp = Temperature"), "{lines}");
+    let allowed = trf("table.tolerance_is", &[("value", "±0.2 °C".into())]);
+    assert!(lines.contains(&format!("temp [°C]: {allowed}")), "{lines}");
+    let dir = tempfile::tempdir().unwrap();
+    let saved = dir.path().join("p.json");
+    match &mut gui.app.tabs[0].content {
+        Content::Text(v) => v.save_profile_to(&saved),
+        _ => panic!(),
+    }
+    let kept = crate::core::table_report::TableProfile::load(&saved).unwrap();
+    assert_eq!(kept.table, gui.text_view().table_match);
+    assert!(kept.description.starts_with("Readings"));
+    load(&mut gui, &profile);
+    assert_eq!(limit(&gui).unwrap().to_string(), "0.1");
+
+    // A profile that names no key goes with the one chosen, and a rule for the place of a
+    // column, or for all of them, is where a change of a column starts from.
+    let text = r##"{"version":1,"table":{"columns":"name","aliases":[["station","Station"],
+        ["temp","Temperature"],["width_mm","Width m"]],"rules":[
+        {"column":"#3","absolute":0.4,"unit":"K"},{"column":"*","absolute":7}]}}"##;
+    write(dir.path(), &[("rules.json", text)]);
+    let keys = gui.text_view().table_match.keys.clone();
+    load(&mut gui, &dir.path().join("rules.json"));
+    assert_eq!(gui.text_view().table_match.keys, keys);
+    let edit = |gui: &mut Gui, column: &str, new: Option<&str>| {
+        gui.click(column);
+        if let Some(new) = new {
+            let field = gui.widget(tr("table.rule_absolute")).rect;
+            gui.click_at(field.center());
+            gui.key(Modifiers::COMMAND, Key::A);
+            gui.type_text(new);
+        }
+        gui.click(tr("table.rule_apply"));
+        let rules = gui.text_view().table_match.rules.iter();
+        let told = rules.map(|r| format!("{} {}", r.column, r.absolute.as_ref().unwrap()));
+        told.collect::<Vec<_>>()
+    };
+    assert_eq!(edit(&mut gui, "temp [K]", None), ["#3 0.4", "* 7"]);
+    assert_eq!(edit(&mut gui, "temp [K]", Some("0.5")), ["#3 0.5", "* 7"]);
+    let all = ["#3 0.5", "* 7", "width_mm 7"];
+    assert_eq!(edit(&mut gui, "width_mm", None), all);
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+/// The formulas and formats of two workbooks are listed apart from their values, each with the
+/// way to its cell.
+#[test]
+fn workbook_formulas_are_listed_and_lead_to_their_cells() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/measurements");
+    let mut gui = Gui::start(
+        "table_workbook",
+        compare(&[
+            samples.join("lab-left.xlsx"),
+            samples.join("lab-right.xlsx"),
+        ]),
+    );
+    match &mut gui.app.tabs[0].content {
+        Content::Text(v) => v.load_profile(&samples.join("lab.profile.json")),
+        _ => panic!(),
+    }
+    gui.click(tr("table.workbook"));
+    gui.wait_until("the comparison", |gui| gui.shows("D3"));
+    let formula = format!("{}: =(B3+C3)/2 → =AVERAGE(B4:C4)", tr("table.wb_formula"));
+    assert!(gui.shows(&formula), "{}", gui.describe());
+    assert!(gui.shows_text(tr("table.wb_no_result")));
+    let merged = format!("{}: A4:B4", tr("table.wb_merge_added"));
+    assert!(gui.shows(&merged) && gui.shows_text("0.00 → 0.00%"));
+    gui.click("D3");
+    assert!(!gui.shows(&formula));
+    // Below the heading of the sheet.
+    assert_eq!(gui.text_view().selected_cell(), Some((3, 3)));
+    gui.click(tr("table.workbook"));
+    assert!(gui.shows(&formula));
+    gui.key(Modifiers::NONE, Key::Escape);
+    assert!(!gui.shows(&formula));
+    assert_eq!(gui.app.tabs.len(), 1);
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
 /// A table matched by key heads each pair of compared columns once, keeps its key columns at
 /// the left edge as it is scrolled sideways, and tells of the selected cell below it.
 #[test]
@@ -12720,6 +12985,45 @@ fn semantic_values_copy_between_sides_and_undo() {
     assert_eq!(gui.text_view().panes[1].doc.text(), right);
     // nothing is saved until asked
     assert_eq!(read(&dir.path().join("b.json")), right);
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+/// What a profile leaves out, and what a schema says, are in view: a file with either is not
+/// taken for the same, or for a good one.
+#[test]
+fn the_semantic_view_tells_what_a_profile_leaves_out_and_what_a_schema_finds() {
+    use crate::core::semantic::profile::Profile;
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        &[
+            ("a.json", "{\"at\": 1, \"port\": 80}\n"),
+            ("b.json", "{\"at\": 2, \"port\": \"x\"}\n"),
+            ("s.json", r#"{"properties":{"port":{"type":"integer"}}}"#),
+        ],
+    );
+    let text = r#"{"version":1,"ignore":["$.at"],"schema":{"file":"s.json"}}"#;
+    let mut cfg = config();
+    let profile = Profile::parse(text).unwrap();
+    cfg.diff.semantic = Some(Box::new(profile.located(Some(dir.path()))));
+    let mut gui = Gui::with_config(
+        "semantic_profile",
+        cfg,
+        compare(&[dir.path().join("a.json"), dir.path().join("b.json")]),
+    );
+    gui.click(tr("view.mode_semantic"));
+    let left_out = trf("analysis.ignored_one", &[("n", "1".into())]);
+    gui.wait_until("the report", |gui| gui.shows(&left_out));
+    let side = |key| tr(key).to_string();
+    let valid = trf("analysis.schema_valid", &[("file", side("side.left"))]);
+    assert!(gui.shows(&valid));
+    let error = "$[\"port\"] (1): expected integer, found string".to_string();
+    let args = [("file", side("side.right")), ("error", error)];
+    assert!(gui.shows(&trf("analysis.schema_invalid_one", &args)));
+    assert!(!gui.shows_text("$.at"));
+    gui.click(&left_out);
+    let row = format!("$[\"at\"] · {}: $.at", tr("analysis.ignored_path"));
+    gui.wait_until("the path that was left out", |gui| gui.shows(&row));
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
 }
 
@@ -13363,6 +13667,132 @@ fn start_page_baselines_open_frozen_binary_bytes_without_original_inputs() {
         [b"\0A", b"\0B"]
     );
     assert!(view.read_only.iter().all(|r| *r));
+}
+
+#[test]
+fn a_policy_is_checked_with_the_review_of_the_folder_and_opens_what_it_finds() {
+    use crate::core::review_state::{prints, Decision, State};
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let lines = |last: &str| format!("one\ntwo\nthree\n{last}\n");
+    write(
+        d,
+        &[
+            ("left/src/a.c", &lines("four")),
+            ("right/src/a.c", &lines("<<<<<<< mine")),
+            ("left/src/b.c", "b\n"),
+            ("right/src/b.c", "B\n"),
+            (
+                "policy.json",
+                r#"{"version": 1, "name": "Team rules", "checks": [
+                    {"check": "no_conflicts"},
+                    {"check": "reviewed", "paths": ["src/b.c"]},
+                    {"check": "reviewed", "name": "All of src", "paths": ["src/**"], "level": "warn"}
+                ]}"#,
+            ),
+        ],
+    );
+    let roots = [d.join("left"), d.join("right")];
+    let mut gui = Gui::with_config("policy_panel", config(), compare(&roots));
+    gui.click(tr("drawer.toggle"));
+    gui.click(tr("baseline.title"));
+    let asked = super::super::file_dialog::asked();
+    gui.click(tr("policy.choose"));
+    assert_eq!(super::super::file_dialog::asked(), asked + 1);
+    let check = |gui: &mut Gui| {
+        let Content::Folder(view) = &mut gui.app.tabs[0].content else {
+            panic!("a folder comparison")
+        };
+        view.baseline_panel.policy.chosen = Some(d.join("policy.json"));
+    };
+    let status = |name: &str, key: &'static str| format!("{name}: {}", tr(key));
+    check(&mut gui);
+    let outcome = status("Team rules", "policy.fail");
+    gui.wait_until(&outcome, |gui| gui.shows(&outcome));
+    let reviewed = tr("policy.reviewed");
+    assert!(gui.shows(&status(tr("policy.no_conflicts"), "policy.fail")));
+    assert!(gui.shows(&status(reviewed, "policy.fail")));
+    assert!(gui.shows(&status("All of src", "policy.warn")));
+
+    // The review of the open folders counts, saved or not.
+    let options = gui.app.cfg.comparison_options();
+    let Content::Folder(view) = &mut gui.app.tabs[0].content else {
+        panic!("a folder comparison")
+    };
+    let decision = Decision {
+        fingerprint: prints("src/b.c", &roots, &options).unwrap().fingerprint,
+        state: State::Accepted,
+        ..Decision::default()
+    };
+    view.workspace.entries.insert("src/b.c".into(), decision);
+    check(&mut gui);
+    let accepted = status(reviewed, "policy.pass");
+    gui.wait_until(&accepted, |gui| gui.shows(&accepted));
+
+    let finding = format!("src/a.c:4: {}", tr("policy.f_conflict_markers"));
+    gui.scroll_to(&finding);
+    gui.click(&finding);
+    let view = gui.text_view();
+    assert_eq!(view.panes[1].doc.lines[3], "<<<<<<< mine");
+    assert_eq!((view.active_pane, view.cursor_row), (1, Some(3)));
+    assert!(view.panes.iter().all(|pane| pane.doc.read_only));
+}
+
+#[test]
+fn a_policy_is_checked_on_a_merge_before_it_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("left.json", "{\n  \"a\": 5,\n  \"b1\": 1,\n  \"b2\": 1,\n  \"b3\": 1,\n  \"b4\": 1,\n  \"b5\": 1,\n  \"b6\": 1,\n  \"b7\": 1,\n  \"b8\": 1,\n  \"c\": 1\n}\n"),
+            ("base.json", "{\n  \"a\": 1,\n  \"b1\": 1,\n  \"b2\": 1,\n  \"b3\": 1,\n  \"b4\": 1,\n  \"b5\": 1,\n  \"b6\": 1,\n  \"b7\": 1,\n  \"b8\": 1,\n  \"c\": 1\n}\n"),
+            ("right.json", "{\n  \"a\": 1,\n  \"b1\": 1,\n  \"b2\": 1,\n  \"b3\": 1,\n  \"b4\": 1,\n  \"b5\": 1,\n  \"b6\": 1,\n  \"b7\": 1,\n  \"b8\": 1,\n  \"c\": 9\n}\n"),
+            (
+                "policy.json",
+                r#"{"version": 1, "checks": [
+                    {"check": "merge_verified"},
+                    {"check": "field_limits", "paths": ["base.json"],
+                     "fields": [{"path": "$.c", "max": 5}]}
+                ]}"#,
+            ),
+        ],
+    );
+    let paths = ["left.json", "base.json", "right.json"].map(|name| d.join(name));
+    let mut gui = Gui::start("merge_policy", compare(&paths));
+    gui.click(tr("drawer.toggle"));
+    assert!(gui.shows(tr("policy.choose")));
+    let check = |gui: &mut Gui| {
+        text_view_mut(gui).merge_policy.1.chosen = Some(d.join("policy.json"));
+    };
+    let status = |key: &'static str, status: &'static str| format!("{}: {}", tr(key), tr(status));
+    let wait = |gui: &mut Gui, text: String| gui.wait_until(&text, |gui| gui.shows(&text));
+    // Nothing is merged yet: the changes of both sides are missing.
+    check(&mut gui);
+    wait(&mut gui, status("policy.merge_verified", "policy.fail"));
+    assert!(gui.shows(&status("policy.field_limits", "policy.pass")));
+
+    text_view_mut(&mut gui).auto_merge();
+    gui.settle();
+    // What was said of the result before is not said of this one.
+    assert!(!gui.shows(&status("policy.merge_verified", "policy.fail")));
+    check(&mut gui);
+    wait(&mut gui, status("policy.merge_verified", "policy.pass"));
+    assert!(gui.shows(&status("policy.field_limits", "policy.fail")));
+    let above = trf("policy.f_above_max", &[("limit", "5".into())]);
+    let finding = format!("base.json:11: $[\"c\"]: {above} (1 → 9)");
+    // Folding the lines alike changes how the result is shown, not what it is.
+    for fold in [true, false] {
+        text_view_mut(&mut gui).set_collapse(fold);
+        gui.settle();
+        assert!(gui.shows(&status("policy.field_limits", "policy.fail")));
+    }
+    gui.scroll_to(&finding);
+    gui.click(&finding);
+    let view = gui.text_view();
+    assert_eq!((view.active_pane, view.cursor_row), (1, Some(10)));
+    // Only looked at: the file is as it was.
+    assert!(read(&paths[1]).contains("\"a\": 1"));
 }
 
 #[test]
@@ -14025,6 +14455,7 @@ fn a_screenshot_starts_the_menu_bar_with_the_logo_on_every_system() {
         started: std::time::Instant::now(),
         frames: 0,
         tried: 0,
+        trying_since: 0.0,
         taken: None,
     });
     gui.frames(2);
@@ -14245,7 +14676,7 @@ fn a_workspace_names_the_window_while_no_compare_is_shown() {
         "window_title_workspace",
         compare(&[d.join("a.txt"), d.join("b.txt")]),
     );
-    gui.app.save_workspace("Firmware Review".into());
+    gui.app.save_workspace("Firmware Review".into(), &gui.ctx);
     gui.frames(2);
     assert_eq!(gui.app.window_title(), Some("a.txt ↔ b.txt — OxideMerge"));
     gui.app.showing_start = true;
@@ -15775,6 +16206,112 @@ fn a_folder_compare_saves_as_a_job_and_a_sync_job_runs_only_once_allowed() {
     gui.click(tr("job.open_compare"));
     gui.wait_until("the compare tab", |g| g.app.tabs.len() == 2 && !g.busy());
     assert!(!gui.shows_text(&applied), "the results close");
+}
+
+/// A job saved from a tab of two revisions compares the commits the tab did, also once the branch
+/// has moved, unless it is told to follow the branch.
+#[test]
+fn a_job_of_two_revisions_keeps_the_commits_or_follows_the_branch() {
+    use crate::core::{job::JobFile, revisions};
+    use crate::ui::job_dialog::{RunJob, SaveKind};
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let run = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", dir.path().join(".gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output();
+        run.is_ok_and(|o| o.status.success())
+    };
+    if !git(&["init", "-q", "-b", "main"]) {
+        eprintln!("git is not installed; skipped");
+        return;
+    }
+    let commit = |name: &str| {
+        write(&repo, &[(name, "text\n")]);
+        assert!(git(&["add", "."]) && git(&["commit", "-qm", name]));
+    };
+    commit("first.txt");
+    assert!(git(&["tag", "v1"]));
+    commit("second.txt");
+    let request = revisions::Request {
+        path: repo.clone(),
+        left: "v1".into(),
+        right: "main".into(),
+        ..Default::default()
+    };
+    let mut gui = Gui::start("revisions_job", None);
+    let tab = SessionTab {
+        paths: request.pinned_entry(&[None, None]),
+        kind: Some("revisions".into()),
+        ..Default::default()
+    };
+    gui.app.open_saved_tabs(&[tab], 0);
+    gui.wait_until("the revisions", |g| g.app.tabs.len() == 1 && !g.busy());
+    commit("third.txt");
+
+    gui.menu(&[
+        tr("menu.file"),
+        tr("menu.projects_jobs"),
+        tr("menu.save_job"),
+    ]);
+    assert!(gui.shows(tr("job.floating")), "{}", gui.describe());
+    let shown = format!("{} @ v1", repo.display());
+    assert!(gui.shows_text(&shown), "{}", gui.describe());
+    // Two revisions are read-only: there is nothing to synchronize.
+    let save = gui.app.save_job.as_mut().expect("the dialog");
+    save.kind = SaveKind::Sync;
+    assert!(save.job(&dir.path().join("x.oxjob")).is_err());
+    save.kind = SaveKind::Compare;
+
+    // Written as the dialog's Save would, and run: the report's text and what was compared.
+    let run = |gui: &mut Gui, stem: &str| {
+        let save = gui.app.save_job.as_mut().expect("the dialog");
+        save.relative = true;
+        save.output = format!("{stem}.html");
+        let file = dir.path().join(format!("{stem}.oxjob"));
+        save.write(&file).unwrap();
+        let mut run = RunJob::new(file.clone());
+        assert!(!run.needs_confirmation());
+        run.start(gui.app.cfg.clone(), false);
+        while !run.poll() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(run.exit_code(), Some(1), "{:?}", run.results());
+        let job = JobFile::read(&file).unwrap().jobs.remove(0);
+        assert_eq!(job.right.as_deref(), Some("repo"));
+        assert_eq!(job.left, None, "not the temporary copy");
+        (read(&dir.path().join(format!("{stem}.html"))), job)
+    };
+    let (report, job) = run(&mut gui, "kept");
+    assert!(report.contains("second.txt"), "{report}");
+    assert!(!report.contains("third.txt"), "the branch moved since");
+    assert!(job.revisions.unwrap().right_commit.is_some());
+    gui.click(tr("job.floating"));
+    let (report, job) = run(&mut gui, "follows");
+    assert!(report.contains("second.txt") && report.contains("third.txt"));
+    assert!(job.revisions.unwrap().floating);
+    gui.click(tr("btn.cancel"));
+
+    // The results open the two revisions, and not the working folder.
+    gui.app.start_run_job(dir.path().join("kept.oxjob"));
+    gui.wait_until("the results", |g| {
+        (g.app.run_job.as_ref()).is_some_and(|run| run.exit_code().is_some())
+    });
+    gui.frames(2);
+    gui.click(tr("job.open_compare"));
+    gui.wait_until("the second tab", |g| g.app.tabs.len() == 2 && !g.busy());
+    let again = gui.app.tabs[1].revisions().expect("two revisions");
+    assert_eq!((again.left.as_str(), again.right.as_str()), ("v1", "main"));
+    let Content::Folder(v) = gui.app.tabs[1].content.view() else {
+        panic!("not a folder compare");
+    };
+    assert!(!v.roots[1].join("third.txt").exists());
 }
 
 #[test]
@@ -17446,6 +17983,8 @@ fn a_narrow_toolbar_puts_the_groups_that_dont_fit_in_a_more_menu() {
     gui.frames(2);
     assert!(!gui.shows(&undo), "Escape closes it");
     assert_eq!(gui.app.tabs.len(), 1, "and not the tab");
+    // The status bar below has controls too.
+    let status = gui.screen.y - 40.0;
     // The keyboard, in the menu when it closes, comes back to the button.
     gui.click(more);
     gui.frames(2);
@@ -17456,7 +17995,7 @@ fn a_narrow_toolbar_puts_the_groups_that_dont_fit_in_a_more_menu() {
             .map(|r| r.rect)
     };
     let mut tabs = 0;
-    while focused(&gui).is_none_or(|r| r.top() <= button.bottom()) {
+    while focused(&gui).is_none_or(|r| r.top() <= button.bottom() || r.top() > status) {
         tabs += 1;
         assert!(tabs < 60, "Tab never reached the menu");
         gui.key(Modifiers::NONE, Key::Tab);
@@ -17472,7 +18011,7 @@ fn a_narrow_toolbar_puts_the_groups_that_dont_fit_in_a_more_menu() {
     // A click outside, with the keyboard in the menu, leaves the keyboard to what was clicked.
     gui.click(more);
     gui.frames(2);
-    while focused(&gui).is_none_or(|r| r.top() <= button.bottom()) {
+    while focused(&gui).is_none_or(|r| r.top() <= button.bottom() || r.top() > status) {
         gui.key(Modifiers::NONE, Key::Tab);
         gui.frames(1);
     }
@@ -18079,6 +18618,7 @@ fn the_docked_preview_maximizes_restores_and_opens_in_a_tab() {
     let strip = strip_path(&gui).top();
     // Double-click the path to maximize; the scan strip has no separate maximize button.
     let path = strip_path(&gui).center();
+    gui.time += 1.0; // So that the click that opened the preview is not one of the two.
     for pressed in [true, false, true, false] {
         gui.events.push(Event::PointerButton {
             pos: path,
@@ -19005,6 +19545,7 @@ fn a_spreadsheet_in_a_short_preview_keeps_its_table_above_the_details_and_sheet_
         .max_by(|a, b| a.top().total_cmp(&b.top()))
         .expect("dock path")
         .center();
+    gui.time += 1.0; // So that no click before counts as one of the two.
     for pressed in [true, false, true, false] {
         gui.events.push(Event::PointerButton {
             pos: path,
@@ -19400,6 +19941,7 @@ fn screenshot_steps_select_click_and_type_before_the_picture() {
         started: std::time::Instant::now(),
         frames: 0,
         tried: 0,
+        trying_since: 0.0,
         taken: None,
     });
     let mut n = 0;
@@ -19475,6 +20017,7 @@ fn screenshot_hover_holds_the_pointer_on_a_value_for_its_tooltip() {
         started: std::time::Instant::now(),
         frames: 0,
         tried: 0,
+        trying_since: 0.0,
         taken: None,
     });
     gui.wait_until("c.txt measured", |gui| {
@@ -19555,6 +20098,7 @@ fn screenshot_right_click_and_hover_open_a_headings_submenu() {
         started: std::time::Instant::now(),
         frames: 0,
         tried: 0,
+        trying_since: 0.0,
         taken: None,
     });
     let mut n = 0;
@@ -19606,6 +20150,7 @@ fn screenshot_click_still_runs_after_a_long_settle() {
         // Past the old `frames > 120` timeout, as after a slow first compare or dock load.
         frames: 500,
         tried: 0,
+        trying_since: 0.0,
         taken: None,
     });
     let mut n = 0;
@@ -20292,3 +20837,504 @@ mod guide_workflows;
 
 #[path = "format_tests.rs"]
 mod formats;
+
+/// Runs a command as the menus do.
+fn command(gui: &mut Gui, cmd: Cmd) {
+    let ctx = gui.ctx.clone();
+    gui.app.run(cmd, &ctx);
+    gui.settle();
+}
+
+fn large_view(gui: &mut Gui, tab: usize) -> &mut LargeView {
+    match &mut gui.app.tabs[tab].content {
+        Content::Large(v) => v,
+        _ => panic!("not a tab of large files"),
+    }
+}
+
+fn in_parts() -> Config {
+    Config {
+        large_files: large_file::Mode::Always,
+        ..config()
+    }
+}
+
+/// Large text files open read-only and compared in parts, are walked and searched through, and
+/// give a part, or all, of themselves to an ordinary comparison.
+#[test]
+fn large_text_files_are_compared_in_parts_without_being_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lines: Vec<String> = (0..5000).map(|i| format!("line {i}\n")).collect();
+    let left = lines.concat();
+    lines[4000] = "line 4000 changed\n".into();
+    lines.remove(2000);
+    lines.insert(10, "inserted\n".into());
+    write(dir.path(), &[("a.log", &left), ("b.log", &lines.concat())]);
+    let paths = [dir.path().join("a.log"), dir.path().join("b.log")];
+    let mut gui = Gui::with_config("large_text", in_parts(), compare(&paths));
+    gui.wait_until(
+        "the comparison",
+        |gui| matches!(&gui.app.tabs[0].content, Content::Large(v) if v.is_ready()),
+    );
+    assert!(gui.shows("– / 3") && gui.shows_text("5000 lines"));
+    let skipped = tr(OPT_MOVED);
+    assert!(gui.shows_text(&trf("large.skipped", &[("options", skipped.into())])));
+    command(&mut gui, Cmd::NextDiff);
+    command(&mut gui, Cmd::NextDiff);
+    assert!(gui.shows("2 / 3"));
+    assert!(gui.app.tabs[0].status_line().contains("Line 2001"));
+    command(&mut gui, Cmd::LastDiff);
+    assert!(gui.app.tabs[0].status_line().contains("Line 4001"));
+
+    command(&mut gui, Cmd::Find);
+    gui.type_text("LINE 123$");
+    gui.click(tr("label.regex"));
+    gui.key(Modifiers::NONE, Key::F3);
+    gui.wait_until("the line", |gui| {
+        gui.app.tabs[0].status_line().contains("Line 124")
+    });
+    gui.key(Modifiers::NONE, Key::Escape);
+    assert_eq!(gui.app.tabs.len(), 1, "Escape closes the search only");
+    command(&mut gui, Cmd::GotoLine);
+    gui.type_text("3000");
+    gui.key(Modifiers::NONE, Key::Enter);
+    assert!(gui.app.tabs[0].status_line().contains("Line 3000"));
+
+    let patch = dir.path().join("p.patch");
+    large_view(&mut gui, 0).write_patch(patch.clone());
+    gui.wait_until("the patch", |_| patch.exists());
+    let patch = std::fs::read_to_string(&patch).unwrap();
+    assert!(patch.contains("\n+inserted\n") && patch.contains("\n-line 2000\n"));
+
+    // A part of them is an ordinary comparison, which has the options that were left out.
+    command(&mut gui, Cmd::FirstDiff);
+    gui.click(tr("large.open_part"));
+    gui.wait_until("the part", |gui| gui.app.tabs.len() == 2);
+    let part = gui.text_view();
+    assert_eq!(part.panes[1].doc.lines[10], "inserted");
+    assert!(part
+        .panes
+        .iter()
+        .all(|p| p.doc.read_only && p.doc.lines.len() < 200));
+    gui.app.active = 0;
+    gui.settle();
+    gui.click(tr("large.open_whole"));
+    gui.wait_until("the files", |gui| gui.app.tabs.len() == 3);
+    assert_eq!(gui.text_view().panes[0].doc.lines.len(), 5000);
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+/// The window stays open while a patch is written, and shows the tab that can cancel it.
+#[test]
+fn quitting_waits_for_a_patch_of_large_files() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), &[("a.log", "one\n"), ("b.log", "two\n")]);
+    let paths = [dir.path().join("a.log"), dir.path().join("b.log")];
+    let mut gui = Gui::with_config("large_quit", in_parts(), compare(&paths));
+    gui.wait_until(
+        "the comparison",
+        |gui| matches!(&gui.app.tabs[0].content, Content::Large(v) if v.is_ready()),
+    );
+    let patch = dir.path().join("p.patch");
+    let _go = large_view(&mut gui, 0).write_slowly(patch.clone());
+    gui.app.showing_start = true;
+    gui.close_asked = true;
+    gui.frames(2);
+    let told = trf(
+        "large.still_writing",
+        &[("file", patch.display().to_string())],
+    );
+    assert!(!gui.closed && gui.shows_text(&told));
+    assert!(!gui.app.showing_start && gui.app.prompt.is_none());
+
+    large_view(&mut gui, 0).cancel();
+    gui.close_asked = true;
+    gui.frames(2);
+    assert!(gui.closed);
+}
+
+/// Nor is a patch stopped by going on to the next file of the folders.
+#[test]
+fn the_next_file_waits_for_a_patch_of_large_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    for (side, text) in [("l", "one\n"), ("r", "two\n")] {
+        let files = [
+            (&*format!("{side}/a.log"), text),
+            (&*format!("{side}/b.log"), text),
+        ];
+        write(d, &files);
+    }
+    let roots = [d.join("l"), d.join("r")];
+    let mut gui = Gui::with_config("large_next", in_parts(), compare_folders(&roots));
+    gui.click("a.log");
+    gui.key(Modifiers::NONE, Key::Enter);
+    let ready = |gui: &Gui, name: &str| {
+        let Some(tab) = gui.app.tabs.get(1) else {
+            return false;
+        };
+        let named = tab.origin.as_ref().is_some_and(|o| o.rel == name);
+        named && matches!(&tab.content, Content::Large(v) if v.is_ready())
+    };
+    gui.wait_until("the comparison", |gui| ready(gui, "a.log"));
+    let patch = d.join("p.patch");
+    let _go = large_view(&mut gui, 1).write_slowly(patch.clone());
+    gui.key(ALT, Key::ArrowDown);
+    gui.key(ALT, Key::ArrowDown);
+    gui.frames(2);
+    let told = trf(
+        "large.still_writing",
+        &[("file", patch.display().to_string())],
+    );
+    assert!(gui.shows_text(&told));
+    assert!(ready(&gui, "a.log") && large_view(&mut gui, 1).still_writing().is_some());
+
+    large_view(&mut gui, 1).cancel();
+    gui.key(ALT, Key::ArrowDown);
+    gui.wait_until("the next file", |gui| ready(gui, "b.log"));
+}
+
+/// A comparison opened as another kind is of the same files, to be edited and saved like them:
+/// a web page as its text, and the merge of a file of folders into its base.
+#[test]
+fn files_compared_as_another_kind_can_be_edited_and_saved_where_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let page = |word: &str| format!("<html><body><p>{word}</p></body></html>\n");
+    write(d, &[("a.html", &page("one")), ("b.html", &page("two"))]);
+    let paths = [d.join("a.html"), d.join("b.html")];
+    let mut request = compare(&paths);
+    request.as_mut().unwrap().read_only = vec![false, true];
+    let mut gui = Gui::start("page_as_text", request);
+    command(&mut gui, Cmd::CompareAs(FileKind::Text));
+    gui.wait_until("the text", |gui| gui.app.tabs.len() == 2);
+    let locked: Vec<bool> = gui
+        .text_view()
+        .panes
+        .iter()
+        .map(|p| p.doc.read_only)
+        .collect();
+    assert_eq!(locked, [false, true]);
+
+    for (side, text) in [("l", "new\n"), ("b", "old\n"), ("r", "old\n")] {
+        write(d, &[(&format!("{side}/a.txt"), text)]);
+    }
+    let roots = ["l", "b", "r"].map(|side| d.join(side));
+    let mut gui = Gui::with_config("merge_as_text", config(), compare_folders(&roots));
+    gui.click("a.txt");
+    gui.key(Modifiers::NONE, Key::Enter);
+    gui.wait_until("the file", |gui| gui.app.tabs.len() == 2);
+    command(&mut gui, Cmd::CompareAs(FileKind::Text));
+    gui.wait_until("the file again", |gui| gui.app.tabs.len() == 3);
+    active_text_view_mut(&mut gui).auto_merge();
+    gui.frames(2);
+    gui.app.run(Cmd::Save, &gui.ctx);
+    gui.settle();
+    gui.click(tr("merge.overwrite_input"));
+    gui.settle();
+    assert_eq!(read(&d.join("b/a.txt")), "new\n");
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+/// A project keeps what is special to a comparison in parts: its rules, and the sides that are
+/// not to be edited once the files are opened as a whole.
+#[test]
+fn a_project_of_large_files_keeps_their_rules_and_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), &[("a.log", "one\n"), ("b.log", "two\n")]);
+    let paths = [dir.path().join("a.log"), dir.path().join("b.log")];
+    let mut request = compare(&paths);
+    let asked = request.as_mut().unwrap();
+    asked.read_only = vec![true, false];
+    asked.rules = Some(String::new());
+    let gui = Gui::with_config("large_project", in_parts(), request);
+    assert!(matches!(gui.app.tabs[0].content, Content::Large(_)));
+    let project = gui.app.tabs[0].project().unwrap();
+    assert_eq!(project.read_only, [true, false]);
+    assert_eq!(project.rules.as_deref(), Some(""));
+}
+
+/// Large files opened as a whole are the same files: a copy of a file on a server is written
+/// back there and lives on without the first tab, and revisions stay as they are.
+#[test]
+fn large_files_opened_whole_stay_what_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), &[("b.txt", "one\n2\n")]);
+    remote::fake::install(remote::fake::Server::new().file("/srv/a.txt", "one\ntwo\n"));
+    let whole = |gui: &mut Gui| {
+        gui.settle();
+        gui.click(tr("large.open_whole"));
+        gui.wait_until("the files", |gui| gui.app.tabs.len() == 2);
+        gui.app.close_tab(0, false);
+        gui.frames(2);
+        assert_eq!(gui.app.tabs.len(), 1);
+    };
+    for background in [false, true] {
+        let mut gui = Gui::with_config("large_remote", in_parts(), None);
+        if background {
+            gui.app.background_open_bytes = 1;
+        }
+        fetch_to_start_page(&mut gui, 0, "/srv/a.txt");
+        gui.app.start_paths[2] = dir.path().join("b.txt").display().to_string();
+        gui.frame();
+        gui.click(tr("btn.compare"));
+        gui.wait_until("the comparison", |gui| gui.app.tabs.len() == 1);
+        assert!(matches!(gui.app.tabs[0].content, Content::Large(_)));
+        whole(&mut gui);
+        active_text_view_mut(&mut gui).place_caret(0, (0, 3), false);
+        gui.events.push(Event::Text("!".into()));
+        gui.frames(2);
+        gui.key(CMD, Key::S);
+        gui.frames(3);
+        assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+        let marks = if background { "!!" } else { "!" };
+        assert_eq!(
+            remote::fake::entry("/srv/a.txt"),
+            Some(Some(format!("one{marks}\ntwo\n").into_bytes()))
+        );
+    }
+    remote::fake::uninstall();
+
+    let git = |args: &[&str]| {
+        let mut run = std::process::Command::new("git");
+        let done = run.args(args).current_dir(dir.path()).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    git(&["init", "-q"]);
+    for text in ["one\n", "two\n"] {
+        write(dir.path(), &[("b.txt", text)]);
+        git(&["add", "b.txt"]);
+        let me = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        git(&[&me[..], &["commit", "-qm", "c"]].concat());
+    }
+    let mut gui = Gui::with_config("large_revisions", in_parts(), None);
+    let request = crate::core::revisions::Request {
+        path: dir.path().join("b.txt"),
+        left: "HEAD^".into(),
+        right: "HEAD".into(),
+        ..Default::default()
+    };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let capture = crate::core::revisions::capture(&request, &stop).unwrap();
+    gui.app.show_revisions(capture).unwrap();
+    whole(&mut gui);
+    let tab = &gui.app.tabs[0];
+    assert!(tab.recent.is_some() && tab.pins.iter().all(Option::is_some));
+    let panes = &gui.text_view().panes;
+    assert!(panes.iter().all(|p| p.doc.read_only));
+    assert!(panes[0].doc.path.as_ref().unwrap().is_file());
+    assert!(panes[0].doc.description.is_some());
+}
+
+const OPT_MOVED: &str = "opt.detect_moved";
+
+/// Large files opened with the rules of a folder comparison are still compared in parts, by
+/// those rules, and are again when the session is reopened.
+#[test]
+fn large_files_keep_the_rules_they_were_opened_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        &[
+            ("a.log", "one\n# built 1\nthree\n"),
+            ("b.log", "one\n# built 2\nthree\n"),
+            ("built.oxrules", "{ \"ignore_lines\": [\"^# built\"] }"),
+        ],
+    );
+    let rules = d.join("built.oxrules").display().to_string();
+    let mut gui = Gui::with_config("large_rules", in_parts(), None);
+    gui.app.open(OpenRequest {
+        rules: Some(rules.clone()),
+        ..compare(&[d.join("a.log"), d.join("b.log")]).unwrap()
+    });
+    let compared = |gui: &Gui, n: usize| match &gui.app.tabs[n].content {
+        Content::Large(v) if v.is_ready() => v.outcome(),
+        _ => None,
+    };
+    gui.wait_until("the comparison", |gui| compared(gui, 0).is_some());
+    assert_eq!(compared(&gui, 0), Some(Outcome::Identical));
+    let saved = gui.app.session_tabs();
+    assert_eq!(saved[0].rules.as_ref(), Some(&rules));
+
+    gui.app.use_rules(0, String::new());
+    gui.frames(2);
+    gui.wait_until("the comparison without rules", |gui| {
+        compared(gui, 0) == Some(Outcome::Different)
+    });
+    let (_, failed) = gui.app.open_saved_tabs(&saved, 0);
+    assert_eq!((failed, gui.app.tabs.len()), (0, 2));
+    gui.wait_until("the reopened comparison", |gui| compared(gui, 1).is_some());
+    assert_eq!(compared(&gui, 1), Some(Outcome::Identical));
+}
+
+/// A file that changes is not said to be the same or different any more, nothing is written of
+/// it, and it can be compared again.
+#[test]
+fn large_files_that_change_are_no_longer_called_compared() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        &[("a.log", "one\ntwo\n"), ("b.log", "one\ntwo\n")],
+    );
+    let paths = [dir.path().join("a.log"), dir.path().join("b.log")];
+    let mut gui = Gui::with_config("large_changed", in_parts(), compare(&paths));
+    gui.wait_until("the comparison", |gui| gui.shows_text(tr("msg.identical")));
+    std::fs::write(&paths[1], "one\n2\nthree\n").unwrap();
+    gui.time += 2.0;
+    gui.settle();
+    assert!(gui.shows_text(tr("large.changed")), "{}", gui.describe());
+    assert_eq!(gui.app.tabs[0].content.outcome(), None);
+    large_view(&mut gui, 0).export_report();
+    assert_eq!(large_view(&mut gui, 0).status, tr("large.not_complete"));
+    gui.click(tr("large.again"));
+    gui.wait_until("the comparison", |gui| gui.shows("– / 1"));
+
+    large_view(&mut gui, 0).refresh();
+    large_view(&mut gui, 0).cancel();
+    gui.settle();
+    assert!(gui.shows_text(tr("large.stopped")));
+    assert_eq!(gui.app.tabs[0].content.outcome(), None);
+}
+
+/// A part of a UTF-16 file has the mark that tells what it is, wherever in the file it begins.
+#[test]
+fn a_part_of_a_large_utf16_file_is_read_as_the_file_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = |last: &str| -> String {
+        let lines: String = (0..2000).map(|i| format!("Zeile {i} ü\n")).collect();
+        format!("\u{feff}{lines}{last}\n")
+    };
+    let paths = [("a.log", "alt"), ("b.log", "neu")].map(|(name, last)| {
+        let path = dir.path().join(name);
+        let text = text(last);
+        let bytes = text.encode_utf16().flat_map(u16::to_le_bytes);
+        std::fs::write(&path, bytes.collect::<Vec<u8>>()).unwrap();
+        path
+    });
+    let mut gui = Gui::with_config("large_utf16", in_parts(), compare(&paths));
+    gui.wait_until("the comparison", |gui| gui.shows("– / 1"));
+    command(&mut gui, Cmd::NextDiff);
+    large_view(&mut gui, 0).open_as_part();
+    gui.wait_until("the part", |gui| gui.app.tabs.len() == 2);
+    gui.settle();
+    let Content::Text(part) = &gui.app.tabs[1].content else {
+        panic!("not opened as text")
+    };
+    let doc = &part.panes[1].doc;
+    assert!(doc.lines.len() < 2000 && doc.bom, "{}", doc.lines.len());
+    assert_eq!(doc.lines.last().unwrap(), "neu");
+    assert_eq!(part.diff.blocks.len(), 1);
+}
+
+/// A byte that differs behind 4 GiB is found, shown and exported at its place.
+#[test]
+#[ignore = "reads two files of 5 GiB; needs a file system with sparse files"]
+fn large_binary_files_are_shown_beyond_four_gibibytes() {
+    use std::io::{Seek, SeekFrom, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [dir.path().join("a.bin"), dir.path().join("b.bin")];
+    let at = (4u64 << 30) + 0x1_2345;
+    for (path, byte) in paths.iter().zip([1u8, 2]) {
+        let mut file = std::fs::File::create(path).unwrap();
+        file.set_len(5 << 30).unwrap();
+        file.seek(SeekFrom::Start(at)).unwrap();
+        file.write_all(&[byte]).unwrap();
+    }
+    let config = Config {
+        binary_moved_blocks: false,
+        ..config()
+    };
+    let mut gui = Gui::with_config("large_offsets", config, compare(&paths));
+    for _ in 0..600 {
+        if large_view(&mut gui, 0).is_ready() && !large_view(&mut gui, 0).is_running() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        gui.settle();
+    }
+    assert!(gui.shows("– / 1"), "{}", gui.describe());
+    command(&mut gui, Cmd::NextDiff);
+    let status = gui.app.tabs[0].status_line();
+    assert!(status.contains(&format!("0x{at:08X}")), "{status}");
+    let to = dir.path().join("range.bin");
+    large_view(&mut gui, 0).write_range(1, at - 1..at + 2, to.clone());
+    let note = dir.path().join("range.bin.json");
+    gui.wait_until("the range", |_| note.exists());
+    assert_eq!(std::fs::read(&to).unwrap(), [0, 2, 0]);
+    let note = std::fs::read_to_string(&note).unwrap();
+    assert!(note.contains(&(at - 1).to_string()), "{note}");
+}
+
+/// Large binary files show their bytes, find masked bytes, and put a moved block side by side.
+#[test]
+fn large_binary_files_show_moved_blocks_side_by_side_and_give_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut seed = 9u64;
+    let mut left: Vec<u8> = (0..60_000)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as u8
+        })
+        .collect();
+    left[0] = 0;
+    let mut right = left.clone();
+    right.splice(1000..1000, [7u8; 100]);
+    right[50_103] = left[50_003] ^ 1;
+    let paths = [dir.path().join("a.bin"), dir.path().join("b.bin")];
+    std::fs::write(&paths[0], &left).unwrap();
+    std::fs::write(&paths[1], &right).unwrap();
+    let mut gui = Gui::with_config("large_binary", in_parts(), compare(&paths));
+    gui.wait_until("the moved blocks", |gui| {
+        matches!(&gui.app.tabs[0].content, Content::Large(v) if v.is_ready() && !v.is_running())
+    });
+    command(&mut gui, Cmd::GotoLine);
+    gui.type_text("0x4000");
+    gui.key(Modifiers::NONE, Key::Enter);
+    let at = trf(
+        "binary.moved_at",
+        &[("side", "Right".into()), ("offset", "00004064".into())],
+    );
+    assert!(gui.shows_text(&at), "{}", gui.describe());
+    gui.click(tr("binary.moved_partner"));
+    assert!(gui.app.tabs[0].status_line().contains("0x00004064"));
+    // Side by side, no byte of the block differs from the one beside it.
+    let view = large_view(&mut gui, 0);
+    assert_eq!(view.side_by_side(0x4000), Some(0x4064));
+    gui.click(tr("large.same_offsets"));
+    assert_eq!(large_view(&mut gui, 0).side_by_side(0x4000), Some(0x4000));
+
+    let query = format!(
+        "{:02X} ?? {:02X} {:02X}",
+        right[50_103], right[50_105], right[50_106]
+    );
+    command(&mut gui, Cmd::Find);
+    gui.type_text(&query);
+    gui.key(Modifiers::NONE, Key::Enter);
+    gui.wait_until("the bytes", |gui| {
+        gui.app.tabs[0].status_line().contains("(50103)")
+    });
+    gui.key(Modifiers::NONE, Key::Escape);
+    let to = dir.path().join("range.bin");
+    large_view(&mut gui, 0).write_range(1, 50_100..50_110, to.clone());
+    let note = dir.path().join("range.bin.json");
+    gui.wait_until("the range", |_| note.exists());
+    assert_eq!(std::fs::read(&to).unwrap(), &right[50_100..50_110]);
+    let report = dir.path().join("r.json");
+    large_view(&mut gui, 0).write_report(&report);
+    let report = std::fs::read_to_string(&report).unwrap();
+    assert!(report.contains("\"moved\"") && report.contains("\"differing_bytes\""));
+
+    // Of a file that changed, nothing is shown that was read before.
+    std::fs::write(&paths[1], &left[..30_000]).unwrap();
+    gui.time += 2.0;
+    gui.settle();
+    assert!(gui.shows_text(tr("large.changed")), "{}", gui.describe());
+    assert!(gui.shows(tr("large.again")) && !gui.shows_text("00004000"));
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+#[path = "gui_tests/outline.rs"]
+mod outline;

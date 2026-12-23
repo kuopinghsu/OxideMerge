@@ -3,6 +3,7 @@
 
 use crate::config::Config;
 use crate::core::diff::DiffOptions;
+use crate::core::semantic::profile::Profile;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -24,8 +25,8 @@ pub struct Block {
     pub end: String,
 }
 
-/// Current `.oxrules` schema version written by this build.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Current `.oxrules` schema version written by this build. Version 2 added `semantic`.
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
@@ -48,6 +49,9 @@ pub struct RuleSet {
     /// Optional compare options stored in the file; rule arrays above always win when applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compare: Option<DiffOptions>,
+    /// Paths of structured files that the semantic comparison treats in their own way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<Profile>,
 }
 
 fn is_schema_v0(v: &u32) -> bool {
@@ -73,9 +77,7 @@ impl RuleSet {
         if set.schema_version > SCHEMA_VERSION {
             return None;
         }
-        if set.schema_version == 0 {
-            set.schema_version = SCHEMA_VERSION;
-        }
+        set.schema_version = SCHEMA_VERSION;
         set.name = path.file_stem()?.to_string_lossy().into_owned();
         set.path = path.to_path_buf();
         Some(set)
@@ -89,7 +91,9 @@ impl RuleSet {
             std::fs::create_dir_all(d)?;
         }
         let mut set = self.clone();
-        set.schema_version = SCHEMA_VERSION;
+        // What an earlier version can read says so: it refuses a file of a later version, and
+        // must not drop the rules that it does not know.
+        set.schema_version = if set.semantic.is_some() { 2 } else { 1 };
         let mut text = serde_json::to_string_pretty(&set).map_err(std::io::Error::other)?;
         text.push('\n');
         crate::core::fsutil::write_atomic_with(&self.path, text.as_bytes(), false)
@@ -101,6 +105,7 @@ impl RuleSet {
             && self.substitutions.is_empty()
             && self.ignore_blocks.is_empty()
             && self.compare.is_none()
+            && self.semantic.is_none()
     }
 
     pub fn same_rules(&self, other: &RuleSet) -> bool {
@@ -108,6 +113,7 @@ impl RuleSet {
             && self.substitutions == other.substitutions
             && self.ignore_blocks == other.ignore_blocks
             && self.compare == other.compare
+            && self.semantic == other.semantic
     }
 
     /// Replaces the rules of `opts` with these.
@@ -123,6 +129,8 @@ impl RuleSet {
             .iter()
             .map(|b| (b.start.clone(), b.end.clone()))
             .collect();
+        let semantic = self.semantic.clone();
+        opts.semantic = semantic.map(|profile| Box::new(profile.located(self.path.parent())));
         opts.line_filters_enabled = !opts.line_filters.is_empty();
         opts.substitutions_enabled = !opts.substitutions.is_empty();
         opts.block_filters_enabled = !opts.block_filters.is_empty();
@@ -156,6 +164,7 @@ impl RuleSet {
                     substitutions: self.substitutions.clone(),
                     ignore_blocks: self.ignore_blocks.clone(),
                     compare: self.compare.clone(),
+                    semantic: self.semantic.clone(),
                 };
             }
             n += 1;

@@ -1,0 +1,39 @@
+# Checks a merge request against the policy of the branch it is for. Add this job to
+# .gitlab-ci.yml and keep the policy in the folder `policy`.
+policy:
+  image: ubuntu:24.04
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  timeout: 10 minutes
+  variables:
+    GIT_DEPTH: "0"
+    VERSION: "0.9.13"
+    # The digest of the archive below, from the SHA256SUMS file of that release.
+    DIGEST: "put the SHA-256 digest here"
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends ca-certificates curl git
+    - name="oxidemerge-$VERSION-linux-x64"
+    - releases=https://github.com/kuopinghsu/OxideMerge/releases/download
+    - curl -fsSL --retry 3 -o "/tmp/$name.tar.gz" "$releases/v$VERSION/$name.tar.gz"
+    - echo "$DIGEST  /tmp/$name.tar.gz" | sha256sum -c
+    - tar -xzf "/tmp/$name.tar.gz" -C /tmp
+    - export PATH="/tmp/$name:$PATH"
+  script:
+    # From the target branch, so that a merge request cannot change what it is checked against.
+    - git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - mkdir /tmp/target
+    - git archive FETCH_HEAD policy | tar -x -C /tmp/target
+    # 0 is met, 1 is not met, 2 is an error and 3 is not evaluated: only 0 lets the job pass.
+    - >-
+      oxidemerge --check-policy /tmp/target/policy/release.policy.json
+      --baseline-left "git:$CI_MERGE_REQUEST_DIFF_BASE_SHA:." --baseline-right git:HEAD:.
+      --report policy.xml > /tmp/policy.json
+
+  artifacts:
+    when: always
+    # The report alone: it names files and shows values unless the policy hides them.
+    access: developer
+    expire_in: 1 week
+    reports:
+      junit: policy.xml

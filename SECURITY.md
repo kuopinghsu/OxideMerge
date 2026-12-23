@@ -100,6 +100,13 @@ the following as **untrusted** and handles them without running anything they co
   snapshot is read as data, and one from a later format is not restored. A single
   comparison can be left out with *Keep for recovery* in its tab's context menu; from the
   next snapshot on, its text is no longer written.
+- **Programs, firmware images and linker maps** given to `--firmware` or listed in the Outline: their
+  headers are read, and nothing in them is run. A size, count or offset that does not fit the file is
+  refused rather than followed.
+- **Semantic and table profiles, JSON Schemas and policy files** hold data only: they name no command
+  and no address to load. A reference in a schema to anything outside the file is not followed, and
+  their regular expressions run in time proportional to the text. A workbook's formulas are compared as
+  text and never calculated.
 - **Language packs** added to a `Languages` folder: only text for known messages is used,
   and a translation that drops or adds a `{placeholder}` is replaced by the English text.
 
@@ -127,7 +134,9 @@ The following are **trusted**, because they configure what OxideMerge runs:
   compare two revisions: Mercurial reads the repository's `.hg/hgrc`, whose hooks,
   extensions and decode filters can run commands and access the network. Subversion reads
   its own configuration and follows the `svn:externals` of the revision, which can name
-  other repositories. Perforce reads its own settings (`p4 set`, and `P4CONFIG` files above
+  other repositories. A tag or branch given as a place in the repository, such as `^/tags/1.0`, must be
+  in the repository of the working copy, so a project or job file cannot point `svn`, and the sign-in
+  it has stored, at another server. Perforce reads its own settings (`p4 set`, and `P4CONFIG` files above
   the folder it runs in). `svn` runs with `--non-interactive`, and OxideMerge sets
   `SVN_SSH` to `ssh -o BatchMode=yes` when you have not set it, so ssh does not ask for a
   password; an `SVN_SSH` or tunnel of your own may still ask on the terminal. None of these
@@ -145,7 +154,7 @@ The following are **trusted**, because they configure what OxideMerge runs:
 
 OxideMerge also starts `git` for Git revisions and conflict files, `git-lfs version` to
 find Git LFS, `svn`, `hg` and `p4` for Subversion, Mercurial and Perforce revisions
-(Perforce runs only `p4 where`, `p4 files` and `p4 print`), `locale` on Unix systems other
+(Perforce runs only `p4 where`, `p4 files`, `p4 print` and `p4 info`), `locale` on Unix systems other
 than macOS to find a UTF-8 locale for `svn`,
 and the system's file opener when you choose *Open with associated application* or *Show
 in file manager*. On Windows files are opened through the shell's file associations, and
@@ -168,7 +177,9 @@ access the network under their own configuration.
 advisories that were reviewed and accepted, with the reason each one does not affect
 OxideMerge. An advisory that has a fixed release is closed by upgrading; it is not added
 to that list. `serde_json` is kept at 1.0.157 or newer, which closes RUSTSEC-2026-0649
-and RUSTSEC-2026-0650.
+and RUSTSEC-2026-0650, and `rustix` 1.x at 1.1.6 or newer, which closes RUSTSEC-2026-0486.
+Advisories for unmaintained and unsound crates count for every dependency, also for those
+that only other crates use.
 
 [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) checks those licenses, bans,
 sources and advisories every day, and again on a release tag. A new advisory fails the

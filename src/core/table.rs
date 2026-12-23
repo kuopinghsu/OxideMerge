@@ -35,7 +35,15 @@ pub fn delimiter_of_doc(
 /// first line.
 pub fn file_delimiter(doc: &super::text::TextDoc) -> Option<char> {
     match delimiter_for(doc.path.as_deref()?)? {
-        ',' => Some(sniff_csv(&doc.lines)),
+        ',' => Some(sniff_csv(doc.lines.iter().map(String::as_str))),
+        d => Some(d),
+    }
+}
+
+/// [`file_delimiter`] of the file `path` whose text is `text`.
+pub fn text_delimiter(path: &Path, text: &str) -> Option<char> {
+    match delimiter_for(path)? {
+        ',' => Some(sniff_csv(super::text::lines(text).map(|(line, _)| line))),
         d => Some(d),
     }
 }
@@ -48,9 +56,8 @@ const SNIFF_LINES: usize = 20;
 /// least two; a comma when none does. A comma in the name of a column of a file separated by
 /// semicolons, as a spreadsheet set to a language that writes decimal commas saves it, does
 /// not make it a comma separated file.
-fn sniff_csv(lines: &[String]) -> char {
-    let lines: Vec<&String> = lines
-        .iter()
+fn sniff_csv<'a>(lines: impl Iterator<Item = &'a str>) -> char {
+    let lines: Vec<&str> = lines
         .filter(|l| !l.trim().is_empty())
         .take(SNIFF_LINES)
         .collect();
@@ -151,13 +158,16 @@ mod tests {
     }
 }
 
-/// A logical record and its original physical lines/byte spans. Raw source is retained so
-/// changing a cell never rewrites quoting or terminators in unrelated fields.
+/// A logical record and where it is in the source. Raw source is retained so changing a cell
+/// never rewrites quoting or terminators in unrelated fields.
 #[derive(Clone, Debug)]
 pub struct Record {
     pub lines: std::ops::Range<usize>,
     pub cells: Vec<String>,
-    fields: Vec<std::ops::Range<usize>>,
+    /// The byte its first field starts at. The spans of its fields are read again when they are
+    /// needed (see [`Table::fields`]): kept for a million records, they would take more room
+    /// than the text.
+    start: usize,
     /// A field of the record has a quote in it without starting with one, such as `55" screen`.
     stray_quote: bool,
 }
@@ -185,6 +195,72 @@ pub fn source(doc: &super::text::TextDoc) -> String {
     source
 }
 
+/// Reads the record that starts at byte `at` of `source`, giving `field` the byte span and the
+/// value of each of its fields, and leaves `at` after its terminator. `line` counts the line
+/// breaks inside its quoted fields. Tells whether a field has a quote in it without starting
+/// with one.
+fn read_record(
+    source: &str,
+    delim: char,
+    at: &mut usize,
+    line: &mut usize,
+    mut field: impl FnMut(std::ops::Range<usize>, String),
+) -> Result<bool, &'static str> {
+    let bytes = source.as_bytes();
+    let mut i = *at;
+    let mut stray_quote = false;
+    loop {
+        let start = i;
+        if bytes.get(i) == Some(&b'"') {
+            i += 1;
+            let mut value = String::new();
+            loop {
+                // What lies between two quotes is copied as one slice, a doubled quote as one.
+                let quote = memchr::memchr(b'"', &bytes[i..]).ok_or("Unclosed quoted field")?;
+                value.push_str(&source[i..i + quote]);
+                i += quote + 1;
+                if bytes.get(i) != Some(&b'"') {
+                    break;
+                }
+                value.push('"');
+                i += 1;
+            }
+            // `\r\n` is one line break, as is either alone.
+            let breaks = value.bytes().filter(|b| matches!(b, b'\r' | b'\n')).count();
+            *line += breaks - value.matches("\r\n").count();
+            if i < bytes.len() && ![delim as u8, b'\r', b'\n'].contains(&bytes[i]) {
+                return Err("Unexpected character after quoted field");
+            }
+            value.shrink_to_fit();
+            field(start..i, value);
+        } else {
+            // A quote inside a field that does not start with one is part of its value, as
+            // a spreadsheet reads `55" screen` or `a, "b"` (a space before the quote).
+            // Delimiters are ASCII, so the field is one slice of `source` and one copy of
+            // its exact size, rather than a character at a time.
+            let rel =
+                memchr::memchr3(delim as u8, b'\r', b'\n', &bytes[i..]).unwrap_or(bytes.len() - i);
+            let slice = &source[i..i + rel];
+            stray_quote |= memchr::memchr(b'"', slice.as_bytes()).is_some();
+            i += rel;
+            field(start..i, slice.to_owned());
+        }
+        if bytes.get(i) != Some(&(delim as u8)) {
+            break;
+        }
+        // A delimiter at EOF still introduces a final empty field.
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'\r') {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'\n') {
+        i += 1;
+    }
+    *at = i;
+    Ok(stray_quote)
+}
+
 impl Table {
     pub fn parse(source: String, delim: char) -> Result<Self, String> {
         if ![',', '\t', ';', '|'].contains(&delim) {
@@ -195,8 +271,6 @@ impl Table {
         let mut records =
             Vec::with_capacity(memchr::memchr_iter(b'\n', bytes).count().saturating_add(1));
         let (mut i, mut line, mut start_line) = (0, 0, 0);
-        let (mut fields, mut cells) = (Vec::new(), Vec::new());
-        let mut stray_quote = false;
         // An Excel `sep=;` line names the delimiter; it is not a record of the table, nor its
         // header row.
         let sep = format!("sep={delim}");
@@ -212,92 +286,22 @@ impl Table {
                 (line, start_line) = (1, 1);
             }
         }
+        let mut width = 0;
         while i < bytes.len() {
             let start = i;
-            let quoted = bytes[i] == b'"';
-            let mut value = String::new();
-            if quoted {
-                i += 1;
-                let mut closed = false;
-                while i < bytes.len() {
-                    if bytes[i] == b'"' {
-                        i += 1;
-                        if bytes.get(i) == Some(&b'"') {
-                            value.push('"');
-                            i += 1;
-                        } else {
-                            closed = true;
-                            break;
-                        }
-                    } else {
-                        let ch = source[i..].chars().next().unwrap();
-                        if ch == '\r' {
-                            line += 1;
-                            value.push(ch);
-                            i += 1;
-                            if bytes.get(i) == Some(&b'\n') {
-                                value.push('\n');
-                                i += 1;
-                            }
-                        } else {
-                            if ch == '\n' {
-                                line += 1;
-                            }
-                            value.push(ch);
-                            i += ch.len_utf8();
-                        }
-                    }
-                }
-                if !closed {
-                    return Err(format!(
-                        "Unclosed quoted field in record {}",
-                        records.len() + 1
-                    ));
-                }
-                if i < bytes.len() && ![delim as u8, b'\r', b'\n'].contains(&bytes[i]) {
-                    return Err(format!(
-                        "Unexpected character after quoted field in record {}",
-                        records.len() + 1
-                    ));
-                }
-            } else {
-                // A quote inside a field that does not start with one is part of its value, as
-                // a spreadsheet reads `55" screen` or `a, "b"` (a space before the quote).
-                // Delimiters are ASCII, so the field is one slice of `source` and one copy of
-                // its exact size, rather than a character at a time.
-                let rel = memchr::memchr3(delim as u8, b'\r', b'\n', &bytes[i..])
-                    .unwrap_or(bytes.len() - i);
-                let slice = &source[i..i + rel];
-                stray_quote |= memchr::memchr(b'"', slice.as_bytes()).is_some();
-                value = slice.to_owned();
-                i += rel;
-            }
-            fields.push(start..i);
-            cells.push(value);
-            if bytes.get(i) == Some(&(delim as u8)) {
-                i += 1;
-                // A delimiter at EOF still introduces a final empty field.
-                if i == bytes.len() {
-                    fields.push(i..i);
-                    cells.push(String::new());
-                } else {
-                    continue;
-                }
-            }
+            let mut cells = Vec::with_capacity(width);
+            let read = read_record(&source, delim, &mut i, &mut line, |_, value| {
+                cells.push(value);
+            });
+            let stray_quote = read.map_err(|e| format!("{e} in record {}", records.len() + 1))?;
+            // The records of a table are mostly as long as the one before.
+            width = cells.len();
             records.push(Record {
                 lines: start_line..line + 1,
-                cells: std::mem::take(&mut cells),
-                fields: std::mem::take(&mut fields),
-                stray_quote: std::mem::take(&mut stray_quote),
+                cells,
+                start,
+                stray_quote,
             });
-            if bytes.get(i) == Some(&b'\r') {
-                i += 1;
-                if bytes.get(i) == Some(&b'\n') {
-                    i += 1;
-                }
-            } else if bytes.get(i) == Some(&b'\n') {
-                i += 1;
-            }
             line += 1;
             start_line = line;
         }
@@ -309,16 +313,32 @@ impl Table {
         })
     }
 
+    /// The byte spans of the fields of a record, quotes included. A blank row that only the
+    /// merges of a worksheet reach has none.
+    fn fields(&self, record: &Record) -> Vec<std::ops::Range<usize>> {
+        let mut fields = Vec::with_capacity(record.cells.len());
+        if !record.cells.is_empty() {
+            let (mut at, mut line) = (record.start, 0);
+            // It was read without an error when the table was.
+            let _ = read_record(&self.source, self.delim, &mut at, &mut line, |span, _| {
+                fields.push(span);
+            });
+        }
+        fields
+    }
+
     /// Applies merge geometry to table values while retaining the original source and spans.
     pub fn with_spreadsheet_merges(mut self, merges: &super::extract::TableMerges) -> Self {
         self.add_merge_rows(merges);
         if merges.is_empty() {
             return self;
         }
-        for (index, record) in self.records.iter_mut().enumerate() {
-            if record.cells.is_empty() || !merges.covers_row(index) {
+        for index in 0..self.records.len() {
+            if self.records[index].cells.is_empty() || !merges.covers_row(index) {
                 continue;
             }
+            let fields = self.fields(&self.records[index]);
+            let record = &mut self.records[index];
             let mut cleared = false;
             for (column, cell) in record.cells.iter_mut().enumerate() {
                 if !cell.is_empty()
@@ -329,7 +349,7 @@ impl Table {
                         })
                 {
                     cell.clear();
-                    self.covered_fields.push(record.fields[column].clone());
+                    self.covered_fields.push(fields[column].clone());
                     cleared = true;
                 }
             }
@@ -337,9 +357,8 @@ impl Table {
                 while record.cells.len() > 1 && record.cells.last().is_some_and(String::is_empty) {
                     record.cells.pop();
                 }
-                if record.cells.len() < record.fields.len() {
-                    let tail = record.fields[record.cells.len()].start - 1
-                        ..record.fields.last().unwrap().end;
+                if record.cells.len() < fields.len() {
+                    let tail = fields[record.cells.len()].start - 1..fields.last().unwrap().end;
                     let keep = self
                         .covered_fields
                         .partition_point(|field| field.end <= tail.start);
@@ -369,7 +388,7 @@ impl Table {
             records.resize_with(range.end, || Record {
                 lines: line..line,
                 cells: Vec::new(),
-                fields: Vec::new(),
+                start: 0,
                 stray_quote: false,
             });
         }
@@ -396,11 +415,12 @@ impl Table {
     ) -> Result<String, String> {
         let record = self.records.get(record).ok_or("Record no longer exists")?;
         // A record shorter than the table is made long enough for the cells set past its end.
-        let end = record.fields.last().ok_or("Column no longer exists")?.end;
+        let fields = self.fields(record);
+        let end = fields.last().ok_or("Column no longer exists")?.end;
         let mut added: Vec<&str> = Vec::new();
         for &(column, value) in cells {
-            if column >= record.fields.len() {
-                let at = column - record.fields.len();
+            if column >= fields.len() {
+                let at = column - fields.len();
                 if added.len() <= at {
                     added.resize(at + 1, "");
                 }
@@ -409,8 +429,8 @@ impl Table {
         }
         let mut spans = cells
             .iter()
-            .filter(|&&(column, _)| column < record.fields.len())
-            .map(|&(column, value)| (record.fields[column].clone(), value))
+            .filter(|&&(column, _)| column < fields.len())
+            .map(|&(column, value)| (fields[column].clone(), value))
             .collect::<Vec<_>>();
         // Last first, so the spans before stay where they are.
         spans.sort_unstable_by_key(|(span, _)| std::cmp::Reverse(span.start));
@@ -533,7 +553,7 @@ impl Table {
         self.records
             .iter()
             .filter(|r| r.stray_quote)
-            .filter_map(|r| Some(&self.source[r.fields.first()?.start..r.fields.last()?.end]))
+            .filter_map(|r| Some(&self.source[r.start..self.fields(r).last()?.end]))
             .collect()
     }
 
@@ -695,21 +715,21 @@ mod record_tests {
 
     #[test]
     fn a_csv_delimiter_is_read_from_its_first_line() {
-        let lines = |s: &str| s.lines().map(str::to_string).collect::<Vec<_>>();
-        assert_eq!(sniff_csv(&lines("a,b\n1,2")), ',');
-        assert_eq!(sniff_csv(&lines("a;b;c\n1,5;2;3")), ';');
-        assert_eq!(sniff_csv(&lines("\"x;y\",b\n")), ',');
-        assert_eq!(sniff_csv(&lines("a\tb\n")), '\t');
-        assert_eq!(sniff_csv(&lines("sep=|\na|b\n")), '|');
-        assert_eq!(sniff_csv(&lines("\nonly\n")), ',');
+        let lines = |s: &'static str| crate::core::text::lines(s).map(|(line, _)| line);
+        assert_eq!(sniff_csv(lines("a,b\n1,2")), ',');
+        assert_eq!(sniff_csv(lines("a;b;c\n1,5;2;3")), ';');
+        assert_eq!(sniff_csv(lines("\"x;y\",b\n")), ',');
+        assert_eq!(sniff_csv(lines("a\tb\n")), '\t');
+        assert_eq!(sniff_csv(lines("sep=|\na|b\n")), '|');
+        assert_eq!(sniff_csv(lines("\nonly\n")), ',');
         // A comma in a column name of a file separated by semicolons.
-        assert_eq!(sniff_csv(&lines("id;Amount, EUR\n1;5\n2;6")), ';');
+        assert_eq!(sniff_csv(lines("id;Amount, EUR\n1;5\n2;6")), ';');
         // Decimal commas in the values of a semicolon file.
-        assert_eq!(sniff_csv(&lines("a;b;c\n1,5;2;3\n4;5,5;6")), ';');
+        assert_eq!(sniff_csv(lines("a;b;c\n1,5;2;3\n4;5,5;6")), ';');
         // A semicolon in a value of a comma file.
-        assert_eq!(sniff_csv(&lines("a,b\nx;y,1\nz,2")), ',');
-        assert_eq!(sniff_csv(&lines("a|b|c\n1|2|3")), '|');
-        assert_eq!(sniff_csv(&lines("sep=\t\na\tb")), '\t');
+        assert_eq!(sniff_csv(lines("a,b\nx;y,1\nz,2")), ',');
+        assert_eq!(sniff_csv(lines("a|b|c\n1|2|3")), '|');
+        assert_eq!(sniff_csv(lines("sep=\t\na\tb")), '\t');
     }
 
     #[test]
@@ -785,6 +805,24 @@ mod record_tests {
             "a,\"b\"\nnext"
         );
     }
+    #[test]
+    fn the_fields_of_a_record_are_found_again_where_they_were_read() {
+        let source = "a,\"b\r\nb\rb\nb\",\"c\"\"c\"\r\n\r1,x\"y,\n世界,\"\",2";
+        let table = Table::parse(source.into(), ',').unwrap();
+        let fields = |r: usize| -> Vec<&str> {
+            let spans = table.fields(&table.records[r]);
+            spans.into_iter().map(|s| &source[s]).collect()
+        };
+        assert_eq!(fields(0), ["a", "\"b\r\nb\rb\nb\"", "\"c\"\"c\""]);
+        assert_eq!(fields(1), [""]);
+        assert_eq!(fields(2), ["1", "x\"y", ""]);
+        assert_eq!(fields(3), ["世界", "\"\"", "2"]);
+        let lines: Vec<_> = table.records.iter().map(|r| r.lines.clone()).collect();
+        assert_eq!(lines, [0..4, 4..5, 5..6, 6..7]);
+        assert_eq!(table.records[0].cells[2], "c\"c");
+        assert_eq!(table.stray_quote_records(), ["1,x\"y,"].into());
+    }
+
     #[test]
     fn empty_fields_eof_and_malformed_records() {
         for (source, expected) in [

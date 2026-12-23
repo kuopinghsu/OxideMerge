@@ -1,0 +1,35 @@
+// Checks a change request against the policy of the branch it is for. OxideMerge has to be in the
+// PATH of the agent, and the policy in the folder `policy`.
+pipeline {
+    agent { label 'linux' }
+    options {
+        timeout(time: 10, unit: 'MINUTES')
+    }
+    stages {
+        stage('Policy') {
+            when { changeRequest() }
+            steps {
+                // From the target branch, so that a change cannot alter what it is checked against.
+                // 0 is met, 1 is not met, 2 is an error and 3 is not evaluated: only 0 lets the
+                // step pass.
+                sh '''
+                    set -eu
+                    rm -rf target-policy policy.xml
+                    mkdir target-policy
+                    git fetch --no-tags origin "$CHANGE_TARGET"
+                    git archive FETCH_HEAD policy | tar -x -C target-policy
+                    base=$(git merge-base FETCH_HEAD HEAD)
+                    oxidemerge --check-policy target-policy/policy/release.policy.json \
+                        --baseline-left "git:$base:." --baseline-right git:HEAD:. \
+                        --report policy.xml > policy.json
+
+                '''
+            }
+            post {
+                always {
+                    junit testResults: 'policy.xml', allowEmptyResults: false
+                }
+            }
+        }
+    }
+}

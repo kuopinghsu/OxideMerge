@@ -1,10 +1,43 @@
 //! The system's file dialogs, which tests never open.
 
-use std::path::PathBuf;
+use crate::i18n::tr;
+use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 thread_local! {
     static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SAVE_AS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The file that the next dialog of this thread that asks where to save is answered with.
+#[cfg(test)]
+pub fn answer_save(path: &Path) {
+    SAVE_AS.with(|answer| *answer.borrow_mut() = Some(path.to_path_buf()));
+}
+
+/// Where the result of a three-way merge goes instead of over its base, `input`: a file beside
+/// it by default.
+pub fn ask_result(input: Option<&Path>) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title(tr("merge.save_result_as"));
+    if let Some(path) = input {
+        if let Some(dir) = path.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog = dialog.set_file_name(merged_name(path));
+    }
+    dialog.ask_save()
+}
+
+/// The name offered for a merge result kept apart from its inputs: `name.merged.ext`.
+fn merged_name(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "result".into());
+    match path.extension() {
+        Some(ext) => format!("{stem}.merged.{}", ext.to_string_lossy()),
+        None => format!("{stem}.merged"),
+    }
 }
 
 /// How many file dialogs this thread has asked for, which tests check: none opens.
@@ -37,6 +70,9 @@ pub trait Ask {
 impl Ask for rfd::FileDialog {
     fn ask_save(self) -> Option<PathBuf> {
         if !opens() {
+            #[cfg(test)]
+            return SAVE_AS.with(|answer| answer.borrow_mut().take());
+            #[cfg(not(test))]
             return None;
         }
         self.save_file()

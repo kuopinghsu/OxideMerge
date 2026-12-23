@@ -336,6 +336,20 @@ pub fn prints_of_digests(path: &str, sides: &[Option<String>], options: &DiffOpt
         content: analysis::identity(&(sides, options, converter.map(|c| c.key()))),
     }
 }
+/// The identity of one change of a text file: its lines on each side with the two around them, and
+/// the compare options. A decision on it holds for as long as there is a change with it.
+pub fn hunk_id(panes: &[&[String]], block: &super::diff::Block, options: &DiffOptions) -> String {
+    let context: Vec<_> = panes
+        .iter()
+        .zip(&block.ranges)
+        .map(|(lines, r)| {
+            let start = r.start.saturating_sub(2);
+            let end = (r.end + 2).min(lines.len());
+            (&lines[start..end], &lines[r.clone()])
+        })
+        .collect();
+    analysis::identity(&(context, options))
+}
 /// Opt-in additive annotation: comparison tables and CSV columns retain their old shape.
 /// HTML and slideshow get aggregate progress only (no decision entries or reviewer names).
 pub fn annotate_report(

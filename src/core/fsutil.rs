@@ -384,7 +384,7 @@ pub(crate) fn compose(s: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// `s` in Unicode's decomposed form (NFD).
-fn decompose(s: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn decompose(s: &str) -> std::borrow::Cow<'_, str> {
     if s.is_ascii() {
         return std::borrow::Cow::Borrowed(s);
     }
@@ -826,8 +826,31 @@ pub fn write_atomic_with_backup_warning(
     bytes: &[u8],
     backup: bool,
 ) -> Result<Option<std::io::Error>> {
+    write_atomic_by(path, &mut |out| out.write_all(bytes), backup)
+}
+
+/// Writes what `write` gives, as [`write_atomic_with`] without a backup, for contents that are
+/// too large to hold.
+pub fn write_atomic_stream(
+    path: &Path,
+    mut write: impl FnMut(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
+    let mut write = |file: &mut std::fs::File| {
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
+        write(&mut out).map_err(std::io::Error::other)?;
+        out.flush()
+    };
+    write_atomic_by(path, &mut write, false)?.map_or(Ok(()), |e| Err(e.into()))
+}
+
+/// Writes the contents of a file to be.
+type Contents<'a> = &'a mut dyn FnMut(&mut std::fs::File) -> std::io::Result<()>;
+
+fn write_atomic_by(path: &Path, write: Contents, backup: bool) -> Result<Option<std::io::Error>> {
     if is_special(path) {
-        std::fs::write(path, bytes).with_context(|| writing(path))?;
+        std::fs::File::create(path)
+            .and_then(|mut file| write(&mut file))
+            .with_context(|| writing(path))?;
         return Ok(None);
     }
     let target = match std::fs::symlink_metadata(path) {
@@ -848,7 +871,7 @@ pub fn write_atomic_with_backup_warning(
     write_staged_with_backup(
         &target,
         dir,
-        bytes,
+        write,
         old.as_ref(),
         true,
         backs_up(&target, backup),
@@ -921,13 +944,14 @@ fn write_staged(
     old: Option<&std::fs::Metadata>,
     ordinary_file: bool,
 ) -> std::io::Result<()> {
-    write_staged_with_backup(target, dir, bytes, old, ordinary_file, false).map(|_| ())
+    let mut write = |file: &mut std::fs::File| file.write_all(bytes);
+    write_staged_with_backup(target, dir, &mut write, old, ordinary_file, false).map(|_| ())
 }
 
 fn write_staged_with_backup(
     target: &Path,
     dir: &Path,
-    bytes: &[u8],
+    write: Contents,
     old: Option<&std::fs::Metadata>,
     ordinary_file: bool,
     backup: bool,
@@ -946,7 +970,7 @@ fn write_staged_with_backup(
     if old.is_some() {
         protect_windows_stage(target, tmp.path())?;
     }
-    tmp.write_all(bytes)?;
+    write(tmp.as_file_mut())?;
     if old.is_none() {
         tmp.as_file().sync_all()?;
         return tmp

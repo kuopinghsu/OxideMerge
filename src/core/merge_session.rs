@@ -10,6 +10,8 @@
 //! a draft, or by another program) no longer counts.
 
 use super::fsutil::hex;
+use super::semantic::profile::SchemaRule;
+use super::semantic::schema::{self, SchemaReport, Status};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -153,6 +155,8 @@ pub enum Blocker {
     StaleInputs(Vec<PathBuf>),
     /// The result does not parse as the format of its file.
     InvalidSyntax { format: &'static str, error: String },
+    /// The result does not meet the schema it has to, or could not be checked against it.
+    Schema { status: Status, error: String },
 }
 
 /// Whether `lines` hold a conflict marker block: a `<<<<<<<` line and a `>>>>>>>` line after
@@ -162,20 +166,73 @@ pub fn has_markers(lines: &[String]) -> bool {
     start.is_some_and(|s| lines[s + 1..].iter().any(|l| l.starts_with(">>>>>>>")))
 }
 
-/// What keeps a result written to `dest` from being finalized: [`blockers`], and a result
-/// that does not parse as the structured format `dest` names.
+/// What keeps a result written to `dest` from being finalized: [`blockers`], a result that
+/// does not parse as the structured format `dest` names, and one that does not meet `schema`
+/// when that is required.
 pub fn blockers_for(
     conflicts: usize,
     lines: &[String],
     text: &str,
     dest: Option<&Path>,
     sources: &Sources,
+    schema: Option<&SchemaRule>,
 ) -> Vec<Blocker> {
+    // An advisory schema keeps nothing back: it is left to Verify result.
+    let schema = schema.filter(|rule| rule.required);
     let mut out = blockers(conflicts, lines, sources);
-    if let Syntax::Invalid { format, error } = check_syntax(syntax_path(dest, sources), text) {
-        out.push(Blocker::InvalidSyntax { format, error });
-    }
+    let path = syntax_path(dest, sources);
+    content_blockers(
+        &check_syntax(path, text),
+        check_schema(schema, path, text).as_ref(),
+        &mut out,
+    );
     out
+}
+
+fn content_blockers(syntax: &Syntax, schema: Option<&SchemaReport>, out: &mut Vec<Blocker>) {
+    if let Syntax::Invalid { format, error } = syntax {
+        // The schema cannot be checked either then, for the same reason.
+        out.push(Blocker::InvalidSyntax {
+            format,
+            error: error.clone(),
+        });
+        return;
+    }
+    let Some(report) = schema.filter(|report| report.schema.required) else {
+        return;
+    };
+    let failed = report.files.iter().find_map(|f| f.validation.first());
+    if let Some(error) = failed {
+        out.push(Blocker::Schema {
+            status: report.status(),
+            error,
+        });
+    }
+}
+
+/// What `schema` says of a result: nothing when there is none, or for a file that is not JSON,
+/// YAML or TOML. `path` names the format, if the rule does not.
+pub fn check_schema(
+    schema: Option<&SchemaRule>,
+    path: Option<&Path>,
+    text: &str,
+) -> Option<SchemaReport> {
+    use super::semantic::Format;
+    let rule = schema?;
+    let named = || match path.and_then(format_of)? {
+        "json" => Some(Format::Json),
+        "toml" => Some(Format::Toml),
+        "yaml" => Some(Format::Yaml),
+        _ => None,
+    };
+    let format = rule.format.or_else(named)?;
+    let text = text.trim_start_matches('\u{feff}');
+    // Comments are allowed as in the check of the syntax; what is left stays on its line.
+    let plain = (format == Format::Json
+        && serde_json::from_str::<serde::de::IgnoredAny>(text).is_err())
+    .then(|| without_json_comments(text));
+    let text = plain.as_deref().unwrap_or(text);
+    Some(schema::check(rule, &[("result", text)], format))
 }
 
 /// What keeps a result from being finalized: none when it may be.
@@ -312,15 +369,13 @@ pub fn format_of(path: &Path) -> Option<&'static str> {
 /// Path whose extension names the format to check: the destination when it has one, otherwise
 /// an input (Perforce writes the result as `tmp.…` / `t…t…t….tmp`).
 fn syntax_path<'a>(dest: Option<&'a Path>, sources: &'a Sources) -> Option<&'a Path> {
-    if dest.is_some_and(|p| format_of(p).is_some()) {
-        return dest;
-    }
-    sources
-        .inputs
-        .iter()
-        .find(|f| format_of(&f.path).is_some())
-        .map(|f| f.path.as_path())
-        .or(dest)
+    let inputs = sources.inputs.iter().map(|f| f.path.as_path());
+    naming_format(dest.into_iter().chain(inputs)).or(dest)
+}
+
+/// The first of `paths` whose extension names a structured format.
+pub fn naming_format<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<&'a Path> {
+    paths.into_iter().find(|path| format_of(path).is_some())
 }
 
 /// Whether `text` parses as the format its file's extension names: a check of syntax only.
@@ -487,6 +542,9 @@ pub struct Verification {
     #[serde(serialize_with = "blocker_names")]
     pub blockers: Vec<Blocker>,
     pub syntax: Syntax,
+    /// What the schema of the compare rules says of it, when they name one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<SchemaReport>,
     /// Changes of one side, or the same on both, that the result lacks. They do not keep it
     /// from being finalized: leaving them out can be meant.
     pub missing_changes: usize,
@@ -503,6 +561,11 @@ fn blocker_names<S: serde::Serializer>(b: &[Blocker], s: S) -> Result<S::Ok, S::
             Blocker::Markers => "conflict_markers".to_string(),
             Blocker::StaleInputs(p) => format!("stale_inputs:{}", p.len()),
             Blocker::InvalidSyntax { format, .. } => format!("invalid_syntax:{format}"),
+            Blocker::Schema { status, .. } => match status {
+                Status::NoSchema => "schema_unavailable".to_string(),
+                Status::Incomplete => "schema_check_incomplete".to_string(),
+                _ => "schema_not_met".to_string(),
+            },
         })?;
     }
     seq.end()
@@ -522,6 +585,10 @@ impl Verification {
     pub fn passed(&self) -> bool {
         self.blockers.is_empty()
             && self.missing_changes == 0
+            && self
+                .schema
+                .as_ref()
+                .is_none_or(|s| s.status() == Status::Valid)
             && !matches!(self.syntax, Syntax::Invalid { .. })
     }
 }
@@ -534,10 +601,17 @@ pub fn verify(
     text: &str,
     destination: Option<&Path>,
     sources: &Sources,
+    schema: Option<&SchemaRule>,
 ) -> Verification {
+    let path = syntax_path(destination, sources);
+    let syntax = check_syntax(path, text);
+    let schema = check_schema(schema, path, text);
+    let mut blockers = blockers(conflicts, lines, sources);
+    content_blockers(&syntax, schema.as_ref(), &mut blockers);
     Verification {
-        blockers: blockers_for(conflicts, lines, text, destination, sources),
-        syntax: check_syntax(syntax_path(destination, sources), text),
+        blockers,
+        syntax,
+        schema,
         missing_changes: 0,
         digest: hex(&sha256(bytes)),
     }
@@ -590,8 +664,20 @@ pub struct EvidenceOf<'a> {
     pub redact: bool,
 }
 
-/// The evidence report of a merge. With `redact`, every path is reduced to its file name.
-pub fn evidence(of: EvidenceOf) -> Evidence {
+/// The evidence report of a merge. With `redact`, every path is reduced to its file name, and
+/// what a schema says of a value, which may quote it, is left out.
+pub fn evidence(mut of: EvidenceOf) -> Evidence {
+    if let (true, Some(report)) = (of.redact, &mut of.verification.schema) {
+        report.schema.file = report.schema.file.file_name().unwrap_or_default().into();
+        for file in &mut report.files {
+            for finding in &mut file.validation.findings {
+                finding.message = "(hidden)".into();
+            }
+            for why in &mut file.validation.not_checked {
+                *why = "(hidden)".into();
+            }
+        }
+    }
     let show = |p: &Path| {
         if of.redact {
             p.file_name()
@@ -878,15 +964,15 @@ mod tests {
         let sources = Sources::default();
         let dest = std::path::PathBuf::from("settings.json");
         let ok = "{\"a\": 1}";
-        assert!(blockers_for(0, &lines(ok), ok, Some(&dest), &sources).is_empty());
+        assert!(blockers_for(0, &lines(ok), ok, Some(&dest), &sources, None).is_empty());
         let bad = "{\"a\": 1,, }";
         assert!(matches!(
-            blockers_for(0, &lines(bad), bad, Some(&dest), &sources)[..],
+            blockers_for(0, &lines(bad), bad, Some(&dest), &sources, None)[..],
             [Blocker::InvalidSyntax { format: "json", .. }]
         ));
         // a format not checked here is not held back
         let other = std::path::PathBuf::from("notes.txt");
-        assert!(blockers_for(0, &lines(bad), bad, Some(&other), &sources).is_empty());
+        assert!(blockers_for(0, &lines(bad), bad, Some(&other), &sources, None).is_empty());
         // Perforce writes the result as a temp name: the workspace file's extension is used
         let yours = std::path::PathBuf::from("depot/settings.json");
         let p4_out = std::path::PathBuf::from("tmp.1234.0xabc.90");
@@ -896,7 +982,7 @@ mod tests {
             Path::new("t4t5t6.tmp"),
         ]);
         assert!(matches!(
-            blockers_for(0, &lines(bad), bad, Some(&p4_out), &sources)[..],
+            blockers_for(0, &lines(bad), bad, Some(&p4_out), &sources, None)[..],
             [Blocker::InvalidSyntax { format: "json", .. }]
         ));
     }
@@ -911,7 +997,7 @@ mod tests {
         let sources = Sources::capture([l.as_path(), b.as_path(), r.as_path()]);
         let text = "{\"merged\": true}";
         let lines = vec![text.to_string()];
-        let v = verify(0, &lines, text.as_bytes(), text, Some(&b), &sources);
+        let v = verify(0, &lines, text.as_bytes(), text, Some(&b), &sources, None);
         assert!(v.passed());
         let e = evidence(EvidenceOf {
             phase: Phase::Resolved,
@@ -965,5 +1051,104 @@ mod tests {
         std::fs::write(&out, "<<<<<<<\n>>>>>>>\n").unwrap();
         record_save(&out, false);
         assert_eq!(external_exit_code(&out), 1);
+    }
+
+    /// A result that parses may still not be what its schema asks for.
+    #[test]
+    fn a_required_schema_keeps_a_result_from_being_finalized() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.json");
+        std::fs::write(&file, r#"{"required":["port"]}"#).unwrap();
+        let sources = Sources::default();
+        let dest = dir.path().join("out.json");
+        let rule = |required| SchemaRule {
+            format: None,
+            file: file.clone(),
+            required,
+        };
+        let check = |text: &str, dest: &Path, required| {
+            let lines: Vec<String> = text.lines().map(String::from).collect();
+            let rule = rule(required);
+            let blockers = blockers_for(0, &lines, text, Some(dest), &sources, Some(&rule));
+            let bytes = text.as_bytes();
+            let v = verify(0, &lines, bytes, text, Some(dest), &sources, Some(&rule));
+            assert_eq!(blockers, v.blockers);
+            v
+        };
+        // Comments are allowed, as in the check of the syntax.
+        let good = check("{\n// a\n\"port\": 1,}\n", &dest, true);
+        assert!(good.passed() && !good.failed(), "{good:?}");
+        let bad = check("{}", &dest, true);
+        assert!(
+            matches!(&bad.blockers[..], [Blocker::Schema { status: Status::Invalid, error }] if error.contains("missing port"))
+        );
+        assert!(bad.failed() && !bad.passed());
+        let json = serde_json::to_string(&bad).unwrap();
+        assert!(json.contains("schema_not_met"), "{json}");
+        // An advisory one is told of and keeps nothing back.
+        let told = check("{}", &dest, false);
+        assert!(told.blockers.is_empty() && !told.failed() && !told.passed());
+        // The syntax alone is named where that is what is wrong.
+        let broken = check("{", &dest, true);
+        assert!(matches!(
+            broken.blockers[..],
+            [Blocker::InvalidSyntax { .. }]
+        ));
+        // Other files have no schema.
+        let text = check("{}", &dir.path().join("out.txt"), true);
+        assert!(text.passed() && text.schema.is_none());
+        let xml = check("<a/>", &dir.path().join("out.xml"), true);
+        assert!(xml.passed() && xml.schema.is_none());
+        // What cannot be checked is not taken as met.
+        std::fs::write(&file, r#"{"$ref":"https://example.com/s"}"#).unwrap();
+        let part = check("{}", &dest, true);
+        let json = serde_json::to_string(&part).unwrap();
+        assert!(json.contains("schema_check_incomplete"), "{json}");
+        std::fs::remove_file(&file).unwrap();
+        let gone = check("{}", &dest, true);
+        let json = serde_json::to_string(&gone).unwrap();
+        assert!(json.contains("schema_unavailable"), "{json}");
+    }
+
+    /// A report without paths names no folder, and none of the values that a schema refused.
+    #[test]
+    fn redacted_evidence_hides_what_a_schema_says_of_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.json");
+        let schema = SchemaRule {
+            format: None,
+            file,
+            required: false,
+        };
+        let sources = Sources::default();
+        let text = r#"{"key":"hunter2-secret","other":1}"#;
+        std::fs::write(&schema.file, r#"{"properties":{"key":{"const":"x"}}}"#).unwrap();
+        let dest = dir.path().join("out.json");
+        let report = |redact| {
+            let lines = [text.to_owned()];
+            let v = verify(
+                0,
+                &lines,
+                text.as_bytes(),
+                text,
+                Some(&dest),
+                &sources,
+                Some(&schema),
+            );
+            serde_json::to_string(&evidence(EvidenceOf {
+                phase: Phase::Resolved,
+                sources: &sources,
+                destination: Some(&dest),
+                progress: Progress::default(),
+                verification: v,
+                redact,
+            }))
+            .unwrap()
+        };
+        assert!(report(false).contains("hunter2"));
+        let hidden = report(true);
+        let folder = dir.path().file_name().unwrap().to_str().unwrap();
+        assert!(!hidden.contains("hunter2") && !hidden.contains(folder));
+        assert!(hidden.contains("s.json") && hidden.contains("(hidden)"));
     }
 }

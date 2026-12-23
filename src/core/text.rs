@@ -296,6 +296,13 @@ pub fn join_lines(lines: &[String], eol: Eol, final_newline: bool) -> String {
     s
 }
 
+/// The first line, from 0, that is a marker of a merge conflict, whichever line ends are used.
+pub fn conflict_marker(text: &str) -> Option<usize> {
+    text.split('\n')
+        .flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'))
+        .position(|line| line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>"))
+}
+
 /// Heuristic binary detection (NUL bytes in the first 8 KiB, unless UTF-16 with BOM).
 pub fn looks_binary(bytes: &[u8]) -> bool {
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
@@ -414,7 +421,7 @@ impl<'a> Iterator for Lines<'a> {
 }
 
 /// Counts the line terminators of a text.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct EolCounts {
     crlf: usize,
     lf: usize,
@@ -450,6 +457,11 @@ impl EolCounts {
         } else {
             Some(Eol::Cr)
         }
+    }
+
+    /// Whether some lines end with CR alone.
+    pub fn lone_cr(&self) -> bool {
+        self.cr > 0
     }
 
     pub fn mixed(&self) -> bool {
@@ -507,6 +519,19 @@ pub fn load_doc(path: &Path, forced: Option<TextEncoding>) -> Result<TextDoc> {
     let doc = doc_from_bytes(Some(path.to_path_buf()), &bytes, forced);
     perf.set("lines", doc.lines.len());
     Ok(doc)
+}
+
+/// The text of a file as [`load_doc`] reads it, for what does not need its lines apart. The bytes
+/// of a file in UTF-8 become the text, so that it is not held twice.
+pub fn read_text(path: &Path) -> Result<String> {
+    let mut bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    super::cancel::check();
+    let mark = match decode_cow(&bytes, None).0 {
+        std::borrow::Cow::Owned(text) => return Ok(text),
+        std::borrow::Cow::Borrowed(text) => bytes.len() - text.len(),
+    };
+    bytes.drain(..mark);
+    Ok(String::from_utf8(bytes)?)
 }
 
 /// Read valid UTF-8 incrementally without retaining a second whole-file byte buffer.
@@ -651,6 +676,37 @@ pub fn detect_kind(path: &Path) -> FileKind {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_text_of_a_file_is_that_of_its_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let utf16: Vec<u8> = "\u{feff}a,世\r\nb"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for (n, bytes) in [
+            &b""[..],
+            b"\xef\xbb\xbf",
+            b"\xef\xbb\xbfa,b\r\n1,2\r3,4\n",
+            "a,世界\n1,2".as_bytes(),
+            b"caf\xe9,na\xefve\n1,2\n",
+            b"\xff\xfe",
+            &utf16,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(format!("{n}.csv"));
+            std::fs::write(&path, bytes).unwrap();
+            let doc = super::load_doc(&path, None).unwrap();
+            let text = super::read_text(&path).unwrap();
+            assert_eq!(text, crate::core::table::source(&doc), "{bytes:?}");
+            assert_eq!(
+                crate::core::table::text_delimiter(&path, &text),
+                crate::core::table::file_delimiter(&doc)
+            );
+        }
+    }
+
     #[test]
     fn counted_lines_match_the_lines_of_the_document() {
         let mut cases: Vec<Vec<u8>> = [

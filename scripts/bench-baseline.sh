@@ -52,6 +52,40 @@ meta=$out/host-$stamp.txt
 runs=${runs:-${OXIDEMERGE_BENCH_RUNS:-5}}
 warmup=${warmup:-${OXIDEMERGE_BENCH_WARMUP:-1}}
 
+# Prints the file system and the kind of disk of the current folder, or "unknown" for what the
+# system does not tell.
+storage() {
+  local fs="" disk="" device info drive
+  case "$(uname -s)" in
+    Darwin)
+      device=$(df -P . | awk 'NR == 2 { print $1 }')
+      info=$(diskutil info "$device" 2>/dev/null || true)
+      fs=$(sed -n 's/^ *File System Personality: *//p' <<<"$info")
+      disk=$(sed -n 's/^ *Protocol: *//p' <<<"$info")
+      case "$(sed -n 's/^ *Solid State: *//p' <<<"$info")" in
+        Yes*) disk="${disk:+$disk, }solid state" ;;
+        No*) disk="${disk:+$disk, }rotating" ;;
+      esac
+      ;;
+    Linux)
+      device=$(df -P . | awk 'NR == 2 { print $1 }')
+      fs=$(df -PT . 2>/dev/null | awk 'NR == 2 { print $2 }')
+      # The first line is the device itself, or the disk that it lies on where it tells more.
+      disk=$(lsblk -nso TRAN,ROTA "$device" 2>/dev/null | awk '
+        NF == 2 { transport = $1 }
+        { rotating = $NF }
+        END { if (NR) print (transport ? transport ", " : "") (rotating ? "rotating" : "solid state") }' || true)
+      ;;
+    MINGW* | MSYS* | CYGWIN*)
+      drive=$(cygpath -w . 2>/dev/null | cut -c1)
+      fs=$(powershell.exe -NoProfile -Command "(Get-Volume -DriveLetter '$drive').FileSystemType" 2>/dev/null | tr -d '\r' || true)
+      disk=$(powershell.exe -NoProfile -Command "\$d = Get-Partition -DriveLetter '$drive' | Get-Disk; \$p = Get-PhysicalDisk | Where-Object DeviceId -eq \$d.Number; \"\$(\$d.BusType), \$(\$p.MediaType)\"" 2>/dev/null | tr -d '\r' || true)
+      ;;
+  esac
+  echo "filesystem=${fs:-unknown}"
+  echo "storage=${disk:-unknown}"
+}
+
 {
   echo "timestamp_utc=$stamp"
   echo "hostname=$(uname -n 2>/dev/null || echo unknown)"
@@ -64,6 +98,7 @@ warmup=${warmup:-${OXIDEMERGE_BENCH_WARMUP:-1}}
     . /etc/os-release
     echo "distro=${PRETTY_NAME:-$NAME}"
   fi
+  storage
   echo "rustc=$(rustc --version 2>/dev/null || echo missing)"
   echo "cargo=$(cargo --version 2>/dev/null || echo missing)"
   echo "commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)"

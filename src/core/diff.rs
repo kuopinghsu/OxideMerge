@@ -69,6 +69,10 @@ pub struct DiffOptions {
     /// count as differences.
     pub block_filters_enabled: bool,
     pub block_filters: Vec<(String, String)>,
+    /// How the semantic comparison of a structured file treats some of its paths. Left out
+    /// without one, for the reason above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<Box<super::semantic::profile::Profile>>,
 }
 
 fn is_on(value: &bool) -> bool {
@@ -99,6 +103,7 @@ impl Default for DiffOptions {
             numeric_tolerance: 0.001,
             block_filters_enabled: false,
             block_filters: Vec::new(),
+            semantic: None,
         }
     }
 }
@@ -119,7 +124,7 @@ fn number_re() -> &'static Regex {
 
 /// The numbers in `s`, leaving out digits that are part of a word or a dotted version such as
 /// `v1.2` or `1.2.3`.
-fn numbers(s: &str) -> impl Iterator<Item = regex::Match<'_>> {
+pub(crate) fn numbers(s: &str) -> impl Iterator<Item = regex::Match<'_>> {
     number_re().find_iter(s).filter(move |m| {
         let before = s[..m.start()].chars().next_back();
         let after = s[m.end()..].chars().next();
@@ -184,6 +189,11 @@ fn compile_subs(opts: &DiffOptions) -> Vec<(Regex, String)> {
 }
 
 impl Normalizer {
+    /// The rules for structured files, which are not for lines of text.
+    pub fn semantic(&self) -> Option<&super::semantic::profile::Profile> {
+        self.opts.semantic.as_deref()
+    }
+
     pub fn new(opts: &DiffOptions) -> Self {
         let line_res = if opts.line_filters_enabled {
             opts.line_filters
@@ -282,7 +292,7 @@ impl Normalizer {
         }
     }
 
-    fn borrows_keys(&self) -> bool {
+    pub(crate) fn borrows_keys(&self) -> bool {
         self.subs.is_empty()
             && !self.opts.ignore_numbers
             && self.opts.whitespace == WhitespaceMode::Compare
@@ -312,7 +322,7 @@ impl Normalizer {
     }
 
     /// Whether any line can be one that does not count as a difference on its own.
-    fn ignores_lines(&self) -> bool {
+    pub(crate) fn ignores_lines(&self) -> bool {
         self.opts.ignore_blank_lines || !self.line_res.is_empty()
     }
 

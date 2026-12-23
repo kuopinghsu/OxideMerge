@@ -3,10 +3,16 @@
 //! file into the other.
 use super::analysis;
 use anyhow::{bail, Result};
+use profile::{Order, Profile, Reached, Rules};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::Range;
+pub mod follow;
 pub mod json;
+mod keyed;
+pub mod patch;
+pub mod profile;
+pub mod schema;
 pub mod three_way;
 pub mod toml_doc;
 pub mod write;
@@ -54,13 +60,40 @@ pub enum ChangeKind {
     TypeChanged,
     Moved,
 }
-/// How array elements are paired between the two sides.
+/// How two files are compared.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Options {
     /// Pairs object elements of arrays by the value of this member instead of by position,
     /// when every element has a unique scalar value for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array_key: Option<String>,
+    /// Rules for some paths only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Box<Profile>>,
+}
+/// Why a difference does not count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IgnoredReason {
+    /// Its path is ignored.
+    Path,
+    /// The numbers are close enough.
+    Tolerance,
+    /// The order of the elements of this array does not count.
+    Order,
+}
+/// A difference that a rule of the profile leaves out of the changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ignored {
+    pub path: String,
+    pub kind: ChangeKind,
+    pub reason: IgnoredReason,
+    /// The path of the rule, as the profile has it.
+    pub rule: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SourceSpan {
@@ -87,7 +120,7 @@ pub struct Change {
     pub spans: [Option<SourceSpan>; 2],
     /// How the compared nodes were paired: `parser_exact` (by path alone), `array_key`,
     /// `reordered` (an exact reordering of the array) or `position` (arrays of different
-    /// lengths, compared by position).
+    /// lengths, compared by position), or `unordered` (an array whose order a profile ignores).
     pub confidence: String,
     /// Another reading of the same change is as likely: an element that may as well have
     /// stayed while others moved, an element that has duplicates, or a pairing by position
@@ -113,6 +146,18 @@ pub struct SemanticReport {
     /// Where the comparison fell back to a weaker pairing than asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Differences that the profile leaves out: files with some are not the same, though no
+    /// change counts. At most [`MAX_IGNORED`]; `ignored_count` has them all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<Ignored>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ignored_count: usize,
+    /// What the schema of the profile says of the files, when they were checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<schema::SchemaReport>,
+}
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 impl SemanticReport {
     pub fn identical(&self) -> bool {
@@ -245,12 +290,24 @@ const BY_PATH: Pairing = Pairing {
 };
 /// Notes kept at most in a report.
 const MAX_NOTES: usize = 20;
+/// Ignored differences listed at most in a report.
+pub const MAX_IGNORED: usize = 1000;
+/// Characters of a value that the list of ignored differences shows.
+const MAX_IGNORED_VALUE: usize = 200;
+/// Nodes visited at most to pair the elements of unordered arrays that are not the same.
+const MAX_PROBES: usize = 2_000_000;
 /// A comparison in progress: the changes found so far and what is left of the report budget.
 struct Walk<'a> {
     options: &'a Options,
+    rules: Rules,
     changes: Vec<Change>,
     notes: Vec<String>,
+    ignored: Vec<Ignored>,
+    ignored_count: usize,
     budget: usize,
+    /// Whether this only finds out if two nodes are equal, and stops at the first change.
+    probing: bool,
+    probes: usize,
 }
 impl Walk<'_> {
     /// Records a change between `a` at `at[0]` and `b` at `at[1]`, charged against the report
@@ -263,6 +320,9 @@ impl Walk<'_> {
         [a, b]: [Option<&Node>; 2],
         pairing: Pairing,
     ) -> Result<()> {
+        if self.probing {
+            bail!("not equal");
+        }
         let path = if b.is_some() { at[1] } else { at[0] };
         let cost = at[0].len()
             + at[1].len()
@@ -295,7 +355,14 @@ impl Walk<'_> {
         a: Option<&Node>,
         b: Option<&Node>,
         mut pairing: Pairing,
+        reached: [&Reached; 2],
     ) -> Result<()> {
+        if self.probing {
+            self.probes = self.probes.saturating_sub(1);
+            if self.probes == 0 {
+                bail!("too much to pair");
+            }
+        }
         if at.iter().any(|path| path.len() > 4096) {
             bail!("Semantic path exceeds 4 KiB; use Text view");
         }
@@ -306,7 +373,15 @@ impl Walk<'_> {
             (Some(_), None) => Some(ChangeKind::Removed),
             _ => None,
         };
+        if !self.rules.is_empty() && self.left_out(at, [a, b], &kind, reached) {
+            return Ok(());
+        }
         if let Some(kind) = kind {
+            for (node, reached) in [(a, reached[0]), (b, reached[1])] {
+                if let Some(node) = node {
+                    self.rules.visit(node, reached);
+                }
+            }
             return self.push(at, None, kind, [a, b], pairing);
         }
         let (Some(a), Some(b)) = (a, b) else {
@@ -314,18 +389,48 @@ impl Walk<'_> {
         };
         if a.kind == "array" {
             let (xs, ys) = (elements(a), elements(b));
-            match array_pairs(&xs, &ys, self.options) {
+            let rule = self.rules.array(&reached);
+            let rule = rule.map(|found| (found.rule.clone(), found.path.to_owned()));
+            let order = rule.as_ref().map_or(Order::Moves, |(rule, _)| rule.order);
+            let key = rule
+                .as_ref()
+                .and_then(|(rule, _)| rule.key.clone())
+                .or_else(|| self.options.array_key.clone())
+                .filter(|_| order != Order::Strict);
+            let keyed = key.as_deref().and_then(|key| keyed_pairs(&xs, &ys, key));
+            let pairs = match (order, keyed) {
+                (Order::Strict, _) => Pairs::Position,
+                (Order::Moves, Some(pairs)) => Pairs::Keyed(pairs),
+                (Order::Ignore, Some(pairs)) => Pairs::Unordered(pairs),
+                (Order::Moves, None) if xs.len() != ys.len() || xs.len() < 2 => Pairs::Position,
+                (Order::Moves, None) => reordered_pairs(&self.array_prints([&xs, &ys], reached)),
+                (Order::Ignore, None) => {
+                    let prints = self.array_prints([&xs, &ys], reached);
+                    Pairs::Unordered(self.set_pairs(&xs, &ys, &prints, reached))
+                }
+            };
+            match pairs {
                 Pairs::Keyed(pairs) => {
                     pairing.confidence = "array_key";
-                    return self.array(at, &xs, &ys, &pairs, pairing);
+                    return self.array(at, &xs, &ys, &pairs, pairing, reached);
                 }
                 Pairs::Reordered(pairs) => {
                     pairing.confidence = "reordered";
-                    return self.array(at, &xs, &ys, &pairs, pairing);
+                    return self.array(at, &xs, &ys, &pairs, pairing, reached);
+                }
+                Pairs::Unordered(mut pairs) => {
+                    pairing.confidence = "unordered";
+                    pairs.sort();
+                    if !pairs.is_sorted_by_key(|&(_, j)| j) {
+                        let rule = rule.map_or(String::new(), |(_, path)| path);
+                        let reason = IgnoredReason::Order;
+                        self.ignore(at, ChangeKind::Moved, reason, rule, [None, None]);
+                    }
+                    return self.array(at, &xs, &ys, &pairs, pairing, reached);
                 }
                 Pairs::Position => {
                     let records = || xs.iter().chain(&ys).any(|n| n.kind == "object");
-                    if let Some(key) = &self.options.array_key {
+                    if let Some(key) = &key {
                         if !xs.is_empty() && !ys.is_empty() && records() {
                             self.note(format!(
                                 "Array matching key {key:?} not used at {}: not every \
@@ -344,25 +449,265 @@ impl Walk<'_> {
                 }
             }
         }
-        for key in a
-            .children
-            .keys()
-            .chain(b.children.keys())
-            .collect::<std::collections::BTreeSet<_>>()
-        {
+        for keys in self.child_pairs(a, b, reached) {
+            let children = [a.children.get(&keys[0]), b.children.get(&keys[1])];
+            let below = self.below(reached, [&keys[0], &keys[1]], children);
             self.node(
-                [&format!("{}{key}", at[0]), &format!("{}{key}", at[1])],
-                a.children.get(key),
-                b.children.get(key),
+                [
+                    &format!("{}{}", at[0], keys[0]),
+                    &format!("{}{}", at[1], keys[1]),
+                ],
+                children[0],
+                children[1],
                 pairing,
+                [&below[0], &below[1]],
             )?;
         }
         Ok(())
     }
     fn note(&mut self, note: String) {
-        if self.notes.len() < MAX_NOTES {
+        if !self.probing && self.notes.len() < MAX_NOTES {
             self.notes.push(note);
         }
+    }
+    /// The keys of the children of two nodes that go together. XML children go by position, not
+    /// counting those that an ignored path leaves out: one more or less moves none of the rest.
+    fn child_pairs(&self, a: &Node, b: &Node, reached: [&Reached; 2]) -> Vec<[String; 2]> {
+        let keys: std::collections::BTreeSet<_> =
+            a.children.keys().chain(b.children.keys()).collect();
+        // Names, then places by number, so that `[10]` comes after `[9]`.
+        let mut keys: Vec<&String> = keys.into_iter().collect();
+        keys.sort_by_cached_key(|key| write::position(key).map(|(_, at)| at));
+        let positional = |key: &str| key.starts_with("/node()[");
+        if !self.rules.has_ignores() || !keys.iter().any(|key| positional(key)) {
+            return keys.into_iter().map(|k| [k.clone(), k.clone()]).collect();
+        }
+        let mut out: Vec<_> = keys
+            .iter()
+            .filter(|key| !positional(key))
+            .map(|key| [(*key).clone(), (*key).clone()])
+            .collect();
+        let sides = [(a, reached[0]), (b, reached[1])].map(|(node, reached)| {
+            let count = node.children.keys().filter(|key| positional(key)).count();
+            let places = (0..count).map(|n| format!("/node()[{n}]"));
+            let (out, kept): (Vec<_>, Vec<_>) = places.partition(|key| {
+                let child = &node.children[key];
+                self.rules
+                    .leaves_out(&self.rules.below(reached, key, child))
+            });
+            [kept, out]
+        });
+        for group in 0..2 {
+            let [xs, ys] = [&sides[0][group], &sides[1][group]];
+            for n in 0..xs.len().max(ys.len()) {
+                // Where one side has no more, its next place, after everything it has.
+                let end = |side: usize| {
+                    format!("/node()[{}]", sides[side][0].len() + sides[side][1].len())
+                };
+                let key = |side: usize, keys: &Vec<String>| {
+                    keys.get(n).cloned().unwrap_or_else(|| end(side))
+                };
+                out.push([key(0, xs), key(1, ys)]);
+            }
+        }
+        out
+    }
+    /// What the paths of the profile have reached one step down, on each side.
+    fn below(
+        &self,
+        reached: [&Reached; 2],
+        steps: [&str; 2],
+        nodes: [Option<&Node>; 2],
+    ) -> [Reached; 2] {
+        [0, 1].map(|side| match nodes[side] {
+            Some(node) if !self.rules.is_empty() => {
+                self.rules.below(reached[side], steps[side], node)
+            }
+            _ => Reached::new(),
+        })
+    }
+    /// Lists a difference that does not count.
+    fn ignore(
+        &mut self,
+        at: [&str; 2],
+        kind: ChangeKind,
+        reason: IgnoredReason,
+        rule: String,
+        [a, b]: [Option<&Node>; 2],
+    ) {
+        if self.probing {
+            return;
+        }
+        self.ignored_count += 1;
+        if self.ignored.len() >= MAX_IGNORED {
+            return;
+        }
+        let shown = |node: &Node| {
+            let text = describe(node);
+            match text.char_indices().nth(MAX_IGNORED_VALUE) {
+                Some((end, _)) => format!("{}…", &text[..end]),
+                None => text,
+            }
+        };
+        let path = if kind == ChangeKind::Removed {
+            at[0]
+        } else {
+            at[1]
+        };
+        self.ignored.push(Ignored {
+            path: path.to_owned(),
+            kind,
+            reason,
+            rule,
+            before: a.map(shown),
+            after: b.map(shown),
+        });
+    }
+    /// Whether the profile leaves the difference `kind` of two nodes, or all below them, out.
+    fn left_out(
+        &mut self,
+        at: [&str; 2],
+        [a, b]: [Option<&Node>; 2],
+        kind: &Option<ChangeKind>,
+        reached: [&Reached; 2],
+    ) -> bool {
+        let sides: Vec<&Reached> = [a, b]
+            .iter()
+            .zip(reached)
+            .filter(|(node, _)| node.is_some())
+            .map(|(_, reached)| reached)
+            .collect();
+        if let Some(rule) = self.rules.ignored(&sides).map(str::to_owned) {
+            let kind = kind.clone().or_else(|| {
+                (a.map(node_fingerprint) != b.map(node_fingerprint)).then_some(ChangeKind::Modified)
+            });
+            if let Some(kind) = kind {
+                self.ignore(at, kind, IgnoredReason::Path, rule, [a, b]);
+            }
+            return true;
+        }
+        let (Some(a), Some(b)) = (a, b) else {
+            return false;
+        };
+        let numeric = matches!(a.kind.as_str(), "number" | "text" | "attribute");
+        if !numeric || a.kind != b.kind {
+            return false;
+        }
+        let Some(found) = self.rules.tolerance(&sides) else {
+            return false;
+        };
+        let number = |node: &Node| {
+            let text = node.value.as_deref()?.trim();
+            super::decimal::Decimal::parse(text)
+        };
+        let (Some(x), Some(y)) = (number(a), number(b)) else {
+            return false;
+        };
+        if a.value == b.value || !found.rule.within(&x, &y) {
+            return false;
+        }
+        let rule = found.path.to_owned();
+        self.ignore(
+            at,
+            ChangeKind::Modified,
+            IgnoredReason::Tolerance,
+            rule,
+            [Some(a), Some(b)],
+        );
+        true
+    }
+    fn array_prints(&self, items: [&[&Node]; 2], reached: [&Reached; 2]) -> [Vec<String>; 2] {
+        [0, 1].map(|side| self.element_prints(items[side], reached[side]))
+    }
+    /// The fingerprint of each element, without what an ignored path leaves out of it.
+    fn element_prints(&self, items: &[&Node], reached: &Reached) -> Vec<String> {
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, node)| {
+                if !self.rules.has_ignores() {
+                    return node_fingerprint(node);
+                }
+                self.print(node, &self.rules.below(reached, &format!("[{i}]"), node))
+            })
+            .collect()
+    }
+    fn print(&self, node: &Node, reached: &Reached) -> String {
+        if self.rules.leaves_out(reached) {
+            return String::new();
+        }
+        let children: Vec<_> = node
+            .children
+            .iter()
+            .filter_map(|(key, child)| {
+                let below = self.rules.below(reached, key, child);
+                (!self.rules.leaves_out(&below)).then(|| (key, self.print(child, &below)))
+            })
+            .collect();
+        analysis::identity(&(&node.kind, &node.value, children))
+    }
+    /// Pairs the elements of two arrays whose order does not count: the same ones first, then
+    /// each that is left with the first that the rules make equal to it.
+    fn set_pairs(
+        &mut self,
+        xs: &[&Node],
+        ys: &[&Node],
+        prints: &[Vec<String>; 2],
+        reached: [&Reached; 2],
+    ) -> Vec<(usize, usize)> {
+        let mut free: BTreeMap<&str, std::collections::VecDeque<usize>> = BTreeMap::new();
+        for (j, print) in prints[1].iter().enumerate() {
+            free.entry(print).or_default().push_back(j);
+        }
+        let mut pairs = Vec::new();
+        let mut left = Vec::new();
+        for (i, print) in prints[0].iter().enumerate() {
+            match free
+                .get_mut(print.as_str())
+                .and_then(|same| same.pop_front())
+            {
+                Some(j) => pairs.push((i, j)),
+                None => left.push(i),
+            }
+        }
+        let mut right: Vec<usize> = free.into_values().flatten().collect();
+        right.sort_unstable();
+        for i in left {
+            let found = right
+                .iter()
+                .position(|&j| self.equal([xs[i], ys[j]], [i, j], reached));
+            if let Some(at) = found {
+                pairs.push((i, right.remove(at)));
+            }
+            if self.probes == 0 {
+                self.note(
+                    "An array whose order is ignored has too many different elements to try each \
+                     with each: some that a tolerance makes equal may be listed as added and \
+                     removed."
+                        .into(),
+                );
+                break;
+            }
+        }
+        pairs
+    }
+    /// Whether the rules leave nothing that differs between two elements.
+    fn equal(&mut self, nodes: [&Node; 2], index: [usize; 2], reached: [&Reached; 2]) -> bool {
+        if self.probes == 0 {
+            return false;
+        }
+        let steps = index.map(|i| format!("[{i}]"));
+        let below = self.below(reached, [&steps[0], &steps[1]], nodes.map(Some));
+        let outer = std::mem::replace(&mut self.probing, true);
+        let result = self.node(
+            ["$", "$"],
+            Some(nodes[0]),
+            Some(nodes[1]),
+            BY_PATH,
+            [&below[0], &below[1]],
+        );
+        self.probing = outer;
+        result.is_ok()
     }
     /// Compares arrays whose elements are paired: an element out of the order of the others is
     /// moved, unpaired elements are added or removed, and paired elements are compared member
@@ -375,7 +720,9 @@ impl Walk<'_> {
         ys: &[&Node],
         pairs: &[(usize, usize)],
         pairing: Pairing,
+        reached: [&Reached; 2],
     ) -> Result<()> {
+        let ordered = pairing.confidence != "unordered";
         let mut pairs = pairs.to_vec();
         pairs.sort();
         let order: Vec<_> = pairs.iter().map(|&(_, j)| j).collect();
@@ -400,19 +747,22 @@ impl Walk<'_> {
         let mut after = 0;
         for (j, y) in ys.iter().enumerate() {
             let here = format!("{path_b}[{j}]");
+            let step_b = format!("[{j}]");
             if !paired_new.contains(&j) {
+                let below = self.below(reached, ["", &step_b], [None, Some(y)]);
                 self.node(
                     [&format!("{path_a}[{after}]"), &here],
                     None,
                     Some(y),
                     pairing,
+                    [&below[0], &below[1]],
                 )?;
                 continue;
             }
             let &(_, i, stays, could_stay) = next.next().expect("paired element");
             after = after.max(i + 1);
             let there = format!("{path_a}[{i}]");
-            if !stays {
+            if !stays && ordered {
                 let duplicated = seen.get(&node_fingerprint(xs[i])).is_some_and(|&n| n > 1);
                 let moved = Pairing {
                     ambiguous: pairing.ambiguous || could_stay || duplicated,
@@ -426,7 +776,18 @@ impl Walk<'_> {
                     moved,
                 )?;
             }
-            self.node([&there, &here], Some(xs[i]), Some(y), pairing)?;
+            let below = self.below(
+                reached,
+                [&format!("[{i}]"), &step_b],
+                [Some(xs[i]), Some(y)],
+            );
+            self.node(
+                [&there, &here],
+                Some(xs[i]),
+                Some(y),
+                pairing,
+                [&below[0], &below[1]],
+            )?;
         }
         let mut pairs = pairs.iter().peekable();
         let mut after = 0;
@@ -436,7 +797,14 @@ impl Walk<'_> {
             }
             if !paired_old.contains(&i) {
                 let at = [format!("{path_a}[{i}]"), format!("{path_b}[{after}]")];
-                self.node([&at[0], &at[1]], Some(x), None, pairing)?;
+                let below = self.below(reached, [&format!("[{i}]"), ""], [Some(x), None]);
+                self.node(
+                    [&at[0], &at[1]],
+                    Some(x),
+                    None,
+                    pairing,
+                    [&below[0], &below[1]],
+                )?;
             }
         }
         Ok(())
@@ -465,49 +833,67 @@ enum Pairs {
     Keyed(Vec<(usize, usize)>),
     /// As an exact reordering.
     Reordered(Vec<(usize, usize)>),
+    /// Whatever their order.
+    Unordered(Vec<(usize, usize)>),
     /// By position.
     Position,
 }
-fn array_pairs(xs: &[&Node], ys: &[&Node], options: &Options) -> Pairs {
-    if let Some(key) = &options.array_key {
-        let Ok(member) = serde_json::to_string(key).map(|k| format!("[{k}]")) else {
-            return Pairs::Position;
-        };
-        let keyed = |items: &[&Node]| -> Option<BTreeMap<String, usize>> {
-            let mut out = BTreeMap::new();
-            for (i, item) in items.iter().enumerate() {
-                let value = item
-                    .children
-                    .get(&member)
-                    .filter(|v| v.children.is_empty())?
-                    .value
-                    .clone()?;
-                if out.insert(value, i).is_some() {
-                    return None;
-                }
-            }
-            Some(out)
-        };
-        if let (Some(ka), Some(kb)) = (keyed(xs), keyed(ys)) {
-            if !xs.is_empty() && !ys.is_empty() {
-                return Pairs::Keyed(
-                    ka.iter()
-                        .filter_map(|(value, &i)| kb.get(value).map(|&j| (i, j)))
-                        .collect(),
-                );
-            }
-        }
-    }
-    if xs.len() != ys.len() || xs.len() < 2 {
-        return Pairs::Position;
-    }
-    let prints = |items: &[&Node]| {
-        items
-            .iter()
-            .map(|n| node_fingerprint(n))
-            .collect::<Vec<_>>()
+/// The elements paired by the value of the member `key`, when all of both arrays have one of
+/// their own.
+fn keyed_pairs(xs: &[&Node], ys: &[&Node], key: &str) -> Option<Vec<(usize, usize)>> {
+    let keyed = |items: &[&Node]| -> Option<BTreeMap<String, usize>> {
+        let keys = element_keys(items, key)?.into_iter();
+        Some(keys.enumerate().map(|(i, value)| (value, i)).collect())
     };
-    let (pa, pb) = (prints(xs), prints(ys));
+    if xs.is_empty() || ys.is_empty() {
+        return None;
+    }
+    let (ka, kb) = (keyed(xs)?, keyed(ys)?);
+    Some(
+        ka.iter()
+            .filter_map(|(value, &i)| kb.get(value).map(|&j| (i, j)))
+            .collect(),
+    )
+}
+/// The value of member `key` in each of `items`, when all have one and no two the same.
+fn element_keys(items: &[&Node], key: &str) -> Option<Vec<String>> {
+    let member = serde_json::to_string(key).map(|k| format!("[{k}]")).ok()?;
+    let value = |item: &&Node| {
+        let value = item.children.get(&member)?;
+        value.children.is_empty().then(|| value.value.clone())?
+    };
+    let keys: Vec<String> = items.iter().map(value).collect::<Option<_>>()?;
+    let unique: std::collections::BTreeSet<_> = keys.iter().collect();
+    (unique.len() == keys.len()).then_some(keys)
+}
+/// The member that names the elements of the array at `path` in `root`, as a comparison with
+/// `options` takes it.
+fn array_key(root: &Node, path: &str, options: &Options, format: Format) -> Option<String> {
+    let profile = options.profile.clone().unwrap_or_default();
+    let mut rules = Rules::new(&profile, format).ok()?;
+    let (mut node, mut reached) = (root, rules.start());
+    for step in segments(path) {
+        node = node.children.get(step)?;
+        reached = rules.below(&reached, step, node);
+    }
+    let rule = rules.array(&[&reached]).map(|found| found.rule.clone());
+    match rule {
+        Some(rule) if rule.order == Order::Strict => None,
+        Some(rule) if rule.key.is_some() => rule.key,
+        _ => options.array_key.clone(),
+    }
+}
+#[cfg(test)]
+fn keyed_keys(text: &str, member: &str) -> Option<Vec<String>> {
+    let root = parse(text, Format::Json).ok()?;
+    element_keys(
+        &elements(root.children.get(&format!("[{member:?}]"))?),
+        "id",
+    )
+}
+/// Pairs the elements of two arrays when one is a reordering of the other, by the fingerprints
+/// of the elements of each side.
+fn reordered_pairs([pa, pb]: &[Vec<String>; 2]) -> Pairs {
     if pa == pb {
         return Pairs::Position;
     }
@@ -675,6 +1061,7 @@ impl<'a> PathTree<'a> {
         root
     }
 }
+#[cfg(test)]
 pub fn compare(a: &str, b: &str, format: Format) -> SemanticReport {
     compare_with(a, b, format, &Options::default())
 }
@@ -692,7 +1079,15 @@ pub fn compare_with(a: &str, b: &str, format: Format, options: &Options) -> Sema
         ],
         options: options.clone(),
         notes: Vec::new(),
+        ignored: Vec::new(),
+        ignored_count: 0,
+        schema: None,
     };
+    if options.profile.is_some() {
+        report.policies.push(
+            "A profile leaves some differences out of the changes: they are listed as ignored, with the rule and the reason. Of several rules for one path the last one holds, and an ignored path comes before all others.".into(),
+        );
+    }
     let parsed = [parse(a, format), parse(b, format)];
     for (side, p) in parsed.iter().enumerate() {
         if let Err(e) = p {
@@ -702,18 +1097,43 @@ pub fn compare_with(a: &str, b: &str, format: Format, options: &Options) -> Sema
         }
     }
     if let [Ok(a), Ok(b)] = &parsed {
+        let rules = match &options.profile {
+            Some(profile) => Rules::new(profile, format),
+            None => Ok(Rules::default()),
+        };
+        let rules = match rules {
+            Ok(rules) => rules,
+            Err(e) => {
+                report.errors.push(format!("Semantic profile: {e:#}"));
+                return report;
+            }
+        };
+        let start = rules.start();
         let mut walk = Walk {
             options,
+            rules,
             changes: Vec::new(),
             notes: Vec::new(),
+            ignored: Vec::new(),
+            ignored_count: 0,
             budget: analysis::MAX_REPORT,
+            probing: false,
+            probes: MAX_PROBES,
         };
-        if let Err(error) = walk.node(["$", "$"], Some(a), Some(b), BY_PATH) {
+        if let Err(error) = walk.node(["$", "$"], Some(a), Some(b), BY_PATH, [&start, &start]) {
             report.errors.push(error.to_string());
             return report;
         }
+        let unused: Vec<String> = walk
+            .rules
+            .unused()
+            .map(|path| format!("The rule for {path} applied to nothing in these files."))
+            .collect();
+        unused.into_iter().for_each(|note| walk.note(note));
         report.changes = walk.changes;
         report.notes = walk.notes;
+        report.ignored = walk.ignored;
+        report.ignored_count = walk.ignored_count;
         for change in &mut report.changes {
             for (side, source) in [a_source, b_source].into_iter().enumerate() {
                 let value = change.spans[side]
@@ -732,6 +1152,10 @@ pub fn compare_with(a: &str, b: &str, format: Format, options: &Options) -> Sema
     }
     report
 }
+#[cfg(test)]
+mod profile_tests;
+#[cfg(test)]
+mod schema_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,6 +1238,7 @@ mod tests {
         let b = r#"{"items":[{"id":3,"v":"c"},{"id":2,"v":"B"},{"id":1,"v":"a"}]}"#;
         let keyed = Options {
             array_key: Some("id".into()),
+            ..Default::default()
         };
         let report = compare_with(a, b, Format::Json, &keyed);
         assert_eq!(
@@ -882,6 +1307,7 @@ mod tests {
 
         let keyed = Options {
             array_key: Some("id".into()),
+            ..Default::default()
         };
         let r = compare_with(
             r#"[{"id":1,"v":1},{"id":2},{"id":3}]"#,
@@ -1132,6 +1558,7 @@ mod tests {
         let mut rng = Rng(0x00DD_BA11_5EED);
         let keyed = Options {
             array_key: Some("id".into()),
+            ..Default::default()
         };
         // how much of the comparison the documents reach
         let (mut nested, mut edited_leaves, mut moves) = (0, 0, 0);
@@ -1433,6 +1860,7 @@ mod tests {
         let mut rng = Rng(0x0C0F_FEE5);
         let keyed = Options {
             array_key: Some("id".into()),
+            ..Default::default()
         };
         let (mut copies, mut yaml_copies, mut yaml_refused) = (0, 0, 0);
         for round in 0..150 {
@@ -1583,6 +2011,7 @@ mod tests {
         assert!(compare("a: !!str 1\n", "a: '1'\n", Format::Yaml).identical());
         let keyed = Options {
             array_key: Some("id".into()),
+            ..Default::default()
         };
         let r = compare_with(
             "- id: 1\n  v: a\n- id: 2\n",
@@ -1796,6 +2225,7 @@ mod tests {
         let changes = |a: &str, b: &str, format, key: Option<&str>| {
             let options = Options {
                 array_key: key.map(str::to_owned),
+                ..Default::default()
             };
             let r = compare_with(a, b, format, &options);
             assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -1912,5 +2342,34 @@ mod tests {
         }
         let r = compare(r#"{"a":1}"#, r#"{"a":1.5}"#, Format::Json);
         assert_eq!(r.changes[0].after.as_deref(), Some("1.5"));
+    }
+
+    /// The changes of a long list are in its order, not in that of the digits.
+    #[test]
+    fn changes_in_a_long_list_are_in_its_order() {
+        let list = |mark: &str| {
+            let items = (0..12).map(|n| format!("\"{mark}{n}\""));
+            format!("[{}]", items.collect::<Vec<_>>().join(","))
+        };
+        let xml = |mark: &str| {
+            let items = (0..12).map(|n| format!("<i>{mark}{n}</i>"));
+            format!("<r a=\"{mark}\">{}</r>", items.collect::<String>())
+        };
+        for (left, right, format, first, rest) in [
+            (list("a"), list("b"), Format::Json, 0, "$["),
+            (xml("a"), xml("b"), Format::Xml, 1, "/node()["),
+        ] {
+            let report = compare(&left, &right, format);
+            assert!(report.errors.is_empty());
+            let paths = report.changes[first..].iter();
+            let places: Vec<usize> = paths
+                .map(|change| {
+                    let at = change.path.find(rest).unwrap() + rest.len();
+                    let digits = change.path[at..].split(']').next().unwrap();
+                    digits.parse().unwrap()
+                })
+                .collect();
+            assert_eq!(places, (0..12).collect::<Vec<_>>(), "{:?}", report.changes);
+        }
     }
 }

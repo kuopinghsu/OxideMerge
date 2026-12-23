@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "table": {
+    "header": true,
+    "keys": [{ "name": "sensor" }],
+    "columns": "name",
+    "ignore_order": true,
+    "rules": [{ "column": "offset_mbar", "as": "number", "absolute": 0.5, "unit": "mbar" }]
+  }
+}

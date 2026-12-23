@@ -52,6 +52,7 @@ impl Problem {
             Table::MissingKey { .. }
             | Table::DuplicateKeyColumn { .. }
             | Table::NoHeader
+            | Table::BadRule(_)
             | Table::TooLarge => Problem::Unsupported,
         }
     }

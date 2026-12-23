@@ -73,7 +73,8 @@ impl SaveJob {
     /// Whether the job compares two folders that may be synchronized: not three, and not a
     /// folder with a revision of it, which cannot be written to.
     fn two_sides(&self) -> bool {
-        self.template.base.is_none() && self.template.rev.is_none()
+        let t = &self.template;
+        t.base.is_none() && t.rev.is_none() && t.revisions.is_none()
     }
 
     /// The job as set in the dialog, to be saved as `job_file`.
@@ -156,11 +157,12 @@ impl SaveJob {
                 step = Some(SaveStep::Close);
             }
             let side = |s: &Option<String>| s.clone().unwrap_or_default();
-            let left = match &self.template.rev {
-                Some(rev) => format!("{} @ {rev}", side(&self.template.right)),
-                None => side(&self.template.left),
+            let at = |rev: &str| format!("{} @ {rev}", side(&self.template.right));
+            let (left, right) = match (&self.template.rev, &self.template.revisions) {
+                (_, Some(revisions)) => (at(&revisions.left), at(&revisions.right)),
+                (Some(rev), None) => (at(rev), side(&self.template.right)),
+                (None, None) => (side(&self.template.left), side(&self.template.right)),
             };
-            let right = side(&self.template.right);
             let mut paths = vec![(0, left.as_str())];
             if let Some(b) = &self.template.base {
                 paths.push((1, b.as_str()));
@@ -265,6 +267,13 @@ impl SaveJob {
                     }
                 });
             widgets::checkbox(ui, &mut self.relative, tr("job.relative"));
+            if let Some(revisions) = &mut self.template.revisions {
+                // Without commits to keep there is nothing to choose: the names are all it has.
+                if revisions.left_commit.is_some() || revisions.right_commit.is_some() {
+                    widgets::checkbox(ui, &mut revisions.floating, tr("job.floating"))
+                        .on_hover_text(tr("job.floating_tip"));
+                }
+            }
             if self.kind != SaveKind::Compare && cfg!(unix) {
                 widgets::checkbox(ui, &mut self.copy_links, tr("folder_sync.copy_links"))
                     .on_hover_text(tr("folder_sync.copy_links_tip"));
@@ -358,14 +367,21 @@ pub enum RunStep {
     Compare(Vec<PathBuf>),
     /// Compare the working file or folder with its revision, as the job did.
     CompareRevision(PathBuf, String),
+    /// Compare the two revisions that the job did.
+    CompareRevisions(Box<crate::core::revisions::Request>),
 }
 
 /// What *Open compare* opens for `job`, read from a job file in `dir`: the compare of its paths
-/// (the working one with its revision, for a job with `rev`), when they all still exist.
+/// (the working one with its revision, for a job with `rev`, or two revisions of it), when they
+/// all still exist.
 fn compare_step(job: &Job, dir: &Path) -> Option<RunStep> {
     let paths = job.paths(dir);
     if !paths.iter().all(|p| p.exists()) {
         return None;
+    }
+    if let (Some(revisions), [work]) = (&job.revisions, &paths[..]) {
+        let request = revisions.request(work.clone());
+        return Some(RunStep::CompareRevisions(Box::new(request)));
     }
     match (&job.rev, &paths[..]) {
         (Some(rev), [work]) => Some(RunStep::CompareRevision(work.clone(), rev.clone())),
@@ -699,6 +715,9 @@ fn outcome(r: &crate::JobReport, kind: JobKind) -> (String, bool) {
         (JobKind::Compare, 0) => (tr("job.identical").into(), false),
         (JobKind::Compare, 1) => (tr("job.different").into(), false),
         (JobKind::SyncPlan, 0 | 1) => (tr("job.planned").into(), false),
+        (JobKind::CheckPolicy, 0) => (tr("policy.pass").into(), false),
+        (JobKind::CheckPolicy, 1) => (tr("policy.fail").into(), true),
+        (JobKind::CheckPolicy, 3) => (tr("policy.not_evaluated").into(), true),
         (_, code) => (trf("job.exit_code", &[("code", code.to_string())]), true),
     }
 }

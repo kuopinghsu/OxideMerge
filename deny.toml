@@ -8,6 +8,10 @@ all-features = true
 # Every advisory fails the check, also for unmaintained crates, until it is fixed or reviewed
 # and listed here with the reason. So does a crate version its authors withdrew.
 yanked = "deny"
+# Also those of crates that only other crates use, which cargo-deny leaves out by itself: of
+# unsound ones since 0.19, of unmaintained ones since 0.22.
+unmaintained = "all"
+unsound = "all"
 ignore = [
   { id = "RUSTSEC-2025-0141", reason = "bincode (unmaintained) loads syntect's built-in syntax definitions only" },
   { id = "RUSTSEC-2024-0320", reason = "yaml-rust (unmaintained) comes with syntect, which loads only the syntax definitions built into the program (src/ui/syntax/langs.rs), and reads YAML for the opt-in semantic compare: one document of at most 4 MiB, driven event by event with nesting and node limits, without aliases" },

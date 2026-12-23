@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "tool": "OxideMerge VERSION",
+  "policy": "fail",
+  "outcome": "fail",
+  "comparison": {
+    "outcome": "different",
+    "left": {
+      "kind": "folder",
+      "files": 4,
+      "fingerprint": "af83b853a71fb427ba0ea96c17f79c2180d15f8b655ced8bb92e3d22db494993"
+    },
+    "right": {
+      "kind": "folder",
+      "files": 5,
+      "fingerprint": "056f3adb2f17341764a10493046537ce4fbc1edf9b38cc8979b3989c759aeecb"
+    },
+    "counts": {
+      "added": 1,
+      "conflict_marker_candidates": 0,
+      "modified": 4
+    },
+    "filter": "*.*",
+    "out_of_scope": 0
+  },
+  "checks": [
+    {
+      "check": "no_deletions",
+      "name": "No protected file is gone",
+      "level": "fail",
+      "status": "pass",
+      "examined": 1,
+      "finding_count": 0,
+      "not_evaluated_count": 0
+    },
+    {
+      "check": "field_limits",
+      "name": "Values within their limits",
+      "level": "fail",
+      "status": "fail",
+      "examined": 2,
+      "findings": [
+        {
+          "what": "above_max",
+          "path": "limits.json",
+          "line": 2,
+          "field": "$[\"speed\"]",
+          "message": "is above 120",
+          "left": "100",
+          "right": "150"
+        },
+        {
+          "what": "above_max",
+          "path": "limits.json",
+          "line": 3,
+          "field": "$[\"db_password\"]",
+          "message": "is above 5",
+          "left": "***",
+          "right": "***"
+        },
+        {
+          "what": "changed_too_much_percent",
+          "path": "設定 `x`|y.json",
+          "line": 1,
+          "field": "$[\"speed\"]",
+          "message": "changed by more than 60 %",
+          "left": "1",
+          "right": "90"
+        }
+      ],
+      "finding_count": 3,
+      "not_evaluated": [
+        {
+          "what": "no_such_field",
+          "path": "設定 `x`|y.json",
+          "field": "$.db_password",
+          "message": "leads to nothing in this file"
+        }
+      ],
+      "not_evaluated_count": 1
+    }
+  ],
+  "files": [
+    {
+      "name": "policy",
+      "sha256": "5cf9e7a156d4beb0be49687e34177e9679f080761cb1397549138651ae82adef"
+    }
+  ],
+  "algorithms": {
+    "digest": "sha256",
+    "policy": "1",
+    "text": "Myers"
+  },
+  "notes": []
+}

@@ -5,9 +5,11 @@
 //! themselves only to be shown side by side, and are marked ambiguous so that nothing copies
 //! them automatically. Values are normalized for comparing only; the tables are not changed.
 
+use super::decimal::{Decimal, Tolerance};
 use super::table::Table;
+use super::table_rules::{ColumnRule, Compiled, Judged};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Tables with more records than this are compared by position only.
 pub const MAX_RECORDS: usize = 2_000_000;
@@ -60,6 +62,13 @@ pub struct TableMatch {
     /// Numbers apart by at most this fraction of the larger one are equal; 0 is off.
     pub rel_tolerance: f64,
     pub order: RowOrder,
+    /// Columns with another name on the right side: the left name, then the right one. Used
+    /// where columns are paired by name, and for keys.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<[String; 2]>,
+    /// How single columns are compared; a column without a rule uses the tolerances above.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<ColumnRule>,
 }
 
 impl TableMatch {
@@ -78,7 +87,8 @@ pub enum RowState {
     Added,
     /// Only the left side has the record.
     Removed,
-    /// The key is duplicate, empty or missing: the records are not matched.
+    /// The key is duplicate, empty or missing: the records are not matched, unless those that
+    /// share it are the same on both sides, one by one.
     Ambiguous,
 }
 
@@ -118,6 +128,8 @@ pub enum Problem {
     },
     /// Matching by name needs a header row.
     NoHeader,
+    /// A column rule that cannot be used, and why.
+    BadRule(String),
     TooLarge,
     /// The user stopped the matching.
     Cancelled,
@@ -130,12 +142,71 @@ pub enum Problem {
 pub enum Warning {
     /// A header name is on a side more than once; such columns are paired in their order.
     DuplicateHeader { side: usize, column: String },
+    /// An alias or a rule names a column that the side does not have, so it does nothing.
+    UnknownColumn { side: usize, column: String },
     /// Columns that only one side has, so they are not compared.
     UnpairedColumns { side: usize, columns: Vec<String> },
     /// Records whose key is on that side more than once.
     DuplicateKeys { side: usize, records: usize },
     /// Records whose key cells are empty or missing.
     EmptyKeys { side: usize, records: usize },
+}
+
+const SIDES: [&str; 2] = ["left", "right"];
+
+/// In English, for the command line; the window has its own words.
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Problem::MissingKey { side, column } => {
+                write!(f, "The {} side has no key column {column:?}", SIDES[*side])
+            }
+            Problem::DuplicateKeyColumn { side, column } => write!(
+                f,
+                "The {} side has more than one column {column:?}, which is a key",
+                SIDES[*side]
+            ),
+            Problem::NoHeader => f.write_str("Names of columns need a header row"),
+            Problem::BadRule(why) => f.write_str(why),
+            Problem::TooLarge => write!(f, "More than {MAX_RECORDS} records"),
+            Problem::Cancelled => f.write_str("Cancelled"),
+            Problem::Failed => f.write_str("Internal error"),
+        }
+    }
+}
+
+/// As [`Problem`].
+impl std::fmt::Display for Warning {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Warning::DuplicateHeader { side, column } => write!(
+                f,
+                "The {} side has more than one column {column:?}; they are paired in their order",
+                SIDES[*side]
+            ),
+            Warning::UnknownColumn { side, column } => write!(
+                f,
+                "The {} side has no column {column:?}, so its rule or other name has no effect",
+                SIDES[*side]
+            ),
+            Warning::UnpairedColumns { side, columns } => write!(
+                f,
+                "Columns only on the {} side are not compared: {}",
+                SIDES[*side],
+                columns.join(", ")
+            ),
+            Warning::DuplicateKeys { side, records } => write!(
+                f,
+                "{records} records of the {} side share their key and are not matched",
+                SIDES[*side]
+            ),
+            Warning::EmptyKeys { side, records } => write!(
+                f,
+                "{records} records of the {} side have no key and are not matched",
+                SIDES[*side]
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -154,12 +225,33 @@ pub struct TableDiff {
     pub rows: Vec<MatchedRow>,
     /// Compared columns: the left and right column of each pair.
     pub columns: Vec<[Option<usize>; 2]>,
+    /// How each pair of `columns` was compared.
+    pub rules: Vec<Compiled>,
+    /// The key columns of each side.
+    pub key_columns: [Vec<usize>; 2],
     pub counts: Counts,
     pub warnings: Vec<Warning>,
     pub ignore_order: bool,
 }
 
 impl TableDiff {
+    /// Compares the cells of column pair `pair` in a row again, telling the numbers and how far
+    /// apart they are; nothing when a side has no such cell.
+    pub fn judge(
+        &self,
+        tables: [&Table; 2],
+        records: [Option<usize>; 2],
+        pair: usize,
+        eq: &dyn Fn(&str, &str) -> bool,
+    ) -> Option<Judged> {
+        let cell = |side: usize| {
+            let column = self.columns.get(pair)?[side]?;
+            let record = tables[side].records.get(records[side]?)?;
+            Some(cell(record, column))
+        };
+        Some(self.rules.get(pair)?.judge(cell(0)?, cell(1)?, eq))
+    }
+
     /// The column of side `to` paired with column `column` of side `from`.
     pub fn paired_column(&self, from: usize, column: usize, to: usize) -> Option<usize> {
         self.columns
@@ -177,11 +269,176 @@ impl TableDiff {
     }
 }
 
+/// The cell of `record` in `column`, which the table has. A record that ends before it has nothing
+/// there: those of a workbook end at their last value.
+pub fn cell(record: &super::table::Record, column: usize) -> &str {
+    record.cells.get(column).map_or("", String::as_str)
+}
+
+/// How many of the first column pairs a record can have a cell in.
+struct Reach(Vec<usize>);
+
+impl Reach {
+    fn new(columns: &[[Option<usize>; 2]], side: usize) -> Reach {
+        let width = columns.iter().filter_map(|pair| pair[side]).max();
+        // For each column the number of its pair, and then the largest up to there.
+        let mut reach = vec![0; width.map_or(0, |c| c + 1) + 1];
+        for (at, pair) in columns.iter().enumerate() {
+            if let Some(column) = pair[side] {
+                reach[column + 1] = at + 1;
+            }
+        }
+        for column in 1..reach.len() {
+            reach[column] = reach[column].max(reach[column - 1]);
+        }
+        Reach(reach)
+    }
+
+    /// The pairs after these have no cell in `record`.
+    fn of(&self, record: &super::table::Record) -> usize {
+        self.0[record.cells.len().min(self.0.len() - 1)]
+    }
+}
+
 /// How cells are compared: `key` normalizes a key cell; `eq` tells whether two values are
 /// the same under the compare options.
 pub struct Compare<'a> {
     pub key: &'a dyn Fn(&str) -> String,
     pub eq: &'a dyn Fn(&str, &str) -> bool,
+}
+
+/// Cells compared as text by the compare options.
+pub struct CellText {
+    normalizer: super::diff::Normalizer,
+    ignore_eol: bool,
+    options: super::diff::DiffOptions,
+}
+
+impl CellText {
+    /// The compare options for text, but for the tolerance of numbers: a table has its own.
+    pub fn new(options: &super::diff::DiffOptions) -> CellText {
+        let options = super::diff::DiffOptions {
+            numeric_tolerance_enabled: false,
+            ..options.clone()
+        };
+        CellText {
+            normalizer: super::diff::Normalizer::new(&options),
+            ignore_eol: options.ignore_eol,
+            options,
+        }
+    }
+
+    fn clean<'a>(&self, cell: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.ignore_eol && cell.contains('\r') {
+            return cell.replace("\r\n", "\n").replace('\r', "\n").into();
+        }
+        cell.into()
+    }
+
+    pub fn key(&self, cell: &str) -> String {
+        self.normalizer.key(&self.clean(cell)).into_owned()
+    }
+
+    pub fn same(&self, a: &str, b: &str) -> bool {
+        a == b || self.normalizer.close(&self.clean(a), &self.clean(b))
+    }
+
+    /// Where each record after the header is among the rows of the two tables lined up as text
+    /// is, so that a record put in between does not make all below it differ. Only the columns
+    /// compared count.
+    fn places(
+        &self,
+        tables: [&Table; 2],
+        first: usize,
+        columns: &[[Option<usize>; 2]],
+        rules: &[Compiled],
+    ) -> [Vec<usize>; 2] {
+        let lines_of = |wanted: &dyn Fn(&Compiled) -> bool| {
+            let compared: Vec<[Option<usize>; 2]> = columns
+                .iter()
+                .zip(rules)
+                .filter(|(pair, rule)| pair[0].is_some() && pair[1].is_some() && wanted(rule))
+                .map(|(pair, _)| *pair)
+                .collect();
+            let reach = [0, 1].map(|side| Reach::new(&compared, side));
+            [0, 1].map(|side| {
+                let records = tables[side].records.get(first..).unwrap_or_default();
+                let line = |r: &super::table::Record| {
+                    let mut line = String::new();
+                    let mut before = 0;
+                    // Nothing is written for the cells after the last with a value: a sheet may
+                    // be thousands of columns wide for one cell in it.
+                    for (at, pair) in compared[..reach[side].of(r)].iter().enumerate() {
+                        let cell = pair[side].map_or("", |c| cell(r, c));
+                        if !cell.is_empty() {
+                            line.extend(std::iter::repeat_n('\u{1f}', at - before));
+                            line.push_str(cell);
+                            before = at;
+                        }
+                    }
+                    line
+                };
+                records.iter().map(line).collect::<Vec<_>>()
+            })
+        };
+        // Values within a tolerance are other text. The columns without one, such as a time,
+        // tell which records belong together, when no two records of a side have the same there.
+        let distinct = |lines: &[Vec<String>; 2]| {
+            lines.iter().all(|lines| {
+                let mut seen = HashSet::with_capacity(lines.len());
+                lines.iter().all(|line| seen.insert(line.as_str()))
+            })
+        };
+        let some_near = rules.iter().any(|r| !r.ignores() && !r.as_text());
+        let lines = Some(lines_of(&|rule| rule.as_text()))
+            .filter(|lines| some_near && distinct(lines))
+            .unwrap_or_else(|| lines_of(&|rule| !rule.ignores()));
+        super::cancel::check();
+        let options = super::diff::DiffOptions {
+            // The cells of a table are no program text, and no records are left out.
+            ignore_blank_lines: false,
+            detect_moved: false,
+            ..self.options.clone()
+        };
+        let aligned = super::diff::compute(&[&lines[0], &lines[1]], &options);
+        let mut out = [Vec::new(), Vec::new()];
+        for (at, row) in aligned.rows.iter().enumerate() {
+            for (side, places) in out.iter_mut().enumerate() {
+                places.extend(row.line(side).map(|_| at));
+            }
+        }
+        out
+    }
+
+    /// [`compare_with_stop`] with these. Without a key, the records are lined up as text is,
+    /// unless each is the same as the one at its place when the rules are applied.
+    pub fn compare(
+        &self,
+        left: &Table,
+        right: &Table,
+        opts: &TableMatch,
+        stop: &dyn Fn(usize) -> bool,
+    ) -> Result<TableDiff, Problem> {
+        let (key, eq) = (|s: &str| self.key(s), |a: &str, b: &str| self.same(a, b));
+        let compare = Compare { key: &key, eq: &eq };
+        let first = usize::from(opts.header);
+        if opts.by_key() {
+            return compare_placed(left, right, opts, &compare, None, stop);
+        }
+        let places = |columns: &[[Option<usize>; 2]], rules: &[Compiled]| {
+            self.places([left, right], first, columns, rules)
+        };
+        let found = compare_placed(left, right, opts, &compare, Some(&places), stop)?;
+        let differs = |diff: &TableDiff| diff.rows.iter().any(|row| row.differs(false));
+        if left.records.len() == right.records.len() && differs(&found) {
+            // Values within the tolerance are other text, so they may be lined up wrongly.
+            let straight = compare_placed(left, right, opts, &compare, None, stop)?;
+            if !differs(&straight) {
+                return Ok(straight);
+            }
+        }
+        Ok(found)
+    }
 }
 
 fn header_names(table: &Table) -> Vec<String> {
@@ -199,28 +456,44 @@ fn column_label(names: &[String], column: usize) -> String {
     }
 }
 
+/// The name on the right side of the column that the left side calls `name`.
+fn right_name<'a>(aliases: &'a [[String; 2]], name: &'a str) -> &'a str {
+    let alias = aliases.iter().find(|[left, _]| left.trim() == name.trim());
+    alias.map_or(name, |[_, right]| right)
+}
+
 /// The position of key column `key` on a side.
-fn key_index(names: &[String], key: &KeyColumn, side: usize) -> Result<usize, Problem> {
+fn key_index(
+    names: &[String],
+    key: &KeyColumn,
+    side: usize,
+    aliases: &[[String; 2]],
+) -> Result<usize, Problem> {
     match key {
         KeyColumn::Index(i) => Ok(*i),
         KeyColumn::Name(name) => {
+            let name = match side {
+                0 => name,
+                _ => right_name(aliases, name),
+            };
             let mut found = names.iter().enumerate().filter(|(_, n)| *n == name.trim());
             match (found.next(), found.next()) {
                 (Some((i, _)), None) => Ok(i),
                 (None, _) => Err(Problem::MissingKey {
                     side,
-                    column: name.clone(),
+                    column: name.to_owned(),
                 }),
                 (Some(_), Some(_)) => Err(Problem::DuplicateKeyColumn {
                     side,
-                    column: name.clone(),
+                    column: name.to_owned(),
                 }),
             }
         }
     }
 }
 
-fn width(table: &Table) -> usize {
+/// How many columns `table` has up to the last with a value.
+pub fn width(table: &Table) -> usize {
     table
         .records
         .iter()
@@ -234,6 +507,7 @@ fn pair_columns(
     tables: [&Table; 2],
     names: &[Vec<String>; 2],
     policy: ColumnPolicy,
+    aliases: &[[String; 2]],
     warnings: &mut Vec<Warning>,
 ) -> Vec<[Option<usize>; 2]> {
     let widths = [width(tables[0]), width(tables[1])];
@@ -265,6 +539,12 @@ fn pair_columns(
     // The n-th column of a name on the right, for each name.
     let mut right: HashMap<(&str, usize), usize> = HashMap::new();
     let mut occurrence: HashMap<&str, usize> = HashMap::new();
+    // Columns without a name are paired with each other in their order.
+    let unnamed = |side: usize| {
+        let name = move |c: &usize| names[side].get(*c).is_none_or(String::is_empty);
+        (0..widths[side]).filter(name)
+    };
+    let blank: HashMap<usize, usize> = unnamed(0).zip(unnamed(1)).collect();
     for (j, name) in names[1].iter().enumerate().take(widths[1]) {
         if name.is_empty() {
             continue;
@@ -274,18 +554,25 @@ fn pair_columns(
         *k += 1;
     }
     let mut used = vec![false; widths[1]];
-    let mut pairs = Vec::new();
+    let mut partners = vec![None; widths[0]];
     occurrence.clear();
-    for i in 0..widths[0] {
-        let name = names[0].get(i).map(String::as_str).unwrap_or("");
-        let j = (!name.is_empty())
-            .then(|| {
-                let k = occurrence.entry(name).or_insert(0);
-                let j = right.get(&(name, *k)).copied();
-                *k += 1;
-                j
-            })
-            .flatten();
+    // An alias is meant, a name that is the same by itself is not: it gives way, wherever the
+    // two columns stand.
+    let has_alias = |name: &str| aliases.iter().any(|[left, _]| left.trim() == name.trim());
+    for with_alias in [true, false] {
+        for (i, name) in names[0].iter().enumerate().take(widths[0]) {
+            if name.is_empty() || has_alias(name) != with_alias {
+                continue;
+            }
+            let k = occurrence.entry(name.as_str()).or_insert(0);
+            let j = right.get(&(right_name(aliases, name).trim(), *k)).copied();
+            *k += 1;
+            partners[i] = j.filter(|&j| !std::mem::replace(&mut used[j], true));
+        }
+    }
+    let mut pairs = Vec::new();
+    for (i, partner) in partners.into_iter().enumerate() {
+        let j = partner.or_else(|| blank.get(&i).copied());
         if let Some(j) = j {
             used[j] = true;
         }
@@ -315,32 +602,85 @@ fn unpaired(pairs: &[[Option<usize>; 2]], names: &[Vec<String>; 2], warnings: &m
     }
 }
 
-/// Whether two cells are equal: by the compare options, else as numbers within a tolerance.
-fn same_value(a: &str, b: &str, opts: &TableMatch, cmp: &Compare) -> bool {
-    if (cmp.eq)(a, b) {
-        return true;
-    }
-    if opts.abs_tolerance <= 0.0 && opts.rel_tolerance <= 0.0 {
-        return false;
-    }
-    let number = |s: &str| {
-        let t = s.trim();
-        // Only plain decimal numbers: "inf", "NaN" and the like are text.
-        let plain = !t.is_empty()
-            && t.bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
-            && t.bytes().any(|b| b.is_ascii_digit());
-        plain
-            .then(|| t.parse::<f64>().ok())
+/// The tolerance of columns without a rule of their own.
+fn general_tolerance(opts: &TableMatch) -> Tolerance {
+    // The shortest digits that give the setting are those the user typed.
+    let limit = |value: f64| {
+        (value > 0.0)
+            .then(|| Decimal::parse(&value.to_string()))
             .flatten()
-            .filter(|x| x.is_finite())
     };
-    let (Some(x), Some(y)) = (number(a), number(b)) else {
-        return false;
+    Tolerance {
+        absolute: limit(opts.abs_tolerance),
+        relative: limit(opts.rel_tolerance),
+    }
+}
+
+/// Which of `rules` is for the column called `name`, at place `column` of the left side.
+pub fn rule_of(rules: &[ColumnRule], name: &str, column: Option<usize>) -> Option<usize> {
+    let place = |rule: &ColumnRule| {
+        let place = rule.column.trim().strip_prefix('#')?;
+        place.parse::<usize>().ok()?.checked_sub(1)
     };
-    let d = (x - y).abs();
-    (opts.abs_tolerance > 0.0 && d <= opts.abs_tolerance)
-        || (opts.rel_tolerance > 0.0 && d <= opts.rel_tolerance * x.abs().max(y.abs()))
+    let named = |rule: &ColumnRule| !name.is_empty() && rule.column.trim() == name;
+    let placed = |rule: &ColumnRule| column.is_some() && place(rule) == column;
+    let every = |rule: &ColumnRule| rule.column.trim() == "*";
+    let first = |test: &dyn Fn(&ColumnRule) -> bool| rules.iter().position(test);
+    first(&named)
+        .or_else(|| first(&placed))
+        .or_else(|| first(&every))
+}
+
+/// How each pair of columns is compared: by the rule for its left name (that of the right side
+/// where the left one has no such column), else for its place on the left,
+/// else for all columns (`*`), else as `opts` says for the table.
+fn pair_rules(
+    opts: &TableMatch,
+    names: &[Vec<String>; 2],
+    pairs: &[[Option<usize>; 2]],
+    warnings: &mut Vec<Warning>,
+) -> Result<Vec<Compiled>, Problem> {
+    let mut rules = Vec::with_capacity(opts.rules.len());
+    for rule in &opts.rules {
+        let compiled = rule.compile();
+        rules.push(compiled.map_err(|e| Problem::BadRule(format!("{e:#}")))?);
+    }
+    let mut used = vec![false; rules.len()];
+    let plain = Compiled::plain(general_tolerance(opts));
+    let mut out = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let side = usize::from(pair[0].is_none());
+        let name = pair[side].and_then(|c| names[side].get(c));
+        out.push(
+            match rule_of(&opts.rules, name.map_or("", |n| n), pair[0]) {
+                Some(i) => {
+                    used[i] = true;
+                    rules[i].clone()
+                }
+                None => plain.clone(),
+            },
+        );
+    }
+    for (rule, used) in opts.rules.iter().zip(used) {
+        if !used && rule.column.trim() != "*" {
+            warnings.push(Warning::UnknownColumn {
+                side: 0,
+                column: rule.column.trim().to_owned(),
+            });
+        }
+    }
+    for alias in &opts.aliases {
+        for (side, name) in alias.iter().enumerate() {
+            // An empty side has no columns to miss one of.
+            if !names[side].is_empty() && !names[side].iter().any(|n| n == name.trim()) {
+                warnings.push(Warning::UnknownColumn {
+                    side,
+                    column: name.trim().to_owned(),
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Indices into `seq` of a longest increasing subsequence of it.
@@ -368,7 +708,8 @@ fn longest_increasing(seq: &[usize]) -> Vec<usize> {
     out
 }
 
-/// Matches the records of `left` and `right` by the key columns of `opts`.
+/// Matches the records of `left` and `right` by the key columns of `opts`, or without any, each
+/// with the one in the same place.
 #[cfg(test)]
 pub fn compare(
     left: &Table,
@@ -379,16 +720,115 @@ pub fn compare(
     compare_with_stop(left, right, opts, cmp, &|_| false)
 }
 
+/// The columns whose names differ: names are text, whatever the rule of the column, and one
+/// that an alias gives on purpose is not a difference.
+fn header_changes(
+    tables: [&Table; 2],
+    columns: &[[Option<usize>; 2]],
+    rules: &[Compiled],
+    opts: &TableMatch,
+    cmp: &Compare,
+) -> [Vec<usize>; 2] {
+    let mut out = [Vec::new(), Vec::new()];
+    for (pair, rule) in columns.iter().zip(rules) {
+        let [Some(a), Some(b)] = *pair else { continue };
+        let headers = tables.map(|t| &t.records[0]);
+        let (x, y) = (cell(headers[0], a), cell(headers[1], b));
+        let alias = opts
+            .aliases
+            .iter()
+            .find(|[left, _]| left.trim() == x.trim());
+        let same = (cmp.eq)(x, y) || alias.is_some_and(|[_, right]| right.trim() == y.trim());
+        if !same && !rule.ignores() {
+            out[0].extend(Some(a).filter(|&a| a < headers[0].cells.len()));
+            out[1].extend(Some(b).filter(|&b| b < headers[1].cells.len()));
+        }
+    }
+    out
+}
+
+/// The keys of the records of one side, one after another in one text: a list of texts for each
+/// of a million records would take many times the room.
+#[derive(Default)]
+struct Keys {
+    text: String,
+    /// Where the key of each record ends in `text`; one that is empty is a record without a key.
+    ends: Vec<usize>,
+}
+
+impl Keys {
+    /// Adds the key made of the cells `parts`. There is none when all of them are blank.
+    fn push(&mut self, parts: impl Iterator<Item = String>) {
+        let start = self.text.len();
+        let mut blank = true;
+        for part in parts {
+            blank &= part.trim().is_empty();
+            // Its length goes before a part, so that no two keys read the same.
+            self.text.push_str(&format!("{}:{part}", part.len()));
+        }
+        if blank {
+            self.text.truncate(start);
+        }
+        self.ends.push(self.text.len());
+    }
+
+    fn get(&self, record: usize) -> Option<&str> {
+        let end = *self.ends.get(record)?;
+        let start = record.checked_sub(1).map_or(0, |i| self.ends[i]);
+        (start < end).then(|| &self.text[start..end])
+    }
+
+    fn iter(&self) -> impl Iterator<Item = Option<&str>> {
+        (0..self.ends.len()).map(|i| self.get(i))
+    }
+}
+
+/// The parts of a key of [`Keys`].
+fn key_parts(mut key: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    while let Some((length, rest)) = key.split_once(':') {
+        let length = length.parse().unwrap_or(rest.len());
+        let (part, rest) = rest.split_at(length);
+        parts.push(part);
+        key = rest;
+    }
+    parts
+}
+
+/// The records of one side with the same key: the first of them, and how many they are.
+#[derive(Clone, Copy, Default)]
+struct Group {
+    first: u32,
+    count: u32,
+}
+
 /// Records handled between two calls of the `stop` callback.
 const STEP: usize = 4096;
 
 /// [`compare`], calling `stop` with the number of records handled so far every few thousand
 /// records; it returns [`Problem::Cancelled`] once `stop` returns true.
+#[cfg(test)]
 pub fn compare_with_stop(
     left: &Table,
     right: &Table,
     opts: &TableMatch,
     cmp: &Compare,
+    stop: &dyn Fn(usize) -> bool,
+) -> Result<TableDiff, Problem> {
+    compare_placed(left, right, opts, cmp, None, stop)
+}
+
+/// What pairs records without a key: their places, from the columns paired and their rules.
+type Places<'a> = &'a dyn Fn(&[[Option<usize>; 2]], &[Compiled]) -> [Vec<usize>; 2];
+
+/// [`compare_with_stop`], where records without a key are paired by `places` instead of by
+/// their positions.
+fn compare_placed(
+    left: &Table,
+    right: &Table,
+    opts: &TableMatch,
+    cmp: &Compare,
+    places: Option<Places>,
     stop: &dyn Fn(usize) -> bool,
 ) -> Result<TableDiff, Problem> {
     let tables = [left, right];
@@ -397,6 +837,7 @@ pub fn compare_with_stop(
     }
     if !opts.header
         && (opts.columns == ColumnPolicy::Name
+            || !opts.aliases.is_empty()
             || opts.keys.iter().any(|k| matches!(k, KeyColumn::Name(_))))
     {
         return Err(Problem::NoHeader);
@@ -413,12 +854,14 @@ pub fn compare_with_stop(
             continue;
         }
         for key in &opts.keys {
-            k.push(key_index(&names[side], key, side)?);
+            k.push(key_index(&names[side], key, side, &opts.aliases)?);
         }
     }
     let mut warnings = Vec::new();
-    let columns = pair_columns(tables, &names, opts.columns, &mut warnings);
+    let columns = pair_columns(tables, &names, opts.columns, &opts.aliases, &mut warnings);
+    let rules = pair_rules(opts, &names, &columns, &mut warnings)?;
     let first = usize::from(opts.header);
+    let places = places.map(|places| places(&columns, &rules));
 
     // Records handled, for `stop`: keys of both sides, then the left, then the right records.
     let mut done = 0;
@@ -431,54 +874,53 @@ pub fn compare_with_stop(
         }
     };
     // Normalized keys; `None` when a key cell is missing or all of them are empty.
-    let mut record_keys: [Vec<Option<Vec<String>>>; 2] = [Vec::new(), Vec::new()];
+    let mut record_keys = [Keys::default(), Keys::default()];
     for (side, out) in record_keys.iter_mut().enumerate() {
         let records = tables[side].records.get(first..).unwrap_or_default();
-        out.reserve(records.len());
-        for chunk in records.chunks(STEP) {
-            out.extend(chunk.iter().map(|r| {
-                let key: Option<Vec<String>> = keys[side]
-                    .iter()
-                    .map(|&c| r.cells.get(c).map(|v| (cmp.key)(v)))
-                    .collect();
-                key.filter(|k| k.iter().any(|v| !v.trim().is_empty()))
-            }));
+        out.ends.reserve_exact(records.len());
+        for (at, chunk) in records.chunks(STEP).enumerate() {
+            for (i, r) in chunk.iter().enumerate() {
+                if opts.by_key() {
+                    let cells = keys[side].iter().map(|&c| cell(r, c));
+                    out.push(cells.map(|v| (cmp.key)(v)));
+                } else {
+                    let i = at * STEP + i;
+                    let place = places.as_ref().map_or(i, |p| p[side][i]);
+                    out.push([place.to_string()].into_iter());
+                }
+            }
             step(chunk.len())?;
         }
     }
-    let mut index: [HashMap<&[String], Vec<usize>>; 2] = [HashMap::new(), HashMap::new()];
-    for side in 0..2 {
-        for (i, key) in record_keys[side].iter().enumerate() {
+    let mut index: HashMap<&str, [Group; 2]> = HashMap::new();
+    for (side, keys) in record_keys.iter().enumerate() {
+        for (i, key) in keys.iter().enumerate() {
             if i % STEP == STEP - 1 {
                 step(0)?;
             }
             if let Some(key) = key {
-                index[side]
-                    .entry(key.as_slice())
-                    .or_default()
-                    .push(i + first);
+                let group = &mut index.entry(key).or_default()[side];
+                if group.count == 0 {
+                    group.first = (i + first) as u32;
+                }
+                group.count += 1;
             }
         }
     }
-    let count = |side: usize, key: &[String]| index[side].get(key).map_or(0, Vec::len);
+    let count = |side: usize, key: &str| index.get(key).map_or(0, |g| g[side].count);
 
+    let reach = [0, 1].map(|side| Reach::new(&columns, side));
     let changed = |l: usize, r: usize| -> [Vec<usize>; 2] {
-        let (a, b) = (&left.records[l].cells, &right.records[r].cells);
+        let (a, b) = (&left.records[l], &right.records[r]);
         let mut out = [Vec::new(), Vec::new()];
-        for pair in &columns {
-            let (va, vb) = (
-                pair[0].and_then(|c| a.get(c)),
-                pair[1].and_then(|c| b.get(c)),
-            );
-            let same = match (va, vb) {
-                (Some(x), Some(y)) => same_value(x, y, opts, cmp),
-                (None, None) => true,
-                // A column that only one side has is not compared.
-                _ => pair[0].is_none() || pair[1].is_none(),
-            };
-            if !same {
-                out[0].extend(pair[0].filter(|&c| c < a.len()));
-                out[1].extend(pair[1].filter(|&c| c < b.len()));
+        // Where both records have ended there is nothing to differ.
+        let most = reach[0].of(a).max(reach[1].of(b));
+        for (pair, rule) in columns.iter().zip(&rules).take(most) {
+            // A column that only one side has is not compared.
+            let [Some(x), Some(y)] = *pair else { continue };
+            if !rule.same(cell(a, x), cell(b, y), cmp.eq) {
+                out[0].extend(pair[0].filter(|&c| c < a.cells.len()));
+                out[1].extend(pair[1].filter(|&c| c < b.cells.len()));
             }
         }
         out
@@ -496,7 +938,7 @@ pub fn compare_with_stop(
         let has = [!left.records.is_empty(), !right.records.is_empty()];
         let (state, ch) = match has {
             [true, true] => {
-                let ch = changed(0, 0);
+                let ch = header_changes(tables, &columns, &rules, opts, cmp);
                 let same = ch[0].is_empty() && ch[1].is_empty();
                 let state = if same {
                     RowState::Identical
@@ -518,30 +960,54 @@ pub fn compare_with_stop(
         }
     }
 
-    // Ambiguous records of the right side, in order, grouped like those of the left so the
-    // n-th of a group is shown beside the n-th of the same group.
-    let mut right_groups: HashMap<Option<&[String]>, std::collections::VecDeque<usize>> =
-        HashMap::new();
-    for (i, key) in record_keys[1].iter().enumerate() {
-        let k = key.as_deref();
-        if k.is_none_or(|k| count(0, k) > 1 || count(1, k) > 1) {
-            right_groups.entry(k).or_default().push_back(i + first);
+    // Ambiguous records of each side, in order, grouped so the n-th of a group is shown beside
+    // the n-th of the same group.
+    type Groups<'a> = HashMap<Option<&'a str>, std::collections::VecDeque<usize>>;
+    let [left_groups, mut right_groups] = [0, 1].map(|side| {
+        let mut groups = Groups::new();
+        for (i, k) in record_keys[side].iter().enumerate() {
+            if k.is_none_or(|k| count(0, k) > 1 || count(1, k) > 1) {
+                groups.entry(k).or_default().push_back(i + first);
+            }
+        }
+        groups
+    });
+    // Records that are the same one by one on both sides, such as empty ones, need no key to go
+    // together: nothing about them differs, whichever goes with which.
+    let mut same_groups: HashSet<Option<&str>> = HashSet::new();
+    for (k, ls) in &left_groups {
+        let Some(rs) = right_groups.get(k).filter(|rs| rs.len() == ls.len()) else {
+            continue;
+        };
+        let mut same = true;
+        for (n, (&l, &r)) in ls.iter().zip(rs).enumerate() {
+            if n % STEP == STEP - 1 {
+                step(0)?;
+            }
+            let ch = changed(l, r);
+            same = ch[0].is_empty() && ch[1].is_empty();
+            if !same {
+                break;
+            }
+        }
+        if same {
+            same_groups.insert(*k);
         }
     }
     let mut placed_right = vec![false; right.records.len()];
     if opts.header && !right.records.is_empty() {
         placed_right[0] = true;
     }
-    let mut matched: Vec<usize> = Vec::new();
-    for (i, key) in record_keys[0].iter().enumerate() {
+    // The rows of records on both sides, and whether a key of their own says that they are.
+    let mut matched: Vec<(usize, bool)> = Vec::new();
+    for (i, k) in record_keys[0].iter().enumerate() {
         if i % STEP == STEP - 1 {
             step(STEP)?;
         }
         let l = i + first;
-        let k = key.as_deref();
         match k {
             Some(k) if count(0, k) == 1 && count(1, k) == 1 => {
-                let r = index[1][k][0];
+                let r = index[k][1].first as usize;
                 placed_right[r] = true;
                 let ch = changed(l, r);
                 let state = if ch[0].is_empty() && ch[1].is_empty() {
@@ -549,7 +1015,7 @@ pub fn compare_with_stop(
                 } else {
                     RowState::Modified
                 };
-                matched.push(rows.len());
+                matched.push((rows.len(), true));
                 rows.push(MatchedRow {
                     changed: ch,
                     ..row([Some(l), Some(r)], state)
@@ -557,6 +1023,12 @@ pub fn compare_with_stop(
             }
             Some(k) if count(0, k) == 1 && count(1, k) == 0 => {
                 rows.push(row([Some(l), None], RowState::Removed));
+            }
+            _ if same_groups.contains(&k) => {
+                let r = right_groups.get_mut(&k).and_then(|g| g.pop_front());
+                placed_right[r.expect("as many on both sides")] = true;
+                matched.push((rows.len(), false));
+                rows.push(row([Some(l), r], RowState::Identical));
             }
             _ => {
                 let r = right_groups.get_mut(&k).and_then(|g| g.pop_front());
@@ -573,16 +1045,16 @@ pub fn compare_with_stop(
     }
 
     // Records only on the right go after the row of the right record before them.
-    let mut after: Vec<Vec<MatchedRow>> = vec![Vec::new(); rows.len() + 1];
-    let mut row_of_right = vec![None; right.records.len()];
+    let mut after: Vec<(usize, MatchedRow)> = Vec::new();
+    let mut row_of_right = vec![u32::MAX; right.records.len()];
     for (i, r) in rows.iter().enumerate() {
         if let Some(rr) = r.records[1] {
-            row_of_right[rr] = Some(i);
+            row_of_right[rr] = i as u32;
         }
     }
     let mut last: Option<usize> = None;
     let header_slots = first.min(right.records.len());
-    for (r, key) in std::iter::repeat_n(&None, header_slots)
+    for (r, k) in std::iter::repeat_n(None, header_slots)
         .chain(record_keys[1].iter())
         .enumerate()
     {
@@ -590,41 +1062,65 @@ pub fn compare_with_stop(
             step(STEP)?;
         }
         if placed_right[r] {
-            last = row_of_right[r].or(last);
+            let row = row_of_right[r];
+            last = (row != u32::MAX).then_some(row as usize).or(last);
             continue;
         }
-        let k = key.as_deref();
         let state = match k {
             Some(k) if count(0, k) == 0 && count(1, k) == 1 => RowState::Added,
             _ => RowState::Ambiguous,
         };
-        after[last.map_or(0, |i| i + 1)].push(row([None, Some(r)], state));
+        after.push((last.map_or(0, |i| i + 1), row([None, Some(r)], state)));
     }
 
-    // Matched records out of their order: those off a longest run in the same order.
-    let order: Vec<usize> = matched
-        .iter()
-        .map(|&i| rows[i].records[1].unwrap())
-        .collect();
+    // Matched records out of their order: those with a key off a longest run in the same order,
+    // and of the others, which say less, those that do not fit in between that run.
+    let of_right = |&(i, _): &(usize, bool)| rows[i].records[1].unwrap();
+    let keyed: Vec<usize> = (0..matched.len()).filter(|&n| matched[n].1).collect();
+    let order: Vec<usize> = keyed.iter().map(|&n| of_right(&matched[n])).collect();
     let mut moved = vec![true; matched.len()];
     for i in longest_increasing(&order) {
-        moved[i] = false;
+        moved[keyed[i]] = false;
     }
-    for (&i, m) in matched.iter().zip(moved) {
+    let mut next = vec![usize::MAX; matched.len()];
+    let mut following = usize::MAX;
+    for n in (0..matched.len()).rev() {
+        next[n] = following;
+        if !moved[n] {
+            following = of_right(&matched[n]);
+        }
+    }
+    let mut before = None;
+    for n in 0..matched.len() {
+        let r = of_right(&matched[n]);
+        moved[n] &= matched[n].1 || before.is_some_and(|b| r < b) || r > next[n];
+        if !moved[n] {
+            before = Some(r);
+        }
+    }
+    for (&(i, _), m) in matched.iter().zip(moved) {
         rows[i].moved = m;
     }
 
-    let mut out = Vec::with_capacity(rows.len());
-    let mut after = after.into_iter();
-    out.extend(after.next().unwrap_or_default());
-    for (r, extra) in rows.into_iter().zip(after) {
-        out.push(r);
-        out.extend(extra);
+    // Put in from the last on, so that the rows are not held a second time.
+    after.sort_by_key(|(at, _)| *at);
+    let mut out = rows;
+    let mut from = out.len();
+    out.resize(from + after.len(), row([None, None], RowState::Identical));
+    let mut to = out.len();
+    while let Some((at, extra)) = after.pop() {
+        while from > at {
+            from -= 1;
+            to -= 1;
+            out.swap(from, to);
+        }
+        to -= 1;
+        out[to] = extra;
     }
     let key_of = |r: &MatchedRow| {
         (0..2).find_map(|side| {
             let i = r.records[side]?.checked_sub(first)?;
-            record_keys[side].get(i)?.as_deref()
+            record_keys[side].get(i)
         })
     };
     reorder(&mut out, opts.order, key_of);
@@ -632,8 +1128,9 @@ pub fn compare_with_stop(
     let mut dup = [0usize; 2];
     let mut empty = [0usize; 2];
     for (side, keys) in record_keys.iter().enumerate() {
-        for k in keys {
+        for k in keys.iter() {
             match k {
+                _ if same_groups.contains(&k) => {}
                 None => empty[side] += 1,
                 Some(k) if count(side, k) > 1 => dup[side] += 1,
                 _ => {}
@@ -669,6 +1166,8 @@ pub fn compare_with_stop(
     Ok(TableDiff {
         rows: out,
         columns,
+        rules,
+        key_columns: keys,
         counts,
         warnings,
         ignore_order: opts.ignore_order,
@@ -712,6 +1211,24 @@ pub fn annotate_report(
                     KeyColumn::Index(i) => writeln!(x, "    <key column=\"{}\"/>", i + 1),
                 };
             }
+            for [left, right] in &opts.aliases {
+                let _ = writeln!(
+                    x,
+                    "    <alias left=\"{}\" right=\"{}\"/>",
+                    esc(left),
+                    esc(right)
+                );
+            }
+            for rule in &opts.rules {
+                // As in a profile, so that nothing of the rule is left out.
+                let json = serde_json::to_string(rule).unwrap_or_default();
+                let _ = writeln!(
+                    x,
+                    "    <rule column=\"{}\">{}</rule>",
+                    esc(&rule.column),
+                    esc(&json)
+                );
+            }
             let (c, warnings) = found;
             let _ = writeln!(
                 x,
@@ -723,6 +1240,11 @@ pub fn annotate_report(
                     Warning::DuplicateHeader { side, column } => writeln!(
                         x,
                         "    <warning kind=\"duplicate_header\" side=\"{side}\" column=\"{}\"/>",
+                        esc(column)
+                    ),
+                    Warning::UnknownColumn { side, column } => writeln!(
+                        x,
+                        "    <warning kind=\"unknown_column\" side=\"{side}\" column=\"{}\"/>",
                         esc(column)
                     ),
                     Warning::UnpairedColumns { side, columns } => writeln!(
@@ -775,7 +1297,7 @@ pub fn annotate_report(
 fn reorder<'k>(
     rows: &mut Vec<MatchedRow>,
     order: RowOrder,
-    key_of: impl Fn(&MatchedRow) -> Option<&'k [String]>,
+    key_of: impl Fn(&MatchedRow) -> Option<&'k str>,
 ) {
     match order {
         RowOrder::Left => {}
@@ -807,7 +1329,7 @@ fn reorder<'k>(
             let start = usize::from(rows.first().is_some_and(|r| r.header));
             // A stable sort keeps rows with the same key, and those without one, in left order.
             rows[start..].sort_by(|a, b| match (key_of(a), key_of(b)) {
-                (Some(x), Some(y)) => compare_keys(x, y),
+                (Some(x), Some(y)) => compare_keys(&key_parts(x), &key_parts(y)),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => std::cmp::Ordering::Equal,
@@ -817,7 +1339,7 @@ fn reorder<'k>(
 }
 
 /// Key values part by part: numbers by value before text, text by its characters.
-fn compare_keys(a: &[String], b: &[String]) -> std::cmp::Ordering {
+fn compare_keys(a: &[&str], b: &[&str]) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let number = |s: &str| s.trim().parse::<f64>().ok().filter(|x| x.is_finite());
     for (x, y) in a.iter().zip(b) {
@@ -849,6 +1371,11 @@ mod tests {
     fn run(a: &str, b: &str, opts: &TableMatch) -> Result<TableDiff, Problem> {
         let (key, eq) = exact();
         compare(&table(a), &table(b), opts, &Compare { key: &key, eq: &eq })
+    }
+
+    fn matched(a: &Table, b: &Table, opts: &TableMatch) -> Result<TableDiff, Problem> {
+        let (key, eq) = exact();
+        compare(a, b, opts, &Compare { key: &key, eq: &eq })
     }
 
     fn by(keys: &[&str]) -> TableMatch {
@@ -927,6 +1454,31 @@ mod tests {
         assert_eq!(ignored.counts.moved, 1, "a move is still counted");
     }
 
+    /// Records without a key follow those that have one: only what is out of its place among them
+    /// counts as moved.
+    #[test]
+    fn records_without_a_key_move_no_record_with_one() {
+        let moves = |a: &str, b: &str| {
+            let (a, b) = (format!("id,v\n{a}"), format!("id,v\n{b}"));
+            let d = run(&a, &b, &by(&["id"])).unwrap();
+            assert_eq!(d.counts.ambiguous, 0, "{a}{b}");
+            let moved = d.rows.iter().filter(|row| row.moved);
+            let keyed: Vec<usize> = moved.filter_map(|row| row.records[0]).collect();
+            assert_eq!(d.counts.moved, keyed.len());
+            keyed
+        };
+        assert!(moves("A,1\n,\nB,2\n,\n", "A,1\n,\nB,2\n,\n").is_empty());
+        // Two records with an empty one after each change places: one of them moved, and one
+        // empty one with it.
+        assert_eq!(moves("A,1\n,\nB,2\n,\n", "B,2\n,\nA,1\n,\n").len(), 2);
+        // Many empty ones do not outweigh those with a key.
+        assert_eq!(
+            moves("A,1\n,\n,\n,\nB,2\n", ",\n,\n,\nA,1\nB,2\n"),
+            [2, 3, 4]
+        );
+        assert_eq!(moves("A,1\nB,2\n,\n", "A,1\n,\nB,2\n"), [3]);
+    }
+
     #[test]
     fn one_changed_cell_among_moved_records_is_reported_once() {
         let d = run(
@@ -999,23 +1551,37 @@ mod tests {
             &by(&["id"]),
         )
         .unwrap();
-        assert_eq!(d.counts.ambiguous, 3);
-        assert_eq!(d.counts.identical, 1);
+        // The one without a key is the same on both sides, so nothing about it is a guess.
+        assert_eq!(d.counts.ambiguous, 2);
+        assert_eq!(d.counts.identical, 2);
         assert!(
             d.rows
                 .iter()
                 .filter(|r| r.state == RowState::Ambiguous)
                 .count()
-                == 3
+                == 2
         );
         assert!(d.warnings.contains(&Warning::DuplicateKeys {
             side: 0,
             records: 2
         }));
+        assert_eq!(d.warnings.len(), 2, "{:?}", d.warnings);
+        let d = run("id,v\n,c\n", "id,v\n,d\n", &by(&["id"])).unwrap();
+        assert_eq!(d.counts.ambiguous, 1);
         assert!(d.warnings.contains(&Warning::EmptyKeys {
             side: 1,
             records: 1
         }));
+        // A table is the same as its copy, whatever its keys, and with another order it is not.
+        let table = "id,v\n1,a\n\n1,b\n,\n,c\n2,d\n\n";
+        let d = run(table, table, &by(&["id"])).unwrap();
+        assert!(d.rows.iter().all(|r| !r.differs(false)), "{:?}", d.rows);
+        assert_eq!((d.counts.ambiguous, d.warnings.len()), (0, 0));
+        let d = run("id,v\n1,a\n,\n2,b\n", "id,v\n1,a\n2,b\n,\n", &by(&["id"])).unwrap();
+        assert_eq!((d.counts.ambiguous, d.counts.moved), (0, 1));
+        // One empty record more is still a difference.
+        let d = run("id,v\n1,a\n,\n", "id,v\n1,a\n,\n,\n", &by(&["id"])).unwrap();
+        assert_eq!(d.counts.ambiguous, 2);
         // A key unique on one side but repeated on the other is not matched either.
         let d = run("id,v\n1,a\n", "id,v\n1,a\n1,b\n", &by(&["id"])).unwrap();
         assert_eq!(d.counts.ambiguous, 2);
@@ -1166,6 +1732,114 @@ mod tests {
     }
 
     #[test]
+    fn columns_have_rules_and_other_names_on_the_right() {
+        let left = table("id,temp,len,by,note\n1,20.0,1500,ann,x\n2,21.0,900,bob,y\n");
+        let right = table("note,LEN,ID,temperature,by\nx,1.5,1,20.4,cat\ny,0.8,2,21.6,bob\n");
+        let opts = TableMatch {
+            columns: ColumnPolicy::Name,
+            aliases: [("id", "ID"), ("temp", "temperature"), ("len", "LEN")]
+                .map(|(a, b)| [a.to_owned(), b.to_owned()])
+                .to_vec(),
+            rules: serde_json::from_str(
+                r##"[{"column":"temp","absolute":0.5},{"column":"#3","as":"number","scale":[1,1000]},
+                     {"column":"by","as":"ignore"},{"column":"gone","as":"text"}]"##,
+            )
+            .unwrap(),
+            ..by(&["id"])
+        };
+        let d = matched(&left, &right, &opts).unwrap();
+        assert_eq!(
+            d.columns[..3],
+            [[Some(0), Some(2)], [Some(1), Some(3)], [Some(2), Some(1)]]
+        );
+        // Names that an alias gives are no change of the header.
+        assert_eq!(d.rows[0].state, RowState::Identical);
+        assert_eq!(d.rows[1].state, RowState::Identical);
+        assert_eq!(d.rows[2].changed, [vec![1, 2], vec![3, 1]]);
+        assert_eq!(
+            d.warnings,
+            [Warning::UnknownColumn {
+                side: 0,
+                column: "gone".into()
+            }]
+        );
+        let judged = |pair| {
+            d.judge([&left, &right], [Some(2), Some(2)], pair, &|a, b| a == b)
+                .unwrap()
+        };
+        assert_eq!(judged(1).delta.unwrap().to_string(), "0.6");
+        assert_eq!(judged(2).delta.unwrap().to_string(), "-100");
+
+        let missing = TableMatch {
+            aliases: vec![["id".into(), "key".into()]],
+            ..opts.clone()
+        };
+        assert_eq!(
+            matched(&left, &right, &missing),
+            Err(Problem::MissingKey {
+                side: 1,
+                column: "key".into()
+            })
+        );
+        let bad = TableMatch {
+            rules: serde_json::from_str(r#"[{"column":"temp","absolute":-1}]"#).unwrap(),
+            ..opts
+        };
+        let Err(Problem::BadRule(why)) = matched(&left, &right, &bad) else {
+            panic!()
+        };
+        assert!(why.contains("temp") && why.contains("negative"), "{why}");
+    }
+
+    /// A column keeps the name that an alias gives it, though another one on the left has that
+    /// name already, before it or after it.
+    #[test]
+    fn an_alias_goes_before_a_column_of_the_same_name() {
+        let right = table("id,temp\n1,20\n2,30\n");
+        let opts = TableMatch {
+            columns: ColumnPolicy::Name,
+            aliases: vec![["t_old".into(), "temp".into()]],
+            ..by(&["id"])
+        };
+        for (left, alias, other) in [
+            ("id,temp,t_old\n1,5,20\n2,6,30\n", 2, 1),
+            ("id,t_old,temp\n1,20,5\n2,30,6\n", 1, 2),
+        ] {
+            let d = matched(&table(left), &right, &opts).unwrap();
+            assert!(
+                d.columns.contains(&[Some(alias), Some(1)]),
+                "{:?}",
+                d.columns
+            );
+            assert!(d.columns.contains(&[Some(other), None]), "{:?}", d.columns);
+            assert_eq!((d.counts.identical, d.counts.modified), (2, 0));
+            assert_eq!(
+                d.warnings,
+                [Warning::UnpairedColumns {
+                    side: 0,
+                    columns: vec!["temp".into()]
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_key_records_match_by_their_place() {
+        let left = table("id,v\n1,a\n1,b\n");
+        let right = table("id,v\n1,a\n2,b\n3,c\n");
+        let opts = TableMatch {
+            header: true,
+            ..TableMatch::default()
+        };
+        let d = matched(&left, &right, &opts).unwrap();
+        let c = d.counts;
+        assert_eq!(
+            (c.identical, c.modified, c.added, c.ambiguous),
+            (1, 1, 1, 0)
+        );
+    }
+
+    #[test]
     fn settings_round_trip_and_default_is_by_position() {
         let opts = TableMatch {
             header: true,
@@ -1175,6 +1849,8 @@ mod tests {
             abs_tolerance: 0.5,
             rel_tolerance: 0.0,
             order: RowOrder::Key,
+            aliases: vec![["a".into(), "b".into()]],
+            rules: serde_json::from_str(r#"[{"column":"a","relative":0.01}]"#).unwrap(),
         };
         let json = serde_json::to_string(&opts).unwrap();
         assert_eq!(serde_json::from_str::<TableMatch>(&json).unwrap(), opts);
@@ -1255,11 +1931,41 @@ mod tests {
 
     #[test]
     fn key_order_puts_numbers_before_text_so_any_keys_sort() {
-        let keys = ["10", "9", "1a", "b", "-1", "1e1", "a"].map(|k| vec![k.to_string()]);
+        let keys = ["10", "9", "1a", "b", "-1", "1e1", "a"].map(|k| [k]);
         let mut sorted = keys.to_vec();
         sorted.sort_by(|x, y| compare_keys(x, y));
-        let flat: Vec<&str> = sorted.iter().map(|k| k[0].as_str()).collect();
+        let flat: Vec<&str> = sorted.iter().map(|k| k[0]).collect();
         assert_eq!(flat, ["-1", "9", "10", "1e1", "1a", "a", "b"]);
+    }
+
+    #[test]
+    fn keys_kept_in_one_text_are_told_apart_by_their_parts() {
+        let mut keys = Keys::default();
+        let rows: [&[&str]; 6] = [
+            &["ab", "c"],
+            &["a", "bc"],
+            &[" ", ""],
+            &["1:a", "世界"],
+            &[],
+            &["", "z"],
+        ];
+        for row in rows {
+            keys.push(row.iter().map(|c| c.to_string()));
+        }
+        let read: Vec<_> = keys.iter().map(|k| k.map(key_parts)).collect();
+        assert_eq!(
+            read,
+            [
+                Some(vec!["ab", "c"]),
+                Some(vec!["a", "bc"]),
+                None,
+                Some(vec!["1:a", "世界"]),
+                None,
+                Some(vec!["", "z"]),
+            ]
+        );
+        assert_ne!(keys.get(0), keys.get(1));
+        assert_eq!(keys.get(7), None);
     }
 
     #[test]

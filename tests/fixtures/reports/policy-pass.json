@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "tool": "OxideMerge VERSION",
+  "policy": "pass",
+  "outcome": "pass",
+  "comparison": {
+    "outcome": "different",
+    "left": {
+      "kind": "folder",
+      "files": 4,
+      "fingerprint": "af83b853a71fb427ba0ea96c17f79c2180d15f8b655ced8bb92e3d22db494993"
+    },
+    "right": {
+      "kind": "folder",
+      "files": 5,
+      "fingerprint": "056f3adb2f17341764a10493046537ce4fbc1edf9b38cc8979b3989c759aeecb"
+    },
+    "counts": {
+      "added": 1,
+      "conflict_marker_candidates": 0,
+      "modified": 4
+    },
+    "filter": "*.*",
+    "out_of_scope": 0
+  },
+  "checks": [
+    {
+      "check": "no_conflicts",
+      "name": "No open conflicts",
+      "level": "fail",
+      "status": "pass",
+      "examined": 5,
+      "finding_count": 0,
+      "not_evaluated_count": 0
+    },
+    {
+      "check": "max_changed_files",
+      "name": "Number of changed files",
+      "level": "fail",
+      "status": "pass",
+      "examined": 5,
+      "finding_count": 0,
+      "not_evaluated_count": 0
+    }
+  ],
+  "files": [
+    {
+      "name": "policy",
+      "sha256": "dc2292bcc9209afb159edcb61d40c88554851624e291d759cc8b422ca2e5a13a"
+    }
+  ],
+  "algorithms": {
+    "digest": "sha256",
+    "policy": "1",
+    "text": "Myers"
+  },
+  "notes": []
+}

@@ -1342,14 +1342,7 @@ impl XmlTreeView {
         }
         ui.horizontal_wrapped(|ui| {
             ui.strong(status.join(" · "));
-            ui.label(tr(match row.pairing {
-                Pairing::Exact => "analysis.tree_pairing_exact",
-                Pairing::Key => "analysis.tree_pairing_key",
-                Pairing::Name => "analysis.tree_pairing_name",
-                Pairing::Member => "analysis.tree_pairing_member",
-                Pairing::Identity => "analysis.tree_pairing_identity",
-                Pairing::Unpaired => "analysis.tree_pairing_unpaired",
-            }));
+            ui.label(tr(pairing_key(row.pairing)));
         });
         if row.ambiguous {
             ui.colored_label(widgets::pal(ui).warning, tr("analysis.ambiguous_hint"));
@@ -1785,6 +1778,18 @@ fn status_symbol(diff: &TreeDiff, r: usize, ui: &Ui) -> (String, Color32) {
     (symbol, color)
 }
 
+/// How the sides of a row were paired, in words.
+pub(crate) fn pairing_key(pairing: Pairing) -> &'static str {
+    match pairing {
+        Pairing::Exact => "analysis.tree_pairing_exact",
+        Pairing::Key => "analysis.tree_pairing_key",
+        Pairing::Name => "analysis.tree_pairing_name",
+        Pairing::Member => "analysis.tree_pairing_member",
+        Pairing::Identity => "analysis.tree_pairing_identity",
+        Pairing::Unpaired => "analysis.tree_pairing_unpaired",
+    }
+}
+
 /// The policy line of the Tree view of XML, or of JSON, YAML and TOML.
 pub fn policy_key(values: bool) -> &'static str {
     if values {
@@ -1804,7 +1809,7 @@ fn shown_name(diff: &TreeDiff, display: &str) -> String {
 }
 
 /// A short description of one side of row `r`.
-fn node_label(diff: &TreeDiff, s: usize, r: usize) -> String {
+pub(crate) fn node_label(diff: &TreeDiff, s: usize, r: usize) -> String {
     match diff.rows[r].sides[s] {
         None => String::new(),
         Some(Side::Attr(n, a)) => {
@@ -1890,6 +1895,7 @@ fn excerpt(result: &TreeResult, s: usize, r: usize, dark: bool) -> Vec<Excerpt> 
 /// step from one change to the next. Each measurement includes the frame it is drawn in, so
 /// what is timed is what pressing the key costs, not only the work behind it.
 pub(crate) fn render_bench(dir: &std::path::Path) -> String {
+    use crate::core::bench::spread;
     use crate::core::semantic::xml_tree::TreeOptions;
     use std::fmt::Write as _;
     use std::time::Instant;
@@ -1916,9 +1922,10 @@ pub(crate) fn render_bench(dir: &std::path::Path) -> String {
             time: Some(time),
             ..Default::default()
         };
-        let out = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             view.ui(ui, &result, ["a.xml", "b.xml"]);
         });
+        out.textures_delta.clear();
         std::hint::black_box(out.shapes.len());
     };
     let mut view = XmlTreeView::default();
@@ -1929,12 +1936,13 @@ pub(crate) fn render_bench(dir: &std::path::Path) -> String {
     // scrolling: a different stretch of the tree in the viewport each frame
     let shown = view.visible.len().max(1);
     let scrolls = 100.min(shown);
-    let started = Instant::now();
+    let mut scrolled = Vec::new();
     for i in 0..scrolls {
+        let started = Instant::now();
         view.scroll_to = Some(view.visible[i * shown / scrolls]);
         paint(&mut view);
+        scrolled.push(started.elapsed());
     }
-    let scrolled = started.elapsed();
 
     let started = Instant::now();
     view.expand_to_level(&result.diff, 64);
@@ -1946,27 +1954,24 @@ pub(crate) fn render_bench(dir: &std::path::Path) -> String {
     let collapsed = started.elapsed();
 
     view.selected = None;
-    let mut steps = 0;
-    let started = Instant::now();
+    let mut steps = Vec::new();
+    let mut started = Instant::now();
     while view.step(&result.diff, true) {
         paint(&mut view);
-        steps += 1;
+        steps.push(started.elapsed());
+        started = Instant::now();
     }
-    let walked = started.elapsed();
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
     let mut out = format!("{rows} rows, {changes} changes;");
     for (what, value) in [
         ("compare", format!("{:.0} ms", ms(compared))),
         ("first rows", format!("{:.0} ms", ms(first))),
-        (
-            "a scrolled frame",
-            format!("{:.2} ms", ms(scrolled) / scrolls as f64),
-        ),
+        ("a scrolled frame", spread(&mut scrolled)),
         ("unfold", format!("{:.0} ms", ms(expanded))),
         ("fold", format!("{:.0} ms", ms(collapsed))),
         (
             "a step",
-            format!("{:.2} ms over {steps}", ms(walked) / steps.max(1) as f64),
+            format!("{} over {}", spread(&mut steps), steps.len()),
         ),
     ] {
         let _ = write!(out, " {what} {value},");

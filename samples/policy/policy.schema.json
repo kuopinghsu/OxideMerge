@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OxideMerge policy",
+  "description": "What oxidemerge --check-policy reads. A policy that does not meet this schema is refused.",
+  "type": "object",
+  "required": ["version", "checks"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "name": { "type": "string", "maxLength": 1024 },
+    "description": { "type": "string", "maxLength": 16384 },
+    "compare": {
+      "description": "How files are compared. Nothing is taken from the settings of the user.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "filter": { "type": "string", "description": "File patterns, such as *.c;*.h;!build/" },
+        "rules": {
+          "type": ["string", "null"],
+          "description": "A rules file (.oxrules). A relative path starts at the folder of the policy."
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": { "$ref": "#/$defs/check" }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hide_paths": {
+          "$ref": "#/$defs/patterns",
+          "description": "Files whose names are replaced by a number in every report."
+        },
+        "hide_values": {
+          "type": "boolean",
+          "description": "Leaves out what the files hold."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "patterns": {
+      "description": "Paths from the top of the compared folders, with /. * and ? match within one name, ** any folders, and a folder with / at its end everything in it.",
+      "type": "array",
+      "maxItems": 1000,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "check": {
+      "type": "object",
+      "required": ["check"],
+      "additionalProperties": false,
+      "properties": {
+        "check": {
+          "enum": [
+            "no_conflicts",
+            "no_ambiguous_matches",
+            "complete",
+            "reviewed",
+            "no_deletions",
+            "max_changed_files",
+            "field_limits",
+            "table_limits",
+            "schema",
+            "merge_verified"
+          ]
+        },
+        "name": { "type": ["string", "null"], "pattern": "\\S" },
+        "level": { "enum": ["fail", "warn"], "default": "fail" },
+        "paths": { "$ref": "#/$defs/patterns" },
+        "except": { "$ref": "#/$defs/patterns" },
+        "optional": {
+          "type": "boolean",
+          "description": "A path of \"paths\" that no file has does not matter."
+        },
+        "each_change": { "type": "boolean" },
+        "max": { "type": ["integer", "null"], "minimum": 0 },
+        "fields": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/$defs/field" } },
+        "profile": { "type": ["string", "null"] },
+        "schema": { "type": ["string", "null"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "check": { "const": "max_changed_files" } } },
+          "then": { "required": ["max"], "properties": { "max": { "type": "integer" } } },
+          "else": { "properties": { "max": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "check": { "const": "field_limits" } } },
+          "then": {
+            "required": ["paths", "fields"],
+            "properties": { "paths": { "minItems": 1 }, "fields": { "minItems": 1 } }
+          },
+          "else": { "properties": { "fields": { "maxItems": 0 } } }
+        },
+        {
+          "if": { "properties": { "check": { "const": "table_limits" } } },
+          "then": {
+            "required": ["paths", "profile"],
+            "properties": { "paths": { "minItems": 1 }, "profile": { "type": "string" } }
+          },
+          "else": { "properties": { "profile": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "check": { "const": "schema" } } },
+          "then": {
+            "required": ["paths", "schema"],
+            "properties": { "paths": { "minItems": 1 }, "schema": { "type": "string" } }
+          },
+          "else": { "properties": { "schema": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "check": { "const": "reviewed" } } },
+          "else": { "properties": { "each_change": { "const": false } } }
+        },
+        {
+          "if": { "properties": { "check": { "const": "merge_verified" } } },
+          "then": { "properties": { "paths": { "maxItems": 0 }, "except": { "maxItems": 0 } } }
+        },
+        {
+          "if": { "properties": { "optional": { "const": true } }, "required": ["optional"] },
+          "then": { "required": ["paths"], "properties": { "paths": { "minItems": 1 } } }
+        }
+      ]
+    },
+    "field": {
+      "type": "object",
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "pattern": "^[$/]" },
+        "min": { "type": ["number", "null"] },
+        "max": { "type": ["number", "null"] },
+        "max_change": { "type": ["number", "null"], "minimum": 0 },
+        "max_change_percent": { "type": ["number", "null"], "minimum": 0 }
+      },
+      "minProperties": 2
+    }
+  }
+}

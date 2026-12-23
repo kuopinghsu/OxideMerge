@@ -79,9 +79,10 @@ pub struct RecoveredTab {
     /// Folder compare filter specification when it differs from empty / session default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
-    /// Difference block indices marked resolved in a three-way merge.
+    /// The conflicts of a three-way merge that were marked as resolved, each by what it holds
+    /// and where, and not by its number: the files or the result may be others by then.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub resolved_conflicts: Vec<usize>,
+    pub decided_conflicts: Vec<u64>,
     /// Text compare vertical scroll in display rows, when not at the top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll: Option<f32>,
@@ -527,7 +528,7 @@ mod tests {
         t.read_only = vec![true, false];
         t.view = Some("table".into());
         t.filter = Some("*.rs".into());
-        t.resolved_conflicts = vec![0, 2];
+        t.decided_conflicts = vec![0, u64::MAX];
         t.scroll = Some(12.5);
         t.hscroll = Some(40.0);
         t.expanded_folds = vec![3, 9];
@@ -539,7 +540,7 @@ mod tests {
         assert_eq!(back.read_only, vec![true, false]);
         assert_eq!(back.view.as_deref(), Some("table"));
         assert_eq!(back.filter.as_deref(), Some("*.rs"));
-        assert_eq!(back.resolved_conflicts, vec![0, 2]);
+        assert_eq!(back.decided_conflicts, vec![0, u64::MAX]);
         assert_eq!(back.scroll, Some(12.5));
         assert_eq!(back.hscroll, Some(40.0));
         assert_eq!(back.expanded_folds, vec![3, 9]);
@@ -549,13 +550,14 @@ mod tests {
         );
         assert_eq!(back.dock_ratio, Some(0.55));
         assert!(back.dock_max);
-        // Older snapshots without the new fields still load.
-        let old = r#"{"tab":{"paths":["a","b"],"kind":"text"},"sources":[],"unsaved":[],"block":null,"caret":null,"bookmarks":[]}"#;
+        // Older snapshots without the new fields still load. The numbers of blocks that they have
+        // for resolved conflicts are not used.
+        let old = r#"{"tab":{"paths":["a","b"],"kind":"text"},"resolved_conflicts":[0],"sources":[],"unsaved":[],"block":null,"caret":null,"bookmarks":[]}"#;
         let legacy: RecoveredTab = serde_json::from_str(old).unwrap();
         assert!(legacy.read_only.is_empty());
         assert!(legacy.view.is_none());
         assert!(legacy.filter.is_none());
-        assert!(legacy.resolved_conflicts.is_empty());
+        assert!(legacy.decided_conflicts.is_empty());
         assert!(legacy.scroll.is_none());
         assert!(legacy.expanded_folds.is_empty());
         assert!(legacy.expanded_paths.is_empty());

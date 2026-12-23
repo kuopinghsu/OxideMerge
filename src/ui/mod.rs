@@ -11,12 +11,14 @@ pub mod help;
 pub mod icons;
 pub mod image_view;
 pub mod job_dialog;
+pub mod large_view;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod markdown_view;
 mod maximized;
 pub mod operation_history;
 mod os_cursor;
+pub mod outline_panel;
 pub mod page_images;
 pub mod palette;
 pub(crate) mod remote_folder;
@@ -44,3 +46,4 @@ pub mod analysis;
 pub mod baseline_panel;
 
 pub mod merge_verification;
+pub mod policy_panel;

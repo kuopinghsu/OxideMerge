@@ -1,0 +1,10 @@
+{
+  "exported": "2026-05-11T08:00:00Z",
+  "site": "Harbour",
+  "tags": ["winter", "coastal"],
+  "sensors": [
+    { "id": "h-03", "kind": "humidity", "offset": 0.0100, "limit": 95 },
+    { "id": "t-01", "kind": "temperature", "offset": 0.5004, "limit": 45 },
+    { "id": "p-07", "kind": "pressure", "offset": 1.2500, "limit": "1100" }
+  ]
+}

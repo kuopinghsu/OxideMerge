@@ -1,6 +1,6 @@
 //! Files and folders of a Perforce depot as they were at a revision, read with `p4 print`
-//! into a temporary folder. Only `where`, `files` and `print` are run: nothing is synced,
-//! opened or changed in the workspace, and no shell stands between the arguments and `p4`.
+//! into a temporary folder. Only `where`, `files`, `print` and `info` are run: nothing is
+//! synced, opened or changed in the workspace, and no shell stands between the arguments and `p4`.
 //!
 //! A revision is what follows a file in Perforce: `#3` or `#head` (file revisions), `@1234`
 //! (a changelist), `@label` (a label, a client or a date). A bare number is a changelist and
@@ -34,6 +34,9 @@ fn command(dir: &Path, args: &[&str]) -> std::process::Command {
     }
     // Its input is empty (see `git::run_cancellable`), so it cannot wait on a password typed.
     let mut cmd = git::tool("p4", dir);
+    // `p4` takes the folder it is in from here, and looks from there up for the settings file of
+    // the workspace. Left as it is, it names the folder that OxideMerge was started in.
+    cmd.env("PWD", dir);
     cmd.args(args);
     cmd
 }
@@ -234,6 +237,34 @@ pub fn depot_name(path: &Path) -> String {
     unescape(last.unwrap_or_default())
 }
 
+/// `path` without the `/...` at its end, which Perforce writes for all that is in a folder. An error
+/// for a path of the depot that is not that of one file or folder.
+pub fn one_path(path: &Path) -> Result<PathBuf> {
+    let path = without_dots(path);
+    let one = !depot_name(&path).is_empty() && !path.to_string_lossy().contains("...");
+    anyhow::ensure!(
+        one || !is_depot_path(&path),
+        "{}: name one file or folder of a depot",
+        path.display()
+    );
+    Ok(path)
+}
+
+fn without_dots(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if text == "..." {
+        return PathBuf::from(".");
+    }
+    let folder = text.trim_end_matches('/').strip_suffix("...");
+    let folder = folder.filter(|f| f.ends_with('/') || cfg!(windows) && f.ends_with('\\'));
+    match folder.map(|f| f.trim_end_matches(['/', '\\'])) {
+        Some(folder) if !folder.is_empty() => PathBuf::from(folder),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// A depot filespec: each name escaped, and `/...` on a folder.
 fn depot_spec(path: &Path, folder: bool) -> String {
     let raw = path.display().to_string().replace('\\', "/");
@@ -273,6 +304,39 @@ fn depot_of(path: &Path, folder: bool, cancel: &AtomicBool) -> Result<String> {
     } else {
         Ok(depot)
     }
+}
+
+/// Where the local file `local` is in `path`, a file or folder of the depot, when its workspace has
+/// it there: empty for the file itself. With a link, both the link and what it leads to count.
+pub fn places_in(path: &Path, local: &Path, cancel: &AtomicBool) -> Vec<PathBuf> {
+    let folder = path.to_string_lossy().replace('\\', "/");
+    let folder = unescape(folder.trim_end_matches('/'));
+    let folder: Vec<&str> = folder.split('/').collect();
+    let place = |local: PathBuf| {
+        let depot = unescape(&depot_of(&local, false, cancel).ok()?);
+        let depot: Vec<&str> = depot.split('/').collect();
+        let (above, rest) = depot.split_at_checked(folder.len())?;
+        let lower = |names: &[&str]| names.join("/").to_lowercase();
+        let there = above == folder
+            || lower(above) == lower(&folder) && ignores_case(&work_dir(&local), cancel);
+        there.then(|| PathBuf::from(rest.join("/")))
+    };
+    let mut locals: Vec<PathBuf> = [git::canonical_path(local), git::dunce_canonical(local)]
+        .into_iter()
+        .flatten()
+        .collect();
+    locals.dedup();
+    locals.into_iter().filter_map(place).collect()
+}
+
+/// Whether the server takes capitals and small letters for the same.
+fn ignores_case(dir: &Path, cancel: &AtomicBool) -> bool {
+    let info = run(dir, &["-ztag", "info"], cancel).unwrap_or_default();
+    let is = |r: &HashMap<String, String>| {
+        let handling = r.get("caseHandling");
+        handling.is_some_and(|handling| handling == "insensitive")
+    };
+    records(&info).iter().any(is)
 }
 
 /// Indices of paths that cannot sit together on a volume that folds names: two files
@@ -392,8 +456,11 @@ pub struct Copy {
     pub copy: PathBuf,
     /// The file is not in that revision (deleted, or not yet added): an empty side.
     pub missing: bool,
-    /// Depot files left out: names not valid here.
+    /// Depot files left out: names not valid here, and links that lead out of the folder.
     pub skipped: Vec<String>,
+    /// What tells each of them from another revision of it: where a link leads, or a number made
+    /// from the content.
+    pub held: std::collections::BTreeMap<String, String>,
 }
 
 /// Whether two-revision capture of `path` is a folder: one any of `revs` has as a folder.
@@ -477,6 +544,7 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
                 copy,
                 missing: true,
                 skipped,
+                held: Default::default(),
             });
         };
         print(
@@ -493,22 +561,26 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
             copy,
             missing: false,
             skipped,
+            held: Default::default(),
         });
     }
     std::fs::create_dir_all(&copy)?;
     let mut planned: Vec<(String, String, String)> = Vec::new();
+    // Those that cannot be written here: they are only read, to tell whether they are the same.
+    let mut unwritable: Vec<(String, String, String)> = Vec::new();
+    let mut held = std::collections::BTreeMap::new();
     if depot {
         let root = depot_spec(path, true);
         let prefix = root.trim_end_matches("...").to_string();
         let listed = files(&dir, &format!("{root}{suffix}"), cancel)?;
         for (file, file_rev) in listed {
             let Some(rel) = rel_under(&file, &prefix) else {
-                skipped.push(unescape(&file));
+                held.insert(unescape(&file), format!("#{file_rev}"));
                 continue;
             };
             let rel = unescape(&rel);
             if !safe_name(&rel) {
-                skipped.push(rel);
+                unwritable.push((file, file_rev, rel));
                 continue;
             }
             planned.push((file, file_rev, rel));
@@ -526,16 +598,13 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
         let depot_files: Vec<String> = listed.iter().map(|(file, _)| file.clone()).collect();
         let mapped = where_locals(&dir, &depot_files, cancel)?;
         for ((file, file_rev), (_, local)) in listed.into_iter().zip(mapped) {
-            let Some(local) = local else {
-                skipped.push(unescape(&file));
-                continue;
-            };
-            let Some(rel) = rel_under_path(&local, path) else {
-                skipped.push(unescape(&file));
+            let rel = local.and_then(|local| rel_under_path(&local, path));
+            let Some(rel) = rel else {
+                held.insert(unescape(&file), format!("#{file_rev}"));
                 continue;
             };
             if !safe_name(&rel) {
-                skipped.push(rel);
+                unwritable.push((file, file_rev, rel));
                 continue;
             }
             planned.push((file, file_rev, rel));
@@ -550,7 +619,7 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
         let mut keep = Vec::new();
         for (i, item) in planned.into_iter().enumerate() {
             if collided.contains(&i) {
-                skipped.push(item.2);
+                unwritable.push(item);
             } else {
                 keep.push(item);
             }
@@ -566,7 +635,7 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
         // A depot symlink is printed as a real link. A later file under that name
         // must not be written through it, or `p4 print -o` would land outside `copy`.
         if super::git::through_link(&copy, &rel) {
-            skipped.push(rel);
+            unwritable.push((file, file_rev, rel));
             continue;
         }
         if let Some(parent) = dest.parent() {
@@ -587,15 +656,45 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
     }
     // A link crafted to point outside `copy` could otherwise be opened as if it were
     // part of the revision, the same guard Git, Subversion and Mercurial exports use.
-    for gone in super::archive::remove_links_outside(&copy)? {
-        skipped.push(gone.to_string_lossy().replace('\\', "/"));
+    for (gone, target) in super::archive::remove_links_outside(&copy)? {
+        let target = target.to_string_lossy().into_owned();
+        held.insert(git::with_slashes(&gone), target);
     }
+    for (file, file_rev, rel) in unwritable {
+        let spec = print_spec(&file, &file_rev, &suffix);
+        let content = match number_of(&dir, &spec, &printed, cancel) {
+            Ok(number) => number,
+            Err(_) if cancel.load(Ordering::Relaxed) => bail!("stopped"),
+            // One that the server does not give, such as one in an archive.
+            Err(_) => format!("#{file_rev}"),
+        };
+        held.insert(rel, content);
+    }
+    skipped.extend(held.keys().cloned());
     Ok(Copy {
         temp,
         copy,
         missing: false,
         skipped,
+        held,
     })
+}
+
+/// Where the link of `spec` leads, or a number made from the content of that file, which p4 writes to
+/// `printed` for it.
+fn number_of(dir: &Path, spec: &str, printed: &Path, cancel: &AtomicBool) -> Result<String> {
+    let content = printed.with_extension("content");
+    let _ = remove_written(&content);
+    print(dir, spec, printed, &content, cancel)?;
+    if std::fs::symlink_metadata(&content)?.is_symlink() {
+        let target = std::fs::read_link(&content)?;
+        let _ = remove_written(&content);
+        return Ok(target.to_string_lossy().into_owned());
+    }
+    let number = super::remote::hash_of(std::fs::File::open(&content)?, cancel);
+    let _ = remove_written(&content);
+    // No link leads to that.
+    Ok(format!("\n{:x}", number?))
 }
 
 /// A shelved revision (`@=change`) is printed as that shelf, not as the submitted `#rev`

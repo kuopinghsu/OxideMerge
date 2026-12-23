@@ -18,9 +18,9 @@ pub fn set_guarded(guarded: bool) {
 const TERMINATE_CANCEL: usize = 0;
 const TERMINATE_NOW: usize = 1;
 
-/// `-applicationShouldTerminate:`: with unsaved changes or a synchronization running, quitting
-/// (⌘Q, the Dock, logging out) closes the window instead, which asks about the changes first
-/// or refuses until the synchronization ends.
+/// `-applicationShouldTerminate:`: with unsaved changes, a synchronization running or a file of
+/// a comparison in parts being written, quitting (⌘Q, the Dock, logging out) closes the window
+/// instead, which asks about the changes first or refuses until the work ends.
 extern "C" fn should_terminate(_this: &AnyObject, _cmd: Sel, _sender: *mut AnyObject) -> usize {
     if !GUARDED.load(Ordering::Relaxed) {
         return TERMINATE_NOW;

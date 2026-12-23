@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "Pump controller release",
+  "description": "What a new version of the pump controller has to meet before it is released.",
+  "compare": { "filter": "*.*;!build/" },
+  "checks": [
+    { "check": "complete" },
+    { "check": "no_conflicts" },
+    { "check": "no_deletions", "paths": ["legal/**"] },
+    { "check": "max_changed_files", "max": 5, "level": "warn" },
+    {
+      "check": "field_limits",
+      "name": "Limits move in small steps",
+      "paths": ["config/limits.json"],
+      "fields": [
+        { "path": "$.pressure_bar", "min": 0, "max": 6 },
+        { "path": "$.speed_rpm", "max_change_percent": 10 }
+      ]
+    },
+    { "check": "schema", "paths": ["config/*.json"], "schema": "limits.schema.json" },
+    {
+      "check": "table_limits",
+      "name": "Calibration within its tolerance",
+      "paths": ["calibration/*.csv"],
+      "profile": "calibration.profile.json"
+    }
+  ]
+}

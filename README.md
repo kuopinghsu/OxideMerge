@@ -139,6 +139,10 @@ Next steps:
   [goes on to the next changed file](docs/user-guide.adoc#folder-navigation), and a **Changes**
   column that shows how much of each file changed *(0.9.13)*. **Pair selected files** compares two
   files with different names. See [Comparing folders](docs/user-guide.adoc#folder-comparison).
+- **An overview** *(0.9.13)*: the [Outline](docs/user-guide.adoc#outline) lists every difference below its
+  heading, key or folder, and the **Change inspector** says why the selected one counts.
+- **Very large files** *(0.9.13)*: logs and disk images of several gigabytes are compared
+  [in parts](docs/user-guide.adoc#large-files), read-only, in little memory.
 - **Only the differences that matter:** ignore white space, letter case, line endings, comments or
   lines that match a pattern, and allow a tolerance for numbers. Keep the choice in a
   [rules file](docs/user-guide.adoc#compare-rules) to share it.
@@ -159,7 +163,8 @@ Next steps:
   the conflicts that are left. [Files with conflict markers](docs/user-guide.adoc#conflict-files) open
   in the same view.
 - **Drafts and finalized merges** *(0.9.13)*: the save button reads **Save draft** or **Finalize
-  merge**, so you always know which one you are saving. **Verify** checks the unsaved result, and
+  merge**, so you always know which one you are saving, and the result is kept apart from the base file.
+  **Verify** checks the unsaved result, and
   **Export evidence...** writes what was checked to a file.
 - **Merge verification** compares a saved result with the merge that was planned. It checks bytes, not
   meaning: it never shows that a merge is correct. See
@@ -183,15 +188,20 @@ Next steps:
 
 - **JSON, XML, TOML and YAML:** the **Semantic** view compares values by path and
   [merges the changes that do not conflict](docs/user-guide.adoc#semantic); the
-  [Tree view](docs/user-guide.adoc#tree) shows both files as one aligned tree, with search by path.
+  [Tree view](docs/user-guide.adoc#tree) shows both files as one aligned tree, with search by path. A
+  [semantic profile](docs/user-guide.adoc#semantic-profiles) says what does not count, and a
+  [JSON Schema](docs/user-guide.adoc#schema-check) what is allowed *(0.9.13)*.
 - **CSV and TSV tables:** compare and edit cells, match rows by
-  [key columns](docs/user-guide.adoc#table-keys), and treat close numbers as equal.
+  [key columns](docs/user-guide.adoc#table-keys), and treat close numbers as equal. Each column can have
+  [its own tolerance, unit and date format](docs/user-guide.adoc#table-profiles) *(0.9.13)*.
 - **Word, Excel, PowerPoint, OpenDocument, RTF and PDF files:** compare the text and tables they hold,
   read-only. Word, Excel, PowerPoint and PDF files also have a
   [Formatted view](docs/user-guide.adoc#documents-formatted) with headings, lists and pictures. Page
   layout is not compared.
 - **Notebooks and programs:** Jupyter notebooks cell by cell, without outputs, and ELF programs by
   headers, sections and symbols.
+- **[Firmware](docs/user-guide.adoc#firmware-comparison)** *(0.9.13)*: Intel HEX, S-record and raw images by
+  address, ELF, PE and Mach-O programs by section and symbol, and linker maps, on the command line.
 - **Images, binary files and web pages:** [images](docs/user-guide.adoc#image-comparison) by overlay,
   swipe, blink or difference, with moved rows lined up *(0.9.13)*;
   [bytes](docs/user-guide.adoc#binary-comparison) that you can edit, with moved blocks marked; and
@@ -206,8 +216,10 @@ edited and saved, and the limits.
   text summaries, and printing. Patches can be created and applied.
 - **Review workspace:** record a decision, comment and tag for each file and change, and save them as
   one file to go on elsewhere. When a file changes, its earlier decisions are marked as out of date.
-- **[Release summary](docs/user-guide.adoc#baselines):** compare two folders, Git revisions or saved
+- **[Release summary](docs/user-guide.adoc#baselines):** compare two folders, revisions or saved
   reviews as releases, with moved and renamed files listed on their own.
+- **[Policy checks](docs/user-guide.adoc#policies)** *(0.9.13)*: a file says what a release has to meet, and
+  a build server or you check it, with a report and an exit code.
 - **[Potential impact](docs/user-guide.adoc#impact):** find the code that names what changed, with its
   source lines. It is a list of places to look at, not proof of how the program behaves.
 - **Come back later:** save [projects](docs/user-guide.adoc#projects), comparisons with their notes,

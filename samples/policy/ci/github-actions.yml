@@ -1,0 +1,54 @@
+# Checks a pull request against the policy of the branch it is for. Copy it to
+# .github/workflows/policy.yml and keep the policy in the folder `policy`.
+name: Policy
+
+# Not pull_request_target: that one runs with the rights of the base branch.
+on: pull_request
+
+# The report goes to the page of the run. Nothing is posted, so nothing has to be written.
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+      VERSION: "0.9.13"
+      # The digest of the archive below, from the SHA256SUMS file of that release.
+      DIGEST: "put the SHA-256 digest here"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install OxideMerge
+        run: |
+          name="oxidemerge-$VERSION-linux-x64"
+          releases=https://github.com/kuopinghsu/OxideMerge/releases/download
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" "$releases/v$VERSION/$name.tar.gz"
+          echo "$DIGEST  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      # From the base, so that a pull request cannot change what it is checked against.
+      - name: Take the policy of the base
+        run: |
+          mkdir "$RUNNER_TEMP/base"
+          git archive "$BASE" policy | tar -x -C "$RUNNER_TEMP/base"
+
+      # 0 is met, 1 is not met, 2 is an error and 3 is not evaluated: only 0 lets the step pass.
+      - name: Check the policy
+        run: |
+          oxidemerge --check-policy "$RUNNER_TEMP/base/policy/release.policy.json" \
+            --baseline-left "git:$BASE:." --baseline-right git:HEAD:. \
+            --report "$RUNNER_TEMP/policy.md" > "$RUNNER_TEMP/policy.json"
+
+      - name: Show the report
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/policy.md" ]; then
+            cat "$RUNNER_TEMP/policy.md" >> "$GITHUB_STEP_SUMMARY"
+          fi

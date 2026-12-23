@@ -600,7 +600,7 @@ fn extract_using(
     extract(path, dir.path(), &budget, &written, password.as_ref())
         .map_err(|e| budget.error(path, e))?;
     let mut written = written.into_inner();
-    for gone in remove_links_outside(dir.path())? {
+    for (gone, _) in remove_links_outside(dir.path())? {
         if written.contains(&gone) {
             written.skip(zip_name(&gone));
         }
@@ -946,9 +946,9 @@ fn sevenz_encrypted(path: &Path) -> bool {
 }
 
 /// Removes the symbolic links under `root` that lead outside it, or nowhere, returning their
-/// paths relative to `root`. Each link is resolved as the system resolves it, through the
+/// paths relative to `root`, each with what it held. Each link is resolved as the system resolves it, through the
 /// other links on the way.
-pub(super) fn remove_links_outside(root: &Path) -> Result<Vec<PathBuf>> {
+pub(super) fn remove_links_outside(root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
     let real_root = std::fs::canonicalize(root)?;
     let mut dirs = vec![root.to_path_buf()];
     let mut removed = Vec::new();
@@ -959,11 +959,12 @@ pub(super) fn remove_links_outside(root: &Path) -> Result<Vec<PathBuf>> {
             if md.file_type().is_symlink() {
                 let inside = std::fs::canonicalize(&path).is_ok_and(|p| p.starts_with(&real_root));
                 if !inside {
+                    let target = std::fs::read_link(&path).unwrap_or_default();
                     std::fs::remove_file(&path)
                         .or_else(|_| std::fs::remove_dir(&path))
                         .with_context(|| path.display().to_string())?;
                     if let Ok(rel) = path.strip_prefix(root) {
-                        removed.push(rel.to_path_buf());
+                        removed.push((rel.to_path_buf(), target));
                     }
                 }
             } else if md.is_dir() {

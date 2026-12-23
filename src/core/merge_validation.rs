@@ -144,10 +144,12 @@ enum FindingId {
     StaleInputs,
     SourceChanged,
     FolderOutputMismatch,
+    SchemaNotMet,
+    SchemaNotChecked,
 }
 
 impl FindingId {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 22] = [
         Self::NearbyEdits,
         Self::SharedSetting,
         Self::MergedStructureInvalid,
@@ -168,6 +170,8 @@ impl FindingId {
         Self::StaleInputs,
         Self::SourceChanged,
         Self::FolderOutputMismatch,
+        Self::SchemaNotMet,
+        Self::SchemaNotChecked,
     ];
 
     /// The id reports name it by.
@@ -193,6 +197,8 @@ impl FindingId {
             Self::StaleInputs => "stale_inputs",
             Self::SourceChanged => "source_changed",
             Self::FolderOutputMismatch => "folder_output_mismatch",
+            Self::SchemaNotMet => "schema_not_met",
+            Self::SchemaNotChecked => "schema_not_checked",
         }
     }
 
@@ -220,6 +226,8 @@ impl FindingId {
             Self::StaleInputs => Some("analysis.v_stale_inputs"),
             Self::SourceChanged => Some("analysis.v_source_changed"),
             Self::FolderOutputMismatch => None,
+            Self::SchemaNotMet => Some("analysis.v_schema_not_met"),
+            Self::SchemaNotChecked => Some("analysis.v_schema_not_checked"),
         }
     }
 }
@@ -233,7 +241,31 @@ fn message_key(id: &str) -> Option<&'static str> {
         .and_then(FindingId::message_key)
 }
 
+/// What is said of a file that a merge of folders has no result for.
+const PLANNED_CONFLICT: &str = "Unresolved planned conflict requires explicit manual review";
+
 impl ValidationFinding {
+    /// Whether it says that a conflict is still open.
+    pub fn is_open_conflict(&self) -> bool {
+        let of_folders = self.id == FindingId::FolderOutputMismatch.as_str();
+        self.id == FindingId::UnresolvedConflict.as_str()
+            || of_folders && self.message.ends_with(PLANNED_CONFLICT)
+    }
+
+    /// Whether it says that something was not checked, rather than what a check found.
+    pub fn is_unchecked(&self) -> bool {
+        [
+            FindingId::AnalysisLimit,
+            FindingId::InputNotRechecked,
+            FindingId::InputNotFingerprinted,
+            FindingId::CopyNotFingerprinted,
+            FindingId::RetainedNotFingerprinted,
+            FindingId::SchemaNotChecked,
+        ]
+        .iter()
+        .any(|id| id.as_str() == self.id)
+    }
+
     /// What was found, in the interface language; as the report says it when the finding is
     /// not one the app knows.
     pub fn shown_message(&self) -> String {
@@ -359,6 +391,35 @@ fn structure_lost(docs: &[TextDoc], preview: &TextDoc) -> Option<ValidationFindi
     Some(f)
 }
 
+/// What the schema of the compare rules says of `output`, when they name one and it is not met:
+/// an error when it is required, otherwise a warning. The first of `names`, those of the result
+/// and of what is merged, that tells what kind of file it is decides how it is read.
+fn schema_finding<'a>(
+    options: &DiffOptions,
+    names: impl IntoIterator<Item = &'a Path>,
+    output: &TextDoc,
+) -> Option<ValidationFinding> {
+    use super::{merge_session, semantic::schema};
+    let rule = options.semantic.as_ref()?.schema.as_ref();
+    let name = merge_session::naming_format(names);
+    let report = merge_session::check_schema(rule, name, &output.text())?;
+    let rule = rule?;
+    let error = report.files.first()?.validation.first()?;
+    let (id, key) = match report.status() {
+        schema::Status::Invalid => (FindingId::SchemaNotMet, "analysis.v_schema_not_met"),
+        _ => (FindingId::SchemaNotChecked, "analysis.v_schema_not_checked"),
+    };
+    let severity = if rule.required {
+        ValidationSeverity::Error
+    } else {
+        ValidationSeverity::Warning
+    };
+    let args = [("error", error)];
+    let mut f = finding(id, severity, true, &trf_en(key, &args));
+    f.args = owned_args(&args);
+    Some(f)
+}
+
 pub fn doc_fingerprint(doc: &TextDoc) -> String {
     let mut exact = doc.clone();
     exact.preserve_eols = true;
@@ -472,6 +533,8 @@ pub fn text_plan(
     }
     nearby_and_shared_settings(&edits, &mut findings);
     findings.extend(structure_lost(docs, preview));
+    let names = docs.iter().filter_map(|d| d.path.as_deref());
+    findings.extend(schema_finding(options, names, preview));
     let bytes = text::encode(&preview.text(), preview.encoding, preview.bom);
     if text::decode(&bytes, Some(preview.encoding)).0 != preview.text() {
         findings.push(finding(
@@ -487,6 +550,9 @@ pub fn text_plan(
 }
 pub fn validate(plan: &MergePlan, output: &TextDoc, actual: &[u8]) -> MergeValidationReport {
     let mut findings = plan.findings.clone();
+    // What the schema says of the preview is no more of interest: the result is checked itself.
+    let of_schema = [FindingId::SchemaNotMet, FindingId::SchemaNotChecked].map(FindingId::as_str);
+    findings.retain(|f| !of_schema.contains(&f.id.as_str()));
     if output
         .lines
         .iter()
@@ -499,6 +565,9 @@ pub fn validate(plan: &MergePlan, output: &TextDoc, actual: &[u8]) -> MergeValid
             tr_en("analysis.v_conflict_marker"),
         ));
     }
+    let inputs = plan.inputs.iter().map(|(name, _)| Path::new(name));
+    let names = output.path.as_deref().into_iter().chain(inputs);
+    findings.extend(schema_finding(&plan.rules, names, output));
     let digest = analysis::digest(actual);
     if plan.expected_digest.as_deref() != Some(&digest) {
         findings.push(finding(
@@ -834,7 +903,7 @@ pub fn validate_folder_control(
             let metadata = std::fs::symlink_metadata(&path);
             match action.operation.as_str() {
                 "conflict" => {
-                    anyhow::bail!("Unresolved planned conflict requires explicit manual review")
+                    anyhow::bail!(PLANNED_CONFLICT)
                 }
                 "delete" => {
                     anyhow::ensure!(
@@ -1096,6 +1165,54 @@ mod tests {
                 .iter()
                 .all(|f| f.severity != ValidationSeverity::Error));
         }
+    }
+
+    /// The schema of the compare rules is checked for the preview, and for the result by itself.
+    #[test]
+    fn a_result_is_checked_against_the_schema_of_the_rules() {
+        use crate::core::semantic::profile::{Profile, SchemaRule};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.json");
+        std::fs::write(&file, r#"{"properties":{"a":{"type":"integer"}}}"#).unwrap();
+        let path = dir.path().join("out.json");
+        let doc = |text: &str| text::doc_from_bytes(Some(path.clone()), text.as_bytes(), None);
+        let status = |text: &str, required| {
+            let schema = Some(SchemaRule {
+                format: None,
+                file: file.clone(),
+                required,
+            });
+            let options = DiffOptions {
+                semantic: Some(Box::new(Profile {
+                    schema,
+                    ..Profile::default()
+                })),
+                ..DiffOptions::default()
+            };
+            let output = doc(text);
+            let docs = [doc(text), doc(text), doc(text)];
+            let lines: Vec<&[String]> = docs.iter().map(|d| &d.lines[..]).collect();
+            let diff = crate::core::diff::compute(&lines, &options);
+            let plan = text_plan(&docs, &options, &output, &diff);
+            // The plan is of a preview that has the same text.
+            let expected = validate(&plan, &output, text.as_bytes()).findings.len() - 1;
+            assert_eq!(plan.findings.len(), expected);
+            let report = validate(&plan, &output, text.as_bytes());
+            let about = |f: &&ValidationFinding| f.id.starts_with("schema_");
+            let said = report.findings.iter().find(about);
+            (report.status.clone(), said.map(|f| f.shown_message()))
+        };
+        assert_eq!(status("{\"a\":1}", true), (ValidationStatus::Passed, None));
+        for (required, wanted) in [
+            (true, ValidationStatus::Failed),
+            (false, ValidationStatus::Warning),
+        ] {
+            let (found, said) = status("{\"a\":\"x\"}", required);
+            assert_eq!(found, wanted);
+            assert!(said.unwrap().contains("expected integer"));
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(status("{\"a\":1}", true).0, ValidationStatus::Failed);
     }
 
     #[test]

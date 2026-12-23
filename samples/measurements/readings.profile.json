@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "description": "Readings of two instruments: other column names, units and date formats",
+  "table": {
+    "header": true,
+    "keys": [{ "name": "station" }],
+    "columns": "name",
+    "ignore_order": true,
+    "aliases": [
+      ["station", "Station"],
+      ["taken", "Taken"],
+      ["temp", "Temperature"],
+      ["width_mm", "Width m"],
+      ["operator", "Operator"]
+    ],
+    "rules": [
+      { "column": "temp", "as": "number", "absolute": 0.1, "unit": "°C", "missing": ["n/a"] },
+      { "column": "width_mm", "as": "number", "absolute": 0.5, "scale": [1, 1000], "unit": "mm" },
+      {
+        "column": "taken",
+        "as": "date",
+        "absolute": 60,
+        "dates": [{ "format": "YYYY-MM-DD hh:mm" }, { "format": "DD.MM.YYYY hh:mm" }]
+      },
+      { "column": "operator", "as": "ignore" }
+    ]
+  }
+}

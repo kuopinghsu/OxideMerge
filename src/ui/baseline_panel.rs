@@ -1,4 +1,5 @@
 use super::analysis::Task;
+use super::policy_panel::PolicyCheck;
 use super::theme;
 use super::widgets::{self, Icon};
 use crate::ui::file_dialog::Ask;
@@ -7,6 +8,7 @@ use crate::{
         analysis,
         baseline::{self, BaselineSpec, Capture, ReleaseSummary},
         impact,
+        policy::{self, check::Review, report::Finding},
         text::{self, TextDoc},
     },
     i18n::{tr, trf},
@@ -14,7 +16,11 @@ use crate::{
 use std::{collections::BTreeSet, sync::Arc};
 pub enum CapturedComparison {
     Text(Vec<TextDoc>),
-    Source { docs: Vec<TextDoc>, line: usize },
+    /// Opened at `line` of the last file.
+    Source {
+        docs: Vec<TextDoc>,
+        line: usize,
+    },
     Bytes(Vec<(String, Vec<u8>)>),
 }
 pub struct ResultSet {
@@ -83,6 +89,7 @@ pub struct BaselinePanel {
     investigate_compare: bool,
     /// True when the last Investigate path was not in the summary (drives the miss banner).
     investigate_miss: bool,
+    pub policy: PolicyCheck,
 }
 impl BaselinePanel {
     pub fn with_review_links() -> Self {
@@ -92,6 +99,7 @@ impl BaselinePanel {
         }
     }
     pub fn invalidate(&mut self) {
+        self.policy.clear();
         self.job = None;
         self.result = None;
         self.error.clear();
@@ -188,6 +196,7 @@ impl BaselinePanel {
         roots: &[std::path::PathBuf],
         options: &crate::core::diff::DiffOptions,
         filter: &str,
+        review: Option<&dyn Fn() -> Review>,
     ) -> Option<CapturedComparison> {
         if !self.initialized {
             for (i, root) in roots.iter().take(2).enumerate() {
@@ -209,6 +218,7 @@ impl BaselinePanel {
                 self.export_job = None;
             }
         }
+        self.policy.poll();
         let ui = ui?;
         if let Some(task) = &self.export_job {
             task.status(ui);
@@ -304,6 +314,7 @@ impl BaselinePanel {
                     .changed();
             });
             if changed {
+                self.policy.clear();
                 self.job = None;
                 self.result = None;
                 self.error.clear();
@@ -311,9 +322,27 @@ impl BaselinePanel {
                 self.pending_investigate = None;
                 self.clear_investigate_miss();
             }
-            if widgets::primary_button(ui, tr("baseline.compare")).clicked()
-                || self.investigate_compare
-            {
+            let (mut compare, mut check) = (false, false);
+            ui.horizontal(|ui| {
+                compare = widgets::primary_button(ui, tr("baseline.compare")).clicked();
+                check = widgets::secondary_button(ui, tr("policy.choose"))
+                    .on_hover_text(tr("policy.choose_tip"))
+                    .clicked();
+            });
+            if check {
+                self.policy.choose();
+            }
+            if let Some(file) = self.policy.chosen.take() {
+                self.check_policy(file, review.map(|review| review()));
+            }
+            if self.policy.has_any() {
+                ui.add_space(f32::from(theme::space::SM));
+                if let Some((checked, finding)) = self.policy.ui(ui) {
+                    open_files = open_finding(checked, &finding);
+                }
+                ui.separator();
+            }
+            if compare || self.investigate_compare {
                 self.investigate_compare = false;
                 self.result = None;
                 self.error.clear();
@@ -498,7 +527,8 @@ impl BaselinePanel {
                         .show(ui, |ui| {
                             for change in priority {
                                 if ui.selectable_label(false, &change.path).clicked() {
-                                    open_files = Some(open_change(result, change));
+                                    open_files =
+                                        Some(open_change(&result.left, &result.right, change));
                                 }
                                 for flag in &change.risk_flags {
                                     ui.small(shown_flag(flag));
@@ -535,7 +565,8 @@ impl BaselinePanel {
                                     self.focus_change_id.as_deref() == Some(change.id.as_str());
                                 if ui.selectable_label(focused, label).clicked() {
                                     focus_id = Some(change.id.clone());
-                                    open_files = Some(open_change(result, change));
+                                    open_files =
+                                        Some(open_change(&result.left, &result.right, change));
                                 }
                                 if change.high_priority() {
                                     let priority = tr("baseline.high_priority");
@@ -710,6 +741,20 @@ impl BaselinePanel {
         open_files
     }
 
+    /// Checks the two sides against the policy in `file`, with the decisions of `review`.
+    fn check_policy(&mut self, file: std::path::PathBuf, review: Option<Review>) {
+        let specs = [0, 1].map(|side| BaselineSpec::parse(&self.specs[side]));
+        let [Ok(left), Ok(right)] = specs else {
+            self.error = tr("baseline.invalid").into();
+            return;
+        };
+        self.error.clear();
+        self.policy.start(file, move |loaded, cancel, progress| {
+            let review = review.as_ref();
+            policy::run(loaded, [&left, &right], review, None, cancel, progress)
+        });
+    }
+
     fn important_paths(&self) -> Vec<String> {
         self.important
             .split(';')
@@ -734,8 +779,12 @@ fn category_label(category: &baseline::Category) -> &'static str {
 }
 
 /// The two captured sides of `change`, read-only, as text or as bytes.
-fn open_change(result: &ResultSet, change: &baseline::ReleaseChange) -> CapturedComparison {
-    let sides = [&result.left, &result.right].map(|capture| capture.as_ref());
+fn open_change(
+    left: &Capture,
+    right: &Capture,
+    change: &baseline::ReleaseChange,
+) -> CapturedComparison {
+    let sides = [left, right];
     let keys = [
         change.old_path.as_deref().unwrap_or(&change.path),
         change.path.as_str(),
@@ -763,6 +812,16 @@ fn open_change(result: &ResultSet, change: &baseline::ReleaseChange) -> Captured
         })
         .collect();
     CapturedComparison::Text(docs)
+}
+
+/// The file that a finding of a policy is about, at its line.
+fn open_finding(checked: &policy::Checked, finding: &Finding) -> Option<CapturedComparison> {
+    let change = checked.change_of(finding)?;
+    let opened = open_change(&checked.left, &checked.right, change);
+    Some(match (opened, finding.line) {
+        (CapturedComparison::Text(docs), Some(line)) => CapturedComparison::Source { docs, line },
+        (opened, _) => opened,
+    })
 }
 
 /// A risk flag in the app's language: the flags the summary makes are kept in English for

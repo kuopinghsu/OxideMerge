@@ -146,7 +146,7 @@ fi
 rm -rf "$fixtures"
 mkdir -p "$fixtures"
 for tree in samples/left samples/right samples/three samples/tables samples/sync \
-  samples/web samples/xml samples/rules samples/moved-rows; do
+  samples/web samples/xml samples/rules samples/moved-rows samples/measurements; do
   mkdir -p "$fixtures/$(dirname "$tree")"
   cp -R "$tree" "$fixtures/$tree"
 done
@@ -395,7 +395,7 @@ guide_shots() {
   local three=$native_fixtures/samples/three tables=$native_fixtures/samples/tables
   local sync=$native_fixtures/samples/sync web=$native_fixtures/samples/web
   local xml=$native_fixtures/samples/xml p4=$native_fixtures/p4demo
-  local moved=$native_fixtures/samples/moved-rows
+  local moved=$native_fixtures/samples/moved-rows measures=$native_fixtures/samples/measurements
   local revisions="\"recent_compares\":[[\"oxidemerge-revisions:$(json_path "$native_fixtures/repo/inventory")\",\"v1.0\",\"main\",\"changed\"],${recent#*:[}"
   # The tabs of the session before, opened again: a pinned folder, three texts, a merge and an image.
   local j
@@ -417,8 +417,12 @@ guide_shots() {
   "$recipe" p4-diff "" "" --dl Depot --dr Workspace "$L/src/main.rs" "$R/src/main.rs"
   "$recipe" theme-editor "" "theme.edit" "$L/src/main.rs" "$R/src/main.rs"
   "$recipe" csv "" "cmd.next_diff" "$tables/orders.oxmproj"
+  "$recipe" measurements "" "click:table.measure" "$measures/readings.oxmproj"
+  "$recipe" outline "" "outline.title;inspector.title;cmd.next_diff" \
+    "$L/notes/release-notes.md" "$R/notes/release-notes.md"
+  "$recipe" large-files '"large_files":"always"' "cmd.next_diff" "$L/logs/large.log" "$R/logs/large.log"
   "$recipe" three "" "" "$three/left.txt" "$three/base.txt" "$three/right.txt"
-  "$recipe" verify "" "click:drawer.toggle;click:analysis.merge_verification;click:analysis.preview_merge" \
+  "$recipe" verify "" "click:drawer.toggle;click:analysis.preview_merge" \
     "$three/left.txt" "$three/base.txt" "$three/right.txt"
   "$recipe" merge-draft "" "cmd.auto_merge;click:btn.close;click:merge.save_draft" \
     "$three/settings/left.ini" "$three/settings/base.ini" "$three/settings/right.ini" \

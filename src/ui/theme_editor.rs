@@ -439,16 +439,16 @@ impl ThemeEditor {
             }
             // A theme is both appearances, as its file is: both go back to the built-in colors.
             let changed = !cfg.light_colors.is_default() || !cfg.dark_colors.is_default();
-            ui.add_enabled_ui(changed, |ui| {
-                if widgets::ghost_icon_button(ui, Icon::Undo, tr("theme.reset_all"))
-                    .on_hover_text(tr("theme.reset_all_tip"))
-                    .clicked()
-                {
-                    reset_all(cfg);
-                    self.typing.clear();
-                    self.low_contrast_kept.clear();
-                }
-            });
+            // Disabled by itself: a group of its own would not go to the next line of the row.
+            let label = tr("theme.reset_all");
+            if widgets::ghost_icon_button_enabled(ui, changed, Icon::Undo, label)
+                .on_hover_text(tr("theme.reset_all_tip"))
+                .clicked()
+            {
+                reset_all(cfg);
+                self.typing.clear();
+                self.low_contrast_kept.clear();
+            }
         });
     }
 

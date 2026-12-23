@@ -122,9 +122,89 @@ release on GitHub uses its section of this file as the release notes.
   path, replaces earlier successful-import backups, and keeps open tabs in place. Export includes
   the Options draft still on screen. Imported unpacker commands start disabled, and imported
   language packs load after a restart.
+- **Semantic profiles.** A small JSON file, or the `semantic` field of a compare rules file, says what
+  does not count in one kind of JSON, XML, TOML or YAML file: paths to ignore, the key and order of
+  each array, and absolute or relative tolerances on exact decimal numbers. What is left out is
+  listed with its reason, so files with ignored differences do not pass for identical ones. Use it in
+  the Semantic view, in folder comparisons by structure and with `--semantic-profile`.
+- **JSON Schema checks.** `--schema` checks JSON, YAML and TOML files, and the inputs or the result of
+  an analysis. A schema named in a semantic profile is checked in the Semantic view and by *Verify
+  result*, and can be required before a merge is finalized. Nothing is downloaded, and what cannot be
+  evaluated makes the check incomplete, never valid.
+- **JSON Patch files.** `--semantic` with `--json-patch` or `--merge-patch` writes the changes between
+  two JSON files as RFC 6902 or RFC 7396, checked by applying them in memory first.
+- **Arrays with a key merge further.** *Merge non-conflicting changes* also takes elements that one
+  side added, removed or moved in an array whose matching key names every element. Whatever could be
+  read in two ways is still left for review.
+- **Firmware and programs by address, section and symbol.** `--firmware` compares two files by what
+  they hold: Intel HEX, Motorola S-record and raw images by address, whichever way their records are
+  cut; ELF, PE, COFF and Mach-O programs by header, section, symbol and library; and GNU `ld` or LLVM
+  `lld` maps by section, symbol and object file. `--region` counts flash and RAM in use, `--address-left`
+  and `--address-right` place a raw image, `--erased` says what erased memory reads as and `--arch`
+  chooses the processor of a universal Mach-O file. The report is JSON, HTML or XML. A file with a
+  wrong checksum is refused, and one without its end record is never identical. The text view of a
+  dynamically linked ELF program lists the libraries it needs.
+- **Measurements in tables.** A table matched by key can have a rule for each column: a tolerance
+  in the column's unit or in percent, a factor between two units, date formats with time offsets, texts
+  that mean no value, rounding, or no comparison at all. Columns with other names on the right are
+  paired by an alias. **Measurements** above the table shows for each column how many values are
+  within and outside the tolerance, the median, mean and largest difference, and where in the table
+  they are, and changes the tolerance there. Rows can be sorted by the largest difference and filtered to those **Outside
+  tolerance**. The rules are saved in projects and as table profile files.
+- **Formulas and formats of workbooks.** **Formulas and Formats** above the table of an Excel
+  workbook lists formulas that changed apart from results that changed, with merged ranges and number
+  formats, and says which stored results are missing or may be out of date.
+- **Tables on the command line.** `--table` compares two CSV or TSV files or two workbooks by
+  record, with `--key` or a `--table-profile`, and writes JSON, Markdown or HTML with the decision on each
+  changed value and figures for each column.
+- **Outline and Change inspector.** *View → Outline* (Alt+O) lists what differs in a comparison of text,
+  tables, structured files, documents, binary files, images or folders, and in *All differences*, below
+  the headings, sheets, keys or folders it is in, with a search and filters for conflicts, ambiguous,
+  ignored and unreviewed differences. For ELF, PE, COFF and Mach-O programs it lists the sections and
+  symbols that differ and goes to their bytes. *View → Change inspector* (Alt+I) tells what changed at
+  the selected difference and why it counts or does not: the options that leave it out or would, how
+  rows and elements were paired, numeric steps, and the rules and schema messages of a semantic
+  profile. *Explain why different* in the context menus opens it. The open panels and their sizes are
+  kept for each kind of comparison and in workspaces; *View → Reset panel layout* starts afresh.
+- **Very large files.** Two text or binary files that would take more than about 2 GiB of memory are
+  compared in parts: two logs of 1 GB in about 550 MB of memory instead of 5.6 GB, two disk
+  images of 4 GB in about 120 MB. The read-only view shows its progress, steps through the differences,
+  searches the whole files, finds moved blocks, and writes reports, patches and byte ranges.
+  **Open this part** compares the surroundings of a difference with all options. *Options → General* and
+  `--large-files` choose when files are compared this way.
+
+- **Policy checks.** `--check-policy` checks two folders, two revisions or a merge against a JSON file
+  that says what a release has to meet: no conflicts, no deleted license, limits for numbers and tables, a
+  schema, an accepted review and more. It writes JSON, Markdown, JUnit or HTML, tells what failed from what
+  could not be looked at, and has an exit code for each. **Check a policy...** in the release baselines
+  and in merge verification does the same in the window. `samples/policy` has examples for GitHub Actions,
+  GitLab CI and Jenkins, and jobs have the kind `check_policy`.
+- **Tags and branches of Subversion as sides.** A compare of two revisions, *Compare with revision* and
+  `--rev` take a place in the repository, such as `^/tags/1.0`, `^/branches/2.x@1234` or the whole URL,
+  where they took revisions of the working copy's own path only. Places in other repositories are refused.
+- **Two revisions in jobs.** A comparison of two revisions can be saved as a job, which compares the same
+  commits each time or, on request, the branches and tags as they are then. In the job file, `revisions`
+  stands in place of `left`.
+- **Release baselines from every version control system.** `svn:REV:PATH`, `hg:REV:PATH` and
+  `p4:REV:PATH` are sources beside `git:REV:PATH`.
 
 ### Changed
 
+- **A merge no longer replaces its base by default.** The first save of a three-way merge opened in the
+  window asks for a file for the result and leaves the base as it is. It saved over the base file, after
+  asking. *Options → General → Save three-way merges over the base file* brings that back. Merges started
+  from the command line or by a version control tool are as they were, so no script has to change.
+- **Moving names of Subversion and Mercurial are resolved first.** `HEAD`, `tip` and the like become a
+  revision number or a changeset ID before a compare reads anything; projects and workspaces keep those,
+  as they did commits of Git.
+- **Large tables and images take less memory.** Comparing two tables of 1,000,000 records takes about half
+  as much memory as before, and two images of 50 megapixels about a third less.
+
+- **The list of changes is in the Outline.** The *Changes* tab of a text comparison's side panel is gone; the
+  Outline lists the same differences and more. The side panel is offered while a file is reviewed and in
+  a three-way merge.
+- **Differences of the Semantic view.** Next, previous, first and last difference go through the changes
+  the *Semantic* view shows, and the toolbar counts those. They moved through the text behind it.
 - **Images on the command line.** `--cli` compares images by their pixels, as the window does, and
   prints how many pixels differ and where. It read their bytes as text, and with `-t image` compared
   the bytes. A script that compares image files now gets `0` for two files with the same pixels, even
@@ -139,6 +219,9 @@ release on GitHub uses its section of this file as the release notes.
   and says it can be changed in *Options → Folder*. When the limit leaves files unopened, the
   message says so too. After every listed file has been opened and those tabs are closed,
   *Open all in tabs* opens them again.
+- **Faster merges of structured files with many changes.** *Merge non-conflicting changes* on JSON, YAML,
+  TOML and XML files puts all the changed values in at once. It read both files again for each of them:
+  1,000 changes in a test file took 28 times as long.
 - **Faster merges of large files on Arm processors.** Files are checked by their SHA-256 with the
   processor's own instructions on Apple silicon and Arm Linux too, about 10 times as fast as before.
   On an M5 Max, a folder merge that replaces three files of 32 MB takes 0.48 s instead of 3.8 s and
@@ -346,6 +429,53 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Fixed
 
+- `--report` and `--patch` never replace a compared file, a file that both compared folders have, or each
+  other's file. A mistyped name wrote the report over one of the compared files.
+- A Git release baseline (`git:REV:PATH`) whose folder is not in the revision is refused. It was read as
+  an empty folder, so every file looked added or deleted.
+- What a Git release baseline cannot copy, such as a link that leads out of the folder or a submodule that
+  is not checked out, is listed as excluded. It was left out without a word.
+- Comparing a folder with a Mercurial revision (`--rev`) leaves out the subrepositories in it and names them,
+  and one that is at another revision counts as a difference. All their files, with those Mercurial keeps for
+  itself, looked new.
+- On macOS, a file of a Git revision whose name is not valid UTF-8 is left out and named. It ended the
+  comparison of the whole folder with an error.
+- On macOS, files and folders are found in a Git revision when Git has the accents in their names apart from
+  the letters. Such a folder looked new, and such a file could not be compared with a revision. A link with
+  such a name that leads out of the folder is no longer listed as new.
+- Where file names ignore case, as on macOS and Windows, two files of a Mercurial or Subversion revision
+  whose names differ only in case are left out and named, as with Git. One replaced the other, and a change
+  in it could go unnoticed.
+- Several command-line comparisons started at once on a new computer no longer say that the settings could
+  not be written.
+- After a crash or restart, a three-way merge marks the conflicts you had settled, and not others, also
+  when lines were added or taken out before them.
+- A file whose name is not valid Unicode can be given on the command line. The program ended with an error
+  before it started.
+- *Merge non-conflicting changes* on XML files no longer loses or doubles elements when one side put in or
+  took out an element. Elements are compared by place, so all that follow looked changed, and only a part
+  of those changes was taken. Such changes are now left for you to decide.
+- *Merge non-conflicting changes* on JSON, YAML and TOML files no longer loses or doubles the elements of
+  a list without a key. When one side moved the elements and one of the changes was a conflict, only the
+  rest was taken. The same happened to an element that went into a new list, or came from one that was
+  removed. When both sides moved the same element, each to another place, it was there twice.
+- In a table matched by key, *Treat numbers as equal within* from the text options no longer counts. It
+  overruled the tolerance set for the table.
+- A table is the same as its copy when it is matched by key and has empty rows, or records that share a
+  key. Those records always counted as a difference.
+- The Semantic view and `--semantic` list the changes of a long list in its order. In two files, element 10
+  came before element 2.
+- In a comparison of release baselines, a file is gone when a file took the place of its folder, and
+  when a folder took its own place, also when the filter leaves that one out. Such files were not in the
+  report, and the baselines could count as the same.
+- The `.git` file of a submodule or a linked worktree is not compared in release baselines. A checkout
+  without changes differed from its own commit.
+- When two release baselines cannot be compared in full, the command line says which paths were not
+  assessed and why. It only exited with code 2.
+- Marking one conflict of a three-way merge as resolved also marked every other conflict with the same
+  text on all sides, so a merge could be finalized with conflicts nobody had looked at.
+- In a narrow window the side panel lay over the comparison at its first width, not the width it had been
+  dragged to.
 - On GNOME with Wayland, the window has a title bar in GNOME's style: its title, the buttons set in
   GNOME, and light or dark like the program. It was a bare dark strip without a title. Characters
   that GNOME's title font lacks, such as Chinese, Japanese and Korean ones, are drawn with another
@@ -497,6 +627,23 @@ release on GitHub uses its section of this file as the release notes.
   them* and *Finalize anyway*. *Verify* and its report count them too.
 - *Auto merge* chosen after a conflict was settled no longer replaces the decision with the other
   side. It adds only what the result still lacks and leaves what was decided or edited.
+- A file with a line break in its name, which Unix systems allow, is no longer left out of a folder
+  comparison by the filters `*` and `*.*`.
+- The release report finds merge conflict markers in files whose lines end with CR alone.
+- *Copy to right* and *Copy to left* copy only the difference gone to with *Next* or *Previous*, no
+  longer also the lines from a selection made before up to it.
+- In the *Formatted* view these two commands no longer copy a difference of the text that the view
+  does not show; they are off there.
+- In a table compared by key, a record that ends before a last column whose cell is empty on the
+  other side is no longer different. Rows of a workbook end that way.
+- On macOS, *Changed files only* no longer lists all files of a folder as new when two Git commits
+  write the accents in its name in different ways.
+- On Linux, one file whose name is not valid Unicode no longer keeps a folder from being compared
+  between two Git revisions. The file is left out and named, as it is on macOS and Windows.
+- With a wide interface font, the theme editor fits the smallest window in German. Its *Reset all*
+  button did not go to the next line, and the dialog was wider than the window.
+- Updated `rustix` to 1.1.7 to address RUSTSEC-2026-0486. OxideMerge does not call the affected
+  functions.
 
 ## [0.9.12] - 2026-12-12
 

@@ -1,6 +1,8 @@
 //! Every difference of a folder compare in one tab: the changed text files listed beside cards
 //! showing their differences side by side, which can be copied across, undone and saved.
 
+mod outline;
+
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -108,6 +110,8 @@ fn set_format(d: &mut TextDoc, f: Format) {
 }
 
 struct Diffs {
+    /// Another number each time they are worked out.
+    serial: u64,
     docs: Vec<TextDoc>,
     result: DiffResult,
     /// Each difference shown: its block and its rows, with the unchanged rows around it.
@@ -127,6 +131,7 @@ struct Diffs {
 impl Diffs {
     fn new(docs: Vec<TextDoc>, result: DiffResult, absent: Vec<bool>, loaded: &mut Loaded) -> Self {
         let mut d = Diffs {
+            serial: 0,
             docs,
             result,
             hunks: Vec::new(),
@@ -153,6 +158,7 @@ impl Diffs {
     }
 
     fn settle(&mut self) {
+        self.serial = super::outline_panel::next_serial();
         self.hunks = html_report::hunks(&self.result);
         self.quiet = self.hunks.is_empty().then(|| {
             let first = &self.docs[0];
@@ -212,6 +218,8 @@ enum Body {
 }
 
 struct Card {
+    /// Of this card alone: another list of files has other ones.
+    serial: u64,
     item: DirItem,
     body: Body,
     open: bool,
@@ -486,6 +494,7 @@ fn cards_of(items: Vec<DirItem>) -> Vec<Card> {
         .into_iter()
         .filter(listed)
         .map(|item| Card {
+            serial: super::outline_panel::next_serial(),
             item,
             body: Body::Loading,
             open: true,

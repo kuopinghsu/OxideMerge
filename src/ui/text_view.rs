@@ -1,5 +1,8 @@
 //! File compare / merge view for text files (2-way and 3-way).
 
+mod measure;
+mod outline;
+
 use crate::config::{Config, TextLayout};
 use crate::core::comments;
 use crate::core::diff::{self, BlockKind, DiffOptions, DiffResult, InlineMode, SyncPoint};
@@ -778,6 +781,7 @@ fn problem_text(problem: &table_match::Problem) -> String {
             ],
         ),
         Problem::NoHeader => tr("table.err_no_header").to_string(),
+        Problem::BadRule(why) => trf("table.err_bad_rule", &[("why", why.clone())]),
         Problem::TooLarge => trf(
             "table.err_too_large",
             &[("count", table_match::MAX_RECORDS.to_string())],
@@ -799,18 +803,7 @@ fn match_records(
     opts: &DiffOptions,
     stop: &dyn Fn(usize) -> bool,
 ) -> Result<TableDiff, table_match::Problem> {
-    let normalizer = diff::Normalizer::new(opts);
-    let clean = |s: &str| {
-        if opts.ignore_eol {
-            s.replace("\r\n", "\n").replace('\r', "\n")
-        } else {
-            s.to_string()
-        }
-    };
-    let key = |s: &str| normalizer.key(&clean(s)).into_owned();
-    let eq = |x: &str, y: &str| normalizer.close(&clean(x), &clean(y));
-    let compare = table_match::Compare { key: &key, eq: &eq };
-    table_match::compare_with_stop(a, b, m, &compare, stop)
+    table_match::CellText::new(opts).compare(a, b, m, stop)
 }
 
 fn warning_text(warning: &table_match::Warning) -> String {
@@ -818,6 +811,13 @@ fn warning_text(warning: &table_match::Warning) -> String {
     match warning {
         Warning::DuplicateHeader { side, column } => trf(
             "table.warn_duplicate_header",
+            &[
+                ("column", column.clone()),
+                ("side", side_name(*side, 2).to_string()),
+            ],
+        ),
+        Warning::UnknownColumn { side, column } => trf(
+            "table.warn_unknown_column",
             &[
                 ("column", column.clone()),
                 ("side", side_name(*side, 2).to_string()),
@@ -1373,6 +1373,9 @@ pub struct MergeSession {
     pub state: merge_session::State,
     /// Writing the result over an input was confirmed for this compare.
     pub overwrite_ok: bool,
+    /// The result goes to a file of its own, which the first save asks for, and not over the
+    /// base it began as (see [`TextView::keep_base`]).
+    separate: bool,
     /// Saving an edited left or right input was confirmed for this compare.
     pub inputs_ok: bool,
     pub notice: Option<MergeNotice>,
@@ -1390,8 +1393,8 @@ pub struct MergeSession {
     /// Path the result had before *Save As* / *Save result as…* chose another; restored if the
     /// confirm that follows is cancelled.
     save_as_revert: Option<Option<std::path::PathBuf>>,
-    /// Whether the result was already unsaved when that Save As started.
-    save_as_was_modified: Option<bool>,
+    /// The bytes of the result, hashed, when it had nothing unsaved as that Save As started.
+    save_as_clean: Option<u64>,
     /// The result when the merge opened, which is the base: what is still as it was there is
     /// not merged yet. None before the view has its text.
     opened_as: Option<TextDoc>,
@@ -1405,6 +1408,7 @@ impl MergeSession {
             sources,
             state: merge_session::State::Pristine,
             overwrite_ok: false,
+            separate: false,
             inputs_ok: false,
             notice: None,
             opened: 0,
@@ -1413,7 +1417,7 @@ impl MergeSession {
             redact: false,
             stale: (None, false),
             save_as_revert: None,
-            save_as_was_modified: None,
+            save_as_clean: None,
             opened_as: None,
             missing_ok: HashSet::new(),
         }
@@ -1428,7 +1432,7 @@ impl MergeSession {
         };
         self.refresh_input(path);
         self.save_as_revert = None;
-        self.save_as_was_modified = None;
+        self.save_as_clean = None;
     }
 
     /// An intentional write to `path` (result or edited input) is not a foreign change.
@@ -1468,16 +1472,70 @@ impl merge_session::Sources {
     }
 }
 
-/// The name offered for a merge result kept apart from its inputs: `name.merged.ext`.
-fn merged_name(path: &std::path::Path) -> String {
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "result".into());
-    match path.extension() {
-        Some(ext) => format!("{stem}.merged.{}", ext.to_string_lossy()),
-        None => format!("{stem}.merged"),
+/// What the schema says of each compared file.
+fn schema_ui(ui: &mut Ui, report: Option<&crate::core::semantic::schema::SchemaReport>) {
+    use crate::core::semantic::schema::Status;
+    let Some(report) = report else {
+        return;
+    };
+    for file in &report.files {
+        let name = tr(match file.name.as_str() {
+            "left" => "side.left",
+            "base" => "side.base",
+            _ => "side.right",
+        });
+        let error = file.validation.first().unwrap_or_default();
+        let n = file.validation.finding_count;
+        let (color, key) = match file.validation.status {
+            Status::Valid => (widgets::pal(ui).success, "analysis.schema_valid"),
+            Status::Invalid if n == 1 => (widgets::pal(ui).danger, "analysis.schema_invalid_one"),
+            Status::Invalid => (widgets::pal(ui).danger, "analysis.schema_invalid"),
+            _ => (widgets::pal(ui).warning, "analysis.schema_unchecked"),
+        };
+        let args = [
+            ("file", name.to_string()),
+            ("n", n.to_string()),
+            ("error", error),
+        ];
+        let text = egui::RichText::new(trf(key, &args)).color(color);
+        ui.add(egui::Label::new(text).wrap());
     }
+}
+
+/// The differences that the profile leaves out, folded away: files with some are not the same.
+fn ignored_ui(ui: &mut Ui, lists: &[&[crate::core::semantic::Ignored]], count: usize) {
+    use crate::core::semantic::IgnoredReason;
+    if count == 0 {
+        return;
+    }
+    let title = trf(
+        if count == 1 {
+            "analysis.ignored_one"
+        } else {
+            "analysis.ignored"
+        },
+        &[("n", count.to_string())],
+    );
+    egui::CollapsingHeader::new(title)
+        .id_salt("semantic_ignored")
+        .show(ui, |ui| {
+            let all: Vec<_> = lists.iter().flat_map(|list| list.iter()).collect();
+            let height = ui.text_style_height(&egui::TextStyle::Body);
+            egui::ScrollArea::vertical()
+                .max_height(height * 10.0)
+                .auto_shrink([false, true])
+                .show_rows(ui, height, all.len(), |ui, rows| {
+                    for ignored in &all[rows] {
+                        let reason = tr(match ignored.reason {
+                            IgnoredReason::Path => "analysis.ignored_path",
+                            IgnoredReason::Tolerance => "analysis.ignored_tolerance",
+                            IgnoredReason::Order => "analysis.ignored_order",
+                        });
+                        let text = format!("{} · {reason}: {}", ignored.path, ignored.rule);
+                        ui.add(egui::Label::new(text).truncate());
+                    }
+                });
+        });
 }
 
 /// What a verification found, in a sentence for the merge bar.
@@ -1501,11 +1559,33 @@ fn verification_text(v: &merge_session::Verification) -> String {
     if v.missing_changes > 0 {
         parts.push(missing_text(v.missing_changes));
     }
+    // An advisory schema is no reason against finalizing; a required one is told above.
+    let schema = v.schema.as_ref().and_then(|report| {
+        use crate::core::semantic::schema::Status;
+        let status = report.status();
+        match report.files.iter().find_map(|f| f.validation.first()) {
+            None => Some(tr("merge.schema_valid").to_string()),
+            Some(error) if !report.schema.required => Some(schema_text(status, error)),
+            Some(_) => None,
+        }
+        .filter(|_| status == Status::Valid || !matches!(v.syntax, Syntax::Invalid { .. }))
+    });
     if parts.is_empty() {
         parts.push(tr("merge.verify_ready").to_string());
     }
     parts.push(syntax);
+    parts.extend(schema);
     parts.join(" · ")
+}
+
+/// That a result does not meet its schema, or was not fully checked against it.
+fn schema_text(status: crate::core::semantic::schema::Status, error: String) -> String {
+    let key = if status == crate::core::semantic::schema::Status::Invalid {
+        "merge.schema_invalid"
+    } else {
+        "merge.schema_unchecked"
+    };
+    trf(key, &[("error", error)])
 }
 
 /// That the result lacks `n` changes without a conflict.
@@ -1538,6 +1618,7 @@ fn blocker_text(blockers: &[Blocker]) -> String {
                 "merge.blocker_syntax",
                 &[("format", format.to_uppercase()), ("error", error.clone())],
             ),
+            Blocker::Schema { status, error } => schema_text(*status, error.clone()),
             Blocker::StaleInputs(paths) => trf(
                 "merge.blocker_stale",
                 &[(
@@ -1750,6 +1831,70 @@ impl Structured {
             Structured::Three(r) => &r.options,
         }
     }
+
+    fn format(&self) -> crate::core::semantic::Format {
+        match self {
+            Structured::Two(r) => r.format,
+            Structured::Three(r) => r.format,
+        }
+    }
+
+    /// Where in `new` each change is, if it is still there.
+    fn follow(&self, new: &Structured) -> Vec<Option<usize>> {
+        use crate::core::semantic::follow::{follow, Seen};
+        fn seen(report: &Structured) -> Vec<Seen<'_>> {
+            match report {
+                Structured::Two(r) => r.changes.iter().map(Seen::change).collect(),
+                Structured::Three(r) => r.entries.iter().map(Seen::entry).collect(),
+            }
+        }
+        follow(&seen(self), &seen(new))
+    }
+
+    /// Why the files could not be compared, if they could not.
+    fn errors(&self) -> &[String] {
+        match self {
+            Structured::Two(r) => &r.errors,
+            Structured::Three(r) => &r.errors,
+        }
+    }
+
+    fn schema(&self) -> Option<&crate::core::semantic::schema::SchemaReport> {
+        match self {
+            Structured::Two(r) => r.schema.as_ref(),
+            Structured::Three(r) => r.schema.as_ref(),
+        }
+    }
+}
+
+/// Which change of the Semantic view is selected.
+#[derive(Clone, Copy, PartialEq)]
+enum SemanticAt {
+    Nowhere,
+    Change(usize),
+    /// None: the one selected had this number in the report before, and this report does not have
+    /// it. The next step goes on from there.
+    Before(usize),
+}
+
+impl SemanticAt {
+    /// The same place in `new`, the report that comes after `old`.
+    fn follow(self, old: &Structured, new: &Structured) -> SemanticAt {
+        let (i, selected) = match self {
+            SemanticAt::Nowhere => return self,
+            SemanticAt::Change(i) => (i, true),
+            SemanticAt::Before(i) => (i, false),
+        };
+        // Files with a mistake have no changes for now.
+        if !old.errors().is_empty() || !new.errors().is_empty() {
+            return SemanticAt::Before(i);
+        }
+        let now = old.follow(new);
+        if let Some(n) = now.get(i).copied().flatten().filter(|_| selected) {
+            return SemanticAt::Change(n);
+        }
+        SemanticAt::Before(crate::core::semantic::follow::after(&now, i))
+    }
 }
 
 /// What a click in the semantic view asks for.
@@ -1761,6 +1906,37 @@ enum SemanticAction {
     /// Take the value of an entry of a three-way report from the left (0) or right (1) pane
     /// into the middle one.
     Take(Box<crate::core::semantic::three_way::MergeEntry>, usize),
+    /// Select the change with this ID, or the entry of a three-way report with this number.
+    Select(String),
+    SelectEntry(usize),
+}
+
+/// Changes on a page of the Semantic view.
+const SEMANTIC_PAGE: usize = 100;
+
+/// The change selected in a semantic report, and whether to bring it into view.
+#[derive(Clone, Copy)]
+struct Chosen<'a> {
+    id: &'a str,
+    reveal: bool,
+}
+
+impl Chosen<'_> {
+    fn is_below(&self, node: &crate::core::semantic::PathTree) -> bool {
+        node.changes.iter().any(|c| c.id == self.id)
+            || node.children.iter().any(|child| self.is_below(child))
+    }
+}
+
+/// Marks the heading of the change selected, and brings it into view when asked to.
+fn mark_chosen(ui: &Ui, heading: &egui::Response, reveal: bool) {
+    let rect = heading.rect.expand2(egui::vec2(3.0, 1.0));
+    let stroke = Stroke::new(1.5_f32, widgets::pal(ui).accent);
+    ui.painter()
+        .rect_stroke(rect, theme::radius::SM, stroke, egui::StrokeKind::Outside);
+    if reveal {
+        heading.scroll_to_me(Some(egui::Align::Center));
+    }
 }
 
 enum SemanticBatch {
@@ -1893,10 +2069,12 @@ fn semantic_tree_ui(
     node: &crate::core::semantic::PathTree,
     depth: usize,
     writable: [bool; 2],
+    chosen: Option<Chosen>,
     out: &mut Option<SemanticAction>,
 ) {
     use crate::core::semantic::ChangeKind;
     for change in &node.changes {
+        let here = chosen.filter(|c| c.id == change.id);
         let pal = widgets::pal(ui);
         let c = crate::ui::theme::colors(ui.visuals().dark_mode);
         let color = match change.kind {
@@ -1909,10 +2087,11 @@ fn semantic_tree_ui(
         let header = egui::RichText::new(change_label(change))
             .color(color)
             .strong();
-        egui::CollapsingHeader::new(header)
+        let shown = egui::CollapsingHeader::new(header)
             .icon(widgets::collapse_chevron)
             .id_salt(&change.id)
             .default_open(true)
+            .open(here.filter(|c| c.reveal).map(|_| true))
             .show(ui, |ui| {
                 change_details(ui, change, [0, 1], out, |ui, out| {
                     if change.kind == ChangeKind::Moved {
@@ -1926,14 +2105,24 @@ fn semantic_tree_ui(
                     }
                 });
             });
+        if let Some(here) = here {
+            mark_chosen(ui, &shown.header_response, here.reveal);
+        } else if shown.header_response.clicked() {
+            *out = Some(SemanticAction::Select(change.id.clone()));
+        }
     }
     for child in &node.children {
         egui::CollapsingHeader::new(format!("{} ({})", shorten(&child.label, 240), child.count))
             .icon(widgets::collapse_chevron)
             .id_salt(&child.label)
             .default_open(depth < 4 || child.count <= 20)
+            .open(
+                chosen
+                    .filter(|c| c.reveal && c.is_below(child))
+                    .map(|_| true),
+            )
             .show(ui, |ui| {
-                semantic_tree_ui(ui, child, depth + 1, writable, out)
+                semantic_tree_ui(ui, child, depth + 1, writable, chosen, out)
             });
     }
 }
@@ -1942,12 +2131,14 @@ fn semantic_tree_ui(
 /// one and, when it can be written, buttons taking a side's value into it.
 fn three_way_ui(
     ui: &mut Ui,
-    entries: &[&crate::core::semantic::three_way::MergeEntry],
+    entries: &[(usize, &crate::core::semantic::three_way::MergeEntry)],
     writable: bool,
+    chosen: Option<(usize, bool)>,
     out: &mut Option<SemanticAction>,
 ) {
     use crate::core::semantic::three_way::MergeState;
-    for entry in entries {
+    for (number, entry) in entries {
+        let here = chosen.filter(|c| c.0 == *number);
         let state = tr(match entry.state {
             MergeState::Left => "analysis.state_left",
             MergeState::Right => "analysis.state_right",
@@ -1960,10 +2151,11 @@ fn three_way_ui(
         } else {
             header
         };
-        egui::CollapsingHeader::new(header)
+        let shown = egui::CollapsingHeader::new(header)
             .icon(widgets::collapse_chevron)
-            .id_salt(("three_way", &entry.path))
+            .id_salt(("three_way", &entry.path, entry.inserts()))
             .default_open(true)
+            .open(here.filter(|c| c.1).map(|_| true))
             .show(ui, |ui| {
                 for (side, changes, pane, name) in [
                     (0, &entry.left, 0, "side.left"),
@@ -2002,6 +2194,11 @@ fn three_way_ui(
                     }
                 });
             });
+        if let Some((_, reveal)) = here {
+            mark_chosen(ui, &shown.header_response, reveal);
+        } else if shown.header_response.clicked() {
+            *out = Some(SemanticAction::SelectEntry(*number));
+        }
     }
 }
 
@@ -2103,6 +2300,8 @@ enum MenuAction {
     AddRule(RuleKind, usize, usize),
     SyncPoint(usize, usize),
     ClearSyncPoints,
+    /// Tell of the difference at a row.
+    Explain(usize),
     Diagnostics,
 }
 
@@ -2124,6 +2323,8 @@ type OtherTables<T> = Vec<Option<(T, bool)>>;
 struct TableState {
     docs: Vec<Result<Arc<table::Table>, String>>,
     diff: DiffResult,
+    /// Counts the times `diff` was made, to tell one from the next.
+    results: u64,
     edit: Option<CellEdit>,
     column: usize,
     /// Rows matched by key (2-way, with key columns chosen), or why they could not be;
@@ -2197,6 +2398,7 @@ struct TableState {
     sheets: Option<Vec<Sheet>>,
     /// The sheet shown.
     sheet: usize,
+    measure: Box<measure::Measure>,
 }
 
 /// Choosing the key columns among many: the filter typed, and the row the arrow keys are on.
@@ -2687,6 +2889,8 @@ enum RowFilter {
     Modified,
     Moved,
     Ambiguous,
+    /// With a number further from the other side's than its column allows.
+    Outside,
 }
 
 /// A sheet of a workbook among the rows of the table view.
@@ -2726,8 +2930,6 @@ enum ULine {
 pub enum TextPanel {
     Review,
     Verification,
-    /// The list of the differences, to go to one.
-    Changes,
 }
 
 /// What a file is shown as in the Formatted view.
@@ -2864,8 +3066,6 @@ pub struct TextView {
     /// have less room.
     pub drawer_memory: &'static str,
     pub drawer_tab: TextPanel,
-    /// The difference the Changes list last scrolled to.
-    changes_shown: Option<usize>,
     /// Of three files, the middle one is the common ancestor of the other two, and is called
     /// the base. A conflict file without the base's text keeps calling it the middle.
     pub middle_is_base: bool,
@@ -2873,6 +3073,11 @@ pub struct TextView {
     pub review_dirty: bool,
     semantic_mode: bool,
     semantic_page: usize,
+    /// Counts the reports made, to tell one from the next.
+    semantic_results: u64,
+    /// The change of the report that is selected, and whether to bring it into view.
+    semantic_at: SemanticAt,
+    semantic_reveal: bool,
     semantic_cache: Option<(u64, Structured)>,
     semantic_job: Option<(u64, super::analysis::Task<Structured>)>,
     semantic_base: Option<String>,
@@ -2908,6 +3113,8 @@ pub struct TextView {
     )>,
     merge_preview: Option<Box<crate::core::merge_validation::MergePlan>>,
     merge_validation: Option<Box<crate::core::merge_validation::MergeValidationReport>>,
+    /// What a policy says of the merge, and the layout generation of the result it was for.
+    pub(crate) merge_policy: Box<(u64, super::policy_panel::PolicyCheck)>,
 
     pub panes: Vec<Pane>,
     pub diff: DiffResult,
@@ -2923,7 +3130,7 @@ pub struct TextView {
     pub active_pane: usize,
     pub cursor_row: Option<usize>,
     /// Other end of the selected rows; the cursor row is one end.
-    sel_anchor: Option<usize>,
+    pub(super) sel_anchor: Option<usize>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     inline_cache: HashMap<usize, [Vec<Range<usize>>; 3]>,
@@ -2959,6 +3166,10 @@ pub struct TextView {
     table_delim_paths: Vec<Option<std::path::PathBuf>>,
     /// How the table view matches records: by position, or by key columns (2-way).
     pub table_match: TableMatch,
+    /// The settings of a workbook's sheets, from a file.
+    table_profile: Option<Box<crate::core::table_report::TableProfile>>,
+    /// The sheet of a workbook that this is a comparison of, by its left name.
+    table_sheet: String,
     table: Box<TableState>,
     pub status: String,
     /// Message about an edit that changed many differences at once, for an undo toast.
@@ -2983,6 +3194,11 @@ pub struct TextView {
     layout: Layout,
     /// Bumped whenever rows or folds change so the layout is rebuilt.
     layout_gen: u64,
+    /// Bumped whenever the text is edited or compared again, but not with the folds: what was
+    /// found out about a merge is of the result as it was then.
+    compared_gen: u64,
+    /// Of this view alone.
+    serial: u64,
     text_layout: TextLayout,
     /// Folds (by first hidden row) the user opened.
     expanded: HashSet<usize>,
@@ -3033,6 +3249,8 @@ pub struct TextView {
     pub rule_request: Option<RuleDraft>,
     /// Set when the context menu asks to open comparison diagnostics.
     pub diagnostics_request: bool,
+    /// Set when asked why the difference selected counts as one, for the Change inspector.
+    pub explain_request: bool,
     /// Whether the HTML report was asked for from the toolbar, until the app takes it.
     pub export_request: bool,
     sheet_request: Option<Box<[TextDoc; 2]>>,
@@ -3072,12 +3290,14 @@ impl TextView {
             drawer_seen: None,
             drawer_memory: "text_drawer",
             drawer_tab: TextPanel::Review,
-            changes_shown: None,
             middle_is_base: true,
             review_decision: None,
             review_dirty: false,
             semantic_mode: false,
             semantic_page: 0,
+            semantic_results: 0,
+            semantic_at: SemanticAt::Nowhere,
+            semantic_reveal: false,
             semantic_cache: None,
             semantic_job: None,
             semantic_base: None,
@@ -3099,6 +3319,7 @@ impl TextView {
             merge_preview_job: None,
             merge_preview: None,
             merge_validation: None,
+            merge_policy: Default::default(),
 
             panes: docs.into_iter().map(Pane::new).collect(),
             diff: DiffResult::default(),
@@ -3131,6 +3352,8 @@ impl TextView {
             table_delims: Vec::new(),
             table_delim_paths: Vec::new(),
             table_match: TableMatch::default(),
+            table_profile: None,
+            table_sheet: String::new(),
             table: Box::default(),
             status: String::new(),
             bulk_edit: None,
@@ -3146,6 +3369,8 @@ impl TextView {
             merge_output: false,
             layout: Layout::default(),
             layout_gen: 0,
+            compared_gen: 0,
+            serial: super::outline_panel::next_serial(),
             text_layout: cfg.text_layout,
             expanded: HashSet::new(),
             collapse: cfg.collapse_unchanged,
@@ -3169,6 +3394,7 @@ impl TextView {
             rule_set: None,
             rule_request: None,
             diagnostics_request: false,
+            explain_request: false,
             export_request: false,
             sheet_request: None,
             layout_choice: None,
@@ -3229,6 +3455,31 @@ impl TextView {
         }
     }
 
+    /// Has the first save of a 3-way merge ask for a file of the result's own, rather than
+    /// offer to write it over the base.
+    pub fn keep_base(&mut self) {
+        if let Some(session) = &mut self.merge_session {
+            session.separate = true;
+        }
+    }
+
+    /// Whether the merge result has no file yet: it may only be saved over an input, which is
+    /// not where it goes.
+    fn result_unplaced(&self) -> bool {
+        self.merge_session.as_ref().is_some_and(|s| {
+            let over = |d: &std::path::Path| s.sources.overwritten_by(d).is_some();
+            s.separate
+                && !s.overwrite_ok
+                && s.save_as_revert.is_none()
+                && self.panes[1].doc.path.as_deref().is_some_and(over)
+        })
+    }
+
+    /// Whether saving left the merge result unsaved, as no file was chosen for it.
+    pub fn result_unsaved(&self) -> bool {
+        self.result_unplaced() && self.panes[1].doc.modified
+    }
+
     /// How the conflicts of the merge were dealt with so far.
     pub fn merge_progress(&self) -> merge_session::Progress {
         let (opened, automatic) = self
@@ -3242,7 +3493,7 @@ impl TextView {
     pub fn merge_phase(&mut self) -> merge_session::Phase {
         let progress = self.merge_progress();
         let modified = self.panes[1].doc.modified || self.edit.is_some();
-        let generation = self.layout_gen;
+        let generation = self.compared_gen;
         let Some(s) = &mut self.merge_session else {
             return merge_session::Phase::of(
                 merge_session::State::Pristine,
@@ -3282,16 +3533,21 @@ impl TextView {
         let conflicts = self.conflicts_left();
         let missing = self.missing_changes().count();
         let bytes = self.result_bytes();
+        let unplaced = self.result_unplaced();
         let doc = &self.panes[1].doc;
         let text = doc.text();
         let session = self.merge_session.as_mut()?;
         let dest = doc.path.as_deref();
         // The input the result replaces is not one it can be stale against.
-        let sources = dest.map_or_else(|| session.sources.clone(), |d| session.sources.without(d));
-        let mut v = merge_session::verify(conflicts, &doc.lines, &bytes, &text, dest, &sources);
+        let replaced = dest.filter(|_| !unplaced);
+        let sources =
+            replaced.map_or_else(|| session.sources.clone(), |d| session.sources.without(d));
+        let schema = self.opts.semantic.as_ref().and_then(|p| p.schema.as_ref());
+        let mut v =
+            merge_session::verify(conflicts, &doc.lines, &bytes, &text, dest, &sources, schema);
         v.missing_changes = missing;
         session.stale = (None, false);
-        session.verified = Some((self.layout_gen, v.clone()));
+        session.verified = Some((self.compared_gen, v.clone()));
         session.notice = Some(MergeNotice::Verified(v.clone()));
         Some(v)
     }
@@ -3301,11 +3557,13 @@ impl TextView {
         let v = self.verify_merge()?;
         let phase = self.merge_phase();
         let progress = self.merge_progress();
+        let unplaced = self.result_unplaced();
         let s = self.merge_session.as_ref()?;
+        let destination = self.panes[1].doc.path.as_deref();
         Some(merge_session::evidence(merge_session::EvidenceOf {
             phase,
             sources: &s.sources,
-            destination: self.panes[1].doc.path.as_deref(),
+            destination: destination.filter(|_| !unplaced),
             progress,
             verification: v,
             redact: s.redact,
@@ -3329,34 +3587,48 @@ impl TextView {
 
     /// Asks where the result goes instead of over an input, then saves it there.
     fn save_result_elsewhere(&mut self) -> anyhow::Result<()> {
-        let mut dlg = rfd::FileDialog::new().set_title(tr("merge.save_result_as"));
-        if let Some(path) = &self.panes[1].doc.path {
-            if let Some(dir) = path.parent() {
-                dlg = dlg.set_directory(dir);
-            }
-            dlg = dlg.set_file_name(merged_name(path));
-        }
-        let Some(path) = dlg.ask_save() else {
+        let input = self.panes[1].doc.path.as_deref();
+        let Some(path) = crate::ui::file_dialog::ask_result(input) else {
             return Ok(());
         };
         if self.merge_still_unapplied() {
             return Ok(());
         }
+        self.save_merge_as(path)
+    }
+
+    /// Saves the merge result to `path`, which it is then the file of. That may still ask to
+    /// confirm. A result that could not be written there keeps the file it had.
+    fn save_merge_as(&mut self, path: std::path::PathBuf) -> anyhow::Result<()> {
         self.begin_merge_save_as(path);
-        self.request_merge_save()
+        let saved = self.request_merge_save();
+        if saved.is_err() {
+            self.revert_merge_save_as();
+        }
+        saved
     }
 
     /// Points the merge result at `path` for a save that may still ask to confirm; cancel
     /// restores the previous path via [`MergeSession::save_as_revert`].
     fn begin_merge_save_as(&mut self, path: std::path::PathBuf) {
         let previous = self.panes[1].doc.path.clone();
-        let was_modified = self.panes[1].doc.modified;
+        let clean = (!self.panes[1].doc.modified).then(|| self.result_hash());
         self.panes[1].doc.path = Some(path);
         self.panes[1].doc.modified = true;
         if let Some(session) = &mut self.merge_session {
-            session.save_as_revert.get_or_insert(previous);
-            session.save_as_was_modified.get_or_insert(was_modified);
+            if session.save_as_revert.is_none() {
+                session.save_as_revert = Some(previous);
+                session.save_as_clean = clean;
+            }
         }
+    }
+
+    /// The bytes the result would be saved as, hashed.
+    fn result_hash(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.result_bytes().hash(&mut h);
+        h.finish()
     }
 
     /// Drops a merge confirmation. A Save As that asked first puts the previous path back,
@@ -3369,17 +3641,17 @@ impl TextView {
     }
 
     /// Puts back the path and saved state a Save As changed, when that save did not happen.
+    /// What was edited since then is still unsaved.
     fn revert_merge_save_as(&mut self) {
         let Some(session) = &mut self.merge_session else {
             return;
         };
+        let clean = session.save_as_clean.take();
         if let Some(prev) = session.save_as_revert.take() {
             self.panes[1].doc.path = prev;
-            if session.save_as_was_modified.take() == Some(false) {
+            if clean.is_some_and(|hash| hash == self.result_hash()) {
                 self.panes[1].doc.modified = false;
             }
-        } else {
-            session.save_as_was_modified = None;
         }
     }
 
@@ -3526,6 +3798,9 @@ impl TextView {
             self.revert_merge_save_as();
             return Ok(());
         }
+        if self.result_unplaced() {
+            return self.save_result_elsewhere();
+        }
         let conflicts = self.conflicts_left();
         let dest = self.panes[1].doc.path.clone();
         let Some(session) = &mut self.merge_session else {
@@ -3552,6 +3827,7 @@ impl TextView {
             &doc.text(),
             dest.as_deref(),
             &sources,
+            self.opts.semantic.as_ref().and_then(|p| p.schema.as_ref()),
         );
         if !blockers.is_empty() {
             session.notice = Some(MergeNotice::ConfirmDraft(blockers));
@@ -3625,6 +3901,12 @@ impl TextView {
             || editing
             || self.note_edit.is_some()
             || self.table.edit.is_some()
+            || self.shows_table_dialog()
+    }
+
+    /// The measurements or the workbook differences lie over the table.
+    pub fn shows_table_dialog(&self) -> bool {
+        self.table_mode && self.table.measure.shows()
     }
 
     /// Takes in a line still being typed, as if it had been left.
@@ -3805,6 +4087,7 @@ impl TextView {
         // The edited line is drawn from the text, so its layout must be made again.
         self.inline_cache.clear();
         self.layout_gen += 1;
+        self.compared_gen += 1;
     }
 
     /// Compares again now if typing put it off; every command that reads the comparison
@@ -3888,6 +4171,7 @@ impl TextView {
             self.drop_carets();
         }
         self.layout_gen += 1;
+        self.compared_gen += 1;
         if let Some(b) = self.cur_block {
             if b >= self.diff.blocks.len() {
                 self.cur_block = None;
@@ -3928,6 +4212,7 @@ impl TextView {
                     .map(|r| r.lines()),
             };
             self.table.keyed = None;
+            self.table.measure.reset();
             self.table.job = None;
             self.table.hint = None;
             self.table.key_hints = None;
@@ -4410,6 +4695,8 @@ impl TextView {
             }
         }
         self.cur_block = Some(b);
+        // Rows selected before would otherwise reach to here, and be copied with it.
+        self.sel_anchor = None;
         let row = self.diff.blocks[b].first_row;
         self.cursor_row = Some(row);
         self.scroll_to = Some(row);
@@ -4446,6 +4733,10 @@ impl TextView {
         if self.tree_step(|view, diff| view.edge(diff, true)).is_some() {
             return;
         }
+        if self.semantic_changes().is_some() {
+            self.select_change(0);
+            return;
+        }
         if let Some(rows) = self.keyed_differences() {
             if let Some(&r) = rows.first() {
                 self.select_keyed_row(r);
@@ -4467,6 +4758,10 @@ impl TextView {
 
     /// Selects difference `n` (0-based), or the last one when there are fewer.
     pub fn go_to_diff(&mut self, n: usize) {
+        if let Some(all) = self.semantic_changes() {
+            self.select_change(n.min(all.saturating_sub(1)));
+            return;
+        }
         if let Some(rows) = self.keyed_differences() {
             if let Some(&r) = rows.get(n).or(rows.last()) {
                 self.select_keyed_row(r);
@@ -4499,6 +4794,10 @@ impl TextView {
         {
             return;
         }
+        if let Some(all) = self.semantic_changes() {
+            self.select_change(all.saturating_sub(1));
+            return;
+        }
         if let Some(rows) = self.keyed_differences() {
             if let Some(&r) = rows.last() {
                 self.select_keyed_row(r);
@@ -4518,16 +4817,59 @@ impl TextView {
         }
     }
 
-    /// What the three sides of block `b` hold, so a resolved conflict is known again after
-    /// the differences are worked out anew.
-    fn block_key(&self, b: usize) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let blk = &self.diff.blocks[b];
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        for (p, pane) in self.panes.iter().enumerate() {
-            pane.doc.lines[blk.ranges[p].clone()].hash(&mut h);
-        }
-        h.finish()
+    /// What the three sides of each conflict hold, so a resolved one is known again after the
+    /// differences are worked out anew; 0 for other blocks. Two conflicts that read the same are
+    /// two decisions: they are told apart by which of the places with that text, in the left and
+    /// in the right file, they are at. Neither edits of the result nor how it falls into blocks
+    /// changes that, so what was decided for one never counts for another.
+    fn conflict_keys(&self) -> Vec<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let is_conflict = |blk: &&crate::core::diff::Block| blk.kind == BlockKind::Conflict;
+        // For each side, where the texts that start like a conflict there are.
+        let starts: Vec<HashMap<&str, Vec<usize>>> = (self.panes.iter().enumerate())
+            .map(|(p, pane)| {
+                let lines = &pane.doc.lines;
+                let mut starts: HashMap<&str, Vec<usize>> = HashMap::new();
+                for blk in self.diff.blocks.iter().filter(is_conflict) {
+                    if p != 1 && !blk.ranges[p].is_empty() {
+                        starts.entry(&lines[blk.ranges[p].start]).or_default();
+                    }
+                }
+                if !starts.is_empty() {
+                    for (i, line) in lines.iter().enumerate() {
+                        if let Some(at) = starts.get_mut(line.as_str()) {
+                            at.push(i);
+                        }
+                    }
+                }
+                starts
+            })
+            .collect();
+        let mut places: HashMap<(usize, &[String]), Vec<usize>> = HashMap::new();
+        (self.diff.blocks.iter())
+            .map(|blk| {
+                if !is_conflict(&blk) {
+                    return 0;
+                }
+                let mut h = DefaultHasher::new();
+                for (p, pane) in self.panes.iter().enumerate() {
+                    let lines = &pane.doc.lines;
+                    let range = blk.ranges[p].clone();
+                    let text = &lines[range.clone()];
+                    text.hash(&mut h);
+                    if p == 1 || text.is_empty() {
+                        continue;
+                    }
+                    let same = places.entry((p, text)).or_insert_with(|| {
+                        let mut at = starts[p][text[0].as_str()].clone();
+                        at.retain(|&i| lines[i..].starts_with(text));
+                        at
+                    });
+                    (same.partition_point(|&i| i < range.start), same.len()).hash(&mut h);
+                }
+                h.finish()
+            })
+            .collect()
     }
 
     /// Which blocks are open conflicts, worked out again once the differences or the resolved
@@ -4535,12 +4877,16 @@ impl TextView {
     fn open_conflicts(&self) -> std::cell::Ref<'_, Vec<bool>> {
         let key = (self.layout_gen, self.resolved.len(), self.diff.blocks.len());
         if self.open_cache.borrow().0 != key {
-            let open = (0..self.diff.blocks.len())
-                .map(|b| {
-                    let blk = &self.diff.blocks[b];
+            let keys = if self.resolved.is_empty() {
+                Vec::new()
+            } else {
+                self.conflict_keys()
+            };
+            let open = (self.diff.blocks.iter().enumerate())
+                .map(|(b, blk)| {
                     blk.kind == BlockKind::Conflict
                         && !blk.ignored
-                        && (self.resolved.is_empty() || !self.resolved.contains(&self.block_key(b)))
+                        && keys.get(b).is_none_or(|key| !self.resolved.contains(key))
                 })
                 .collect();
             *self.open_cache.borrow_mut() = (key, open);
@@ -4557,23 +4903,20 @@ impl TextView {
         self.open_conflicts().iter().filter(|&&o| o).count()
     }
 
-    /// Block indices marked resolved (for session recovery).
-    pub fn resolved_conflict_blocks(&self) -> Vec<usize> {
+    /// The keys of the conflicts marked as resolved, for session recovery.
+    pub fn decided_conflicts(&self) -> Vec<u64> {
         if self.resolved.is_empty() {
             return Vec::new();
         }
-        (0..self.diff.blocks.len())
-            .filter(|&b| {
-                self.diff.blocks[b].kind == BlockKind::Conflict
-                    && self.resolved.contains(&self.block_key(b))
-            })
-            .collect()
+        let mut keys = self.conflict_keys();
+        keys.retain(|key| *key != 0 && self.resolved.contains(key));
+        keys
     }
 
     /// Accepts the middle of conflict `b` as it is, typically after editing it by hand.
     pub fn mark_resolved(&mut self, b: usize) {
         if b < self.diff.blocks.len() && self.is_open_conflict(b) {
-            self.resolved.insert(self.block_key(b));
+            self.resolved.insert(self.conflict_keys()[b]);
             let row = self.diff.blocks[b].first_row;
             self.cursor_row = Some(row);
             if !self.next_diff(true) {
@@ -4582,11 +4925,12 @@ impl TextView {
         }
     }
 
-    /// Re-applies a resolved conflict from session recovery without moving the caret.
-    pub fn restore_resolved(&mut self, b: usize) {
-        if b < self.diff.blocks.len() && self.diff.blocks[b].kind == BlockKind::Conflict {
-            self.resolved.insert(self.block_key(b));
-        }
+    /// Marks conflicts as resolved again, from session recovery, without moving the caret. One
+    /// that reads or stands otherwise now than when it was decided stays open.
+    pub fn restore_decided(&mut self, decided: &[u64]) {
+        let mut keys = self.conflict_keys();
+        keys.retain(|key| *key != 0 && decided.contains(key));
+        self.resolved.extend(keys);
     }
 
     /// Selects the first (or last) open conflict; false when there is none.
@@ -4611,6 +4955,9 @@ impl TextView {
     /// Selects the next difference; false when there is none after the cursor.
     pub fn next_diff(&mut self, conflicts_only: bool) -> bool {
         if let Some(found) = self.formatted_step(|view| !conflicts_only && view.next_diff()) {
+            return found;
+        }
+        if let Some(found) = self.step_semantic(true, conflicts_only) {
             return found;
         }
         if let Some(found) = self.tree_step(|view, diff| !conflicts_only && view.step(diff, true)) {
@@ -4640,6 +4987,9 @@ impl TextView {
     /// Selects the previous difference; false when there is none before the cursor.
     pub fn prev_diff(&mut self, conflicts_only: bool) -> bool {
         if let Some(found) = self.formatted_step(|view| !conflicts_only && view.prev_diff()) {
+            return found;
+        }
+        if let Some(found) = self.step_semantic(false, conflicts_only) {
             return found;
         }
         if let Some(found) = self.tree_step(|view, diff| !conflicts_only && view.step(diff, false))
@@ -4749,6 +5099,30 @@ impl TextView {
         }
     }
 
+    /// Why the Semantic view shown has no result, once nothing is being made.
+    fn semantic_error(&self) -> Option<&str> {
+        let shown = self.view_mode() == ViewMode::Semantic && !self.analysis_busy();
+        let (_, report) = self.semantic_cache.as_ref().filter(|_| shown)?;
+        report.errors().first().map(String::as_str)
+    }
+
+    /// Whether the view shown steps through changes of its own, not the differences of the
+    /// text. What acts on the current difference would then change lines nobody sees.
+    pub fn text_differences_hidden(&self) -> bool {
+        self.formatted_active || self.view_mode() == ViewMode::Semantic
+    }
+
+    /// The difference of the text that is current: in the Semantic view, the one that the
+    /// selected change is in.
+    pub fn current_difference(&self) -> Option<usize> {
+        if self.view_mode() != ViewMode::Semantic {
+            return self.cur_block;
+        }
+        let (side, line) = self.change_source(self.semantic_selected()?)?;
+        let row = self.diff.rows.get(self.diff.row_of_line(side, line))?;
+        row.block().filter(|&b| !self.diff.blocks[b].ignored)
+    }
+
     /// Whether the view shown only compares, so nothing may be copied, merged or edited from
     /// the toolbar, the menus or the keyboard: the Tree view, whose copies would go to the
     /// text panes it hides, and a read-only preview.
@@ -4756,11 +5130,34 @@ impl TextView {
         self.tree_active || self.preview
     }
 
+    /// Opens the review of the differences beside them; false for files not in a review.
+    pub fn open_review(&mut self) -> bool {
+        let reviewed = self.review_decision.is_some();
+        if reviewed {
+            self.drawer_open = true;
+            self.drawer_tab = TextPanel::Review;
+        }
+        reviewed
+    }
+
+    pub fn has_review(&self) -> bool {
+        self.review_decision.is_some()
+    }
+
     /// Whether the difference commands have differences to step through: not in a Formatted
     /// or Tree view without its result, whose hidden text they would otherwise move through.
     pub(super) fn difference_navigation_available(&self) -> bool {
         (!self.formatted_active || self.formatted_position().is_some())
             && (!self.tree_active || matches!(self.tree.cache, Some((_, _, Ok(_)))))
+            && (self.view_mode() != ViewMode::Semantic || self.semantic_changes().is_some())
+    }
+
+    /// Whether the view shown could not be made, so that there is nothing to step through in
+    /// this file, now or later.
+    pub(super) fn view_failed(&self) -> bool {
+        self.formatted_failure().is_some()
+            || self.tree_error().is_some()
+            || self.semantic_error().is_some()
     }
 
     pub fn diff_position(&self) -> (Option<usize>, usize) {
@@ -4780,6 +5177,9 @@ impl TextView {
         }
         if let Some(position) = self.tree_position() {
             return position;
+        }
+        if let Some(changes) = self.semantic_changes() {
+            return (self.semantic_selected(), changes);
         }
         if let Some(d) = self.keyed() {
             let mut rows = (0..d.rows.len()).filter(|&i| d.rows[i].differs(d.ignore_order));
@@ -5232,7 +5632,7 @@ impl TextView {
     }
 
     pub fn copy_current(&mut self, to_right: bool) {
-        if self.matching() {
+        if self.matching() || self.text_differences_hidden() {
             return;
         }
         if self.keyed().is_some() {
@@ -5354,7 +5754,7 @@ impl TextView {
         self.cur_block = self.diff.rows.get(row).and_then(|r| r.block());
         // The middle now differs from both sides, which alone would still read as a conflict.
         if let Some(nb) = self.cur_block.filter(|&nb| self.is_open_conflict(nb)) {
-            self.resolved.insert(self.block_key(nb));
+            self.resolved.insert(self.conflict_keys()[nb]);
         }
     }
 
@@ -5362,6 +5762,7 @@ impl TextView {
     pub fn can_take_both(&self) -> bool {
         self.n() == 3
             && !self.panes[1].doc.read_only
+            && !self.text_differences_hidden()
             && self
                 .cur_block
                 .is_some_and(|b| self.diff.blocks.get(b).is_some_and(|b| !b.ignored))
@@ -6875,6 +7276,7 @@ impl TextView {
                 &doc.text(),
                 Some(&path),
                 &sources,
+                self.opts.semantic.as_ref().and_then(|p| p.schema.as_ref()),
             )
         });
         let doc = &mut self.panes[p].doc;
@@ -7055,8 +7457,7 @@ impl TextView {
             if self.merge_still_unapplied() {
                 return Ok(false);
             }
-            self.begin_merge_save_as(path);
-            self.request_merge_save()?;
+            self.save_merge_as(path)?;
             if self.merge_still_unapplied() {
                 return Ok(false);
             }
@@ -7068,6 +7469,7 @@ impl TextView {
             if !pending {
                 if let Some(s) = &mut self.merge_session {
                     s.save_as_revert = None;
+                    s.save_as_clean = None;
                 }
             }
             return Ok(!pending);
@@ -7390,6 +7792,10 @@ impl TextView {
                 ],
             ),
         ];
+        for [left, right] in &m.aliases {
+            lines.push(format!("{left} = {right}"));
+        }
+        lines.extend(self.column_report_lines(d));
         lines.extend(d.warnings.iter().map(warning_text));
         lines
     }
@@ -8205,6 +8611,7 @@ impl TextView {
             return;
         }
         let r = self.diff.row_of_line(self.active_pane, line);
+        self.sel_anchor = None;
         self.cursor_row = Some(r);
         self.scroll_to = Some(r);
     }
@@ -8212,7 +8619,10 @@ impl TextView {
     pub fn outcome(&self) -> Outcome {
         if self.formatted_busy() || self.analysis_busy() {
             Outcome::Busy
-        } else if self.formatted_error().is_some() || self.tree_error().is_some() {
+        } else if self.formatted_error().is_some()
+            || self.tree_error().is_some()
+            || self.semantic_error().is_some()
+        {
             Outcome::Error
         } else if self.diff_position().1 == 0 {
             Outcome::Identical
@@ -8272,7 +8682,7 @@ impl TextView {
         if self.formatted_busy() || self.analysis_busy() {
             return tr("analysis.progress").to_string();
         }
-        if let Some(error) = self.tree_error() {
+        if let Some(error) = self.tree_error().or_else(|| self.semantic_error()) {
             return format!("{}: {error}", tr("status.error"));
         }
         match self.formatted_failure() {
@@ -8910,15 +9320,17 @@ impl TextView {
                 widgets::toolbar_reserve(ui, width);
             }
             widgets::tool_group(ui, caption("toolbar.differences"), |ui| {
-                // The Tree view's first result, which the counter counts, is being made. A
+                // The first result of the Tree or Semantic view, which is counted, is being made. A
                 // result already shown stays counted while another is made for new key rules.
-                let tree_made = matches!(self.tree.cache, Some((_, _, Ok(_))));
-                if self.formatted_busy() || (self.tree_active && !tree_made && self.analysis_busy())
-                {
+                let made = match self.view_mode() {
+                    ViewMode::Semantic => self.semantic_changes().is_some(),
+                    _ => !self.tree_active || matches!(self.tree.cache, Some((_, _, Ok(_)))),
+                };
+                if self.formatted_busy() || (!made && self.analysis_busy()) {
                     widgets::chip(ui, tr("analysis.progress"), pal.accent, pal.control);
                     return;
                 }
-                if let Some(error) = self.tree_error() {
+                if let Some(error) = self.tree_error().or_else(|| self.semantic_error()) {
                     widgets::chip(ui, tr("status.error"), pal.danger, pal.control)
                         .on_hover_text(error);
                     return;
@@ -9126,22 +9538,28 @@ impl TextView {
                     )
                     .clicked()
                 };
+                // The differences of the text are not to be seen in every view.
+                let current = !self.text_differences_hidden();
                 if self.n() == 2 {
                     let (to_right, to_left) = (locked(self, 1), locked(self, 0));
-                    if copy(
-                        ui,
-                        Icon::CopyRight,
-                        &Cmd::CopyRight.tip_if(keys),
-                        to_right.clone(),
-                    ) {
+                    if current
+                        && copy(
+                            ui,
+                            Icon::CopyRight,
+                            &Cmd::CopyRight.tip_if(keys),
+                            to_right.clone(),
+                        )
+                    {
                         self.copy_current(true);
                     }
-                    if copy(
-                        ui,
-                        Icon::CopyLeft,
-                        &Cmd::CopyLeft.tip_if(keys),
-                        to_left.clone(),
-                    ) {
+                    if current
+                        && copy(
+                            ui,
+                            Icon::CopyLeft,
+                            &Cmd::CopyLeft.tip_if(keys),
+                            to_left.clone(),
+                        )
+                    {
                         self.copy_current(false);
                     }
                     if copy(
@@ -9172,22 +9590,26 @@ impl TextView {
                             label.to_owned()
                         }
                     };
-                    if copy(
-                        ui,
-                        Icon::CopyRight,
-                        tr("cmd.copy_from_left"),
-                        to_middle.clone(),
-                    ) {
+                    if current
+                        && copy(
+                            ui,
+                            Icon::CopyRight,
+                            tr("cmd.copy_from_left"),
+                            to_middle.clone(),
+                        )
+                    {
                         if let Some(b) = self.cur_block {
                             self.copy_block(b, 0, 1);
                         }
                     }
-                    if copy(
-                        ui,
-                        Icon::CopyLeft,
-                        tr("cmd.copy_from_right"),
-                        to_middle.clone(),
-                    ) {
+                    if current
+                        && copy(
+                            ui,
+                            Icon::CopyLeft,
+                            tr("cmd.copy_from_right"),
+                            to_middle.clone(),
+                        )
+                    {
                         if let Some(b) = self.cur_block {
                             self.copy_block(b, 2, 1);
                         }
@@ -9553,6 +9975,7 @@ impl TextView {
             }
             // Where the result goes, and whether it has changes not written there yet.
             let output = self.panes[1].doc.path.clone();
+            let output = output.filter(|_| !self.result_unplaced());
             let file = output
                 .as_deref()
                 .and_then(std::path::Path::file_name)
@@ -9739,6 +10162,7 @@ impl TextView {
                 MergeNotice::Verified(_) => Ok(()),
             };
             if let Err(e) = result {
+                self.revert_merge_save_as();
                 self.status = e.to_string();
             } else if self
                 .merge_session
@@ -9748,7 +10172,7 @@ impl TextView {
                 // Save finished (or draft written): keep the Save As path.
                 if let Some(s) = &mut self.merge_session {
                     s.save_as_revert = None;
-                    s.save_as_was_modified = None;
+                    s.save_as_clean = None;
                 }
             }
         }
@@ -11175,9 +11599,13 @@ impl TextView {
     /// Shows the rows matched by key, or keeps why they could not be.
     fn show_keyed(&mut self, mut result: Result<TableDiff, table_match::Problem>) {
         if let Ok(d) = &mut result {
-            // Blank merge continuations have no key to match.
+            // Blank merge continuations have no key to match, and go where their merge goes.
             let mut empty_merge_keys = [0; 2];
-            for row in d.rows.iter_mut().filter(|r| r.state == RowState::Ambiguous) {
+            for row in d.rows.iter_mut() {
+                let ambiguous = row.state == RowState::Ambiguous;
+                if !ambiguous && !(row.moved && row.state == RowState::Identical) {
+                    continue;
+                }
                 let mut only_merge_rows = true;
                 for (p, count) in empty_merge_keys.iter_mut().enumerate() {
                     if let Some(record) = row.records[p] {
@@ -11185,11 +11613,14 @@ impl TextView {
                             && self.table.docs[p].as_ref().is_ok_and(|table| {
                                 table.records[record].cells.iter().all(String::is_empty)
                             });
-                        *count += usize::from(blank);
+                        *count += usize::from(blank && ambiguous);
                         only_merge_rows &= blank;
                     }
                 }
-                if only_merge_rows {
+                if only_merge_rows && !ambiguous {
+                    row.moved = false;
+                    d.counts.moved -= 1;
+                } else if only_merge_rows {
                     row.state = RowState::Identical;
                     row.changed = Default::default();
                     d.counts.ambiguous -= 1;
@@ -11232,6 +11663,7 @@ impl TextView {
             };
         }
         self.table.keyed = Some(Box::new(result));
+        self.table.results += 1;
         self.table.sheets = None;
         self.table.changed_columns = None;
     }
@@ -11276,6 +11708,7 @@ impl TextView {
                 }
             }
         }
+        self.table.results += 1;
         self.table.sheets = None;
         self.table.changed_columns = None;
     }
@@ -11586,6 +12019,7 @@ impl TextView {
             || self.another_control_has_keys(ui.ctx())
             || self.table.edit.is_some()
             || self.goto.is_some()
+            || self.shows_table_dialog()
             || widgets::modal_open(ui.ctx())
             || self.table.diff.rows.is_empty()
         {
@@ -11599,8 +12033,9 @@ impl TextView {
         }
         let current = self.table_cursor().unwrap_or(rows[0]);
         // From a row that is not listed, a step down goes to the first listed row after it.
-        let here = rows.partition_point(|&r| r < current);
-        let listed = rows.get(here) == Some(&current);
+        let place = rows.iter().position(|&r| r == current);
+        let here = place.unwrap_or_else(|| rows.partition_point(|&r| r < current));
+        let listed = place.is_some();
         let step = |by: isize| {
             let by = if listed || by < 0 { by } else { by - 1 };
             rows[here.saturating_add_signed(by).min(rows.len() - 1)]
@@ -11772,7 +12207,7 @@ impl TextView {
 
     /// Replaces the text of pane `pane` as one undoable edit, keeping its line breaks where its
     /// lines stay.
-    fn replace_source(&mut self, pane: usize, source: String) {
+    pub(super) fn replace_source(&mut self, pane: usize, source: String) {
         if source == table::source(&self.panes[pane].doc) {
             return;
         }
@@ -11886,6 +12321,8 @@ impl TextView {
     pub fn take_sheet_request(&mut self, cfg: &Config) -> Option<TextView> {
         let docs = *self.sheet_request.take()?;
         let mut view = TextView::new(Vec::from(docs), cfg);
+        view.table_sheet = self.sheet().map(|s| s.name.clone()).unwrap_or_default();
+        view.table_profile.clone_from(&self.table_profile);
         view.table_delim = Some(',');
         view.table_mode = true;
         view.set_rules(self.rules.clone());
@@ -11920,13 +12357,19 @@ impl TextView {
                 })
                 .map(str::to_owned)
         });
-        if let Some(key) = shared_key {
-            view.set_table_match(TableMatch {
-                header: true,
-                keys: vec![KeyColumn::Name(key)],
-                columns: table_match::ColumnPolicy::Name,
-                ..Default::default()
-            });
+        let profile = view.table_profile.as_ref();
+        let settings = profile.map(|p| p.for_sheet(&view.table_sheet).clone());
+        let mut settings = settings.unwrap_or_default();
+        // A profile may say how the columns are compared, but not by which to match.
+        if let (false, Some(key)) = (settings.by_key(), shared_key) {
+            if settings == TableMatch::default() {
+                settings.columns = table_match::ColumnPolicy::Name;
+            }
+            settings.header = true;
+            settings.keys = vec![KeyColumn::Name(key)];
+        }
+        if settings != TableMatch::default() {
+            view.set_table_match(settings);
         }
         Some(view)
     }
@@ -12505,6 +12948,7 @@ impl TextView {
                 RowFilter::Modified => m.state == RowState::Modified,
                 RowFilter::Moved => m.moved,
                 RowFilter::Ambiguous => m.state == RowState::Ambiguous,
+                RowFilter::Outside => self.table.measure.is_outside(index),
             },
             None => self.table.diff.rows.get(index).is_some_and(|row| {
                 row.block()
@@ -12538,7 +12982,8 @@ impl TextView {
     }
 
     /// The rows listed: those of the sheet shown that the filter lets through, without the
-    /// heading of the sheet and the header row that names the columns.
+    /// heading of the sheet and the header row that names the columns. In their order, unless
+    /// the largest differences go first.
     fn table_rows(&self) -> Vec<usize> {
         let range = match self.sheet() {
             Some(s) => s.rows.start + usize::from(s.heading)..s.rows.end,
@@ -12548,9 +12993,8 @@ impl TextView {
             .keyed()
             .filter(|_| self.table_match.header)
             .and_then(|d| d.rows.iter().position(|r| r.header));
-        range
-            .filter(|&i| Some(i) != header && self.row_matches(i))
-            .collect()
+        let listed = range.filter(|&i| Some(i) != header && self.row_matches(i));
+        self.table.measure.sorted(listed.collect())
     }
 
     fn table_merge_gaps(&self) -> [Vec<MergeGap>; 3] {
@@ -12625,25 +13069,10 @@ impl TextView {
 
     /// The key columns of each side, when the rows are matched by key.
     fn key_columns(&self) -> Vec<Vec<usize>> {
-        let keyed = self.keyed().is_some();
-        (0..self.n())
-            .map(|p| {
-                let names = self.table.docs[p]
-                    .as_ref()
-                    .ok()
-                    .and_then(|t| t.records.first())
-                    .filter(|_| self.table_match.header);
-                self.table_match
-                    .keys
-                    .iter()
-                    .filter(|_| keyed)
-                    .filter_map(|k| match k {
-                        KeyColumn::Index(i) => Some(*i),
-                        KeyColumn::Name(name) => names?.cells.iter().position(|c| c.trim() == name),
-                    })
-                    .collect()
-            })
-            .collect()
+        match self.keyed() {
+            Some(d) => d.key_columns.to_vec(),
+            None => vec![Vec::new(); self.n()],
+        }
     }
 
     /// Whether the cell of row `index` in column `column` of pane `p` differs from the cell it
@@ -12836,6 +13265,11 @@ impl TextView {
                 (RowFilter::Modified, "table.filter_modified", n.modified),
                 (RowFilter::Moved, "table.filter_moved", n.moved),
                 (RowFilter::Ambiguous, "table.filter_ambiguous", n.ambiguous),
+                (
+                    RowFilter::Outside,
+                    "table.filter_outside",
+                    self.table.measure.outside(),
+                ),
             ]);
         }
         let sheet = self.table.sheet;
@@ -12847,6 +13281,22 @@ impl TextView {
             ui.set_row_height(widgets::icon_button_size(ui).y);
             if self.n() == 2 && !self.several_sheets() {
                 self.table_match_menu(ui);
+                ui.add_space(theme::space::SM as f32);
+            }
+            if self.n() == 2 {
+                if widgets::bar_secondary_button(ui, tr("table.measure"))
+                    .on_hover_text(tr("tip.table_measure"))
+                    .clicked()
+                {
+                    self.table.measure.open = !self.table.measure.open;
+                }
+                if self.spreadsheets().iter().all(Option::is_some)
+                    && widgets::bar_secondary_button(ui, tr("table.workbook"))
+                        .on_hover_text(tr("tip.table_workbook"))
+                        .clicked()
+                {
+                    self.open_workbook_differences();
+                }
                 ui.add_space(theme::space::SM as f32);
             }
             for (filter, key, count) in chips {
@@ -12917,8 +13367,8 @@ impl TextView {
     }
 
     /// The record of row `index` as a reader names it: by its key values when the rows are
-    /// matched by key, otherwise by its number.
-    fn record_name(&self, index: usize) -> String {
+    /// matched by key, otherwise by its number below `heading`, the row that names its sheet.
+    fn record_name(&self, index: usize, heading: Option<usize>) -> String {
         if self
             .keyed()
             .and_then(|d| d.rows.get(index))
@@ -12941,7 +13391,6 @@ impl TextView {
             (!parts.is_empty()).then(|| parts.join(" · "))
         });
         by_key.unwrap_or_else(|| {
-            let heading = self.sheet().filter(|s| s.heading).map(|s| s.rows.start);
             let number = heading.map_or(index + 1, |heading| index.saturating_sub(heading));
             format!("{} {number}", tr("table.record"))
         })
@@ -13080,7 +13529,8 @@ impl TextView {
                     .on_hover_text(self.panes[p].doc.title());
                     ui.label(RichText::new(names.join(" / ")).strong());
                     ui.label("·");
-                    ui.label(self.record_name(index));
+                    let sheet = self.sheet().filter(|s| s.heading);
+                    ui.label(self.record_name(index, sheet.map(|s| s.rows.start)));
                     ui.label("·");
                     let color = if differs {
                         pal.accent
@@ -13088,10 +13538,17 @@ impl TextView {
                         ui.visuals().weak_text_color()
                     };
                     ui.label(RichText::new(state).color(color));
-                    let change = (n == 2).then(|| numeric_change(cell(0)?, cell(1)?));
-                    if let Some(change) = change.flatten() {
+                    let change = || {
+                        let change = numeric_change(cell(0)?, cell(1)?)?;
+                        Some(trf("table.difference", &[("value", change)]))
+                    };
+                    let told = match self.keyed() {
+                        Some(_) => self.measured_texts(index, p, column),
+                        None => (n == 2).then(change).flatten().into_iter().collect(),
+                    };
+                    for told in told {
                         ui.label("·");
-                        ui.label(trf("table.difference", &[("value", change)]));
+                        ui.label(told);
                     }
                 });
                 ui.add_space(f32::from(theme::space::XS));
@@ -13398,7 +13855,10 @@ impl TextView {
             self.table.changed_columns = Some(self.changed_columns());
         }
         self.load_other_cells();
+        self.update_measure(ui.ctx());
         Self::table_bar_frame(ui, |ui| self.table_tools(ui));
+        self.measure_window(ui, c);
+        self.workbook_window(ui, c);
         let merge_gaps = self.table_merge_gaps();
         self.sheet_tabs(ui, c);
         // Below the table and above the sheet tabs, when there is room for both: in a short
@@ -13532,6 +13992,7 @@ impl TextView {
         let mut edit_cell = None;
         let mut copy = None;
         let mut hide = None;
+        let mut explain = false;
         let mut key_action = None;
         let choose_keys = n == 2 && !self.several_sheets();
         let key_columns = self.key_columns();
@@ -13932,6 +14393,16 @@ impl TextView {
                                                     ui.close();
                                                 }
                                             }
+                                            let label = tr(Cmd::ExplainDifference.label());
+                                            let differs = self.record_differs(index);
+                                            if ui
+                                                .add_enabled(differs, egui::Button::new(label))
+                                                .clicked()
+                                            {
+                                                clicked = Some((index, p, column));
+                                                explain = true;
+                                                ui.close();
+                                            }
                                         }
                                         if ui.button(tr("table.hide_column")).clicked() {
                                             hide = Some((p, column));
@@ -14216,6 +14687,7 @@ impl TextView {
         if let Some((p, column)) = hide {
             self.hide_column(p, column);
         }
+        self.explain_request |= explain;
         if let Some((column, action)) = key_action {
             self.key_from_column(column, action);
         }
@@ -14526,17 +14998,8 @@ impl TextView {
         }
     }
     fn review_hunk_id(&self, block: &crate::core::diff::Block) -> String {
-        let context: Vec<_> = self
-            .panes
-            .iter()
-            .zip(&block.ranges)
-            .map(|(p, r)| {
-                let start = r.start.saturating_sub(2);
-                let end = (r.end + 2).min(p.doc.lines.len());
-                (&p.doc.lines[start..end], &p.doc.lines[r.clone()])
-            })
-            .collect();
-        crate::core::analysis::identity(&(context, &self.opts))
+        let panes: Vec<&[String]> = self.panes.iter().map(|p| &p.doc.lines[..]).collect();
+        crate::core::review_state::hunk_id(&panes, block, &self.opts)
     }
     /// Which change difference `b` is, in words.
     fn change_kind(&self, b: usize) -> &'static str {
@@ -14573,49 +15036,6 @@ impl TextView {
             .join(" ↔ ")
     }
 
-    /// The Changes tab of the drawer: each difference, its lines and what changed. Choosing
-    /// one goes to it; the current one is checked and kept in view.
-    fn changes_ui(&mut self, ui: &mut Ui) {
-        let blocks: Vec<usize> = self.significant().collect();
-        if blocks.is_empty() {
-            ui.label(tr("msg.identical"));
-            return;
-        }
-        let row_h = widgets::pick_row_height() + ui.spacing().item_spacing.y;
-        let current = self
-            .cur_block
-            .and_then(|c| blocks.iter().position(|&b| b == c));
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt(self.id.with("changes"))
-            .auto_shrink(false);
-        if self.changes_shown != self.cur_block {
-            self.changes_shown = self.cur_block;
-            if let Some(i) = current {
-                let view = ui.available_height();
-                area = area.vertical_scroll_offset((i as f32 * row_h - view / 2.0).max(0.0));
-            }
-        }
-        let mut chosen = None;
-        area.show_rows(
-            ui,
-            row_h - ui.spacing().item_spacing.y,
-            blocks.len(),
-            |ui, rows| {
-                for i in rows {
-                    let b = blocks[i];
-                    let label = format!("{}   {}", self.change_lines(b), self.change_kind(b));
-                    if widgets::pick_row(ui, Some(i) == current, None, &label, false).clicked() {
-                        chosen = Some(b);
-                    }
-                }
-            },
-        );
-        if let Some(b) = chosen {
-            self.select_block(b);
-            self.changes_shown = Some(b);
-        }
-    }
-
     fn hunk_review_ui(&mut self, ui: &mut Ui) {
         use crate::core::review_state::{Decision, State};
         if self.review_decision.is_none() {
@@ -14626,7 +15046,8 @@ impl TextView {
                 ui.label(tr("analysis.too_large"));
                 return;
             }
-            let Some(block) = self.cur_block.and_then(|i| self.diff.blocks.get(i)) else {
+            let current = self.current_difference();
+            let Some(block) = current.and_then(|i| self.diff.blocks.get(i)) else {
                 ui.label(tr("workspace.select_hunk"));
                 return;
             };
@@ -14711,14 +15132,14 @@ impl TextView {
     /// Merge verification of a 3-way compare: keeps its background work going, and draws the
     /// panel when given a place for it.
     fn verification_ui(&mut self, ui: Option<&mut Ui>, cfg: &Config) {
-        if self.merge_validation_generation != Some(self.layout_gen) {
+        if self.merge_validation_generation != Some(self.compared_gen) {
             self.merge_validation = None;
         }
         use crate::core::{analysis, merge_validation as mv};
         if self
             .merge_preview_job
             .as_ref()
-            .is_some_and(|(generation, _)| *generation != self.layout_gen)
+            .is_some_and(|(generation, _)| *generation != self.compared_gen)
         {
             self.merge_preview_job = None;
         }
@@ -14736,10 +15157,16 @@ impl TextView {
             }
         }
 
+        // An edit after the check makes it one of another result.
+        if self.merge_policy.0 != self.compared_gen {
+            *self.merge_policy = (self.compared_gen, Default::default());
+        }
+        self.merge_policy.1.poll();
+
         if self.n() == 3 {
             if self
                 .merge_freshness
-                .is_none_or(|(generation, _)| generation != self.layout_gen)
+                .is_none_or(|(generation, _)| generation != self.compared_gen)
             {
                 let current = self.merge_preview.as_ref().is_some_and(|plan| {
                     plan.rules == self.opts
@@ -14749,7 +15176,7 @@ impl TextView {
                             })
                         })
                 });
-                self.merge_freshness = Some((self.layout_gen, current));
+                self.merge_freshness = Some((self.compared_gen, current));
             }
             let plan_current = self.merge_preview.is_some()
                 && self.merge_freshness.is_some_and(|(_, current)| current);
@@ -14764,7 +15191,7 @@ impl TextView {
                         let opts = self.opts.clone();
                         let sync = self.sync_points.clone();
                         self.merge_preview_job = Some((
-                            self.layout_gen,
+                            self.compared_gen,
                             super::analysis::Task::start(move |cancel, _| {
                                 analysis::check_cancel(cancel)?;
                                 anyhow::ensure!(
@@ -14794,7 +15221,7 @@ impl TextView {
                             match mv::validate_file(plan, path) {
                                 Ok(report) => {
                                     self.merge_validation = Some(Box::new(report));
-                                    self.merge_validation_generation = Some(self.layout_gen);
+                                    self.merge_validation_generation = Some(self.compared_gen);
                                 }
                                 Err(e) => self.status = e.to_string(),
                             }
@@ -14829,7 +15256,25 @@ impl TextView {
                             }
                         }
                     }
+                    if ui
+                        .add_enabled_ui(self.merge_base().is_some(), |ui| {
+                            widgets::bar_secondary_button(ui, tr("policy.choose"))
+                                .on_hover_text(tr("policy.choose_merge_tip"))
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.merge_policy.1.choose();
+                    }
                 });
+                if let Some(file) = self.merge_policy.1.chosen.take() {
+                    self.check_merge_policy(file, cfg);
+                }
+                let picked = self.merge_policy.1.ui(ui).map(|(_, finding)| finding.line);
+                if let Some(line) = picked.flatten() {
+                    self.active_pane = 1;
+                    self.goto_line(line);
+                }
                 if let Some((_, task)) = &self.merge_preview_job {
                     task.status(ui);
                 }
@@ -14910,6 +15355,44 @@ impl TextView {
         }
     }
 
+    /// The base that the merge began with.
+    fn merge_base(&self) -> Option<&TextDoc> {
+        self.merge_session.as_ref()?.opened_as.as_ref()
+    }
+
+    /// Checks the result as it is, unsaved edits included, against the policy in `file`: what
+    /// changed since the base, and whether the merge has kept both sides.
+    fn check_merge_policy(&mut self, file: std::path::PathBuf, cfg: &Config) {
+        use crate::core::{baseline, merge_validation as mv, policy};
+        self.commit_pending_edit();
+        let Some(base) = self.merge_base().cloned() else {
+            return;
+        };
+        let docs = [
+            self.panes[0].doc.clone(),
+            base,
+            self.panes[2].doc.clone(),
+            self.panes[1].doc.clone(),
+        ];
+        let result = self.result_bytes();
+        let cfg = cfg.clone();
+        self.merge_policy.0 = self.compared_gen;
+        self.merge_policy.1.start(file, move |loaded, cancel, _| {
+            let [left, base, right, output] = &docs;
+            let mut cfg = cfg.clone();
+            cfg.diff = loaded.options.clone();
+            let view = Self::new(vec![left.clone(), base.clone(), right.clone()], &cfg);
+            let merge = mv::validate(&view.preview_merge(&cfg)?, output, &result);
+            crate::core::analysis::check_cancel(cancel)?;
+            let path = output.path.clone().unwrap_or_default();
+            let name = crate::core::vcs::Vcs::path_inside(&path);
+            let before = text::encode(&base.text(), base.encoding, base.bom);
+            let sides = [before, result.clone()]
+                .map(|bytes| baseline::capture_bytes(bytes, &path, &name, &loaded.options));
+            policy::evaluate(loaded, sides, None, Some(&merge), cancel)
+        });
+    }
+
     /// The side panels this compare has: hunk review for a reviewed file, merge verification
     /// for a 3-way compare.
     fn panel_tabs(&self) -> Vec<(TextPanel, &'static str)> {
@@ -14919,10 +15402,6 @@ impl TextView {
         }
         if self.n() == 3 {
             tabs.push((TextPanel::Verification, tr("analysis.merge_verification")));
-        }
-        // The differences of the lines; tables, and the Tree and Formatted views, have their own.
-        if self.n() >= 2 && !self.table_mode && !self.tree_active && !self.formatted_active {
-            tabs.push((TextPanel::Changes, tr("changes.title")));
         }
         tabs
     }
@@ -14973,6 +15452,8 @@ impl TextView {
     fn analysis_ui(&mut self, ui: &mut Ui, format: Option<crate::core::semantic::Format>) -> bool {
         self.tree_active = false;
         let Some(format) = format else {
+            // Saved under another name, say: the text is shown, and the commands are for it.
+            self.semantic_mode = false;
             return false;
         };
         // Text, Semantic and Tree are chosen in the toolbar.
@@ -15046,6 +15527,7 @@ impl TextView {
             None => semantic::Options {
                 array_key: Some(self.semantic_array_key.trim().to_owned())
                     .filter(|k| !k.is_empty()),
+                profile: self.opts.semantic.clone(),
             },
         };
         if self
@@ -15074,18 +15556,27 @@ impl TextView {
                 self.layout_gen,
                 super::analysis::Task::start(move |cancel, _| {
                     analysis::check_cancel(cancel)?;
+                    let rule = job_options.profile.as_ref().and_then(|p| p.schema.as_ref());
+                    let schema = |files: &[(&str, &str)]| {
+                        rule.map(|rule| semantic::schema::check(rule, files, format))
+                    };
                     let report = match &docs[..] {
                         [a, b] => {
-                            Structured::Two(semantic::compare_with(a, b, format, &job_options))
+                            let mut report = semantic::compare_with(a, b, format, &job_options);
+                            report.schema = schema(&[("left", a), ("right", b)]);
+                            Structured::Two(report)
                         }
                         [left, base, right] => {
-                            Structured::Three(semantic::three_way::compare_three(
+                            let mut report = semantic::three_way::compare_three(
                                 left,
                                 base,
                                 right,
                                 format,
                                 &job_options,
-                            ))
+                            );
+                            report.schema =
+                                schema(&[("left", left), ("base", base), ("right", right)]);
+                            Structured::Three(report)
                         }
                         _ => anyhow::bail!("Semantic comparison takes two or three files"),
                     };
@@ -15106,17 +15597,24 @@ impl TextView {
                         policies: Vec::new(),
                         options: options.clone(),
                         notes: Vec::new(),
+                        ignored: Vec::new(),
+                        ignored_count: 0,
+                        schema: None,
                     })
                 });
                 // a page of the same report stays shown after a value is copied
-                if self
-                    .semantic_cache
-                    .as_ref()
-                    .is_none_or(|(_, old)| old.options() != report.options())
-                {
+                let old = self.semantic_cache.as_ref().map(|(_, old)| old);
+                let same = old.is_some_and(|old| old.options() == report.options());
+                let at = self.semantic_at;
+                self.semantic_at = match old.filter(|_| same && at != SemanticAt::Nowhere) {
+                    Some(old) => at.follow(old, &report),
+                    None => SemanticAt::Nowhere,
+                };
+                if !same {
                     self.semantic_page = 0;
                 }
                 self.semantic_cache = Some((*generation, report));
+                self.semantic_results += 1;
                 self.semantic_job = None;
             }
         }
@@ -15163,6 +15661,13 @@ impl TextView {
                     semantic::three_way::take(&entry, side, [&docs[0], &docs[1], &docs[2]], format);
                 self.semantic_copied(1, taken);
             }
+            Some(SemanticAction::Select(id)) => {
+                if let Some((_, Structured::Two(report))) = &self.semantic_cache {
+                    let at = report.changes.iter().position(|c| c.id == id);
+                    self.semantic_at = at.map_or(SemanticAt::Nowhere, SemanticAt::Change);
+                }
+            }
+            Some(SemanticAction::SelectEntry(i)) => self.semantic_at = SemanticAt::Change(i),
             Some(SemanticAction::Take(..)) | None => {}
         }
     }
@@ -15568,12 +16073,14 @@ impl TextView {
         for note in &report.notes {
             ui.colored_label(widgets::pal(ui).warning, note);
         }
+        schema_ui(ui, report.schema.as_ref());
         if report.identical() {
             ui.label(
                 egui::RichText::new(tr("analysis.semantic_identical"))
                     .color(crate::ui::theme::colors(ui.visuals().dark_mode).unchanged),
             );
         }
+        ignored_ui(ui, &[&report.ignored], report.ignored_count);
         let filter = self.semantic_filter.clone();
         let shown: Vec<_> = report
             .changes
@@ -15583,11 +16090,14 @@ impl TextView {
         let page = self.semantic_pager(ui, shown.len());
         let tree = semantic::PathTree::of(page.map(|i| shown[i]));
         let writable = [0, 1].map(|p| !self.panes[p].doc.read_only);
+        let reveal = std::mem::take(&mut self.semantic_reveal);
+        let chosen = self.semantic_selected().and_then(|i| report.changes.get(i));
+        let chosen = chosen.map(|c| Chosen { id: &c.id, reveal });
         // Fill the panel, so the scroll bar sits at its right edge whatever the rows' width.
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                semantic_tree_ui(ui, &tree, 0, writable, action);
+                semantic_tree_ui(ui, &tree, 0, writable, chosen, action);
             });
     }
 
@@ -15644,6 +16154,12 @@ impl TextView {
         for note in &report.notes {
             ui.colored_label(widgets::pal(ui).warning, note);
         }
+        schema_ui(ui, report.schema.as_ref());
+        ignored_ui(
+            ui,
+            &[&report.left_ignored, &report.right_ignored],
+            report.ignored_count,
+        );
         if report.identical() {
             ui.label(
                 egui::RichText::new(tr("analysis.semantic_identical"))
@@ -15665,16 +16181,19 @@ impl TextView {
         let shown: Vec<_> = report
             .entries
             .iter()
-            .filter(|e| filter.is_none_or(|f| f == e.state))
+            .enumerate()
+            .filter(|(_, e)| filter.is_none_or(|f| f == e.state))
             .collect();
         let page = self.semantic_pager(ui, shown.len());
         let entries = &shown[page];
         let writable = !self.panes[1].doc.read_only;
+        let reveal = std::mem::take(&mut self.semantic_reveal);
+        let chosen = self.semantic_selected().map(|i| (i, reveal));
         // Fill the panel, so the scroll bar sits at its right edge whatever the rows' width.
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                three_way_ui(ui, entries, writable, action);
+                three_way_ui(ui, entries, writable, chosen, action);
             });
     }
 
@@ -15748,7 +16267,7 @@ impl TextView {
 
     /// Page buttons for `count` items, 100 a page; the range of the page shown.
     fn semantic_pager(&mut self, ui: &mut Ui, count: usize) -> std::ops::Range<usize> {
-        const PAGE: usize = 100;
+        const PAGE: usize = SEMANTIC_PAGE;
         let pages = count.div_ceil(PAGE).max(1);
         self.semantic_page = self.semantic_page.min(pages - 1);
         widgets::button_row(ui, |ui| {
@@ -15846,9 +16365,6 @@ impl TextView {
                     let verify = tab == TextPanel::Verification;
                     if tab == TextPanel::Review {
                         self.hunk_review_ui(ui);
-                    }
-                    if tab == TextPanel::Changes {
-                        self.changes_ui(ui);
                     }
                     self.verification_ui(verify.then_some(ui), cfg);
                 },
@@ -17189,6 +17705,12 @@ impl TextView {
                         }
                     }
                     ui.separator();
+                    // The Change inspector is not beside a docked preview.
+                    let explains = block.is_some() && !self.preview;
+                    let label = tr(Cmd::ExplainDifference.label());
+                    if widgets::menu_item(ui, explains, label, "").clicked() {
+                        action = Some(MenuAction::Explain(r));
+                    }
                     if ui.button(tr("menu.comparison_diagnostics")).clicked() {
                         action = Some(MenuAction::Diagnostics);
                     }
@@ -17221,6 +17743,12 @@ impl TextView {
                 MenuAction::TakeBoth(b, left_first) => self.take_both_at(b, left_first),
                 MenuAction::AddRule(kind, r, p) => {
                     self.rule_request = Some(self.rule_draft(kind, r, p));
+                }
+                MenuAction::Explain(r) => {
+                    if let Some(b) = self.diff.rows.get(r).and_then(|row| row.block()) {
+                        self.select_block(b);
+                        self.explain_request = true;
+                    }
                 }
                 MenuAction::Diagnostics => self.diagnostics_request = true,
             }
@@ -17467,14 +17995,15 @@ impl TextView {
 #[cfg(test)]
 /// Times the text view on `a.txt` and `b.txt` in `dir`, for the benchmarks, as the window
 /// opens them: loading, comparing (building the view), the first frame, a frame while
-/// scrolling (a different stretch of the files each frame), and a step to the next difference
-/// with the frame it is drawn in. Each stage also reports the process's resident memory after
-/// it, to tell where memory goes; the benchmark runner measures the peak.
+/// scrolling (a different stretch of the files each frame), one in another font size, and a
+/// step to the next difference with the frame it is drawn in. Each stage also reports the
+/// process's resident memory after it, to tell where memory goes; the benchmark runner
+/// measures the peak.
 pub(crate) fn render_bench(dir: &std::path::Path) -> String {
-    use crate::core::bench::{process_cpu_ms, rss_mib};
+    use crate::core::bench::{process_cpu_ms, rss_mib, spread};
     use std::fmt::Write as _;
     use std::time::{Duration, Instant};
-    let cfg = Config::default();
+    let mut cfg = Config::default();
     let colors = theme::colors(false);
     let mut stages: Vec<(&str, String, Option<f64>)> = Vec::new();
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
@@ -17503,20 +18032,21 @@ pub(crate) fn render_bench(dir: &std::path::Path) -> String {
     let ctx = egui::Context::default();
     let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
     let mut time = 0.0;
-    let mut paint = |view: &mut TextView| {
+    let mut paint = |view: &mut TextView, cfg: &Config| {
         time += 1.0 / 60.0;
         let input = egui::RawInput {
             screen_rect: Some(screen),
             time: Some(time),
             ..Default::default()
         };
-        let out = ctx.run_ui(input, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| view.ui(ui, &cfg, &colors));
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| view.ui(ui, cfg, &colors));
         });
+        out.textures_delta.clear();
         std::hint::black_box(out.shapes.len());
     };
     let started = Instant::now();
-    paint(&mut view);
+    paint(&mut view, &cfg);
     stages.push((
         "first frame",
         format!("{:.0} ms", ms(started.elapsed())),
@@ -17524,33 +18054,39 @@ pub(crate) fn render_bench(dir: &std::path::Path) -> String {
     ));
 
     let frames = 100;
-    let started = Instant::now();
+    let mut times = Vec::new();
     for i in 0..frames {
+        let started = Instant::now();
         view.goto_line(1 + i * view.panes[0].doc.lines.len() / frames);
-        paint(&mut view);
+        paint(&mut view, &cfg);
+        times.push(started.elapsed());
     }
-    stages.push((
-        "a scrolled frame",
-        format!("{:.2} ms", ms(started.elapsed()) / frames as f64),
-        rss_mib(),
-    ));
+    stages.push(("a scrolled frame", spread(&mut times), rss_mib()));
+
+    // Each size twice: the letters of a new one have to be drawn first.
+    let size = cfg.code_font.size;
+    times.clear();
+    for i in 0..20 {
+        cfg.code_font.size = (8 + i % 10) as f32;
+        let started = Instant::now();
+        paint(&mut view, &cfg);
+        times.push(started.elapsed());
+    }
+    cfg.code_font.size = size;
+    stages.push(("a zoomed frame", spread(&mut times), rss_mib()));
 
     view.goto_line(1);
-    paint(&mut view);
+    paint(&mut view, &cfg);
     let steps = 100.min(blocks);
-    let started = Instant::now();
+    times.clear();
     for _ in 0..steps {
+        let started = Instant::now();
         view.next_diff(false);
-        paint(&mut view);
+        paint(&mut view, &cfg);
+        times.push(started.elapsed());
     }
-    stages.push((
-        "a step",
-        format!(
-            "{:.2} ms over {steps}",
-            ms(started.elapsed()) / steps.max(1) as f64
-        ),
-        rss_mib(),
-    ));
+    let step = format!("{} over {steps}", spread(&mut times));
+    stages.push(("a step", step, rss_mib()));
 
     let held: Vec<String> = view
         .memory_use()
@@ -18536,6 +19072,32 @@ mod tests {
             .any(|line| line.contains("id")));
     }
 
+    /// A profile that says how the columns are compared, but not by which to match, still says
+    /// so of a sheet opened by itself, and is not saved without it.
+    #[test]
+    fn a_sheet_opened_by_itself_keeps_the_rules_of_a_profile_without_keys() {
+        let heading = |name: &str| format!("# {}\n", trf("label.sheet", &[("name", name.into())]));
+        let sheets = |v: &str| {
+            let other = heading("Other") + "x\n1\n\n";
+            heading("Plan") + &format!("id,value\n1,{v}\n2,5\n\n") + &other
+        };
+        let mut workbook = keyed_view(&sheets("1.0"), &sheets("1.1"), TableMatch::default());
+        let settings =
+            r#"{"header": true, "rules": [{"column": "value", "as": "number", "absolute": 0.5}]}"#;
+        let settings: TableMatch = serde_json::from_str(settings).unwrap();
+        workbook.table_profile = Some(Box::new(crate::core::table_report::TableProfile::new(
+            settings.clone(),
+        )));
+        workbook.sheet_request = workbook.sheet_documents("Plan").map(Box::new);
+        let view = workbook.take_sheet_request(&Config::default()).unwrap();
+        let expected = TableMatch {
+            keys: vec![KeyColumn::Name("id".into())],
+            ..settings
+        };
+        assert_eq!(view.table_match, expected);
+        assert_eq!(view.keyed().unwrap().counts.modified, 0);
+    }
+
     #[test]
     fn worksheet_key_compare_keeps_a_side_without_sheet_headings() {
         let heading = |name: &str| format!("# {}\n", trf("label.sheet", &[("name", name.into())]));
@@ -18734,6 +19296,27 @@ mod tests {
         assert_eq!(v.table_cursor(), Some(2));
         v.table_mode = false;
         assert_eq!(v.diff_position().1, 3);
+    }
+
+    #[test]
+    fn a_moved_record_takes_the_blank_rows_of_its_merge_with_it() {
+        use crate::core::extract::{TableMerge, TableMerges};
+        let (left, right) = ("id,v\nA,1\n,\nB,2\n,\n", "id,v\nB,2\n,\nA,1\n,\n");
+        let mut v = keyed_view(left, right, by_id());
+        assert_eq!(
+            v.keyed().unwrap().counts.moved,
+            2,
+            "an empty record of its own"
+        );
+        for pane in &mut v.panes {
+            let merges = [1, 3].map(|row| TableMerge::new(0, (row, 0), (row + 1, 0)));
+            pane.doc.sheet_merges = TableMerges::new(merges.to_vec(), Vec::new());
+        }
+        v.set_table_match(TableMatch::default());
+        v.set_table_match(by_id());
+        let d = v.keyed().unwrap();
+        assert_eq!((d.counts.moved, d.counts.identical), (1, 4));
+        assert_eq!(v.table.diff.blocks.len(), 1);
     }
 
     #[test]
@@ -23612,6 +24195,103 @@ beta
         assert_eq!(merge_session::external_exit_code(&out), 0);
     }
 
+    /// Two conflicts that read the same on every side are two decisions: resolving one, or
+    /// editing it afterwards, says nothing about the other.
+    #[test]
+    fn resolving_one_of_two_equal_conflicts_leaves_the_other_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = |x: &str| format!("a\n{x}\nb\nc\nd\ne\n{x}\nf\n");
+        let paths = merge_files(dir.path(), &text("L"), &text("x"), &text("R"));
+        let mut v = merge_view(&paths, None);
+        let open = |v: &TextView| -> Vec<usize> {
+            let blocks = 0..v.diff.blocks.len();
+            blocks.filter(|&b| v.is_open_conflict(b)).collect()
+        };
+        assert_eq!(open(&v).len(), 2);
+        let (first, second) = (open(&v)[0], open(&v)[1]);
+        v.mark_resolved(first);
+        assert_eq!(open(&v), [second]);
+        assert_eq!(v.decided_conflicts(), [v.conflict_keys()[first]]);
+        // The first is edited by hand after all: it is open again, and so is the second.
+        v.push_undo();
+        v.panes[1].doc.lines[1] = "mine".into();
+        v.mark_changed(&[1]);
+        assert_eq!(open(&v).len(), 2);
+        v.undo();
+        assert_eq!(open(&v), [second]);
+        v.mark_resolved(second);
+        assert_eq!(v.conflicts_left(), 0);
+        // An edit beside the first makes it another conflict. What was decided for it is not
+        // passed on to the second, which now is the only one that reads as the first did.
+        v.undo();
+        v.resolved.clear();
+        v.mark_resolved(first);
+        v.push_undo();
+        v.panes[1].doc.lines[0] = "A".into();
+        v.mark_changed(&[1]);
+        assert_eq!(v.conflicts_left(), 2);
+        v.undo();
+        assert_eq!(open(&v), [second]);
+        // Lines above that are the same on all sides leave the decision alone.
+        for pane in &mut v.panes {
+            pane.doc.lines.insert(0, "new".into());
+        }
+        v.mark_changed(&[0, 1, 2]);
+        assert_eq!(open(&v).len(), 1);
+    }
+
+    /// The four ways to decide a conflict, each followed by an undo, a redo, a later edit and a
+    /// reload of an input that changed there: the count of open conflicts is right after each.
+    #[test]
+    fn a_decided_conflict_opens_again_when_what_it_decided_on_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        for how in ["left", "both", "right", "by hand"] {
+            let paths = merge_files(dir.path(), "a\nL\nc\n", "a\nx\nc\n", "a\nR\nc\n");
+            let mut v = merge_view(&paths, None);
+            let b = open_conflict(&v);
+            v.select_block(b);
+            let result: &[&str] = match how {
+                "left" => {
+                    v.copy_block(b, 0, 1);
+                    &["a", "L", "c"]
+                }
+                "right" => {
+                    v.copy_block(b, 2, 1);
+                    &["a", "R", "c"]
+                }
+                "both" => {
+                    v.take_both(true);
+                    &["a", "L", "R", "c"]
+                }
+                _ => {
+                    v.push_undo();
+                    v.panes[1].doc.lines[1] = "both of them".into();
+                    v.mark_changed(&[1]);
+                    assert_eq!(v.conflicts_left(), 1, "an edit alone decides nothing");
+                    let b = open_conflict(&v);
+                    v.mark_resolved(b);
+                    &["a", "both of them", "c"]
+                }
+            };
+            assert_eq!(v.panes[1].doc.lines, result, "{how}");
+            assert_eq!(v.conflicts_left(), 0, "{how}");
+            v.undo();
+            assert_eq!(v.panes[1].doc.lines, ["a", "x", "c"], "{how}");
+            assert_eq!(v.conflicts_left(), 1, "{how}: undone");
+            v.redo();
+            assert_eq!(v.panes[1].doc.lines, result, "{how}");
+            assert_eq!(v.conflicts_left(), 0, "{how}: done again");
+
+            // Another program changes the right file there: it is a new question.
+            std::fs::write(&paths[2], "a\nR, but longer\nc\n").unwrap();
+            v.reload_from_disk(&paths[2..]);
+            assert_eq!(v.panes[2].doc.lines[1], "R, but longer", "{how}");
+            // The left side as it is remains the answer to a change of the right alone.
+            let left = usize::from(how != "left");
+            assert_eq!(v.conflicts_left(), left, "{how}: reloaded");
+        }
+    }
+
     #[test]
     fn one_open_conflict_is_named_in_the_singular() {
         assert_eq!(
@@ -24188,6 +24868,61 @@ beta
         v.cancel_merge_notice();
         assert!(!v.panes[1].doc.modified);
         assert_eq!(v.panes[1].doc.path.as_deref(), Some(out.as_path()));
+        // What is edited while it asks is not taken for saved.
+        v.begin_merge_save_as(paths[0].clone());
+        v.request_merge_save().unwrap();
+        v.push_undo();
+        v.panes[1].doc.lines[2] = "later".into();
+        v.mark_changed(&[1]);
+        v.cancel_merge_notice();
+        assert!(v.panes[1].doc.modified);
+        assert_eq!(v.panes[1].doc.path.as_deref(), Some(out.as_path()));
+    }
+
+    /// A result that could not be written where it was to go asks again, rather than fail at the
+    /// same place with every *Save*.
+    #[test]
+    fn a_result_that_could_not_be_saved_keeps_the_file_it_had() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nR\n");
+        let mut v = merge_view(&paths, None);
+        v.keep_base();
+        v.auto_merge();
+        assert!(v.result_unplaced());
+        // A folder that is missing is made, but not where a file has its name.
+        let nowhere = paths[0].join("merged.txt");
+        assert!(v.save_merge_as(nowhere).is_err());
+        assert!(v.result_unplaced() && v.result_unsaved());
+        assert_eq!(v.panes[1].doc.path.as_deref(), Some(paths[1].as_path()));
+        let out = dir.path().join("merged.txt");
+        v.save_merge_as(out.clone()).unwrap();
+        assert!(!v.result_unsaved() && !v.panes[1].doc.modified);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "a\nL\nc\nR\n");
+        assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "a\nb\nc\nd\n");
+    }
+
+    /// Recovery knows a decided conflict by what it holds: with another text in the middle, or
+    /// other files, none counts as decided.
+    #[test]
+    fn recovery_resolves_no_conflict_that_nobody_decided() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = merge_files(dir.path(), "a\nL\nc\nM\n", "a\nb\nc\nd\n", "a\nR\nc\nS\n");
+        let mut v = merge_view(&paths, None);
+        let first = v
+            .diff
+            .blocks
+            .iter()
+            .position(|b| b.kind == BlockKind::Conflict);
+        v.mark_resolved(first.unwrap());
+        let decided = v.decided_conflicts();
+        assert_eq!((decided.len(), v.conflicts_left()), (1, 1));
+        let mut again = merge_view(&paths, None);
+        again.restore_decided(&decided);
+        assert_eq!(again.conflicts_left(), 1);
+        std::fs::write(&paths[2], "a\nother\nc\nS\n").unwrap();
+        let mut other = merge_view(&paths, None);
+        other.restore_decided(&decided);
+        assert_eq!(other.conflicts_left(), 2);
     }
 
     #[test]

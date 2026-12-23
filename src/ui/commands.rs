@@ -122,6 +122,16 @@ pub enum Cmd {
     Print,
     /// Show or hide the file compare below the folder list.
     ToggleFilePane,
+    /// Show or hide the list of the differences beside the comparison.
+    ToggleOutline,
+    /// Show or hide what is told of the difference selected.
+    ToggleInspector,
+    /// Tell why the difference selected counts as one.
+    ExplainDifference,
+    /// Close the panels beside the comparisons and give them their first sizes.
+    ResetPanels,
+    /// Open the review of the file or difference selected.
+    ReviewComment,
     /// Searchable list of open tabs.
     SwitchTabs,
     /// Hide chrome that is not the difference view.
@@ -226,6 +236,11 @@ impl Cmd {
             ExportPdf => "menu.export_pdf",
             Print => "menu.print",
             ToggleFilePane => "view.folder_file_pane",
+            ToggleOutline => "outline.title",
+            ToggleInspector => "inspector.title",
+            ExplainDifference => "cmd.explain_difference",
+            ResetPanels => "cmd.reset_panels",
+            ReviewComment => "cmd.review_comment",
             SwitchTabs => "cmd.switch_tabs",
             FocusDiff => "cmd.focus_diff",
         }
@@ -284,6 +299,10 @@ impl Cmd {
             ToggleCollapse => Icon::Fold,
             ToggleWrap => Icon::Wrap,
             ToggleFilePane => Icon::BottomPane,
+            ToggleOutline => Icon::Outline,
+            ToggleInspector | ExplainDifference => Icon::Inspector,
+            ResetPanels => Icon::Restore,
+            ReviewComment => Icon::Check,
             Refresh => Icon::Refresh,
             ZoomIn => Icon::ZoomIn,
             ZoomOut => Icon::ZoomOut,
@@ -459,6 +478,8 @@ pub const BINDINGS: &[Binding] = {
         bind(V, ALT, Key::C, "Alt+C", ToggleCollapse),
         bind(V, ALT, Key::Z, "Alt+Z", ToggleWrap),
         bind(V, ALT, Key::P, "Alt+P", ToggleFilePane),
+        bind(V, ALT, Key::O, "Alt+O", ToggleOutline),
+        bind(V, ALT, Key::I, "Alt+I", ToggleInspector),
         bind(V, ALT, Key::S, "Alt+S", SyncPoint),
         bind(A, CTRL_SHIFT, Key::A, "Ctrl+Shift+A", SwitchTabs),
         bind(V, ALT, Key::F, "Alt+F", FocusDiff),
@@ -580,6 +601,11 @@ pub const PALETTE: &[Cmd] = {
         PrevTab,
         SwitchTabs,
         FocusDiff,
+        ToggleOutline,
+        ToggleInspector,
+        ExplainDifference,
+        ReviewComment,
+        ResetPanels,
         ShowView(ViewMode::Text),
         ShowView(ViewMode::Table),
         ShowView(ViewMode::Formatted),

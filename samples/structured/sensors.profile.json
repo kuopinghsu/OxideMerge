@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "description": "Weekly export of a site's sensors",
+  "ignore": ["$.exported"],
+  "arrays": [
+    { "path": "$.sensors", "key": "id" },
+    { "path": "$.tags", "order": "ignore" }
+  ],
+  "tolerances": [{ "path": "$.sensors[*].offset", "absolute": 0.001 }],
+  "schema": { "file": "sensors.schema.json" }
+}

@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "tool": "OxideMerge VERSION",
+  "policy": "not-evaluated",
+  "outcome": "fail",
+  "comparison": {
+    "outcome": "different",
+    "left": {
+      "kind": "folder",
+      "files": 4,
+      "fingerprint": "af83b853a71fb427ba0ea96c17f79c2180d15f8b655ced8bb92e3d22db494993"
+    },
+    "right": {
+      "kind": "folder",
+      "files": 5,
+      "fingerprint": "056f3adb2f17341764a10493046537ce4fbc1edf9b38cc8979b3989c759aeecb"
+    },
+    "counts": {
+      "added": 1,
+      "conflict_marker_candidates": 0,
+      "modified": 4
+    },
+    "filter": "*.*",
+    "out_of_scope": 0
+  },
+  "checks": [
+    {
+      "check": "complete",
+      "name": "Everything was compared",
+      "level": "fail",
+      "status": "fail",
+      "examined": 5,
+      "findings": [
+        {
+          "what": "not_understood",
+          "path": "broken.json",
+          "message": "could not be understood",
+          "detail": "Side 2: EOF while parsing an object at line 2 column 0; use Text view"
+        }
+      ],
+      "finding_count": 1,
+      "not_evaluated_count": 0
+    },
+    {
+      "check": "field_limits",
+      "name": "Values within their limits",
+      "level": "fail",
+      "status": "not_evaluated",
+      "examined": 3,
+      "finding_count": 0,
+      "not_evaluated": [
+        {
+          "what": "not_understood",
+          "path": "broken.json",
+          "message": "could not be understood",
+          "detail": "EOF while parsing an object at line 2 column 0"
+        },
+        {
+          "what": "no_such_file",
+          "path": "gone/*.json",
+          "message": "no file is called this"
+        }
+      ],
+      "not_evaluated_count": 2
+    },
+    {
+      "check": "reviewed",
+      "name": "Changes are reviewed",
+      "level": "fail",
+      "status": "not_evaluated",
+      "examined": 0,
+      "finding_count": 0,
+      "not_evaluated": [
+        {
+          "what": "no_review",
+          "message": "no review was given"
+        }
+      ],
+      "not_evaluated_count": 1
+    },
+    {
+      "check": "merge_verified",
+      "name": "The merge is verified",
+      "level": "warn",
+      "status": "not_evaluated",
+      "examined": 0,
+      "finding_count": 0,
+      "not_evaluated": [
+        {
+          "what": "no_merge",
+          "message": "no merge was given to verify"
+        }
+      ],
+      "not_evaluated_count": 1
+    }
+  ],
+  "files": [
+    {
+      "name": "policy",
+      "sha256": "738fc39ae03ba32797af5dea277d10c4a80c864df7df6e08989406f15e3b17cb"
+    }
+  ],
+  "algorithms": {
+    "digest": "sha256",
+    "policy": "1",
+    "text": "Myers"
+  },
+  "notes": [
+    "The names in a review are not verified: whoever has the review file can change its decisions."
+  ]
+}

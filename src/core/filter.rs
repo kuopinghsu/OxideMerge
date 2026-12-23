@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 /// Files and folders a folder compare leaves out by their paths, relative to the compared
 /// root with `/` separators, such as what Git ignores in a working copy compared with a
-/// revision.
+/// revision. On macOS, where Git changes how the accents in names are written, they are the same
+/// however that is.
 #[derive(Debug, Default)]
 pub struct Skipped {
     files: HashSet<String>,
@@ -20,12 +21,28 @@ impl Skipped {
     pub fn new(paths: impl IntoIterator<Item = String>) -> Self {
         let mut skipped = Skipped::default();
         for path in paths {
+            let path = Self::key(&path).into_owned();
             match path.strip_suffix('/') {
                 Some(dir) => skipped.dirs.insert(dir.to_string()),
                 None => skipped.files.insert(path),
             };
         }
         skipped
+    }
+
+    fn key(path: &str) -> std::borrow::Cow<'_, str> {
+        match cfg!(target_os = "macos") {
+            true => super::fsutil::compose(path),
+            false => path.into(),
+        }
+    }
+
+    fn file(&self, path: &str) -> bool {
+        self.files.contains(&*Self::key(path))
+    }
+
+    fn dir(&self, path: &str) -> bool {
+        self.dirs.contains(&*Self::key(path))
     }
 }
 
@@ -128,7 +145,12 @@ pub fn wildcard_to_regex(pat: &str) -> Option<Regex> {
         }
     }
     re.push('$');
-    RegexBuilder::new(&re).case_insensitive(true).build().ok()
+    RegexBuilder::new(&re)
+        .case_insensitive(true)
+        // A file name can have a line break in it.
+        .dot_matches_new_line(true)
+        .build()
+        .ok()
 }
 
 fn ci_regex(s: &str) -> Option<Regex> {
@@ -259,7 +281,7 @@ impl FileFilter {
                 }
             }
             FileFilter::Except(inner, skipped) => {
-                !skipped.files.contains(rel_path) && inner.include_file(rel_path, name)
+                !skipped.file(rel_path) && inner.include_file(rel_path, name)
             }
             FileFilter::Only(inner, chosen) => {
                 chosen.file(rel_path) && inner.include_file(rel_path, name)
@@ -293,7 +315,7 @@ impl FileFilter {
                 }
             }
             FileFilter::Except(inner, skipped) => {
-                !skipped.dirs.contains(rel_path) && inner.include_dir(rel_path, name)
+                !skipped.dir(rel_path) && inner.include_dir(rel_path, name)
             }
             FileFilter::Only(inner, chosen) => {
                 chosen.dir(rel_path) && inner.include_dir(rel_path, name)

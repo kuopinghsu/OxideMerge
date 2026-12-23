@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sensors of a site",
+  "type": "object",
+  "required": ["exported", "site", "sensors"],
+  "properties": {
+    "exported": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T" },
+    "site": { "type": "string", "minLength": 1 },
+    "tags": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "sensors": { "type": "array", "items": { "$ref": "#/$defs/sensor" } }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sensor": {
+      "type": "object",
+      "required": ["id", "kind", "limit"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z]-\\d{2}$" },
+        "kind": { "enum": ["temperature", "pressure", "humidity"] },
+        "offset": { "type": "number" },
+        "limit": { "type": "number", "exclusiveMinimum": 0 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -7,6 +7,7 @@ use crate::core::unpacker::Unpacker;
 use crate::core::web::WebMode;
 use crate::ui::theme_file::CustomTheme;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// The columns of a folder compare's list besides the name, which is always shown, and the
@@ -638,6 +639,27 @@ fn decode_path(text: &str) -> Option<PathBuf> {
 pub struct Workspace {
     pub name: String,
     pub tabs: Vec<SessionTab>,
+    /// The panels beside the comparisons as they were, with their sizes.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub panels: BTreeMap<String, PanelLayout>,
+}
+
+/// Which panels are open beside the comparisons of one kind, and where.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct PanelLayout {
+    pub outline: bool,
+    pub inspector: bool,
+    /// The Change inspector goes below the comparison rather than to its right.
+    pub inspector_below: bool,
+    /// The width of the Outline, the width of the inspector at the right and its height below,
+    /// where a workspace keeps them; 0 where they have not been set.
+    #[serde(skip_serializing_if = "unset")]
+    pub sizes: [f32; 3],
+}
+
+fn unset(sizes: &[f32; 3]) -> bool {
+    sizes.iter().all(|s| *s == 0.0)
 }
 
 impl Workspace {
@@ -859,6 +881,8 @@ pub struct Config {
     /// Files larger than this many MiB (or 3,125 lines a MiB) are shown without syntax
     /// highlighting, which says so in the status bar.
     pub highlight_limit_mb: u32,
+    /// When two files are compared in parts instead of being held in memory.
+    pub large_files: crate::core::large_file::Mode,
     pub show_location_pane: bool,
     pub high_contrast: bool,
     /// No animated scrolling or pulsing indicators.
@@ -918,6 +942,9 @@ pub struct Config {
     pub word_wrap: bool,
     /// Saving over a file keeps its previous contents as `<name>.bak`.
     pub backup_on_save: bool,
+    /// Whether the result of a three-way merge opened in the window is saved over its base file,
+    /// as before 0.9.13, rather than to a file of its own that the first save asks for.
+    pub merge_over_base: bool,
     /// Text compares show the current line of every side one above the other.
     pub show_line_detail: bool,
     /// Text compares mark lines edited or copied since the files were opened.
@@ -927,6 +954,8 @@ pub struct Config {
     pub show_change_signs: bool,
     /// Folder compares show the selected file's differences below the list.
     pub folder_file_pane: bool,
+    /// The Outline and the Change inspector, by the kind of comparison they are beside.
+    pub panels: BTreeMap<String, PanelLayout>,
     /// How many different files *Open all in tabs* opens at once. 0 opens every listed file.
     /// The default is [`OPEN_DIFF_TABS_DEFAULT`].
     pub open_diff_tabs_limit: usize,
@@ -976,6 +1005,7 @@ impl Default for Config {
             ],
             syntax_highlight: true,
             highlight_limit_mb: crate::ui::syntax::DEFAULT_LIMIT_MB,
+            large_files: crate::core::large_file::Mode::Auto,
             show_location_pane: true,
             high_contrast: false,
             reduce_motion: false,
@@ -1015,10 +1045,12 @@ impl Default for Config {
             collapse_unchanged: false,
             word_wrap: false,
             backup_on_save: false,
+            merge_over_base: false,
             show_line_detail: false,
             show_edit_markers: true,
             show_change_signs: false,
             folder_file_pane: false,
+            panels: BTreeMap::new(),
             open_diff_tabs_limit: OPEN_DIFF_TABS_DEFAULT,
             folder_columns: FolderColumns::default(),
             session: Vec::new(),
@@ -1335,7 +1367,16 @@ impl Config {
         // can be refused ("Access is denied"), as unit tests running side by side found.
         static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-        crate::core::fsutil::write_atomic_with(&p, s.as_bytes(), false)
+        let save = || crate::core::fsutil::write_atomic_with(&p, s.as_bytes(), false);
+        // Another program that was started for the first time as well can have made the file
+        // meanwhile, which only a file that was there before is replaced for.
+        let made_meanwhile = |e: &anyhow::Error| {
+            e.chain().any(|e| {
+                let e = e.downcast_ref::<std::io::Error>();
+                e.is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
+            })
+        };
+        save().or_else(|e| if made_meanwhile(&e) { save() } else { Err(e) })
     }
 
     pub fn add_recent_path(&mut self, p: &str) {
@@ -1558,6 +1599,7 @@ mod tests {
         Workspace {
             name: name.into(),
             tabs: vec![SessionTab::default(); n],
+            panels: BTreeMap::new(),
         }
     }
 

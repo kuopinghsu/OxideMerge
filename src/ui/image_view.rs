@@ -1,5 +1,7 @@
 //! Image compare view.
 
+mod outline;
+
 use crate::config::{Config, ImageBackground, ImageViewPrefs};
 use crate::core::image_cmp::{self, ImageDiff};
 use crate::core::image_save;
@@ -14,6 +16,7 @@ use egui::{
 use image::RgbaImage;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ImgMode {
@@ -96,14 +99,19 @@ impl RegionInfo {
     }
 }
 
+/// What a copy of a region changes: the images shown, their original pixels, and which of them
+/// are modified.
+type Edited = (Vec<Arc<RgbaImage>>, Vec<Arc<RgbaImage>>, Vec<bool>);
+
 pub struct ImageView {
     pub paths: Vec<PathBuf>,
     /// Shown instead of the file names in the pane headers.
     pub descriptions: Vec<Option<String>>,
-    images: Vec<RgbaImage>,
+    images: Vec<Arc<RgbaImage>>,
     /// Original pixels, kept when [`scale_shared_aspect`] shrinks `images` for compare.
-    /// Saving writes these, so a mergetool result is not downscaled.
-    originals: Vec<RgbaImage>,
+    /// Saving writes these, so a mergetool result is not downscaled. Where nothing was scaled
+    /// these are the pixels of `images`, not a copy of them.
+    originals: Vec<Arc<RgbaImage>>,
     /// What else saving keeps of the file each image was read from.
     forms: Vec<image_save::Form>,
     textures: Vec<Option<TextureHandle>>,
@@ -166,6 +174,8 @@ pub struct ImageView {
     pub merge_output: bool,
     /// Inputs of that merge, so a save is not finalized after they change.
     pub merge_sources: Option<crate::core::merge_session::Sources>,
+    /// The result of a 3-way merge goes to a file of its own, which the first save asks for.
+    pub ask_result: bool,
     /// The mergetool output path is not the file the result was opened from, and has not
     /// been written yet. Undo back to the opened pixels must not clear that.
     pub output_pending: bool,
@@ -176,10 +186,10 @@ pub struct ImageView {
     /// a file that was replaced on disk.
     result_digest: Option<[u8; 32]>,
     /// The result pane as it was opened, so saving the untouched base is a draft.
-    opened_result: Option<RgbaImage>,
+    opened_result: Option<Arc<RgbaImage>>,
     /// A folder docked preview: locked for the whole view.
     pub preview: bool,
-    undo: Vec<(Vec<RgbaImage>, Vec<RgbaImage>, Vec<bool>)>,
+    undo: Vec<Edited>,
     pub status: String,
     /// Set when difference navigation ran past the last (true) or first (false) difference,
     /// so the app can move on to the next or previous file of the folder compare.
@@ -198,7 +208,7 @@ impl ImageView {
         let mut forms = Vec::new();
         for p in &paths {
             let error = |e| anyhow::anyhow!("{}: {e}", p.display());
-            images.push(image::open(p).map_err(error)?.to_rgba8());
+            images.push(Arc::new(image::open(p).map_err(error)?.into_rgba8()));
             // The image is shown even where only this could not be read.
             forms.push(image_save::Form::of(p).unwrap_or_default());
         }
@@ -255,6 +265,7 @@ impl ImageView {
             read_only: vec![false; n],
             merge_output: false,
             merge_sources: None,
+            ask_result: false,
             output_pending: false,
             result_written: false,
             result_digest: None,
@@ -539,7 +550,31 @@ impl ImageView {
         self.diff_dirty = true;
     }
 
+    /// Whether the merge result is changed and no file has been chosen for it yet.
+    pub fn result_unsaved(&self) -> bool {
+        self.ask_result && self.n() == 3 && self.modified[1] && !self.read_only[1]
+    }
+
+    /// Saves what is changed, a merge result kept apart from its inputs to a file it asks for.
     pub fn save(&mut self) -> anyhow::Result<()> {
+        if self.result_unsaved() {
+            let Some(out) = crate::ui::file_dialog::ask_result(Some(&self.paths[1])) else {
+                return Ok(());
+            };
+            let before = std::mem::replace(&mut self.paths[1], out);
+            self.ask_result = false;
+            let saved = self.save_changed();
+            // Not written there: the next save asks again, rather than try the same file.
+            if self.modified[1] {
+                self.paths[1] = before;
+                self.ask_result = true;
+            }
+            return saved;
+        }
+        self.save_changed()
+    }
+
+    fn save_changed(&mut self) -> anyhow::Result<()> {
         let mut saved = Vec::new();
         let result = self.result_pane();
         for i in 0..self.n() {
@@ -626,7 +661,7 @@ impl ImageView {
     pub fn differences(&self, regions: usize) -> Vec<String> {
         let mut lines = Vec::new();
         if self.sizes_differed {
-            let size = |i: &RgbaImage| format!("{}×{}", i.width(), i.height());
+            let size = |i: &Arc<RgbaImage>| format!("{}×{}", i.width(), i.height());
             let sizes: Vec<_> = self.originals.iter().map(size).collect();
             lines.push(sizes.join(" ↔ "));
         }
@@ -1990,7 +2025,7 @@ fn clip_bounds([x, y, w, h]: [u32; 4], img_w: u32, img_h: u32) -> Option<[u32; 4
 
 /// Whether every image has the same aspect ratio, so a size difference is a resolution change
 /// rather than a crop: frames then scale with each image instead of staying top-left aligned.
-fn images_share_aspect(images: &[RgbaImage]) -> bool {
+fn images_share_aspect(images: &[Arc<RgbaImage>]) -> bool {
     let Some(first) = images.first() else {
         return true;
     };
@@ -2033,7 +2068,7 @@ fn map_region(b: [u32; 4], from: (u32, u32), to: (u32, u32)) -> [u32; 4] {
 }
 
 fn copy_mapped_between(
-    images: &mut [RgbaImage],
+    images: &mut [Arc<RgbaImage>],
     from: usize,
     to: usize,
     src_region: [u32; 4],
@@ -2041,10 +2076,10 @@ fn copy_mapped_between(
 ) {
     if from < to {
         let (a, b) = images.split_at_mut(to);
-        copy_mapped_region(&a[from], &mut b[0], src_region, dst_region);
+        copy_mapped_region(&a[from], Arc::make_mut(&mut b[0]), src_region, dst_region);
     } else {
         let (a, b) = images.split_at_mut(from);
-        copy_mapped_region(&b[0], &mut a[to], src_region, dst_region);
+        copy_mapped_region(&b[0], Arc::make_mut(&mut a[to]), src_region, dst_region);
     }
 }
 
@@ -2073,7 +2108,7 @@ fn copy_mapped_region(
 }
 
 fn copy_between(
-    images: &mut [RgbaImage],
+    images: &mut [Arc<RgbaImage>],
     from: usize,
     to: usize,
     region: [u32; 4],
@@ -2081,10 +2116,10 @@ fn copy_between(
 ) {
     if from < to {
         let (a, b) = images.split_at_mut(to);
-        copy_image_region(&a[from], &mut b[0], region, dest);
+        copy_image_region(&a[from], Arc::make_mut(&mut b[0]), region, dest);
     } else {
         let (a, b) = images.split_at_mut(from);
-        copy_image_region(&b[0], &mut a[to], region, dest);
+        copy_image_region(&b[0], Arc::make_mut(&mut a[to]), region, dest);
     }
 }
 
@@ -2103,18 +2138,19 @@ fn copy_image_region(src: &RgbaImage, dst: &mut RgbaImage, region: [u32; 4], to:
 
 /// Scales every image to the smallest width and height when they share an aspect ratio and
 /// differ in size; otherwise leaves them alone (top-left alignment in the comparison canvas).
-fn scale_shared_aspect(mut images: Vec<RgbaImage>) -> Vec<RgbaImage> {
+fn scale_shared_aspect(mut images: Vec<Arc<RgbaImage>>) -> Vec<Arc<RgbaImage>> {
     if images.len() < 2 || !images_share_aspect(&images) {
         return images;
     }
-    let tw = images.iter().map(RgbaImage::width).min().unwrap_or(0);
-    let th = images.iter().map(RgbaImage::height).min().unwrap_or(0);
+    let tw = images.iter().map(|i| i.width()).min().unwrap_or(0);
+    let th = images.iter().map(|i| i.height()).min().unwrap_or(0);
     if tw == 0 || th == 0 || images.iter().all(|i| i.width() == tw && i.height() == th) {
         return images;
     }
     for img in &mut images {
         if img.width() != tw || img.height() != th {
-            *img = image::imageops::resize(img, tw, th, image::imageops::FilterType::Lanczos3);
+            let filter = image::imageops::FilterType::Lanczos3;
+            *img = Arc::new(image::imageops::resize(&**img, tw, th, filter));
         }
     }
     images
@@ -2336,7 +2372,7 @@ fn near_background(px: [u8; 4], bg: [u8; 4]) -> bool {
 /// The comparison of `images`: their difference, what each region is, and, where their rows
 /// are lined up first (`align`, for two images of one width), each image's differing pixels.
 fn diff_images(
-    images: &[RgbaImage],
+    images: &[Arc<RgbaImage>],
     threshold: u8,
     block: u32,
     align: bool,
@@ -2360,7 +2396,7 @@ fn diff_images(
             return (d.diff, info, vec![ma, mb]);
         }
     }
-    let refs: Vec<&RgbaImage> = images.iter().collect();
+    let refs: Vec<&RgbaImage> = images.iter().map(|i| &**i).collect();
     let diff = image_cmp::compare(&refs, threshold, block);
     let info = region_info(images, &diff);
     (diff, info, Vec::new())
@@ -2368,11 +2404,11 @@ fn diff_images(
 
 /// What each region of `diff` is and how many of its pixels differ, from the first image to
 /// the last.
-fn region_info(images: &[RgbaImage], diff: &ImageDiff) -> Vec<RegionInfo> {
+fn region_info(images: &[Arc<RgbaImage>], diff: &ImageDiff) -> Vec<RegionInfo> {
     let (Some(first), Some(last)) = (images.first(), images.last()) else {
         return Vec::new();
     };
-    let bgs: Vec<[u8; 4]> = images.iter().map(approx_background).collect();
+    let bgs: Vec<[u8; 4]> = images.iter().map(|i| approx_background(i)).collect();
     let shows = |img: &RgbaImage, x, y| img.get_pixel_checked(x, y).is_some_and(|p| p.0[3] > 0);
     let content = |img: &RgbaImage, bg: [u8; 4], x, y| {
         img.get_pixel_checked(x, y)
@@ -2490,6 +2526,47 @@ fn thumbnail(img: &RgbaImage, [x, y, w, h]: [u32; 4]) -> Option<ColorImage> {
     ))
 }
 
+/// Times this view on `a.png` and `b.png` in `dir`, for the benchmarks: loading and comparing,
+/// the first frame, which hands the images to the graphics card, and a frame at another zoom.
+#[cfg(test)]
+pub(crate) fn render_bench(dir: &std::path::Path) -> String {
+    use crate::core::bench::spread;
+    use std::time::Instant;
+    let cfg = Config::default();
+    let colors = crate::ui::theme::colors(false);
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut paint = |view: &mut ImageView| {
+        time += 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 820.0))),
+            time: Some(time),
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| view.ui(ui, &cfg, &colors));
+        });
+        out.textures_delta.clear();
+        std::hint::black_box(out.shapes.len());
+        started.elapsed()
+    };
+    let started = Instant::now();
+    let paths = vec![dir.join("a.png"), dir.join("b.png")];
+    let mut view = ImageView::load(paths, &cfg).unwrap();
+    let loaded = started.elapsed().as_secs_f64() * 1000.0;
+    let first = paint(&mut view).as_secs_f64() * 1000.0;
+    let mut zoomed = Vec::new();
+    for i in 0..100 {
+        view.zoom_to = Some(0.1 * 1.05_f32.powi(i));
+        zoomed.push(paint(&mut view));
+    }
+    format!(
+        "load and compare {loaded:.0} ms, first frame {first:.1} ms, a zoomed frame {}",
+        spread(&mut zoomed)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2536,8 +2613,8 @@ mod tests {
                 b.put_pixel(x + dx, 2, after);
             }
         }
-        let images = vec![a, b];
-        let diff = image_cmp::compare(&images.iter().collect::<Vec<_>>(), 0, 8);
+        let images = [Arc::new(a), Arc::new(b)];
+        let diff = image_cmp::compare(&[&images[0], &images[1]], 0, 8);
         let kinds: Vec<_> = region_info(&images, &diff)
             .iter()
             .map(|r| (r.kind, r.pixels))
@@ -2761,8 +2838,8 @@ mod tests {
                 b.put_pixel(40 + dx, 8 + dy, ink);
             }
         }
-        let images = vec![a, b];
-        let diff = image_cmp::compare(&images.iter().collect::<Vec<_>>(), 0, 8);
+        let images = [Arc::new(a), Arc::new(b)];
+        let diff = image_cmp::compare(&[&images[0], &images[1]], 0, 8);
         let info = region_info(&images, &diff);
         assert!(!info.is_empty());
         // Shared bounds cover both icons; per-pane bounds stay on that pane's ink.
@@ -2814,13 +2891,13 @@ mod tests {
     fn same_aspect_images_are_scaled_to_one_size_before_compare() {
         let small = RgbaImage::from_pixel(128, 82, image::Rgba([10, 20, 30, 255]));
         let large = RgbaImage::from_pixel(256, 164, image::Rgba([10, 20, 30, 255]));
-        let scaled = scale_shared_aspect(vec![small, large]);
+        let scaled = scale_shared_aspect(vec![small.into(), large.into()]);
         assert_eq!(scaled[0].dimensions(), (128, 82));
         assert_eq!(scaled[1].dimensions(), (128, 82));
         // A crop (different aspect) is left alone: top-left alignment keeps its pixels.
         let icon = RgbaImage::from_pixel(32, 32, image::Rgba([0, 0, 0, 255]));
         let wide = RgbaImage::from_pixel(64, 32, image::Rgba([0, 0, 0, 255]));
-        let left = scale_shared_aspect(vec![icon, wide]);
+        let left = scale_shared_aspect(vec![icon.into(), wide.into()]);
         assert_eq!(left[0].dimensions(), (32, 32));
         assert_eq!(left[1].dimensions(), (64, 32));
     }
@@ -2842,8 +2919,8 @@ mod tests {
         // 1280×820 and 1600×1025 share an aspect: a canvas-wide region maps onto the whole
         // smaller image, and a chrome box scales with it.
         assert!(images_share_aspect(&[
-            RgbaImage::new(1280, 820),
-            RgbaImage::new(1600, 1025),
+            RgbaImage::new(1280, 820).into(),
+            RgbaImage::new(1600, 1025).into(),
         ]));
         assert_eq!(
             bounds_on_image([0, 0, 1600, 1025], 1280, 820, 1600, 1025, true, true),
@@ -2855,8 +2932,8 @@ mod tests {
         );
         // Different aspect: top-left clip, no scale.
         assert!(!images_share_aspect(&[
-            RgbaImage::new(100, 100),
-            RgbaImage::new(200, 100),
+            RgbaImage::new(100, 100).into(),
+            RgbaImage::new(200, 100).into(),
         ]));
         assert_eq!(
             bounds_on_image([150, 0, 50, 50], 100, 100, 200, 100, true, false),
@@ -2885,8 +2962,8 @@ mod tests {
         // Two pixels apart in one 32-pixel block: the region is the block, the frame theirs.
         b.put_pixel(5, 6, red);
         b.put_pixel(9, 7, red);
-        let images = vec![a, b];
-        let diff = image_cmp::compare(&images.iter().collect::<Vec<_>>(), 0, 32);
+        let images = [Arc::new(a), Arc::new(b)];
+        let diff = image_cmp::compare(&[&images[0], &images[1]], 0, 32);
         assert_eq!(diff.regions, [[0, 0, 32, 32]]);
         let info = region_info(&images, &diff);
         assert_eq!(info[0].bounds, [5, 6, 5, 2]);
@@ -3257,6 +3334,25 @@ mod tests {
             (4, 4),
             "a mergetool save must not downscale the result"
         );
+    }
+
+    /// As for binary files: here the name has no ending that says what kind of image to write.
+    #[test]
+    fn a_result_that_could_not_be_saved_is_asked_for_again() {
+        let (dir, mut v, paths, out) = mergetool_images();
+        v.paths[1] = paths[1].clone();
+        v.merge_output = false;
+        v.output_pending = false;
+        v.ask_result = true;
+        v.first_diff();
+        v.copy_current(true);
+        assert!(v.result_unsaved());
+        crate::ui::file_dialog::answer_save(&dir.path().join("merged"));
+        assert!(v.save().is_err());
+        assert!(v.result_unsaved() && v.paths[1] == paths[1]);
+        crate::ui::file_dialog::answer_save(&out);
+        v.save().unwrap();
+        assert!(!v.result_unsaved() && v.paths[1] == out && out.is_file());
     }
 
     fn mergetool_images() -> (

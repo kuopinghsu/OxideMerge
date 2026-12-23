@@ -2,7 +2,7 @@
 
 English | [繁體中文](OxideMerge_Feature_Comparison.zh-TW.md)
 
-**Review date:** December 21, 2026. Every rating was checked on that day, for these versions, against the documentation listed under [Sources](#sources):
+**Review date:** December 21, 2026. Every rating was checked on that day (those of the rows added on December 22, on that day), for these versions, against the documentation listed under [Sources](#sources):
 
 | Product | Version | Editions | Runs on |
 |---|---|---|---|
@@ -28,6 +28,15 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 > This is a documentation-based comparison, not hands-on feature or performance validation. ✅ does not imply equal depth, implementation quality, or usability. ❌ means the documentation reviewed did not establish a capability; it is not proof that the capability is impossible. Rows describing OxideMerge-specific features (journals, review decisions, impact analysis and similar) are ❌ for another product whenever its documentation describes nothing comparable.
 
 ## Revision notes
+
+**December 22, 2026**
+
+- These rows are new, for what OxideMerge 0.9.13 adds, with every product checked. No other rating changed.
+  - Section 2: *List of a file's differences, with search*, *Explanation of a selected difference* and *Files larger than memory, compared in parts* (note 21). OxideMerge 0.9.12 lists the differences of text only, without a search (◐).
+  - Section 4: *Tolerance for each table column*, *Statistics of the differences in a table column*, *Workbook formulas compared apart from results*, *PE and Mach-O program structure comparison*, *Firmware image comparison by address* and *Linker map comparison* (notes 22 and 23).
+  - Section 5: *Ignored paths, keys and tolerances by path*, *JSON Schema check* and *JSON Patch output* (note 18).
+  - Section 6: *Policy check with exit codes for CI* (note 24).
+- OxideMerge 0.9.13 (unreleased) keeps the result of a three-way merge opened in the window apart from the base file, names Subversion tags and branches as sides, and compares two revisions in jobs. No rating changed.
 
 **December 21, 2026**
 
@@ -205,6 +214,9 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 | Conflict marker resolution | ✅ | ✅ | ◐ | ❌ | ❌ |
 | Multi-cursor text editing | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Clipboard text comparison | ✅ | ✅ | ◐ | ✅ | ✅ |
+| List of a file's differences, with search | ◐ᴺ | ❌ | ❌ | ❌ | ❌ |
+| Explanation of a selected difference | ❌ᴺ | ❌ | ❌ | ❌ | ❌ |
+| Files larger than memory, compared in parts | ❌ᴺ | ❌ | ❌ | ❌ | ❌ |
 
 ### 3. Folder Comparison and Synchronization
 
@@ -255,15 +267,21 @@ What an OxideMerge rating covers here, and in the structured formats of section 
 | Key-based row matching | ✅ | ❌ | ❌ | ✅ | ◐ |
 | Column matching by header name | ✅ | ❌ | ❌ | ✅ | ❌ |
 | Numeric tolerance | ✅ | ◐ | ❌ | ✅ | ✅ |
+| Tolerance for each table column | ❌ᴺ | ❌ | ❌ | ✅ | ❌ |
+| Statistics of the differences in a table column | ❌ᴺ | ❌ | ❌ | ◐ | ❌ |
 | PDF text comparison | ✅ | ◐ | ❌ | ✅ | ✅ |
 | Word DOCX comparison | ✅ | ◐ | ❌ | ✅ | ✅ |
 | PowerPoint PPTX comparison | ✅ | ◐ | ❌ | ◐ | ◐ |
 | Excel XLSX comparison | ✅ | ◐ | ❌ | ✅ | ✅ |
+| Workbook formulas compared apart from results | ❌ᴺ | ❌ | ❌ | ◐ᵂ | ❌ |
 | OpenDocument and RTF comparison | ✅ | ◐ | ❌ | ◐ | ✅ |
 | Formatted document content | ✅ | ◐ | ❌ | ❌ | ❌ |
 | Office layout fidelity | ❌ | ◐ | ❌ | ❌ | ❌ |
 | Conversion through external programs | ✅ | ✅ | ❌ | ✅ | ✅ |
 | ELF binary structure comparison | ✅ | ❌ | ❌ | ❌ | ❌ |
+| PE and Mach-O program structure comparison | ❌ᴺ | ◐ | ❌ | ❌ | ◐ |
+| Firmware image comparison by address | ❌ᴺ | ❌ | ❌ | ❌ | ◐ |
+| Linker map comparison | ❌ᴺ | ❌ | ❌ | ❌ | ❌ |
 | HTML / web page comparison | ✅ | ◐ᴱ | ❌ | ✅ | ✅ |
 | ZIP / TAR / 7z / RAR comparison | ✅ | ✅ | ❌ | ✅ | ◐ᵂ |
 | Password-protected archives | ✅ | ◐ | ❌ | ❌ | ❌ |
@@ -289,6 +307,9 @@ What an OxideMerge rating covers here, and in the structured formats of section 
 | Semantic three-way merge | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Source-linked tree navigation | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Structure-aware folder comparison | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Ignored paths, keys and tolerances by path | ❌ᴺ | ◐ | ❌ | ❌ | ❌ |
+| JSON Schema check | ❌ᴺ | ❌ | ❌ | ❌ | ❌ |
+| JSON Patch output | ❌ᴺ | ❌ | ❌ | ❌ | ❌ |
 
 ### 6. Reports, Review, and Automation
 
@@ -305,6 +326,7 @@ What an OxideMerge rating covers here, and in the structured formats of section 
 | Per-change review decisions | ✅ | ❌ | ❌ | ❌ | ◐ |
 | Portable review workspace | ✅ | ❌ | ❌ | ❌ | ✅ |
 | Merge verification | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Policy check with exit codes for CI | ❌ᴺ | ❌ | ❌ | ❌ | ❌ |
 | Release comparison summary | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Potential change-impact analysis | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Batch / scripted comparison | ✅ | ✅ | ❌ | ✅ | ✅ |
@@ -337,7 +359,7 @@ What an OxideMerge rating covers here, and in the structured formats of section 
 5. **Three-way features:** Beyond Compare requires Pro for three-way text and folder merging, and Araxis Merge requires Professional for any three-way comparison or merge. WinMerge and Meld include three-way file and folder comparison in the free product.
 6. **Saved automation jobs:** an OxideMerge job file runs reports, patches and synchronizations in order; anything that changes files needs `--yes` ([jobs](user-guide.adoc#jobs)). It has no scheduler. Beyond Compare's equivalent is its script files; Araxis Merge offers an automation API (Windows) and AppleScript (macOS).
 7. **Version control:** the *integration* rows, *difftool* and *mergetool* ask whether the version control system can start the program to show a difference or merge. The *Compare … revisions* rows ask whether the program reads revisions itself: ✅ any revision you name, ◐ only the base of the working copy, one edition, or the revisions that the version control system hands over when it starts the program.
-   - OxideMerge's *Compare with revision* covers Git, Subversion and Mercurial. *Compare two revisions* (0.9.13, unreleased) adds Perforce, through `p4 print`; its tests use a stand-in `p4`, and it was checked by hand on macOS against p4d 2026.2 (3151160). Which exit code each tool takes for a draft, and P4V, which reads none, are under [Drafts and finalized merges](user-guide.adoc#safe-merge); the versions tried by hand are in the revision notes of November 8 and 9.
+   - OxideMerge's *Compare with revision* covers Git, Subversion and Mercurial. *Compare two revisions* (0.9.13, unreleased) adds Perforce, through `p4 print`; its tests use a stand-in `p4`, and also a real server where `p4d` is installed, as on macOS with 2026.2 (3151160). Which exit code each tool takes for a draft, and P4V, which reads none, are under [Drafts and finalized merges](user-guide.adoc#safe-merge); the versions tried by hand are in the revision notes of November 8 and 9.
    - Meld's version control view compares the working copy with its base. Beyond Compare Pro opens a Subversion repository at a revision. Araxis Merge opens any Git or Mercurial revision through read-only plugins.
 8. **Inline / unified differences:** OxideMerge has an inline view; WinMerge shows the current difference in a separate pane, Meld and Beyond Compare can save unified patches (Beyond Compare also has interleaved reports), and Araxis Merge has a line-over-line detail panel.
 9. **Meld folder comparison:** do not conflate its three-way file and folder comparison with complete three-way folder merge and synchronization.
@@ -349,9 +371,13 @@ What an OxideMerge rating covers here, and in the structured formats of section 
 15. **Files with different names:** all rated products open two files that you select. OxideMerge also keeps them as a pair in the folder comparison; Beyond Compare does so in Pro. The Araxis macOS manual does not describe it.
 16. **Synchronization:** OxideMerge's two-way synchronization compares both folders with a common ancestor folder, so it can tell a deleted file from a new one. Beyond Compare's *Update Both* copies newer files and files on one side only to the other side; its Folder Merge (Pro) uses an ancestor. Beyond Compare's snapshots keep names, dates and sizes of a folder to compare with later; OxideMerge's saved folder reviews keep file contents, which is another thing.
 17. **Images:** *Blink / swipe* asks whether the images can replace each other in place, by themselves or under a divider; switching by hand is ◐. WinMerge's *Ins/Del Detection* looks for inserted rows or columns; its manual names the setting and does not explain it. Beyond Compare moves one image over the other by hand.
-18. **JSON, XML and YAML in other products** are reformatted, and in part sorted, before a text comparison: WinMerge through plugins, Beyond Compare through downloadable formats, Araxis Merge by itself. That is ◐ here; ✅ is for comparing the structure.
+18. **JSON, XML and YAML in other products** are reformatted, and in part sorted, before a text comparison: WinMerge through plugins, Beyond Compare through downloadable formats, Araxis Merge by itself. That is ◐ here; ✅ is for comparing the structure. *Ignored paths, keys and tolerances by path*: WinMerge's `jq` and `yq` plugins can cut a part out of a file before it is compared (◐).
 19. **Languages and shortcuts:** OxideMerge has eleven languages. Beyond Compare has five on Windows and macOS and English on Linux. Araxis Merge cannot change its shortcuts, and its macOS manual shows how to do so in the system's settings (◐).
 20. **Recovery and Meld's ◐ cells:** OxideMerge restores unsaved edits after a crash when *Keep unsaved work for recovery* is on, which it is not by default ([recovery](user-guide.adoc#recovery)). Araxis Merge for Windows can save the workspace every few seconds and reopen it; its manual does not say that unsaved edits are kept. Meld ignores the case of file names, not of text.
+21. **Very large files:** the row asks whether two files can be shown side by side without being held in memory. Beyond Compare [compares](https://www.scootersoftware.com/kb/maxfilev3) texts of up to 500 MB and bytes of up to 700 MB. Araxis Merge names files of 100 MB and more, with the memory they take. WinMerge can compare large files in a folder by their bytes, which tells only whether they are the same. OxideMerge shows such files read-only ([very large files](user-guide.adoc#large-files)).
+22. **Tables:** Beyond Compare sets a tolerance for each column; its *Table Compare Info* "displays comparison statistics", without saying which (◐). For formulas it has a format to download, which needs Excel on Windows. Araxis Merge has one tolerance for all numbers of a file.
+23. **Programs and firmware:** WinMerge can run `dumpbin` of Visual Studio on a program, and Araxis Merge for macOS `otool`, and compare what they print as text (◐). Araxis Merge pairs the records of Intel HEX files by their control data, so data cut into other records differs; it does not mention S-records (◐). OxideMerge compares the bytes at each address ([firmware and programs](user-guide.adoc#firmware-comparison)).
+24. **Policies:** the command lines of WinMerge and Beyond Compare return whether files are the same, and that of Araxis Merge the number of merge conflicts, which *Batch / scripted comparison* covers. This row asks for rules of your own on what a release has to meet, with a report ([policies](user-guide.adoc#policies)).
 
 ## Sources
 
@@ -391,7 +417,8 @@ Beyond Compare:
 - [Picture Compare: How to Compare (tolerance, mismatch range and blend modes)](https://www.scootersoftware.com/v5help/pix_how_to_compare.html)
 - [Picture Compare commands (Blend Toggle)](https://www.scootersoftware.com/v5help/commandspix.html)
 - [Folder Compare commands (Compare To, Align With)](https://www.scootersoftware.com/v5help/commandsdir.html), [How to sync folders](https://www.scootersoftware.com/v5help/dir_sync_how_to_sync.html), [Saving snapshots](https://www.scootersoftware.com/v5help/dlgsnapshot.html) and [Subversion profiles](https://www.scootersoftware.com/v5help/profilesvn.html)
-- [Text format conversion](https://www.scootersoftware.com/v5help/formattextconversion.html) and [Additional file formats](https://www.scootersoftware.com/kb/moreformats?version=5&platform=Windows): JSON, XML, HTML, PowerPoint and OpenDocument, as downloads
+- [Text format conversion](https://www.scootersoftware.com/v5help/formattextconversion.html) and [Additional file formats](https://www.scootersoftware.com/kb/moreformats?version=5&platform=Windows): JSON, XML, HTML, PowerPoint, OpenDocument and Excel with formulas, as downloads
+- [Table Compare: Column Handling (tolerance of a column)](https://www.scootersoftware.com/v5help/dlgtablecolhandling.html), [Table Compare commands](https://www.scootersoftware.com/v5help/commandstable.html), [Max File Size](https://www.scootersoftware.com/kb/maxfilev3) and [Command Line Reference](https://www.scootersoftware.com/v5help/command_line_reference.html)
 - [Exporting settings](https://www.scootersoftware.com/v5help/dlgexport.html) and [Alternate color schemes](https://www.scootersoftware.com/kb/morecolors)
 - [Archive Files](https://www.scootersoftware.com/v5help/archive_files.html): formats and packer plug-ins
 - [Appearance Options](https://www.scootersoftware.com/v5help/optionscolor.html) (light or dark theme), [File View Color, Font Options](https://www.scootersoftware.com/v5help/optionsfilecolor.html) and [Folder View Color, Font Options](https://www.scootersoftware.com/v5help/optionsdircolor.html)

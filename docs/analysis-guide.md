@@ -84,8 +84,38 @@ existing comparison reports. Standard comparisons remain unchanged.
   base file as the common ancestor; *Merge non-conflicting changes* applies them to the base
   pane as one undo step. Conflicts, ambiguous matches, moves, insertions and removals at
   positional paths, and entries whose base value was already edited in the pane are left for
-  review. Parse errors name the side (`Left:`, `Base:`, `Right:`); the CLI exits 2
+  review. Array elements added, removed or moved are merged only in an outermost array whose
+  elements all have a unique value of the matching key on every side, and whose text in the
+  pane still equals the base. The order of the kept elements comes from the one side that
+  changed it; an added element follows the kept element before it on its side. Two orders,
+  two additions after one element, additions to an array the other side reordered, and the
+  removal of an element the other side changed leave the whole array for review, as do
+  comments between the elements to reorder. Parse errors name the side (`Left:`, `Base:`, `Right:`); the CLI exits 2
   on errors, 1 when any entry exists and 0 when none does.
+- A semantic profile (`--semantic-profile`, or `semantic` in an `.oxrules` file of schema
+  version 2) holds ignored paths, array keys and order, and tolerances. Its paths are a
+  JSONPath subset (`$`, `.name`, `['name']`, `[n]`, `*`, `[*]`, `..`) or an XPath subset
+  (`/a//b`, `*`, `@a`, `text()`, `comment()`, prefixes declared in `namespaces`); anything
+  else is refused with its column. Of the rules of one kind that match a node, the last
+  wins; ignored paths come first; a rule has to match on every side that has the node. What
+  is left out is counted in `ignored_count` and listed in `ignored` (at most 1,000), with
+  the reason (`path`, `tolerance` or `order`) and the rule. A profile holds at most 1,000
+  rules of at most 63 steps.
+- Tolerances compare exact decimals: `absolute` bounds |a−b|, `relative` bounds it by that
+  share of max(|a|, |b|), and either is enough. Between zero and another number, `relative`
+  below 1 never applies.
+- JSON Schema checks (`--schema`, or `schema` in a profile) evaluate the assertion and
+  applicator keywords of drafts 6 to 2020-12 on the same values a comparison sees: numbers
+  by their exact decimal value, lengths in characters, a TOML date-time as its text.
+  `status` is `valid`, `invalid`, `incomplete` or `no_schema`. Unsupported keywords,
+  references that leave the file or lead nowhere, patterns the `regex` crate cannot
+  compile, a reference that leads back to itself, 400 levels and 2,000,000 evaluated
+  schemas make a result `incomplete`, never `valid`; `not_checked` says why. Comparing long
+  values, as `enum` and `uniqueItems` do, counts as many schemas. `format` and
+  unknown keywords are named in `notes`. Nothing is fetched. XML is not checked: there is
+  no XSD support.
+- JSON Patch and JSON Merge Patch files are written only after applying them in memory
+  gives the second file. They hold all changes, whatever a profile leaves out.
 - The folder option *Treat JSON, XML, TOML and YAML files with the same structure as
   identical* (`--structured`; off by default) applies only to the *Full contents* method.
   A file pair whose text differs, with a semantic format known from the extension, is
@@ -106,8 +136,10 @@ existing comparison reports. Standard comparisons remain unchanged.
   newer OxideMerge.
 - Baselines capture at most 256 MiB / 10,000 entries, with 16 MiB per file. Filters use
   existing folder filter semantics. Git refs resolve to immutable commits and exclude
-  working-tree changes; Git filters remain trusted as documented in SECURITY.md.
-  Exclusions are listed, not identical. Each capture records when it was read (UTC); the
+  working-tree changes; Git filters remain trusted as documented in SECURITY.md. A folder
+  that the revision does not have is an error, not an empty baseline.
+  Exclusions are listed, not identical; submodules that are not checked out, Mercurial subrepositories, links that lead
+  out of the folder and names not valid on this system are among them, as a revision is copied before it is read. Each capture records when it was read (UTC); the
   time is not part of its fingerprint. Moves require a unique exact digest match. A rename
   with edits is suspected when a deleted and an added text file with the same extension
   (each at most 256 KiB) share at least 50% and at least 3 of their non-blank lines and
@@ -177,6 +209,93 @@ existing comparison reports. Standard comparisons remain unchanged.
   reports are snapshots of analysis, not executable instructions or cryptographically
   authenticated attestations.
 
+## Firmware and programs
+
+`--firmware` reads two files and writes nothing but its report. How to use it is in the
+[user guide](user-guide.adoc#firmware-comparison); these are its rules and limits.
+
+- **Images.** Every record of an Intel HEX or S-record file is checked for its length and checksum. A
+  wrong one is an error with its line number, and so is data after the end record. A file without an
+  end record, and one that gives an address two different bytes, make the result `incomplete` (exit
+  code 2).
+  Addresses are 64-bit and a range that would pass the end of the address space is refused. Two
+  images are equal when they have the same bytes at the same addresses and the same start address.
+  A start address that only one of two HEX or S-record files gives is a difference, unless it is 0.
+  Beside an ELF file, which always has one, it is only noted, and a raw image has none to compare.
+  Where records overlap, the one written first in the file is compared.
+- **Erased memory.** Without `--erased`, an address that only one image has is a difference whatever
+  its byte. With it, a range that only one image has and that holds nothing but this value is not.
+- **Programs.** Sections are paired by name, symbols by name and then by section, kind, size and address.
+  A pair of repeated names that these do not decide is `ambiguous`. `changed` lists what differs:
+  `size`, `address`, `content` and so on. A symbol that differs only in its address is `moved`. The
+  content of a symbol by itself is not compared: a call to a function that moved has other bytes in
+  code that is otherwise the same. The content of sections is, by SHA-256. When none of the parts
+  read differs but the files do, the report says so in `notes` and the result is `different`.
+- **Memory in use.** Only the memory of `--region`, or that a map lists, is counted. `used` is the
+  bytes of the sections in it, and `up_to` the distance from its origin to the last of them, which
+  includes gaps and alignment. Data that is copied at the start counts in both memories; `.bss` and other
+  sections without bytes in the file only where they run. A map does not say which sections have no bytes:
+  they are told by name, and the report says so.
+- **PE certificates.** `certificate_present` says that there is one. Nothing is verified.
+- **Limits.** 4,096 sections and 400,000 symbols of each program, with 256 MiB of names of up to 4,096
+  bytes each. When something is left out, the result cannot be `identical` unless the files have the
+  same bytes. The report lists at most 10,000
+  symbols and 10,000 ranges, and counts all. An image can hold up to 256 MiB of bytes, and a map can
+  be up to 256 MiB. Lines of an unknown kind in a map are passed over; they are counted and the first
+  ones quoted.
+- **Not done.** Machine code is not disassembled, relocations are not resolved, and debug information is
+  only reported as present or absent.
+
+## Tables and workbooks
+
+`--table` compares two tables or workbooks by record. How to use it is in the
+[user guide](user-guide.adoc#table-reports), and so are the settings of a
+[table profile](user-guide.adoc#table-profiles); these are its rules and limits.
+
+- **Numbers.** Values are exact decimals of up to 10,000 digits; nothing is rounded unless `round` says so.
+  `delta` is the right value less the left one, after `scale`. `percent` is that of the larger value
+  without its sign. The mean and the percentages are written as floating-point numbers; the smallest, median
+  and largest difference and every `delta` are exact.
+- **Verdicts.** `equal`, `within` and `outside` are decisions on two numbers or dates. `different` is
+  for texts, `missing` for a value on one side only, and `invalid` for a cell that a column of numbers or
+  dates cannot read. All but `equal` and `within` make the record `modified`.
+- **Columns.** `unpaired_columns` lists the columns with a value that have no partner on the other side,
+  left and right. Each makes the result `different` unless a rule ignores it. Columns without a name are
+  paired in their order. *Treat numbers as equal within* and `--numeric-tolerance` do not apply to
+  tables: tolerances come from the profile.
+- **What the figures count.** Only pairs of records with a key that is unique on both sides are measured. `excluded`
+  counts the added, removed and ambiguous records left out.
+- **Formulas.** Formulas are compared as text after moving the references of the left one as far as its
+  record moved, as a spreadsheet does when it fills cells down. `formula_only` has the same stored
+  result, `value_only` the same formula. `uncertain` says why a stored result may not be right:
+  `no_result`, `volatile` (such as `NOW()`) or `external` (it refers to another file).
+- **Limits.** A text table can have up to 1 GiB and 2,000,000 records. A workbook is read up to the
+  limits of [document extraction](user-guide.adoc#documents); one that holds more is refused. Each list in
+  the report holds at most 10,000 entries, and the rest are counted.
+- **Not done.** Formulas are not calculated and macros are not run. Fonts, colours, charts and
+  conditional formats are not compared. Workbooks are not written.
+
+## Files compared in parts
+
+The report of two files [compared in parts](user-guide.adoc#large-files) has these fields:
+
+- **`outcome`** is `identical` or `different`, under the compare options.
+- **`exact`** is `false` when the result is approximate. For text, a listed difference can then be larger
+  than it needs to be; for binary files, one can hold equal bytes. No difference is left out.
+- **`differences`** counts all of them, and `differing_bytes` the bytes of binary files that differ at the
+  same offsets. `listed` holds the first 10,000 with their lines (from 1) or bytes (from 0) on each side,
+  both ends included, and `omitted` counts the rest.
+- **`moved`** lists the blocks of binary files that stand at another place, when they were looked for in the window.
+- **`notes`** names the compare options that were not applied, and other ways in which the files differ.
+
+The encoding of a file that has no byte order mark and is not UTF-8 is guessed from its first 64 MiB, not
+counting plain ASCII before them. As in other text comparisons, a last line that has no line ending on one
+side only is a difference, also when line endings are ignored.
+
+A file that is changed, replaced or cut short while it is read ends the comparison with an error; there
+is no report of it. Temporary files are private to the user, hold only numbers and not the text of the
+files, and are deleted when the comparison is closed.
+
 ## Tree view
 
 The Tree view (*Tree* beside *Text* and *Semantic* for two JSON, YAML, TOML or XML files)
@@ -239,9 +358,8 @@ attributes are unordered and child order, text whitespace and comments count.
 ## Still outside this implementation
 
 Type-aware dependency analysis (a name is matched to what a file imports by name, not
-resolved through types, methods or re-exports), semantic path ignore rules, moving array
-elements or merging conflicting structured changes automatically, schema validation of a
-merged result, and cryptographic reviewer identity are not provided. Stopping a revision
+resolved through types, methods or re-exports), merging conflicting structured changes
+automatically, XML Schema (XSD) validation, and cryptographic reviewer identity are not provided. Stopping a revision
 capture ends the `git`, `svn`, `hg` or `p4` process at once, but a process that one started,
 such as a Git filter, may run on until it finishes. A Git folder revision is checked against the
 capture limits before it is written, from the sizes Git stores, apart from Git LFS files, which
@@ -321,6 +439,57 @@ synchronizations (`sync-recovery`), unfinished automatic folder merges
 (`merge-recovery`) and abandoned session snapshots (`recovery`, unsaved buffers). It is
 not an audit log: completed saves, synchronizations and merges are not listed. The JSON
 evidence a three-way text merge exports is a separate, explicit report.
+
+## Policies
+
+`--check-policy` reads a policy, two sides or a merge, and writes nothing but its report. How to use it is
+in the [user guide](user-guide.adoc#policies); these are its fields and rules. The JSON Schemas
+`samples/policy/policy.schema.json` and `samples/policy/report.schema.json` say the same for editors and
+other programs.
+
+| Field of a check | For | Meaning |
+|---|---|---|
+| `check` | every check | Its kind; see the next table. |
+| `name` | every check | What reports call it. |
+| `level` | every check | `fail` (the default) or `warn`. |
+| `paths`, `except` | all but `merge_verified` | The files it is about. Without `paths`, every file. |
+| `optional` | checks with `paths` | A path that no file has does not matter. |
+| `each_change` | `reviewed` | Every change of a text file needs an accepted decision of its own. |
+| `max` | `max_changed_files` | The number of files that may differ. |
+| `fields` | `field_limits` | A list of `path` with `min`, `max`, `max_change` or `max_change_percent`. |
+| `profile` | `table_limits` | A table profile, from the folder of the policy. |
+| `schema` | `schema` | A JSON Schema, from the folder of the policy. |
+
+| Check | What it looks at |
+|---|---|
+| `no_conflicts` | Lines of text files on the right that start with `<<<<<<<` or `>>>>>>>`, and the open conflicts of a merge. |
+| `no_ambiguous_matches` | The changed structured files, compared path by path. |
+| `complete` | Files that were not read, and changed structured files that could not be parsed. |
+| `reviewed` | The decisions of a folder review. One counts only for the bytes and the compare options it was made on. |
+| `no_deletions` | Files of the left side that are not on the right one, and the old paths of moved files. |
+| `max_changed_files` | Files that are changed, added, removed or moved. A moved file counts once. |
+| `field_limits` | The numbers that each `path` leads to, on both sides. One that is gone, or is no longer a number, breaks the limit. A new one has no change to limit. Elements of a list are paired by their place; when some went in before others, out or elsewhere, their changes are not known and the check is not evaluated. |
+| `table_limits` | Changed tables and workbooks, as `--table` compares them. A new table has nothing to be compared with and is not evaluated. |
+| `schema` | All files in `paths` on the right side, changed or not. |
+| `merge_verified` | What merge verification finds. Its warnings are warnings here, whatever the `level`. |
+
+- **Outcome.** The policy fails when a check fails, and is not evaluated when no check fails but one could
+  not look at everything. It passes with warnings when only warnings are left. A check that found something
+  fails even when it could not see the rest. What a check with `"level": "warn"` could not look at is a
+  warning.
+- **Exact numbers.** Limits are compared as decimals and never rounded. `max_change_percent` is of the
+  value on the left; from zero, any change is over it.
+- **Files that the rules ignore.** A file whose differences the `rules` of the policy ignore does not count
+  as changed, except for `reviewed`, which is about the bytes.
+- **Merges.** With `--validate-merge`, the left side is the base and the right one the merged result.
+- **Reports.** JSON has `outcome` for the policy and `comparison` for the files, a SHA-256 of the policy and
+  of every file it names, and each check with its findings. A check lists its first 200 findings and
+  counts all. The JUnit file has a test case for each check: a failure for a check that failed, an error
+  for one that was not evaluated, and a warning in the output of a test that passed.
+- **Limits.** 200 checks, 1,000 paths or fields in each, and the [limits of baselines](user-guide.adoc#analysis-limits).
+- **Not done.** There is no SARIF output: SARIF describes findings of rules in source code, and most checks
+  here are about a set of files, a review or a merge, which have no place in a source file. Reviews are not
+  signed.
 
 ## Export and captured comparisons
 

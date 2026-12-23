@@ -40,6 +40,8 @@ pub enum JobKind {
     SyncPlan,
     /// Synchronize two folders: plan, then apply at once.
     Sync,
+    /// Check two files or folders against a policy file and write the report; changes nothing.
+    CheckPolicy,
 }
 
 impl JobKind {
@@ -48,6 +50,7 @@ impl JobKind {
             JobKind::Compare => "compare",
             JobKind::SyncPlan => "sync_plan",
             JobKind::Sync => "sync",
+            JobKind::CheckPolicy => "check_policy",
         }
     }
 }
@@ -72,6 +75,11 @@ pub struct Job {
     /// given. A folder leaves out what Git ignores in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rev: Option<String>,
+    /// Compares two revisions of `right`, a file or folder in a working copy, neither of them the
+    /// working copy (`--rev-left`, `--rev-right`); written as a project file writes them. The
+    /// commits kept in it are compared, whatever its branches are now, unless it is `floating`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revisions: Option<super::project::ProjectRevisions>,
     // Synchronization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
@@ -88,6 +96,13 @@ pub struct Job {
     /// Synchronize symbolic links as links (`--sync-links`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub copy_links: bool,
+    // Policy check.
+    /// The policy file that `left` and `right` are checked against (`--check-policy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+    /// A review snapshot whose decisions count for the policy (`--review`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
     // What is compared.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recursive: bool,
@@ -301,6 +316,17 @@ impl Job {
                     .join(", ")
             ));
         }
+        for (name, file) in [("policy", &self.policy), ("review", &self.review)] {
+            if let Some(file) = file {
+                let file = expand(file).unwrap_or_else(|_| file.clone());
+                let file = super::project::resolve_beside(dir, Path::new(&file));
+                lines.push(format!("{name}: {}", file.display()));
+            }
+        }
+        if let Some(revisions) = &self.revisions {
+            let [left, right] = revisions.request(PathBuf::new()).pinned_specs();
+            lines.push(format!("revisions: {left}, {right}"));
+        }
         if let Some(r) = &self.rules {
             lines.push(format!("rules: {r}"));
         }
@@ -341,7 +367,8 @@ impl Job {
             .into_os_string())
         };
         // Reports and patches are written as local files, so a value that looks like a URL is a
-        // path beside the job file too, where `outputs` checks it.
+        // path beside the job file too, where `outputs` checks it. Policies and reviews are read
+        // from local files alone.
         let output = |field: &str, v: &str| -> Result<OsString, String> {
             let text = expand(v).map_err(|e| format!("{field}: {e}"))?;
             let p = PathBuf::from(&text);
@@ -368,12 +395,39 @@ impl Job {
                 opt("rev", self.rev.as_deref().and_then(text));
                 paths.push(path("right", self.right.as_deref().unwrap_or_default())?);
             }
+            JobKind::Compare if self.revisions.is_some() => {
+                let revisions = self.revisions.as_ref().expect("checked");
+                let [left, right] = revisions.request(PathBuf::new()).pinned_specs();
+                opt("rev-left", text(&left));
+                opt("rev-right", text(&right));
+                if revisions.merge_base {
+                    opt("merge-base", None);
+                }
+                if revisions.changed_only {
+                    opt("revision-scope", text("changed"));
+                }
+                // Which one it is, is found out where nothing says it.
+                if let Some(vcs) = revisions.vcs.as_deref().filter(|vcs| *vcs != "auto") {
+                    opt("vcs", text(vcs));
+                }
+                paths.push(path("right", self.right.as_deref().unwrap_or_default())?);
+            }
             JobKind::Compare => {
                 paths.push(path("left", self.left.as_deref().unwrap_or_default())?);
                 if let Some(b) = &self.base {
                     paths.push(path("base", b)?);
                 }
                 paths.push(path("right", self.right.as_deref().unwrap_or_default())?);
+            }
+            JobKind::CheckPolicy => {
+                let policy = self.policy.as_deref().unwrap_or_default();
+                opt("check-policy", Some(output("policy", policy)?));
+                if let Some(review) = &self.review {
+                    opt("review", Some(output("review", review)?));
+                }
+                for (field, side) in [("left", &self.left), ("right", &self.right)] {
+                    paths.push(path(field, side.as_deref().unwrap_or_default())?);
+                }
             }
             JobKind::SyncPlan | JobKind::Sync => {
                 opt("sync-plan", self.mode.as_deref().and_then(text));
@@ -490,10 +544,10 @@ impl Job {
     }
 
     /// The paths the job names, resolved against `dir`: left, base and right of a compare (only
-    /// right when it compares with a revision), or source and destination of a synchronization.
+    /// right when it compares revisions), or source and destination of a synchronization.
     pub fn paths(&self, dir: &Path) -> Vec<PathBuf> {
         let fields = match self.kind {
-            JobKind::Compare => [&self.left, &self.base, &self.right],
+            JobKind::Compare | JobKind::CheckPolicy => [&self.left, &self.base, &self.right],
             JobKind::SyncPlan | JobKind::Sync => [&self.source, &None, &self.destination],
         };
         fields
@@ -536,6 +590,8 @@ impl Job {
         j.report = rel(&self.report)?;
         j.patch = rel(&self.patch)?;
         j.rules = rel(&self.rules)?;
+        j.policy = rel(&self.policy)?;
+        j.review = rel(&self.review)?;
         Ok(j)
     }
 
@@ -561,9 +617,50 @@ impl Job {
                 )),
             }
         };
+        if self.kind != JobKind::CheckPolicy {
+            given(self.policy.is_some(), "policy")?;
+            given(self.review.is_some(), "review")?;
+        }
         match self.kind {
+            JobKind::CheckPolicy => {
+                need(&self.policy, "policy")?;
+                need(&self.left, "left")?;
+                need(&self.right, "right")?;
+                need(&self.report, "report")?;
+                // Only the policy says how files are compared, and what is compared is here.
+                let allowed = Job {
+                    kind: self.kind,
+                    name: self.name.clone(),
+                    policy: self.policy.clone(),
+                    review: self.review.clone(),
+                    left: self.left.clone(),
+                    right: self.right.clone(),
+                    report: self.report.clone(),
+                    ..Job::default()
+                };
+                if let Some(field) = first_other_field(self, &allowed) {
+                    given(true, &field)?;
+                }
+                for side in [&self.left, &self.right].into_iter().flatten() {
+                    let side = expand(side).unwrap_or_else(|_| side.clone());
+                    if super::web::is_url(&side) || super::remote_url::is_remote_url(&side) {
+                        return Err(tr("job.err_policy_local").into());
+                    }
+                }
+            }
             JobKind::Compare => {
-                if self.rev.is_some() {
+                if let Some(revisions) = &self.revisions {
+                    for (name, spec) in [("left", &revisions.left), ("right", &revisions.right)] {
+                        need(&Some(spec.clone()), &format!("revisions.{name}"))?;
+                    }
+                    if let Some(vcs) = &revisions.vcs {
+                        if super::revisions::Provider::parse(vcs).is_none() {
+                            let vcs = [("name", vcs.clone())];
+                            return Err(trf("job.err_unknown_vcs", &vcs));
+                        }
+                    }
+                }
+                if self.rev.is_some() || self.revisions.is_some() {
                     // The left side is the right one as of the revision, read from its
                     // repository, and there is no base.
                     let without = |on: bool, field: &str| -> Result<(), String> {
@@ -575,6 +672,7 @@ impl Job {
                     };
                     without(self.left.is_some(), "left")?;
                     without(self.base.is_some(), "base")?;
+                    without(self.rev.is_some() && self.revisions.is_some(), "revisions")?;
                     // As running it reads it: with its environment variables.
                     let right = self.right.as_deref().unwrap_or_default();
                     let right = expand(right).unwrap_or_else(|_| right.to_string());
@@ -598,6 +696,7 @@ impl Job {
                 need(&self.mode, "mode")?;
                 for (on, field) in [
                     (self.rev.is_some(), "rev"),
+                    (self.revisions.is_some(), "revisions"),
                     (self.left.is_some(), "left"),
                     (self.right.is_some(), "right"),
                     (self.base.is_some(), "base"),
@@ -632,6 +731,17 @@ impl Job {
         }
         Ok(())
     }
+}
+
+/// The first field that `job` gives and `allowed` does not have.
+fn first_other_field(job: &Job, allowed: &Job) -> Option<String> {
+    let fields = |job: &Job| match serde_json::to_value(job) {
+        Ok(serde_json::Value::Object(fields)) => fields,
+        _ => serde_json::Map::new(),
+    };
+    let allowed = fields(allowed);
+    let mut given = fields(job).into_iter();
+    given.find_map(|(name, _)| (!allowed.contains_key(&name)).then_some(name))
 }
 
 /// `text` with each `${env:NAME}` / `${input:NAME}` replaced.
@@ -733,6 +843,56 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_job_names_what_it_checks_and_nothing_else() {
+        let dir = Path::new("/jobs");
+        let full = r#"{"kind": "check_policy", "policy": "team.json", "review": "r.json",
+            "left": "old", "right": "new", "report": "out.xml""#;
+        let j = job(&format!("{full}}}")).unwrap();
+        let join = |s: &str| dir.join(s).to_string_lossy().into_owned();
+        assert_eq!(
+            args(&j.prepare(dir).unwrap()),
+            [
+                format!("--check-policy={}", join("team.json")),
+                format!("--review={}", join("r.json")),
+                format!("--report={}", join("out.xml")),
+                "--".into(),
+                join("old"),
+                join("new"),
+            ]
+        );
+        assert!(!j.needs_yes(dir));
+        let preview = j.preview(dir).unwrap();
+        assert!(preview.contains(&format!("policy: {}", join("team.json"))));
+        // The policy alone says how files are compared.
+        for (more, says) in [
+            (r#", "ignore_case": true"#, "ignore_case"),
+            (r#", "filter": "*.c""#, "filter"),
+            (r#", "base": "b""#, "base"),
+            (r#", "rules": """#, "rules"),
+            (r#", "ssh_key": "k""#, "ssh_key"),
+            (r#", "patch": "p""#, "patch"),
+            (r#", "rev": "HEAD""#, "rev"),
+        ] {
+            let error = job(&format!("{full}{more}}}")).unwrap().validate();
+            assert!(
+                error.as_ref().unwrap_err().contains(says),
+                "{more}: {error:?}"
+            );
+        }
+        for field in ["policy", "left", "right", "report"] {
+            let without = full.replace(&format!("\"{field}\": "), "\"name\": ");
+            let error = job(&format!("{without}}}")).unwrap().validate();
+            assert!(error.unwrap_err().contains(field), "{field}");
+        }
+        let server = full.replace("\"new\"", "\"sftp://h/new\"");
+        assert!(job(&format!("{server}}}")).unwrap().validate().is_err());
+        let compare = job(r#"{"left": "a", "right": "b", "policy": "p"}"#).unwrap();
+        assert!(compare.validate().unwrap_err().contains("policy"));
+        let outside = full.replace("out.xml", "../out.xml");
+        assert!(job(&format!("{outside}}}")).unwrap().needs_yes(dir));
+    }
+
+    #[test]
     fn a_compare_job_becomes_its_command_line_with_paths_beside_the_file() {
         let dir = Path::new("/jobs");
         let abs = std::env::temp_dir().join("b");
@@ -760,6 +920,79 @@ mod tests {
                 abs.to_string_lossy().into_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn a_job_of_two_revisions_reads_the_commits_kept_unless_it_floats() {
+        let dir = std::env::temp_dir();
+        let work = dir.join("work").display().to_string();
+        let pins = r#""left_commit": "1111111111111111111111111111111111111111",
+            "right_commit": "2222222222222222222222222222222222222222""#;
+        let args = |revisions: &str| {
+            let j = job(&format!(
+                r#"{{"right": "work", "recursive": true, "revisions": {{{revisions}}}}}"#
+            ));
+            let args = j.unwrap().prepare(&dir).unwrap().args;
+            let args = args.iter().map(|a| a.to_str().unwrap().to_owned());
+            args.collect::<Vec<_>>()
+        };
+        let (one, two) = ("1".repeat(40), "2".repeat(40));
+        assert_eq!(
+            args(&format!(r#""left": "v1", "right": "main", {pins}"#)),
+            [
+                format!("--rev-left={one}"),
+                format!("--rev-right={two}"),
+                "--recursive".into(),
+                "--".into(),
+                work.clone()
+            ]
+        );
+        let all = r#""left": "v1", "right": "main", "floating": true, "merge_base": true,
+            "changed_only": true, "vcs": "git""#;
+        assert_eq!(
+            args(&format!("{all}, {pins}")),
+            [
+                "--rev-left=v1",
+                "--rev-right=main",
+                "--merge-base",
+                "--revision-scope=changed",
+                "--vcs=git",
+                "--recursive",
+                "--",
+                work.as_str()
+            ]
+        );
+        // Which system it is, is found out by the command line as well.
+        let auto = args(&format!("{}, {pins}", all.replace("\"git\"", "\"auto\"")));
+        assert!(!auto.iter().any(|a| a.starts_with("--vcs")), "{auto:?}");
+        // The parent of the commit that was kept, not of where the branch is now.
+        let parent = args(&format!(
+            r#""left": "main^", "right": "main", "right_commit": "{two}""#
+        ));
+        assert_eq!(parent[0], format!("--rev-left={two}^"));
+        // A place in a Subversion repository, at the revision it had.
+        let tag =
+            args(r#""left": "^/tags/1.0", "right": "HEAD", "left_commit": "7", "vcs": "svn""#);
+        assert_eq!(tag[..2], ["--rev-left=^/tags/1.0@7", "--rev-right=HEAD"]);
+
+        let refused = |text: &str| job(text).unwrap().validate().unwrap_err();
+        let both = r#""revisions": {"left": "a", "right": "b"}"#;
+        let with = |field: &str| trf("job.err_not_with_rev", &[("field", field.into())]);
+        let left = format!(r#"{{"left": "x", "right": "work", {both}}}"#);
+        assert_eq!(refused(&left), with("left"));
+        let rev = format!(r#"{{"rev": "HEAD", "right": "work", {both}}}"#);
+        assert_eq!(refused(&rev), with("revisions"));
+        let half = refused(r#"{"right": "work", "revisions": {"left": "a"}}"#);
+        assert!(half.contains("revisions.right"), "{half}");
+        let other = r#"{"right": "work", "revisions": {"left": "a", "right": "b", "vcs": "cvs"}}"#;
+        assert!(refused(other).contains("cvs"));
+        let url = format!(r#"{{"right": "https://example.com/x", {both}}}"#);
+        assert_eq!(refused(&url), tr("job.err_rev_local"));
+        let sync = format!(
+            r#"{{"kind": "sync_plan", "source": "a", "destination": "b", "mode": "mirror",
+                "report": "p.json", {both}}}"#
+        );
+        assert!(refused(&sync).contains("revisions"));
     }
 
     #[test]

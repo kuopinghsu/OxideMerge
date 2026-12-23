@@ -1722,8 +1722,8 @@ fn text_equal(a: &Loaded, b: &Loaded, norm: &Normalizer, dopts: &DiffOptions, pa
 }
 
 /// Whether two text files read as the same JSON, XML, TOML or YAML structure, the format
-/// coming from the extension of `path`.
-fn same_structure(a: &Loaded, b: &Loaded, path: &Path) -> bool {
+/// coming from the extension of `path`, under the rules for structured files if there are any.
+fn same_structure(a: &Loaded, b: &Loaded, path: &Path, norm: &Normalizer) -> bool {
     let Some(format) = super::semantic::Format::of_extension(&text::extension(path)) else {
         return false;
     };
@@ -1732,7 +1732,11 @@ fn same_structure(a: &Loaded, b: &Loaded, path: &Path) -> bool {
     }
     let (ta, _, _) = text::decode_cow(&a.bytes, None);
     let (tb, _, _) = text::decode_cow(&b.bytes, None);
-    super::semantic::compare(&ta, &tb, format).identical()
+    let options = super::semantic::Options {
+        array_key: None,
+        profile: norm.semantic().cloned().map(Box::new),
+    };
+    super::semantic::compare_with(&ta, &tb, format, &options).identical()
 }
 
 fn line_keys<'a>(text: &'a str, norm: &'a Normalizer) -> impl Iterator<Item = Cow<'a, str>> {
@@ -1771,7 +1775,7 @@ fn full_contents(
     reuse_only: bool,
 ) -> FileCompare {
     let equal = |a: &Loaded, b: &Loaded, path: &Path| {
-        text_equal(a, b, norm, dopts, path) || structured && same_structure(a, b, path)
+        text_equal(a, b, norm, dopts, path) || structured && same_structure(a, b, path, norm)
     };
     let n = paths.len();
     if item.size[..n]
@@ -3344,56 +3348,6 @@ mod tests {
         }
     }
 
-    /// A small case-sensitive APFS volume mounted at `at` while it lives, or `None` where
-    /// `hdiutil` cannot make one.
-    #[cfg(target_os = "macos")]
-    struct Mounted(PathBuf);
-
-    #[cfg(target_os = "macos")]
-    impl Mounted {
-        fn case_sensitive(image: &Path, at: &Path) -> Option<Self> {
-            let run = |args: &[&std::ffi::OsStr]| {
-                std::process::Command::new("/usr/bin/hdiutil")
-                    .args(args)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success())
-            };
-            let made = run(&[
-                "create".as_ref(),
-                "-size".as_ref(),
-                "8m".as_ref(),
-                "-fs".as_ref(),
-                "Case-sensitive APFS".as_ref(),
-                "-volname".as_ref(),
-                "om".as_ref(),
-                image.as_os_str(),
-            ]);
-            std::fs::create_dir_all(at).ok()?;
-            let attached = made
-                && run(&[
-                    "attach".as_ref(),
-                    "-nobrowse".as_ref(),
-                    "-mountpoint".as_ref(),
-                    at.as_os_str(),
-                    image.as_os_str(),
-                ]);
-            attached.then(|| Mounted(at.to_path_buf()))
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    impl Drop for Mounted {
-        fn drop(&mut self) {
-            let _ = std::process::Command::new("/usr/bin/hdiutil")
-                .args(["detach", "-force"])
-                .arg(&self.0)
-                .stdout(std::process::Stdio::null())
-                .status();
-        }
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn a_case_sensitive_volume_mounted_inside_a_root_keeps_its_names_apart() {
@@ -3402,8 +3356,10 @@ mod tests {
         std::fs::create_dir_all(a.join("vol")).unwrap();
         // On the right, so that a row named as the left spells it would be looked up there
         // under a name the volume does not have.
-        let Some(_mounted) = Mounted::case_sensitive(&work.path().join("v.dmg"), &b.join("vol"))
-        else {
+        let Some(_mounted) = crate::core::test_volume::Mounted::case_sensitive(
+            &work.path().join("v.dmg"),
+            &b.join("vol"),
+        ) else {
             eprintln!("hdiutil could not mount a volume; not tested");
             return;
         };
@@ -3458,7 +3414,9 @@ mod tests {
     fn a_folder_on_one_side_only_is_judged_by_its_own_root() {
         let work = tempfile::tempdir().unwrap();
         let (a, b) = (work.path().join("a"), work.path().join("b"));
-        let Some(_mounted) = Mounted::case_sensitive(&work.path().join("v.dmg"), &a) else {
+        let Some(_mounted) =
+            crate::core::test_volume::Mounted::case_sensitive(&work.path().join("v.dmg"), &a)
+        else {
             eprintln!("hdiutil could not mount a volume; not tested");
             return;
         };
@@ -3475,8 +3433,10 @@ mod tests {
     fn a_folder_inside_a_mounted_volume_matches_names_as_the_volume_does() {
         let work = tempfile::tempdir().unwrap();
         let (a, b) = (work.path().join("a"), work.path().join("b"));
-        let Some(_mounted) = Mounted::case_sensitive(&work.path().join("v.dmg"), &a.join("m"))
-        else {
+        let Some(_mounted) = crate::core::test_volume::Mounted::case_sensitive(
+            &work.path().join("v.dmg"),
+            &a.join("m"),
+        ) else {
             eprintln!("hdiutil could not mount a volume; not tested");
             return;
         };
@@ -3503,7 +3463,9 @@ mod tests {
     fn a_filtered_copy_matches_chosen_names_as_the_folder_copied_does() {
         let work = tempfile::tempdir().unwrap();
         let vol = work.path().join("vol");
-        let Some(_mounted) = Mounted::case_sensitive(&work.path().join("v.dmg"), &vol) else {
+        let Some(_mounted) =
+            crate::core::test_volume::Mounted::case_sensitive(&work.path().join("v.dmg"), &vol)
+        else {
             eprintln!("hdiutil could not mount a volume; not tested");
             return;
         };

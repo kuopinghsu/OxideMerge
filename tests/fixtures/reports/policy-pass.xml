@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="OxideMerge" tests="2" failures="0" errors="0">
+  <testsuite name="pass" tests="2" failures="0" errors="0" skipped="0">
+    <properties>
+      <property name="tool" value="OxideMerge VERSION"/>
+      <property name="comparison" value="The files differ. 1 added, 4 modified"/>
+      <property name="left.fingerprint" value="af83b853a71fb427ba0ea96c17f79c2180d15f8b655ced8bb92e3d22db494993"/>
+      <property name="right.fingerprint" value="056f3adb2f17341764a10493046537ce4fbc1edf9b38cc8979b3989c759aeecb"/>
+      <property name="sha256.policy" value="dc2292bcc9209afb159edcb61d40c88554851624e291d759cc8b422ca2e5a13a"/>
+    </properties>
+    <testcase classname="policy.no_conflicts" name="No open conflicts"/>
+    <testcase classname="policy.max_changed_files" name="Number of changed files"/>
+  </testsuite>
+</testsuites>

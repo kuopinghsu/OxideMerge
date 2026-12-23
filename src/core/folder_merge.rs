@@ -1784,6 +1784,101 @@ mod tests {
         assert!(left.is_empty(), "{errors:?} {left:?}");
     }
 
+    /// The merged folder is on another volume than the two it takes from and the journal: the
+    /// merge is applied, or undone from its journal, as on one volume.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_merge_into_another_volume_is_applied_and_undone() {
+        use crate::core::test_volume::Mounted;
+        let (dirs, mut roots) = crash_fixture();
+        let work = tempfile::tempdir().unwrap();
+        let at = work.path().join("volume");
+        let Some(_mounted) = Mounted::case_sensitive(&work.path().join("v.dmg"), &at) else {
+            eprintln!("hdiutil could not mount a volume; not tested");
+            return;
+        };
+        let middle = at.join("middle");
+        for (rel, text) in snapshot(&roots[1]) {
+            write(&middle, &rel, &text.unwrap());
+        }
+        roots[1] = middle;
+        let before = snapshot(&roots[1]);
+        let journal = tempfile::tempdir().unwrap();
+        for steps in 0..3 {
+            merge_then_crash(&roots, journal.path(), steps);
+            for unfinished in merge_journal::unfinished(journal.path()) {
+                let out = merge_journal::recover(&unfinished);
+                assert!(out.complete(), "{steps}: {:?}", out.failed);
+            }
+            assert_eq!(snapshot(&roots[1]), before, "{steps}");
+        }
+        let (done, errors) = apply_into(&roots, journal.path());
+        assert!(done > 0 && errors.is_empty(), "{errors:?}");
+        assert_eq!(read(&roots[1], "both.txt"), "one\n2\n3\n4\nfive\n");
+        assert_eq!(read(&roots[1], "new/added.txt"), "new\n");
+        assert!(!roots[1].join("gone.txt").exists());
+        assert!(merge_journal::unfinished(journal.path()).is_empty());
+        drop(dirs);
+    }
+
+    /// A volume that can only be read, and one that fills up although it said there was room:
+    /// the merge stops, says which file it was, and the folder is as it was.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_merge_into_a_read_only_or_a_full_volume_leaves_the_folder_as_it_was() {
+        use crate::core::test_volume::Mounted;
+        let (dirs, mut roots) = crash_fixture();
+        let work = tempfile::tempdir().unwrap();
+        let (image, at) = (work.path().join("v.dmg"), work.path().join("volume"));
+        let Some(mounted) = Mounted::case_sensitive(&image, &at) else {
+            eprintln!("hdiutil could not mount a volume; not tested");
+            return;
+        };
+        let middle = at.join("middle");
+        for (rel, text) in snapshot(&roots[1]) {
+            write(&middle, &rel, &text.unwrap());
+        }
+        // A change larger than what is left on the volume, after one that fits.
+        let big = "0123456789abcdef".repeat(1 << 16);
+        write(&roots[2], "z-large.txt", &big);
+        roots[1] = middle;
+        let before = snapshot(&roots[1]);
+        let journal = tempfile::tempdir().unwrap();
+        let filler = at.join("filler");
+        let mut file = std::fs::File::create(&filler).unwrap();
+        while std::io::Write::write_all(&mut file, &[1; 64 << 10]).is_ok() {}
+        drop(file);
+        let length = std::fs::metadata(&filler).unwrap().len();
+        let part = std::fs::File::options().write(true).open(&filler).unwrap();
+        part.set_len(length - (400 << 10)).unwrap();
+        part.sync_all().unwrap();
+        super::super::folder_sync::FREE_SPACE.with(|f| f.set(Some(1 << 30)));
+        let (_, errors) = apply_into(&roots, journal.path());
+        super::super::folder_sync::FREE_SPACE.with(|f| f.set(None));
+        // Which file it is depends on how much the volume keeps for itself.
+        assert!(errors[0].contains(".txt: "), "{errors:?}");
+        assert!(errors[0].contains("os error 28"), "{errors:?}");
+        assert_eq!(snapshot(&roots[1]), before, "{errors:?}");
+        assert!(merge_journal::unfinished(journal.path()).is_empty());
+        // Asked how much room it has, a nearly full volume may name more than can be written.
+        // Refused before it begins or undone, the merge leaves the folder alone.
+        let (_, errors) = apply_into(&roots, journal.path());
+        assert!(!errors.is_empty());
+        assert_eq!(snapshot(&roots[1]), before, "{errors:?}");
+
+        std::fs::remove_file(&filler).unwrap();
+        drop(mounted);
+        let Some(_mounted) = Mounted::read_only(&image, &at) else {
+            panic!("the volume could not be mounted again");
+        };
+        let (done, errors) = apply_into(&roots, journal.path());
+        assert_eq!(done, 0, "{errors:?}");
+        assert!(!errors.is_empty());
+        assert_eq!(snapshot(&roots[1]), before);
+        assert!(merge_journal::unfinished(journal.path()).is_empty());
+        drop(dirs);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_file_with_its_bytes_but_other_permissions_is_not_as_before() {

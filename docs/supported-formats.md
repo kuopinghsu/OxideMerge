@@ -83,7 +83,9 @@ or three files.
   is valid UTF-8 is read as UTF-8, and any other file's encoding is guessed. Choosing another
   encoding for a pane reads the file again in it. Saving keeps each file's line endings, encoding
   and byte-order mark.
-- **Size:** there is no fixed limit. Opening 32 MiB or more in total loads in the background.
+- **Size:** there is no fixed limit. Opening 32 MiB or more in total loads in the background. Two files that
+  would take more than about 2 GiB of memory, some 580 MB together, are compared in parts and
+  read-only; see [Comparing very large files](user-guide.adoc#large-files).
 - **Views:** side by side or inline; the inline view cannot be edited.
 - **Merge:** three-way merge into the middle pane or a separate output; see
   [Merging files](user-guide.adoc#merging) and [Drafts and finalized merges](user-guide.adoc#safe-merge).
@@ -96,6 +98,8 @@ or three files.
   non-blank lines, and a comma wins a tie.
 - **View:** the Table view opens by default. Two or three files are compared row by row; *key
   columns* match rows of two files by key, positionally above 2,000,000 records.
+- **Rules for columns:** a [table profile](user-guide.adoc#table-profiles) sets tolerances, units,
+  date formats and other column names. `--table` compares by record on the command line.
 - **Edit:** cells of a CSV or TSV file can be edited and saved; the quotes and line endings outside
   the edited field stay as they were. Workbooks shown as tables are read-only.
 - **Reports:** key-matching findings are added to HTML, slideshow and XML text reports.
@@ -117,7 +121,11 @@ or three files.
   files) shows one aligned tree.
 - **Edit:** the text view edits as text. The Semantic view copies one value, or in a three-way
   comparison merges the non-conflicting changes, only when the edited file parses to exactly the
-  expected structure; conflicts, ambiguous matches and moves are left for review.
+  expected structure; conflicts and ambiguous matches are left for review, and so are added,
+  removed and moved array elements without a matching key.
+- **Rules and checks:** a [semantic profile](user-guide.adoc#semantic-profiles) sets ignored paths,
+  array keys and tolerances. JSON, YAML and TOML can be checked against a
+  [JSON Schema](user-guide.adoc#schema-check), also as a condition for finalizing a merge.
 - **Limits:** 16 MiB per file (4 MiB for TOML and YAML), 100,000 nodes and 64 levels; one YAML
   document per file, without aliases, complex keys or custom tags; no XML DTDs, external entities
   or XML 1.1. A `.jsonl` file of more than one record is not one JSON document, so only its text is
@@ -141,8 +149,9 @@ compare-only: the original file is never written.
 | PowerPoint | `.pptx`, `.pptm`, `.potx` | Formatted | Yes |
 
 - **What is compared:** the text, cell values and structure the reader extracts, not page layout,
-  fonts, fills, borders, charts or drawing order. Formulas are not compared; workbooks compare
-  stored cell values. Macros and slide notes are not compared. The Formatted view shows headings, emphasis, lists,
+  fonts, fills, borders, charts or drawing order. Workbooks compare stored cell values; the formulas,
+  merged ranges and number formats of Excel files are compared apart from them, in
+  [*Formulas and Formats*](user-guide.adoc#table-profiles) and with `--table`. Macros and slide notes are not compared. The Formatted view shows headings, emphasis, lists,
   links, tables and pictures (as a description and content fingerprint) side by side, and needs
   every side to be the same kind.
 - **Around the text:** the readers differ in what they take from around the text itself:
@@ -187,6 +196,9 @@ compare-only: the original file is never written.
   extracted text is the same are not reported as identical for that reason alone.
 - **Limits:** 4,096 sections and 100,000 symbols. Read-only; compare the bytes with
   *Compare as → Binary*.
+- **By address, section and symbol:** `--firmware` compares ELF, PE, COFF and Mach-O programs, Intel
+  HEX, Motorola S-record and raw images, and linker maps from the command line (0.9.13). See
+  [Compare firmware and programs](user-guide.adoc#firmware-comparison).
 
 ## Binary files
 
@@ -196,8 +208,10 @@ compare-only: the original file is never written.
   offsets: data shifted up to 128 bytes by an insertion or deletion, and blocks of at least 16
   bytes moved farther or swapped.
 - **Edit:** overwrite or insert bytes, copy differences, and save.
-- **Size:** the whole file is read into memory.
-- **Reports:** none; `--cli` prints up to 100 differing ranges.
+- **Size:** the whole file is read into memory. Two files of more than 2 GiB together are compared in
+  parts and read-only; see [Comparing very large files](user-guide.adoc#large-files).
+- **Reports:** none, except HTML and JSON for files compared in parts; `--cli` prints up to 100
+  differing ranges.
 - **Guide:** [Comparing binary files](user-guide.adoc#binary-comparison).
 
 ## Images
@@ -279,8 +293,9 @@ Archives open as folders. What can be written back:
 | Text: text, tables, structured data, documents, notebooks and ELF programs (as text) | HTML, HTML slideshow, PDF, XML; patches |
 | Folder: folders and archives | HTML (optionally with each file's differences), PDF, XML, CSV, plain text; patches |
 | Web pages | In the window, as text in the *Text* and *HTML source* modes, as a folder in *Resource tree*, and none in *Formatted*; on the command line, as text |
-| Analysis: `--semantic` and other analyses | JSON, HTML or XML analysis reports |
-| None: binary files, images | `--cli` lists the byte ranges, or the regions of an image, that differ: up to 100 |
+| Analysis: `--semantic` and other analyses | JSON, HTML or XML analysis reports; JSON Patch and JSON Merge Patch for two JSON files |
+| Two files compared in parts, text or binary | HTML, JSON; patches for text |
+| None: other binary files, images | `--cli` lists the byte ranges, or the regions of an image, that differ: up to 100 |
 
 See [Reports](user-guide.adoc#reports) and [Analysis commands](user-guide.adoc#analysis-command-line).
 

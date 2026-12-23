@@ -1,5 +1,5 @@
 //! Shared bounds, stable identities and versioned opt-in analysis report output.
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -170,12 +170,19 @@ pub fn write_report_text(path: &Path, output: &str, inputs: &[std::path::PathBuf
     if output.len() > MAX_REPORT {
         bail!("Analysis report exceeds 32 MiB; narrow the comparison");
     }
+    let destination = check_output(path, inputs)?;
+    super::fsutil::write_atomic_report(&destination, output.as_bytes())
+}
+/// Where `path` is, if a report can be written there without harm to an input.
+pub fn check_output(path: &Path, inputs: &[std::path::PathBuf]) -> Result<std::path::PathBuf> {
     let absolute = std::path::absolute(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let destination = parent.canonicalize()?.join(
+    let parent = parent.canonicalize();
+    let parent = parent.with_context(|| path.display().to_string())?;
+    let destination = parent.join(
         path.file_name()
             .ok_or_else(|| anyhow::anyhow!("Invalid report path"))?,
     );
@@ -190,7 +197,7 @@ pub fn write_report_text(path: &Path, output: &str, inputs: &[std::path::PathBuf
     if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() || m.file_type().is_symlink()) {
         bail!("Report destination must be a regular file");
     }
-    super::fsutil::write_atomic_report(&destination, output.as_bytes())
+    Ok(destination)
 }
 
 #[cfg(test)]

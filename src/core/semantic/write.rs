@@ -55,31 +55,40 @@ pub fn copy_value(
     format: Format,
     held: [bool; 2],
 ) -> Result<String, Refusal> {
-    let (src_text, dst_text) = (from.0, to.0);
-    let src = parse(src_text, format).map_err(|_| Refusal::Stale)?;
-    let dst = parse(dst_text, format).map_err(|_| Refusal::Stale)?;
-    let steps = segments(to.1);
-    if format!("${}", steps.concat()) != to.1 {
+    let src = parse(from.0, format).map_err(|_| Refusal::Stale)?;
+    let dst = parse(to.0, format).map_err(|_| Refusal::Stale)?;
+    let from = ((from.0, &src), from.1);
+    copy_node(from, ((to.0, &dst), to.1), format, held).map(|(text, _)| text)
+}
+
+/// A text and what it was read as.
+pub(super) type Parsed<'a> = (&'a str, &'a Node);
+
+/// [`copy_value`] with both texts read already, and with what the result was read as.
+pub(super) fn copy_node(
+    ((src_text, src), from): (Parsed, &str),
+    ((dst_text, dst), to): (Parsed, &str),
+    format: Format,
+    held: [bool; 2],
+) -> Result<(String, Node), Refusal> {
+    let steps = segments(to);
+    if format!("${}", steps.concat()) != to {
         return Err(Refusal::Stale);
     }
     let value = match held[0] {
-        true => Some(find(&src, from.1).ok_or(Refusal::Stale)?),
+        true => Some(find(src, from).ok_or(Refusal::Stale)?),
         false => None,
     };
     let old = match held[1] {
-        true => Some(find_steps(&dst, &steps).ok_or(Refusal::Stale)?),
+        true => Some(find_steps(dst, &steps).ok_or(Refusal::Stale)?),
         false => None,
     };
-    let Some((expected, key)) = expect(&dst, &steps, value, held[1]) else {
+    let Some((expected, key)) = expect(dst, &steps, value, held[1]) else {
         return Err(Refusal::Stale);
     };
     let target = node_fingerprint(&expected);
-    let parent = find_steps(&dst, &steps[..steps.len().saturating_sub(1)]);
-    let edit = Edit {
-        src: src_text,
-        dst: dst_text,
-        format,
-    };
+    let parent = find_steps(dst, &steps[..steps.len().saturating_sub(1)]);
+    let edit = Edit::new(src_text, dst_text, format);
     let candidates = match (value, old) {
         (Some(value), Some(old)) => edit.replace(value, old),
         (Some(value), None) => match parent {
@@ -91,8 +100,107 @@ pub fn copy_value(
     };
     candidates
         .into_iter()
-        .find(|text| parse(text, format).is_ok_and(|n| node_fingerprint(&n) == target))
+        .find_map(|text| {
+            let node = parse(&text, format).ok()?;
+            (node_fingerprint(&node) == target).then_some((text, node))
+        })
         .ok_or(Refusal::NoEdit)
+}
+
+/// A value to put in the place of another: the text it is in, its node there, and the path of the
+/// node it replaces.
+pub(super) struct Replacement<'a> {
+    pub text: &'a str,
+    pub value: &'a Node,
+    pub path: &'a str,
+}
+
+/// `text` with all of `values` in their places, as [`copy_node`] puts in one, but with the result
+/// checked only once. None when one of them has no place there or is inside another, or when the
+/// result is not what it should be: then they can still go in one by one.
+pub(super) fn copy_values(
+    (text, node): Parsed,
+    values: &[Replacement],
+    format: Format,
+) -> Option<(String, Node)> {
+    let paths: std::collections::BTreeSet<_> = values.iter().map(|new| new.path).collect();
+    let mut expected = node.clone();
+    let mut pieces = Vec::with_capacity(values.len());
+    let mut edit = Edit::new("", text, format);
+    for new in values {
+        let steps = segments(new.path);
+        let above = |n: usize| paths.contains(&format!("${}", steps[..n].concat())[..]);
+        if format!("${}", steps.concat()) != new.path || (0..steps.len()).any(above) {
+            return None;
+        }
+        let old = steps
+            .iter()
+            .try_fold(&mut expected, |node, step| node.children.get_mut(*step))?;
+        edit.src = new.text;
+        let piece = edit.values(new.value, old).into_iter().next()?;
+        pieces.push((old.span.bytes.clone(), piece));
+        *old = new.value.clone();
+    }
+    pieces.sort_by_key(|(range, _)| range.start);
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (range, piece) in pieces {
+        out.push_str(text.get(at..range.start)?);
+        out.push_str(&piece);
+        at = range.end;
+    }
+    out.push_str(text.get(at..)?);
+    let made = parse(&out, format).ok()?;
+    (node_fingerprint(&made) == node_fingerprint(&expected)).then_some((out, made))
+}
+
+/// `text` with the elements of the array at `path` in another order: at each place the element
+/// that `order` has there now. Each keeps its text, and what is between them stays.
+pub(super) fn reorder(
+    text: &str,
+    path: &str,
+    order: &[usize],
+    format: Format,
+) -> Result<String, Refusal> {
+    let root = parse(text, format).map_err(|_| Refusal::Stale)?;
+    let array = find(&root, path).ok_or(Refusal::Stale)?;
+    let items = super::elements(array);
+    if items.len() != order.len() || order.iter().any(|&n| n >= items.len()) {
+        return Err(Refusal::Stale);
+    }
+    let spans: Vec<_> = items.iter().map(|node| node.span.bytes.clone()).collect();
+    let mut out = String::new();
+    let mut at = spans.first().ok_or(Refusal::Stale)?.start;
+    // From the end of the line before the first element to that of the last: what is there may
+    // be a comment on one of them, and would not go with it.
+    let before = text.get(..at).ok_or(Refusal::NoEdit)?;
+    let mut between = before[array.span.bytes.start.min(at)..].to_owned();
+    out.push_str(before);
+    for (slot, &from) in spans.iter().zip(order) {
+        let gap = text.get(at..slot.start).ok_or(Refusal::NoEdit)?;
+        between.push_str(gap);
+        out.push_str(gap);
+        out.push_str(text.get(spans[from].clone()).ok_or(Refusal::NoEdit)?);
+        at = slot.end;
+    }
+    let after = text.get(at..).ok_or(Refusal::NoEdit)?;
+    between.push_str(after.split('\n').next().unwrap_or_default());
+    if format != Format::Json && between.contains('#') {
+        return Err(Refusal::NoEdit);
+    }
+    out.push_str(after);
+    let made = parse(&out, format).map_err(|_| Refusal::NoEdit)?;
+    let made = find(&made, path).ok_or(Refusal::NoEdit)?;
+    let prints = |node| -> Vec<String> {
+        let items = super::elements(node);
+        items.into_iter().map(node_fingerprint).collect()
+    };
+    let was = prints(array);
+    let wanted: Vec<_> = order.iter().map(|&n| was[n].clone()).collect();
+    if prints(made) != wanted {
+        return Err(Refusal::NoEdit);
+    }
+    Ok(out)
 }
 
 pub(super) fn find<'a>(root: &'a Node, path: &str) -> Option<&'a Node> {
@@ -274,22 +382,28 @@ struct Edit<'a> {
     src: &'a str,
     dst: &'a str,
     format: Format,
+    /// The line break the second side uses.
+    eol: &'static str,
 }
 
-impl Edit<'_> {
-    /// The line break the second side uses.
-    fn eol(&self) -> &'static str {
-        if self.dst.contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
+impl<'a> Edit<'a> {
+    fn new(src: &'a str, dst: &'a str, format: Format) -> Edit<'a> {
+        let eol = match dst.contains("\r\n") {
+            true => "\r\n",
+            false => "\n",
+        };
+        Edit {
+            src,
+            dst,
+            format,
+            eol,
         }
     }
 
     /// `text` from the first side with the second side's line breaks.
     fn local(&self, text: &str) -> String {
         let text = text.replace("\r\n", "\n");
-        match self.eol() {
+        match self.eol {
             "\n" => text,
             eol => text.replace('\n', eol),
         }
@@ -328,6 +442,14 @@ impl Edit<'_> {
     }
 
     fn replace(&self, value: &Node, old: &Node) -> Vec<String> {
+        self.values(value, old)
+            .iter()
+            .map(|text| self.splice(old.span.bytes.clone(), text))
+            .collect()
+    }
+
+    /// The texts that `value` could have in the place of `old`, the likeliest first.
+    fn values(&self, value: &Node, old: &Node) -> Vec<String> {
         let at = old.span.bytes.clone();
         if at.is_empty() {
             return Vec::new();
@@ -340,9 +462,6 @@ impl Edit<'_> {
             texts.extend(value.value.clone());
         }
         texts
-            .into_iter()
-            .map(|text| self.splice(at.clone(), &text))
-            .collect()
     }
 
     fn remove(&self, old: &Node, key: &str) -> Vec<String> {
@@ -437,7 +556,7 @@ impl Edit<'_> {
             Some((_, index)) => siblings.get(index).copied(),
             None => None,
         };
-        let eol = self.eol();
+        let eol = self.eol;
         let lines = {
             let first = line_start(src, start);
             let mut block = self.local(&src[first..line_end(src, span.end)]);
@@ -668,6 +787,7 @@ mod tests {
     fn keyed_array_elements_copy_to_where_they_belong() {
         let keyed = Options {
             array_key: Some("id".into()),
+            ..Default::default()
         };
         let a = "[\n  {\"id\": 2, \"v\": \"b\"},\n  {\"id\": 1, \"v\": \"a\"}\n]\n";
         let b = "[\n  {\"id\": 3, \"v\": \"c\"},\n  {\"id\": 1, \"v\": \"a\"},\n  {\"id\": 2, \"v\": \"B\"}\n]\n";
@@ -703,6 +823,44 @@ mod tests {
         assert_eq!(inner.from.as_deref(), Some(r#"$[0]["t"][2]"#));
     }
 
+    #[test]
+    fn values_go_in_together_or_not_at_all() {
+        let from = "{\n  \"a\": {\"b\": 5, \"c\": [\n    1\n  ]},\n  \"d\": \"x\"\n}\n";
+        let to =
+            "{\r\n  \"a\": {\"b\": 1, \"c\": 2}, // one\r\n  \"d\": \"y\",\r\n  \"e\": 3\r\n}\r\n"
+                .replace(" // one", "");
+        let [value, node] = [from, &to].map(|text| parse(text, Format::Json).unwrap());
+        let copy = |paths: &[&str]| {
+            let new = paths.iter().map(|path| Replacement {
+                text: from,
+                value: find(&value, path).unwrap(),
+                path,
+            });
+            let new: Vec<_> = new.collect();
+            copy_values((&to, &node), &new, Format::Json)
+        };
+        // In any order, with the line breaks and the rest of the text they go into.
+        let (text, made) = copy(&[r#"$["d"]"#, r#"$["a"]["c"]"#, r#"$["a"]["b"]"#]).unwrap();
+        let wanted = to
+            .replace("\"b\": 1", "\"b\": 5")
+            .replace("\"c\": 2", "\"c\": [\r\n    1\r\n  ]")
+            .replace("\"y\"", "\"x\"");
+        assert_eq!(text, wanted);
+        assert_eq!(
+            node_fingerprint(&made),
+            node_fingerprint(&parse(&text, Format::Json).unwrap())
+        );
+        // One inside another, and one that has no place there.
+        assert!(copy(&[r#"$["a"]"#, r#"$["a"]["b"]"#]).is_none());
+        assert!(copy(&[r#"$["a"]["b"]"#, r#"$["a"]"#]).is_none());
+        let new = [Replacement {
+            text: from,
+            value: &value,
+            path: r#"$["none"]"#,
+        }];
+        assert!(copy_values((&to, &node), &new, Format::Json).is_none());
+    }
+
     /// The text of copying the one change of `kind` in `a` → `b` from side `from`, read back.
     fn copy_one(a: &str, b: &str, options: &Options, kind: ChangeKind, from: usize) -> String {
         let r = compare_with(a, b, Format::Json, options);
@@ -720,6 +878,7 @@ mod tests {
     fn an_element_only_one_side_has_goes_in_or_out_without_touching_its_neighbours() {
         let keyed = Options {
             array_key: Some("id".into()),
+            ..Default::default()
         };
         let a = r#"[{"id":2,"v":"b"},{"id":1,"v":"a"}]"#;
         let b = r#"[{"id":3,"v":"c"},{"id":1,"v":"a"},{"id":2,"v":"B"}]"#;
@@ -869,6 +1028,7 @@ mod tests {
         // A move is refused, whether the array is keyed or not.
         let keyed = Options {
             array_key: Some("id".into()),
+            ..Default::default()
         };
         let moved = [r#"[{"id":1},{"id":2}]"#, r#"[{"id":2},{"id":1}]"#];
         let r = compare_with(moved[0], moved[1], Format::Json, &keyed);

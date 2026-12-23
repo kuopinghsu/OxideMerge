@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="OxideMerge" tests="2" failures="1" errors="0">
+  <testsuite name="fail" tests="2" failures="1" errors="0" skipped="0">
+    <properties>
+      <property name="tool" value="OxideMerge VERSION"/>
+      <property name="comparison" value="The files differ. 1 added, 4 modified"/>
+      <property name="left.fingerprint" value="af83b853a71fb427ba0ea96c17f79c2180d15f8b655ced8bb92e3d22db494993"/>
+      <property name="right.fingerprint" value="056f3adb2f17341764a10493046537ce4fbc1edf9b38cc8979b3989c759aeecb"/>
+      <property name="sha256.policy" value="5cf9e7a156d4beb0be49687e34177e9679f080761cb1397549138651ae82adef"/>
+    </properties>
+    <testcase classname="policy.no_deletions" name="No protected file is gone"/>
+    <testcase classname="policy.field_limits" name="Values within their limits">
+      <failure type="policy.field_limits" message="limits.json:2: $[&quot;speed&quot;]: is above 120 (100 → 150)">limits.json:2: $[&quot;speed&quot;]: is above 120 (100 → 150)&#10;limits.json:3: $[&quot;db_password&quot;]: is above 5 (*** → ***)&#10;設定 `x`|y.json:1: $[&quot;speed&quot;]: changed by more than 60 % (1 → 90)&#10;not evaluated: 設定 `x`|y.json: $.db_password: leads to nothing in this file</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

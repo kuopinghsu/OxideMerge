@@ -15,12 +15,9 @@ pub enum ChangeKind {
     Added,
     Removed,
     Modified,
-    /// Reserved until a viewer adapter emits moves (see DiffsView kind chips).
-    #[allow(dead_code)]
     Moved,
     Conflict,
-    /// Reserved until a viewer adapter emits ambiguous changes.
-    #[allow(dead_code)]
+    /// Another pairing is as likely.
     Ambiguous,
 }
 
@@ -33,6 +30,18 @@ impl ChangeKind {
             ChangeKind::Moved => "change_explorer.kind_moved",
             ChangeKind::Conflict => "change_explorer.kind_conflict",
             ChangeKind::Ambiguous => "change_explorer.kind_ambiguous",
+        }
+    }
+
+    /// What one change of this kind is, in a word.
+    pub fn word_key(self) -> &'static str {
+        match self {
+            ChangeKind::Added => "changes.added",
+            ChangeKind::Removed => "changes.removed",
+            ChangeKind::Modified => "changes.changed",
+            ChangeKind::Moved => "analysis.moved",
+            ChangeKind::Conflict => "changes.conflict",
+            ChangeKind::Ambiguous => "analysis.tree_ambiguous",
         }
     }
 }

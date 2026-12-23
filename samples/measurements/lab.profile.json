@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "description": "A workbook with a key and tolerances for each sheet",
+  "sheets": {
+    "Readings": {
+      "header": true,
+      "keys": [{ "name": "sample" }],
+      "columns": "name",
+      "rules": [{ "column": "mean", "relative": 0.01 }]
+    },
+    "Limits": {
+      "header": true,
+      "keys": [{ "name": "name" }],
+      "columns": "name",
+      "ignore_order": true
+    }
+  },
+  "workbook": { "values": true, "formulas": true, "merges": true, "formats": true }
+}

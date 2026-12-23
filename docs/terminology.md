@@ -20,6 +20,8 @@ they are in both languages. 命令列選項、路徑、檔案格式、JSON 鍵�
 | compare, comparison | 比較 | A tab that compares files or folders is a 比較. 比較檔案或資料夾的分頁稱為「比較」。 |
 | difference | 差異 | |
 | diff block (hunk) | 差異區塊 | *Hunk review* is 差異區塊審閱. |
+| Outline | 大綱 | The panel that lists the differences. 列出差異的面板。 |
+| Change inspector | 變更檢查器 | The panel about the selected difference. 說明所選差異的面板。 |
 | pane | 窗格 | The left, middle and right areas of a comparison. 比較中的左、中、右區域。 |
 | panel, side panel | 面板、側邊面板 | A panel opens beside or below the panes. 開在窗格旁或下方的區域。 |
 | tab | 分頁 | A sheet tab of a workbook is 索引標籤. 活頁簿的工作表標籤稱為「索引標籤」。 |
@@ -36,6 +38,10 @@ they are in both languages. 命令列選項、路徑、檔案格式、JSON 鍵�
 | baseline | 基準 | *Release summary / Compare baselines* is 「版本摘要／比較基準」. |
 | highlight | 醒目提示、標示 | 醒目提示 for colored text; 標示 for marking in general. |
 | compare rules | 比較規則 | |
+| profile (semantic, table) | 設定檔 | *Semantic profile* is 語意設定檔, *table profile* 表格設定檔. |
+| schema (JSON Schema) | 結構描述 | The name JSON Schema stays as it is. 名稱 JSON Schema 不翻譯。 |
+| policy | 原則 | *Check a policy* is 檢查原則. |
+| tolerance | 容許誤差 | 容差 in the names of the feature comparison. 功能比較的列名使用「容差」。 |
 | filter | 篩選器 | |
 | unpacker | 解譯器 | Set under 「選項 → 外掛程式」. |
 | plugin | 外掛程式 | Not 外掛 alone in a label. 標籤中不單用「外掛」。 |

@@ -6,9 +6,11 @@
 //! What is read here needs no external program. An [`Unpacker`](super::unpacker::Unpacker) the
 //! user configured is used in preference, so a better converter can always be put in front.
 
+pub(crate) mod elf;
 mod markdown;
 mod notebook;
 pub(crate) mod pdf;
+pub mod workbook;
 
 #[cfg(test)]
 pub use markdown::PresentationPicture;
@@ -54,7 +56,7 @@ pub(super) fn part_is_oversize(err: &anyhow::Error) -> bool {
 const MAX_FILE: u64 = 256 << 20;
 
 /// The most sections of an ELF file listed.
-const MAX_SECTIONS: usize = 4096;
+pub(crate) const MAX_SECTIONS: usize = 4096;
 /// The most symbols listed of one symbol table of an ELF file.
 const MAX_SYMBOLS: usize = 100_000;
 
@@ -70,7 +72,8 @@ pub enum Kind {
     /// A spreadsheet (`.xlsx`, `.ods`): every sheet as comma separated records, which the table
     /// compare then shows as a table.
     Spreadsheet,
-    /// An ELF executable, shared object, object file or core: its header and section table.
+    /// An ELF executable, shared object, object file or core: its header, segments, sections
+    /// and symbols, and the libraries it needs.
     Elf,
     /// A PDF file: the text of its pages.
     Pdf,
@@ -155,7 +158,7 @@ impl Kind {
                     text
                 }),
             },
-            Kind::Elf => elf(path),
+            Kind::Elf => elf::read(path, &elf::IN_TEXT).map(|e| elf::text(&e)),
             Kind::Pdf => pdf_text(path, cancel).map(|(text, starts)| {
                 pages = Some(starts);
                 text
@@ -204,7 +207,7 @@ fn read_whole(path: &Path) -> Result<Vec<u8>> {
 
 /// Up to `size` bytes of `file` from `offset`, as many of them as the file has, and never more
 /// than [`MAX_PART`].
-fn piece(file: &mut std::fs::File, offset: u64, size: u64, len: u64) -> Result<Vec<u8>> {
+pub(crate) fn piece(file: &mut std::fs::File, offset: u64, size: u64, len: u64) -> Result<Vec<u8>> {
     use std::io::{Seek, SeekFrom};
     if offset >= len {
         return Ok(Vec::new());
@@ -1299,7 +1302,7 @@ fn column_of(reference: &str) -> Option<usize> {
 }
 
 /// A reference such as `B12` as a zero-based row and column.
-fn cell_at(reference: &str) -> Option<(usize, usize)> {
+pub fn cell_at(reference: &str) -> Option<(usize, usize)> {
     let reference = reference.trim_start_matches('$');
     let col = column_of(reference)?;
     let digits = reference.trim_start_matches(|c: char| c.is_ascii_alphabetic());
@@ -1315,7 +1318,10 @@ fn xlsx(path: &Path, cancel: Option<&AtomicBool>, shown: bool) -> Result<(String
     } else {
         None
     };
-    let formats = formats.as_ref().map(|(f, date1904)| (f, *date1904));
+    let values = match &formats {
+        Some((f, date1904)) => Values::Shown(f, *date1904),
+        None => Values::Stored,
+    };
     let shared = match optional_part(path, "xl/sharedStrings.xml")? {
         Some(xml) => shared_strings(&xml)?,
         None => Vec::new(),
@@ -1347,7 +1353,7 @@ fn xlsx(path: &Path, cancel: Option<&AtomicBool>, shown: bool) -> Result<(String
             out.push_str(&sheet_heading(name));
             record_count += 1;
         }
-        let sheet = sheet(&xml, &shared, formats, out.len(), padding_left, cancel)?;
+        let sheet = sheet(&xml, &shared, values, out.len(), padding_left, cancel)?;
         merges.extend(sheet.merges.into_iter().map(|range| TableMerge {
             sheet_start: record_count,
             first: range.first,
@@ -1585,12 +1591,27 @@ fn shared_strings(xml: &[u8]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// How the numbers of a worksheet are read; the second field tells whether its workbook counts
+/// dates from 1904.
+#[derive(Clone, Copy)]
+enum Values<'a> {
+    Stored,
+    /// In the number format of the cell.
+    Shown(&'a markdown::NumberFormats, bool),
+    /// Dates and times in ISO form and all else as stored, with the details of each cell.
+    Detailed(&'a markdown::NumberFormats, bool),
+}
+
 struct Worksheet {
     text: String,
+    /// The cells with a formula or a number format, when asked for.
+    details: Vec<workbook::Detail>,
     records: usize,
     written: usize,
     width: usize,
     merges: Vec<MergeRange>,
+    /// Merged ranges that are too far from the cells to be shown.
+    far_merges: Vec<MergeRange>,
 }
 
 /// One worksheet as comma separated records, when `used` bytes of the workbook are already read:
@@ -1599,7 +1620,7 @@ struct Worksheet {
 fn sheet(
     xml: &[u8],
     shared: &[String],
-    formats: Option<(&markdown::NumberFormats, bool)>,
+    formats: Values,
     used: usize,
     padding_left: usize,
     cancel: Option<&AtomicBool>,
@@ -1622,6 +1643,10 @@ fn sheet(
     let mut style = 0usize;
     let mut value = String::new();
     let mut in_value = false;
+    let mut has_value = false;
+    let mut formula: Option<workbook::RawFormula> = None;
+    let mut in_formula = false;
+    let mut details = Vec::new();
     let mut phonetic = 0usize;
     let mut buf = Vec::new();
     for read in 0.. {
@@ -1660,13 +1685,28 @@ fn sheet(
                         kind = attribute(e, "t").unwrap_or_default();
                         style = attribute(e, "s").and_then(|s| s.parse().ok()).unwrap_or(0);
                         value.clear();
+                        has_value = false;
+                        formula = None;
+                    }
+                    "f" if matches!(formats, Values::Detailed(..)) => {
+                        formula = Some(workbook::RawFormula {
+                            text: String::new(),
+                            kind: attribute(e, "t").unwrap_or_default(),
+                            shared: attribute(e, "si"),
+                            range: attribute(e, "ref"),
+                            inputs: ["r1", "r2"].map(|name| attribute(e, name)),
+                            both: attribute(e, "dt2D").is_some_and(|v| v == "1" || v == "true"),
+                            of_row: attribute(e, "dtr").is_some_and(|v| v == "1" || v == "true"),
+                        });
+                        in_formula = true;
                     }
                     "v" => {
                         value.clear();
                         in_value = true;
+                        has_value = true;
                     }
                     // The words of an inline string may be in several runs, each with its own.
-                    "t" => in_value = true,
+                    "t" => (in_value, has_value) = (true, true),
                     "rPh" => phonetic += 1,
                     "mergeCell" => {
                         if let Some(range) = attribute(e, "ref")
@@ -1684,10 +1724,16 @@ fn sheet(
                 if in_value && phonetic == 0 {
                     value.push_str(&e.xml10_content());
                 }
+                if let Some(formula) = formula.as_mut().filter(|_| in_formula) {
+                    formula.text.push_str(&e.xml10_content());
+                }
             }
             Ok(quick_xml::events::Event::GeneralRef(e)) => {
                 if in_value && phonetic == 0 {
                     value.push_str(&reference(&e));
+                }
+                if let Some(formula) = formula.as_mut().filter(|_| in_formula) {
+                    formula.text.push_str(&reference(&e));
                 }
             }
             Ok(quick_xml::events::Event::End(ref e)) => {
@@ -1697,6 +1743,7 @@ fn sheet(
                 }
                 match local.as_str() {
                     "v" | "t" => in_value = false,
+                    "f" => in_formula = false,
                     "rPh" => phonetic = phonetic.saturating_sub(1),
                     "c" if column >= MAX_COLUMNS => value.clear(),
                     "c" => {
@@ -1712,11 +1759,26 @@ fn sheet(
                                 _ => "FALSE".to_string(),
                             },
                             "" | "n" => match formats {
-                                Some((f, date1904)) => f.show(&value, style, date1904),
-                                None => value.clone(),
+                                Values::Shown(f, date1904) => f.show(&value, style, date1904),
+                                Values::Detailed(f, date1904) if f.is_date(style) => {
+                                    f.stored_date(&value, style, date1904)
+                                }
+                                _ => value.clone(),
                             },
                             _ => value.clone(),
                         };
+                        if let Values::Detailed(f, _) = formats {
+                            let format = f.code(style).unwrap_or_default();
+                            if formula.is_some() || !format.is_empty() {
+                                details.push(workbook::Detail {
+                                    at: (records, column),
+                                    formula: formula.take(),
+                                    // An empty result is one only of a formula of text.
+                                    has_value: has_value && (!value.is_empty() || kind == "str"),
+                                    format: format.to_owned(),
+                                });
+                            }
+                        }
                         while cells.len() < column {
                             cells.push(String::new());
                         }
@@ -1750,30 +1812,55 @@ fn sheet(
     let padding = MAX_OUTPUT
         .saturating_sub(used + out.len())
         .min(padding_left);
-    merges.retain(|m| m.first.0 < written + padding && m.first.1 < width);
+    let (merges, far_merges): (Vec<_>, Vec<_>) = merges
+        .into_iter()
+        .partition(|m| m.first.0 < written + padding && m.first.1 < width);
     if let Some(last) = merges.iter().map(|m| m.last.0).max() {
         records += (last + 1).saturating_sub(written).min(padding);
     }
     Ok(Worksheet {
         text: out,
+        details,
         records,
         written,
         width,
         merges,
+        far_merges,
     })
 }
 
 /// An OpenDocument spreadsheet `content.xml` as comma separated records: its cells as shown, or
 /// the values of those that store one apart from what they show when `stored` is set.
 fn ods(xml: &[u8], cancel: Option<&AtomicBool>, stored: bool) -> Result<String> {
+    let mut sheets = ods_sheets(xml, cancel, stored)?;
+    let many = sheets.len() > 1;
+    // Sheets a spreadsheet keeps but never filled in say nothing.
+    sheets.retain(|(_, body)| !body.trim().is_empty());
+    let mut out = String::new();
+    for (name, body) in &sheets {
+        if many {
+            out.push_str(&sheet_heading(name));
+        }
+        out.push_str(body);
+        if many {
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+/// The name of each sheet of an OpenDocument spreadsheet, with its records as [`ods`] has them.
+fn ods_sheets(
+    xml: &[u8],
+    cancel: Option<&AtomicBool>,
+    stored: bool,
+) -> Result<Vec<(String, String)>> {
     let source = String::from_utf8_lossy(xml).into_owned();
     let mut reader = quick_xml::NsReader::from_str(&source);
     reader.config_mut().trim_text(false);
     // `<x/>` is read as a start and an end, so that an element with nothing in it —
     // an empty cell, most of all — is not missed by code that waits for its end.
     reader.config_mut().expand_empty_elements = true;
-    let mut out = String::new();
-    let mut tables = 0usize;
     let mut names: Vec<String> = Vec::new();
     let mut sheets: Vec<String> = Vec::new();
     let mut cells: Vec<String> = Vec::new();
@@ -1805,7 +1892,6 @@ fn ods(xml: &[u8], cancel: Option<&AtomicBool>, stored: bool) -> Result<String> 
                 let (ns, local) = named(&reader, e.name());
                 match (ns.as_deref(), local.as_str()) {
                     (Some(ODF_TABLE), "table") => {
-                        tables += 1;
                         names.push(attribute(e, "name").unwrap_or_default());
                         sheets.push(String::new());
                         blank_rows = 0;
@@ -1901,20 +1987,7 @@ fn ods(xml: &[u8], cancel: Option<&AtomicBool>, stored: bool) -> Result<String> 
             break;
         }
     }
-    for (i, body) in sheets.iter().enumerate() {
-        // Sheets a spreadsheet keeps but never filled in say nothing.
-        if body.trim().is_empty() {
-            continue;
-        }
-        if tables > 1 {
-            out.push_str(&sheet_heading(&names[i]));
-        }
-        out.push_str(body);
-        if tables > 1 {
-            out.push('\n');
-        }
-    }
-    Ok(out)
+    Ok(names.into_iter().zip(sheets).collect())
 }
 
 // ---------- Rich Text Format ----------
@@ -2111,464 +2184,6 @@ fn rtf_control(bytes: &[u8], at: usize) -> (String, Option<i32>, usize) {
         i += 1;
     }
     (word, argument, i)
-}
-
-// ---------- ELF ----------
-
-/// The header, section table and symbols of an ELF file, as lines. Addresses and sizes are
-/// written in full so that two builds of the same program line up line by line, and the symbols
-/// of each symbol table are sorted by name, so that a symbol that moved is one changed line.
-fn elf(path: &Path) -> Result<String> {
-    // A program or a core file can be very large, so only its headers, the table of its
-    // sections, the program's interpreter and its symbol and string tables are read, each at
-    // most `MAX_PART`.
-    let mut file = std::fs::File::open(path)?;
-    let len = file.metadata()?.len();
-    let header = piece(&mut file, 0, 64, len)?;
-    if header.len() < 64 || header[..4] != *b"\x7fELF" {
-        bail!("not an ELF file");
-    }
-    let wide = match header[4] {
-        1 => false,
-        2 => true,
-        other => bail!("unknown ELF class {other}"),
-    };
-    let little = match header[5] {
-        1 => true,
-        2 => false,
-        other => bail!("unknown ELF byte order {other}"),
-    };
-    let (abi, abi_version) = (header[7], header[8]);
-    let number = |bytes: &[u8]| -> u64 {
-        let mut value = 0u64;
-        for (i, b) in bytes.iter().enumerate() {
-            let shift = if little { i } else { bytes.len() - 1 - i } * 8;
-            value |= (*b as u64) << shift;
-        }
-        value
-    };
-    let (shoff_o, shentsize_o, shnum_o) = if wide { (40, 58, 60) } else { (32, 46, 48) };
-    let shoff = number(&header[shoff_o..shoff_o + if wide { 8 } else { 4 }]);
-    let size = number(&header[shentsize_o..shentsize_o + 2]) as usize;
-    let count = number(&header[shnum_o..shnum_o + 2]) as usize;
-    let table = piece(
-        &mut file,
-        shoff,
-        (count.min(MAX_SECTIONS) * size) as u64,
-        len,
-    )?;
-    let pieces = [(0u64, header), (shoff, table)];
-    let at = |offset: usize, size: usize| -> u64 {
-        let found = pieces.iter().find_map(|(start, bytes)| {
-            let from = (offset as u64).checked_sub(*start)? as usize;
-            bytes.get(from..from.checked_add(size)?)
-        });
-        found.map_or(0, number)
-    };
-    let half = |o: usize| at(o, 2);
-    let word = |o: usize| at(o, 4);
-    let addr = |o: usize| if wide { at(o, 8) } else { at(o, 4) };
-
-    let kind = match half(16) {
-        0 => "none".to_string(),
-        1 => "relocatable".to_string(),
-        2 => "executable".to_string(),
-        3 => "shared object".to_string(),
-        4 => "core".to_string(),
-        other => format!("type {other}"),
-    };
-    let machine = machine_name(half(18));
-    let (entry_o, phoff_o) = if wide { (24, 32) } else { (24, 28) };
-    let entry = addr(entry_o);
-    let phoff = addr(phoff_o);
-    let (ehsize_o, phentsize_o, phnum_o, shstrndx_o) = if wide {
-        (52, 54, 56, 62)
-    } else {
-        (40, 42, 44, 50)
-    };
-    let mut out = String::new();
-    out.push_str(&format!(
-        "ELF {} {} {}\n",
-        if wide { "64-bit" } else { "32-bit" },
-        if little {
-            "little-endian"
-        } else {
-            "big-endian"
-        },
-        kind
-    ));
-    out.push_str(&format!("Machine: {machine}\n"));
-    out.push_str(&format!("ABI: {} version {}\n", abi_name(abi), abi_version));
-    out.push_str(&format!("Version: {}\n", word(20)));
-    out.push_str(&format!("Entry point: 0x{entry:016x}\n"));
-    out.push_str(&format!(
-        "Flags: 0x{:08x}\n",
-        word(if wide { 48 } else { 36 })
-    ));
-    out.push_str(&format!("Header size: {}\n", half(ehsize_o)));
-    out.push_str(&format!(
-        "Program headers: {} of {} bytes at 0x{phoff:x}\n",
-        half(phnum_o),
-        half(phentsize_o)
-    ));
-    out.push_str(&format!(
-        "Section headers: {count} of {size} bytes at 0x{shoff:x}\n"
-    ));
-
-    // The program headers: the segments the program is loaded as.
-    let (ph_count, ph_size) = (half(phnum_o) as usize, half(phentsize_o) as usize);
-    let ph_wanted = if wide { 56 } else { 32 };
-    if ph_count > 0 && ph_size >= ph_wanted {
-        let headers = piece(
-            &mut file,
-            phoff,
-            (ph_count.min(MAX_SECTIONS) * ph_size) as u64,
-            len,
-        )?;
-        out.push_str("\nProgram headers:\n");
-        for (i, h) in headers.chunks_exact(ph_size).enumerate() {
-            let read = |o: usize, n: usize| number(&h[o..o + n]);
-            let (kind, flags, offset, vaddr, paddr, filesz, memsz, align) = if wide {
-                (
-                    read(0, 4),
-                    read(4, 4),
-                    read(8, 8),
-                    read(16, 8),
-                    read(24, 8),
-                    read(32, 8),
-                    read(40, 8),
-                    read(48, 8),
-                )
-            } else {
-                (
-                    read(0, 4),
-                    read(24, 4),
-                    read(4, 4),
-                    read(8, 4),
-                    read(12, 4),
-                    read(16, 4),
-                    read(20, 4),
-                    read(28, 4),
-                )
-            };
-            out.push_str(&format!(
-                "[{i:3}] {:<14} off 0x{offset:08x} vaddr 0x{vaddr:016x} paddr 0x{paddr:016x} filesz {filesz:>10} memsz {memsz:>10} align {align:>6} flags {}\n",
-                segment_type(kind),
-                segment_flags(flags),
-            ));
-            // The program that loads a dynamically linked one.
-            if kind == 3 {
-                let path = piece(&mut file, offset, filesz.min(4096), len)?;
-                out.push_str(&format!("      interpreter {}\n", c_string(&path, 0)));
-            }
-        }
-    }
-
-    // The names of the sections are in the section the header points at.
-    let names_index = half(shstrndx_o) as usize;
-    let names_at = (names_index < count && size >= 16)
-        .then(|| {
-            let head = (shoff as usize).checked_add(names_index.checked_mul(size)?)?;
-            let (offset_o, size_o) = if wide { (24, 32) } else { (16, 20) };
-            let start = addr(head.checked_add(offset_o)?);
-            let length = addr(head.checked_add(size_o)?);
-            (start.checked_add(length)? <= len).then_some((start, length))
-        })
-        .flatten();
-    let names = match names_at {
-        Some((start, length)) => piece(&mut file, start, length, len)?,
-        None => Vec::new(),
-    };
-    let name_at = |offset: usize| c_string(&names, offset);
-
-    out.push_str("\nSections:\n");
-    let mut sections = Vec::new();
-    for i in 0..count.min(MAX_SECTIONS) {
-        let Some(head) = (shoff as usize).checked_add(i * size) else {
-            break;
-        };
-        // The table was read as far as the file goes.
-        if pieces[1].1.len() < (i + 1) * size {
-            break;
-        }
-        let (type_o, flags_o, addr_o, offset_o, size_o, link_o, info_o, align_o, entsize_o) =
-            if wide {
-                (4, 8, 16, 24, 32, 40, 44, 48, 56)
-            } else {
-                (4, 8, 12, 16, 20, 24, 28, 32, 36)
-            };
-        let section = Section {
-            name: name_at(word(head) as usize),
-            kind: word(head + type_o),
-            offset: addr(head + offset_o),
-            size: addr(head + size_o),
-            link: word(head + link_o) as usize,
-        };
-        out.push_str(&format!(
-            "[{i:3}] {:<20} {:<14} addr 0x{:016x} off 0x{:08x} size {:>10} align {:>5} entsize {:>4} link {} info {} flags {}\n",
-            section.name,
-            section_type(section.kind),
-            addr(head + addr_o),
-            section.offset,
-            section.size,
-            addr(head + align_o),
-            addr(head + entsize_o),
-            section.link,
-            word(head + info_o),
-            section_flags(addr(head + flags_o)),
-        ));
-        sections.push(section);
-    }
-
-    // The symbols of each symbol table, the full one and the one for dynamic linking.
-    let entry_size = if wide { 24 } else { 16 };
-    // All the symbol tables together are read up to this much, so that a file of many tables
-    // cannot take long to read.
-    let mut budget = 4 * MAX_PART;
-    for (table_index, table) in sections.iter().enumerate() {
-        if !matches!(table.kind, 2 | 11) {
-            continue;
-        }
-        // The text is cut to `MAX_OUTPUT` in the end; nothing past it is worth making.
-        if out.len() > MAX_OUTPUT || budget == 0 {
-            break;
-        }
-        let entries = piece(&mut file, table.offset, table.size.min(budget), len)?;
-        budget -= entries.len() as u64;
-        // The section indexes that do not fit the symbols' 16 bits, in a table of their own.
-        let wide_indexes = match sections
-            .iter()
-            .find(|s| s.kind == 18 && s.link == table_index)
-        {
-            Some(s) => piece(&mut file, s.offset, s.size, len)?,
-            None => Vec::new(),
-        };
-        let strings = match sections.get(table.link).filter(|s| s.kind == 3) {
-            Some(s) => piece(&mut file, s.offset, s.size, len)?,
-            None => Vec::new(),
-        };
-        let mut symbols = Vec::new();
-        let (mut mapping, mut unlisted) = (0usize, 0usize);
-        // The first entry of a table is always empty.
-        for (n, entry) in entries.chunks_exact(entry_size).enumerate().skip(1) {
-            let read = |o: usize, n: usize| number(&entry[o..o + n]);
-            let (value, size, info, other, index) = if wide {
-                (read(8, 8), read(16, 8), entry[4], entry[5], read(6, 2))
-            } else {
-                (read(4, 4), read(8, 4), entry[12], entry[13], read(14, 2))
-            };
-            let name = c_string(&strings, read(0, 4) as usize);
-            // A section's own symbol has no name; the section table already lists it.
-            if name.is_empty() {
-                continue;
-            }
-            // The marks ARM and RISC-V assemblers put where code or data starts (`$x`, `$d`,
-            // `$t.n`, `$xrv32i2p1…`) say nothing of the program and change with every build.
-            if info == 0 && name.starts_with('$') {
-                mapping += 1;
-                continue;
-            }
-            if symbols.len() == MAX_SYMBOLS {
-                unlisted += 1;
-                continue;
-            }
-            let named = |i: u64| {
-                sections
-                    .get(i as usize)
-                    .map_or_else(|| format!("[{i}]"), |s| s.name.clone())
-            };
-            let section = match index {
-                0 => "UND".to_string(),
-                0xfff1 => "ABS".to_string(),
-                0xfff2 => "COMMON".to_string(),
-                // The index is in the table of wide indexes, at the symbol's place.
-                0xffff => wide_indexes
-                    .get(n * 4..n * 4 + 4)
-                    .map_or_else(|| "XINDEX".to_string(), |i| named(number(i))),
-                i @ 0xff00.. => format!("reserved 0x{i:x}"),
-                i => named(i),
-            };
-            symbols.push((name, value, size, info, other, section));
-        }
-        symbols.sort();
-        out.push_str(&format!("\nSymbols in {}: {}\n", table.name, symbols.len()));
-        for (name, value, size, info, other, section) in &symbols {
-            if out.len() > MAX_OUTPUT {
-                break;
-            }
-            out.push_str(&format!(
-                "{name:<32} addr 0x{value:016x} size {size:>8} {:<7} {:<6} {:<9} {section}\n",
-                symbol_type(info & 0xf),
-                symbol_binding(info >> 4),
-                symbol_visibility(other & 0x3),
-            ));
-        }
-        if mapping > 0 {
-            out.push_str(&format!("({mapping} mapping symbols left out)\n"));
-        }
-        if unlisted > 0 {
-            out.push_str(&format!("... {unlisted} more symbols not listed\n"));
-        }
-    }
-    Ok(out)
-}
-
-/// What the symbols of an ELF file need of a section.
-struct Section {
-    name: String,
-    kind: u64,
-    offset: u64,
-    size: u64,
-    link: usize,
-}
-
-/// The text from `offset` in a table of strings, to the zero byte that ends it.
-fn c_string(table: &[u8], offset: usize) -> String {
-    let rest = table.get(offset..).unwrap_or_default();
-    let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
-    String::from_utf8_lossy(&rest[..end]).into_owned()
-}
-
-fn segment_type(value: u64) -> String {
-    match value {
-        0 => "NULL".into(),
-        1 => "LOAD".into(),
-        2 => "DYNAMIC".into(),
-        3 => "INTERP".into(),
-        4 => "NOTE".into(),
-        5 => "SHLIB".into(),
-        6 => "PHDR".into(),
-        7 => "TLS".into(),
-        0x6474e550 => "GNU_EH_FRAME".into(),
-        0x6474e551 => "GNU_STACK".into(),
-        0x6474e552 => "GNU_RELRO".into(),
-        0x6474e553 => "GNU_PROPERTY".into(),
-        0x70000001 => "ARM_EXIDX".into(),
-        0x70000003 => "RISCV_ATTRIBUTES".into(),
-        other => format!("0x{other:x}"),
-    }
-}
-
-/// The flags of a segment as the letters `readelf` uses: read, write, execute.
-fn segment_flags(value: u64) -> String {
-    [(4, 'R'), (2, 'W'), (1, 'E')]
-        .iter()
-        .map(|&(bit, letter)| if value & bit != 0 { letter } else { '-' })
-        .collect()
-}
-
-fn symbol_type(value: u8) -> String {
-    match value {
-        0 => "NOTYPE".into(),
-        1 => "OBJECT".into(),
-        2 => "FUNC".into(),
-        3 => "SECTION".into(),
-        4 => "FILE".into(),
-        5 => "COMMON".into(),
-        6 => "TLS".into(),
-        10 => "IFUNC".into(),
-        other => format!("type{other}"),
-    }
-}
-
-fn symbol_binding(value: u8) -> String {
-    match value {
-        0 => "LOCAL".into(),
-        1 => "GLOBAL".into(),
-        2 => "WEAK".into(),
-        10 => "UNIQUE".into(),
-        other => format!("bind{other}"),
-    }
-}
-
-fn symbol_visibility(value: u8) -> &'static str {
-    match value {
-        1 => "INTERNAL",
-        2 => "HIDDEN",
-        3 => "PROTECTED",
-        _ => "DEFAULT",
-    }
-}
-
-fn machine_name(value: u64) -> String {
-    match value {
-        0 => "none".into(),
-        3 => "x86".into(),
-        8 => "MIPS".into(),
-        20 => "PowerPC".into(),
-        21 => "PowerPC 64-bit".into(),
-        22 => "S/390".into(),
-        40 => "ARM".into(),
-        42 => "SuperH".into(),
-        43 => "SPARC v9".into(),
-        50 => "IA-64".into(),
-        62 => "x86-64".into(),
-        183 => "AArch64".into(),
-        243 => "RISC-V".into(),
-        other => format!("machine {other}"),
-    }
-}
-
-fn abi_name(value: u8) -> String {
-    match value {
-        0 => "System V".into(),
-        1 => "HP-UX".into(),
-        2 => "NetBSD".into(),
-        3 => "Linux".into(),
-        6 => "Solaris".into(),
-        9 => "FreeBSD".into(),
-        12 => "OpenBSD".into(),
-        other => format!("ABI {other}"),
-    }
-}
-
-fn section_type(value: u64) -> String {
-    match value {
-        0 => "NULL".into(),
-        1 => "PROGBITS".into(),
-        2 => "SYMTAB".into(),
-        3 => "STRTAB".into(),
-        4 => "RELA".into(),
-        5 => "HASH".into(),
-        6 => "DYNAMIC".into(),
-        7 => "NOTE".into(),
-        8 => "NOBITS".into(),
-        9 => "REL".into(),
-        11 => "DYNSYM".into(),
-        14 => "INIT_ARRAY".into(),
-        15 => "FINI_ARRAY".into(),
-        16 => "PREINIT_ARRAY".into(),
-        17 => "GROUP".into(),
-        18 => "SYMTAB_SHNDX".into(),
-        0x6ffffff6 => "GNU_HASH".into(),
-        0x6ffffffe => "GNU_VERNEED".into(),
-        0x6fffffff => "GNU_VERSYM".into(),
-        other => format!("0x{other:x}"),
-    }
-}
-
-/// The flags of a section as the letters `readelf` uses.
-fn section_flags(value: u64) -> String {
-    let mut out = String::new();
-    for (bit, letter) in [
-        (0x1, 'W'),
-        (0x2, 'A'),
-        (0x4, 'X'),
-        (0x10, 'M'),
-        (0x20, 'S'),
-        (0x40, 'I'),
-        (0x80, 'L'),
-        (0x200, 'G'),
-        (0x400, 'T'),
-    ] {
-        if value & bit != 0 {
-            out.push(letter);
-        }
-    }
-    if out.is_empty() {
-        out.push('-');
-    }
-    out
 }
 
 #[cfg(test)]
@@ -3489,7 +3104,7 @@ break</t></is></c></row>"#;
         let distant = sheet(
             unreachable.as_bytes(),
             &[],
-            None,
+            Values::Stored,
             0,
             MAX_MERGE_PADDING_ROWS,
             None,
@@ -3868,6 +3483,7 @@ break</t></is></c></row>"#;
 
     #[test]
     fn segment_flags_are_always_three_letters() {
+        use super::elf::segment_flags;
         assert_eq!(segment_flags(0), "---");
         assert_eq!(segment_flags(2), "-W-");
         assert_eq!(segment_flags(5), "R-E");

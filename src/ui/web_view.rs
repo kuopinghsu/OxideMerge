@@ -54,6 +54,8 @@ pub struct WebView {
     /// Whether the pages open at their first difference (or the last) once loaded, when
     /// stepped to from another file.
     pub land: Option<bool>,
+    /// The sides that are not to be edited when the files are compared as another kind.
+    pub read_only: Vec<bool>,
 }
 
 impl Drop for WebView {
@@ -110,6 +112,7 @@ impl WebView {
             error: None,
             note: String::new(),
             land: None,
+            read_only: Vec::new(),
         };
         if !v.is_local() {
             v.mode = cfg.web_mode;

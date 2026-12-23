@@ -68,6 +68,10 @@ pub enum Icon {
     Colors,
     Export,
     Sidebar,
+    /// A list with indented lines: the Outline.
+    Outline,
+    /// A lens over a line: what is told of one difference.
+    Inspector,
     Inline,
     /// The file compare docked below the folder list.
     BottomPane,
@@ -94,7 +98,7 @@ pub enum Icon {
 
 #[cfg(test)]
 impl Icon {
-    pub const ALL: [Icon; 68] = [
+    pub const ALL: [Icon; 70] = [
         Icon::First,
         Icon::Prev,
         Icon::Next,
@@ -152,6 +156,8 @@ impl Icon {
         Icon::Colors,
         Icon::Export,
         Icon::Sidebar,
+        Icon::Outline,
+        Icon::Inspector,
         Icon::Inline,
         Icon::BottomPane,
         Icon::RowsCompact,
@@ -614,6 +620,21 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             // The drawer opens on the right.
             g.rounded(3.0, 4.0, 18.0, 16.0, 2.0);
             g.line(&[(15.0, 4.0), (15.0, 20.0)]);
+        }
+        Icon::Outline => {
+            g.line(&[(4.0, 6.0), (4.5, 6.0)]);
+            g.line(&[(8.0, 6.0), (20.0, 6.0)]);
+            g.line(&[(8.0, 12.0), (8.5, 12.0)]);
+            g.line(&[(12.0, 12.0), (20.0, 12.0)]);
+            g.line(&[(8.0, 18.0), (8.5, 18.0)]);
+            g.line(&[(12.0, 18.0), (20.0, 18.0)]);
+        }
+        Icon::Inspector => {
+            g.line(&[(3.0, 5.0), (14.0, 5.0)]);
+            g.line(&[(3.0, 10.0), (7.0, 10.0)]);
+            g.line(&[(3.0, 15.0), (7.0, 15.0)]);
+            g.circle(14.5, 13.0, 4.5);
+            g.line(&[(17.8, 16.3), (21.0, 19.5)]);
         }
         Icon::BottomPane => {
             // The file compare opens below the list.

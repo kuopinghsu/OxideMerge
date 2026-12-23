@@ -9,6 +9,7 @@ use crate::core::conflict;
 use crate::core::diff::{DiffAlgorithm, DiffOptions, InlineMode, WhitespaceMode};
 use crate::core::filter::{self, FileFilter, FltFilter, FLT_PREFIX};
 use crate::core::folder::CompareMethod;
+use crate::core::large_file;
 use crate::core::patch::{self, PatchStyle};
 use crate::core::project::{self, Project};
 use crate::core::recovery;
@@ -28,8 +29,10 @@ use crate::ui::diffs_view::DiffsView;
 use crate::ui::file_dialog::Ask;
 use crate::ui::folder_view::{FolderAction, FolderView};
 use crate::ui::image_view::ImageView;
+use crate::ui::large_view::LargeView;
+use crate::ui::outline_panel::{self, Navigable};
 use crate::ui::palette::{Entry as PaletteEntry, Outcome as PaletteOutcome, Palette};
-use crate::ui::text_view::TextView;
+use crate::ui::text_view::{TextView, ViewMode};
 use crate::ui::theme_editor::ThemeEditor;
 use crate::ui::theme_file::{CustomTheme, Imported};
 use crate::ui::theme_import;
@@ -50,6 +53,10 @@ pub struct OpenRequest {
     pub filter: Option<String>,
     pub method: Option<CompareMethod>,
     pub output: Option<PathBuf>,
+    /// The result of a three-way merge without an [`Self::output`] is saved over the base, once
+    /// that is confirmed, whatever the options say: the command line's way, and that of the
+    /// files of a folder merge.
+    pub over_base: bool,
     /// Not added to the recent comparisons (opened from a folder compare, or a restored session).
     pub skip_recent: bool,
     /// Added to the recent comparisons as this instead of the paths, which are temporary
@@ -70,13 +77,19 @@ pub struct OpenRequest {
     /// there when the call returns: for callers that go on to use it (a restored session or
     /// recovery snapshot, which put state back into the tab).
     pub wait: bool,
+    /// Holds the files even when they are so large that they would be compared in parts.
+    pub whole: bool,
 }
 
+// Each tab has one, which stays where it is: the room a small view leaves unused is no loss.
+#[allow(clippy::large_enum_variant)]
 pub enum Content {
     Folder(FolderView),
     RemoteFolder(Box<super::remote_folder::RemoteFolder>),
     Text(TextView),
     Binary(BinaryView),
+    /// Two files compared in parts, as they are too large to hold.
+    Large(Box<LargeView>),
     Image(ImageView),
     Web(WebView),
     Diffs(DiffsView),
@@ -108,6 +121,7 @@ impl Content {
             Content::RemoteFolder(v) => v.status_line(),
             Content::Text(v) => v.status_line(),
             Content::Binary(v) => v.status_line(),
+            Content::Large(v) => v.status_line(),
             Content::Image(v) => v.status_line(),
             Content::Web(v) => v.status_line(v.inner.as_deref().map(Content::status_line)),
             Content::Diffs(v) => v.status_line(),
@@ -131,6 +145,7 @@ impl Content {
             Content::RemoteFolder(_) => None,
             Content::Text(v) => Some(v.outcome()),
             Content::Binary(v) => Some(v.outcome()),
+            Content::Large(v) => v.outcome(),
             Content::Image(v) => Some(v.outcome()),
             Content::Web(v) => v.outcome(v.inner.as_deref().and_then(Content::outcome)),
             Content::Diffs(v) => Some(v.outcome()),
@@ -144,6 +159,7 @@ impl Content {
             Content::Folder(v) => v.release_recomputable_caches(),
             Content::Text(v) => v.release_recomputable_caches(),
             Content::Binary(v) => v.release_recomputable_caches(),
+            Content::Large(v) => v.release_recomputable_caches(),
             Content::Image(v) => v.release_recomputable_caches(),
             Content::Web(v) => {
                 if let Some(inner) = v.inner.as_mut() {
@@ -196,6 +212,8 @@ pub struct Tab {
     /// With `recent` of two revisions: the commits they resolved to, kept by a project or a
     /// workspace saved from this tab so it compares the very same again.
     pins: [Option<String>; 2],
+    /// The Outline and the Change inspector beside it.
+    panels: outline_panel::Panels,
 }
 
 /// A tab's side backed by a file or folder fetched over SFTP or FTP: enough to write it back
@@ -448,6 +466,16 @@ impl Tab {
                 proj.kind = Some(kind_name(FileKind::Binary).into());
                 proj.read_only = v.read_only.clone();
             }
+            Content::Large(v) => {
+                let kind = if v.is_binary() {
+                    FileKind::Binary
+                } else {
+                    FileKind::Text
+                };
+                proj.kind = Some(kind_name(kind).into());
+                proj.rules = v.rules.clone();
+                proj.read_only = v.read_only.clone();
+            }
             Content::Image(v) => {
                 proj.kind = Some(kind_name(FileKind::Image).into());
                 proj.descriptions = v.descriptions.clone();
@@ -455,7 +483,7 @@ impl Tab {
             }
             Content::Web(v) => {
                 proj.kind = Some(kind_name(FileKind::Web).into());
-                proj.read_only = vec![true; v.urls.len()];
+                proj.read_only = v.read_only.clone();
             }
             Content::Diffs(_) | Content::RemoteFolder(_) => return None,
         }
@@ -507,6 +535,7 @@ impl Tab {
             Content::RemoteFolder(v) => v.title(),
             Content::Text(v) => v.title(),
             Content::Binary(v) => v.title(),
+            Content::Large(v) => v.title(),
             Content::Image(v) => v.title(),
             Content::Web(v) => v.title(),
             Content::Diffs(v) => v.title(),
@@ -518,6 +547,8 @@ impl Tab {
             Content::Folder(_) | Content::RemoteFolder(_) => Icon::Folder,
             Content::Text(_) => Icon::Text,
             Content::Binary(_) => Icon::Binary,
+            Content::Large(v) if v.is_binary() => Icon::Binary,
+            Content::Large(_) => Icon::Text,
             Content::Image(_) => Icon::Image,
             Content::Web(_) => Icon::Globe,
             Content::Diffs(_) => Icon::Compare,
@@ -530,7 +561,7 @@ impl Tab {
         }
         match &self.content {
             Content::Folder(v) => v.has_archive_changes() || v.has_remote_changes(),
-            Content::Web(_) | Content::RemoteFolder(_) => false,
+            Content::Web(_) | Content::RemoteFolder(_) | Content::Large(_) => false,
             Content::Text(v) => v.is_modified(),
             Content::Binary(v) => v.is_modified(),
             Content::Image(v) => v.is_modified(),
@@ -551,17 +582,68 @@ impl Tab {
                 errors if errors.is_empty() => Ok(()),
                 errors => anyhow::bail!("{}", errors.join("\n")),
             },
-            Content::Web(_) | Content::RemoteFolder(_) => Ok(()),
+            Content::Web(_) | Content::RemoteFolder(_) | Content::Large(_) => Ok(()),
             // Same path as Ctrl+S: merge overwrite / draft confirms are not skipped.
             Content::Text(v) => {
                 v.save_command()?;
-                anyhow::ensure!(!v.merge_confirm_pending(), "{}", tr("merge.confirm_needed"));
+                let asks = v.merge_confirm_pending() || v.result_unsaved();
+                anyhow::ensure!(!asks, "{}", tr("merge.confirm_needed"));
                 Ok(())
             }
-            Content::Binary(v) => v.save(),
-            Content::Image(v) => v.save(),
+            Content::Binary(v) => {
+                v.save()?;
+                anyhow::ensure!(!v.result_unsaved(), "{}", tr("merge.confirm_needed"));
+                Ok(())
+            }
+            Content::Image(v) => {
+                v.save()?;
+                anyhow::ensure!(!v.result_unsaved(), "{}", tr("merge.confirm_needed"));
+                Ok(())
+            }
             Content::Diffs(v) => v.save_modified(),
         }
+    }
+}
+
+impl Content {
+    /// The view the Outline and the Change inspector are about, with the name their layout is
+    /// kept under; nothing for one with no differences of its own.
+    fn navigable(&mut self) -> Option<(&'static str, &mut dyn Navigable)> {
+        let kind = self.panel_kind()?;
+        let nav: &mut dyn Navigable = match self {
+            Content::Text(v) => v,
+            Content::Binary(v) => v,
+            Content::Large(v) => &mut **v,
+            Content::Image(v) => v,
+            Content::Folder(v) => v,
+            Content::Diffs(v) => v,
+            Content::Web(v) => match (&mut v.formatted, &mut v.inner) {
+                (Some(pages), _) => pages,
+                (_, Some(inner)) => return inner.navigable(),
+                _ => return None,
+            },
+            Content::RemoteFolder(_) => return None,
+        };
+        Some((kind, nav))
+    }
+
+    /// The kind of [`Self::navigable`].
+    fn panel_kind(&self) -> Option<&'static str> {
+        Some(match self {
+            Content::Text(v) => match v.view_mode() {
+                ViewMode::Text | ViewMode::Formatted => "text",
+                ViewMode::Table => "table",
+                ViewMode::Semantic | ViewMode::Tree => "structure",
+            },
+            Content::Binary(_) => "binary",
+            Content::Large(_) => "large",
+            Content::Image(_) => "image",
+            Content::Folder(_) => "folder",
+            Content::Diffs(_) => "differences",
+            Content::Web(v) if v.formatted.is_some() => "text",
+            Content::Web(v) => return v.inner.as_ref()?.panel_kind(),
+            Content::RemoteFolder(_) => return None,
+        })
     }
 }
 
@@ -583,6 +665,10 @@ fn content_ui(
             None
         }
         Content::Binary(v) => {
+            v.ui(ui, cfg, colors);
+            None
+        }
+        Content::Large(v) => {
             v.ui(ui, cfg, colors);
             None
         }
@@ -1083,12 +1169,14 @@ const OPT_INDEX: &[(OptTab, &str)] = &[
     (OptTab::General, "view.location_pane"),
     (OptTab::General, "view.whitespace"),
     (OptTab::General, "view.syntax"),
+    (OptTab::General, "opt.large_files"),
     (OptTab::General, "opt.high_contrast"),
     (OptTab::General, "opt.reduce_motion"),
     (OptTab::General, "opt.compact"),
     (OptTab::General, "cmd.collapse_unchanged"),
     (OptTab::General, "cmd.word_wrap"),
     (OptTab::General, "opt.backup_on_save"),
+    (OptTab::General, "opt.merge_over_base"),
     (OptTab::General, "opt.recycle_bin"),
     (OptTab::General, "opt.confirm_ops"),
     (OptTab::General, "opt.restore_session"),
@@ -1734,6 +1822,7 @@ const OPT_SEARCH_EXTRA: &[(&str, &str)] = &[
     ("opt.ignore_eol", "opt.ignore_eol"),
     ("opt.extract_documents", "opt.extract_documents_hint"),
     ("opt.highlight_limit", "opt.highlight_limit_tip"),
+    ("opt.large_files", "opt.large_files_hint"),
     ("opt.recovery", "opt.recovery_tip"),
     ("opt.recovery_keep", "opt.recovery_keep_tip"),
     ("opt.open_diff_tabs_limit", "opt.open_diff_tabs_limit_tip"),
@@ -1911,8 +2000,9 @@ impl RuleEdit {
             .filter(|(_, end)| !end.is_empty())
             .map(|(start, end)| rules::Block { start, end })
             .collect();
-        // Keep optional compare options from the file; the text editor does not edit them.
+        // The editor does not edit these: they stay as the file has them.
         set.compare = self.original.as_ref().and_then(|o| o.compare.clone());
+        set.semantic = self.original.as_ref().and_then(|o| o.semantic.clone());
         set
     }
 }
@@ -3758,6 +3848,8 @@ struct PendingOpen {
     /// gone by then, and handed to the tab.
     temps: Vec<std::sync::Arc<tempfile::TempDir>>,
     remote: Vec<Option<RemoteFile>>,
+    /// The revision one of the temporary copies is of, as the tab keeps it.
+    revision: Option<(PathBuf, String)>,
     /// Opened from a folder compare: where it came from, given to its tab once it opens.
     from_folder: Option<FromFolder>,
 }
@@ -4328,6 +4420,8 @@ struct Screenshot {
     /// Frames spent trying the current step after the window was ready. Separate from
     /// [`Self::frames`] so a long first load or dock preview does not burn the step timeout.
     tried: u32,
+    /// When the first of those frames was.
+    trying_since: f64,
     /// Set once the picture is asked for; true when it has been saved.
     taken: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -4625,6 +4719,7 @@ enum ViewKind {
     Empty,
     Text,
     Binary,
+    Large,
     Image,
     Folder,
     RemoteFolder,
@@ -4651,6 +4746,9 @@ struct Menus {
     /// Sides of a text or folder compare (0 otherwise).
     sides: usize,
     can_take_both: bool,
+    /// The view of the text compare steps through changes of its own, so there is no current
+    /// difference of the text to copy.
+    own_changes: bool,
     /// The text compare shows the inline view, which edits no text (differences still copy).
     inline_view: bool,
     /// Whether another view is shown in place of a text compare's lines.
@@ -4678,6 +4776,12 @@ struct Menus {
     tabs: usize,
     /// How many of `tabs` are not pinned, for *Close all*.
     unpinned_tabs: usize,
+    /// The tab has differences for the Outline and the Change inspector.
+    panels: bool,
+    /// Which of the two are open beside it.
+    layout: Option<crate::config::PanelLayout>,
+    /// The file or folder compared is part of a review.
+    reviewed: bool,
     /// Focus mode is on, so it can be left from a view that cannot enter it.
     focus_diff: bool,
     picked: Option<Cmd>,
@@ -4701,7 +4805,7 @@ impl Menus {
     /// Whether `c` does something for the active tab, matching what [`App::run`] handles.
     fn enabled(&self, c: Cmd) -> bool {
         use Cmd::*;
-        use ViewKind::{Binary, Diffs, Folder, Image, RemoteFolder, Text, Web};
+        use ViewKind::{Binary, Diffs, Folder, Image, Large, RemoteFolder, Text, Web};
         match (c, self.view) {
             (
                 CopyRight | CopyLeft | CopyAllRight | CopyAllLeft | AutoMerge | TakeBoth(_) | Undo
@@ -4709,6 +4813,7 @@ impl Menus {
                 | ClearSyncPoints,
                 Text,
             ) if self.compare_only => false,
+            (CopyRight | CopyLeft, Text) if self.own_changes => false,
             (ShowView(mode), Text) => self.views.contains(&mode),
             (SaveAs(p), _) => p < self.panes,
             (TakeBoth(_), _) => self.can_take_both,
@@ -4717,15 +4822,23 @@ impl Menus {
             (RunJob, _) => true,
             (Refresh, _) if self.web => true,
             (NextTab | PrevTab, _) => self.tabs > 1,
-            (SwitchTabs, _) => true,
-            (FocusDiff, Text | Binary | Image | Folder | Diffs) => true,
+            (SwitchTabs | ResetPanels, _) => true,
+            (ToggleOutline | ToggleInspector | ExplainDifference, _) => self.panels,
+            (ReviewComment, Text | Folder) => self.reviewed,
+            (FocusDiff, Text | Binary | Image | Folder | Diffs | Large) => true,
+            (
+                NextDiff | PrevDiff | FirstDiff | LastDiff | Find | FindNext | FindPrev | GotoLine
+                | Refresh | HtmlReport,
+                Large,
+            ) => true,
+            (Patch, Large) => self.sides == 2,
             // Already in focus mode: allow leaving it from a view that cannot enter it.
             (FocusDiff, _) => self.focus_diff,
             (CloseTab, _) => self.tabs > 0 && !self.showing_start,
             (SaveAll, _) => self.tabs > 0,
             // Close all leaves the pinned tabs open.
             (CloseAllTabs, _) => self.unpinned_tabs > 0,
-            (CompareAs(_), Text | Binary | Image | Web) => self.has_source,
+            (CompareAs(_), Text | Binary | Image | Web | Large) => self.has_source,
             (
                 Save | Undo | NextDiff | PrevDiff | FirstDiff | LastDiff | CopyRight | CopyLeft,
                 Text | Binary | Image,
@@ -5858,6 +5971,8 @@ fn tab_kind_label(content: &Content) -> String {
         Content::Folder(_) | Content::RemoteFolder(_) => tr("opt.tab_folder").into(),
         Content::Text(_) => tr("kind.text").into(),
         Content::Binary(_) => tr("kind.binary").into(),
+        Content::Large(v) if v.is_binary() => tr("kind.binary").into(),
+        Content::Large(_) => tr("kind.text").into(),
         Content::Image(_) => tr("kind.image").into(),
         Content::Web(_) => tr("kind.web").into(),
         Content::Diffs(_) => tr("cmd.all_diffs").into(),
@@ -6392,7 +6507,8 @@ fn tab_read_only_flags(tab: &Tab) -> Vec<bool> {
         Content::Text(v) => v.panes.iter().map(|p| p.doc.read_only).collect(),
         Content::Binary(v) => v.read_only.clone(),
         Content::Image(v) => v.read_only.clone(),
-        Content::Web(v) => vec![true; v.urls.len()],
+        Content::Web(v) => v.read_only.clone(),
+        Content::Large(v) => v.read_only.clone(),
         Content::Diffs(_) | Content::RemoteFolder(_) => Vec::new(),
     }
 }
@@ -7326,6 +7442,7 @@ impl OxideMergeApp {
                     started: std::time::Instant::now(),
                     frames: 0,
                     tried: 0,
+                    trying_since: 0.0,
                     taken: None,
                 }),
             screenshot_closing: None,
@@ -7608,12 +7725,14 @@ impl OxideMergeApp {
                 Content::Folder(_) => None,
                 Content::Text(_) => Some("text"),
                 Content::Binary(_) => Some("binary"),
+                Content::Large(v) => Some(if v.is_binary() { "binary" } else { "text" }),
                 Content::Image(_) => Some("image"),
                 Content::Web(_) => Some("web"),
                 Content::Diffs(_) | Content::RemoteFolder(_) => return None,
             };
             let rules = match &t.content {
                 Content::Text(v) => v.rules.clone(),
+                Content::Large(v) => v.rules.clone(),
                 Content::Folder(v) => Some(v.rules.clone()).filter(|r| *r != self.cfg.rules),
                 _ => None,
             };
@@ -7659,7 +7778,7 @@ impl OxideMergeApp {
                         ViewMode::Semantic => Some("semantic".into()),
                         ViewMode::Tree => Some("tree".into()),
                     };
-                    recovered.resolved_conflicts = v.resolved_conflict_blocks();
+                    recovered.decided_conflicts = v.decided_conflicts();
                     recovered.unsaved = v
                         .panes
                         .iter()
@@ -7928,8 +8047,8 @@ impl OxideMergeApp {
                     if !r.expanded_folds.is_empty() {
                         v.restore_expanded_folds(&r.expanded_folds);
                     }
-                    for &b in &r.resolved_conflicts {
-                        v.restore_resolved(b);
+                    if !r.decided_conflicts.is_empty() {
+                        v.restore_decided(&r.decided_conflicts);
                     }
                     if let Some(mode) = r.view.as_deref() {
                         use crate::ui::text_view::ViewMode;
@@ -8285,7 +8404,7 @@ impl OxideMergeApp {
     /// Saves the open tabs as a named workspace (see [`Config::workspaces`]): a workspace of
     /// the same name, told apart regardless of case, is replaced (the dialog asked first),
     /// otherwise a new one is added. Nothing is saved when no open tab can be.
-    fn save_workspace(&mut self, name: String) {
+    fn save_workspace(&mut self, name: String, ctx: &egui::Context) {
         let tabs = self.session_tabs();
         if tabs.is_empty() {
             self.error(tr("msg.workspace_nothing"));
@@ -8298,9 +8417,16 @@ impl OxideMergeApp {
             &[("name", name.clone()), ("n", n.to_string())],
         );
         self.workspace_name = Some(name.clone());
+        let panels = self.cfg.panels.iter();
+        let panels = panels
+            .map(|(kind, l)| (kind.clone(), outline_panel::with_sizes(ctx, kind, l)))
+            .collect();
         match self.cfg.workspaces.iter_mut().find(|w| w.is_named(&name)) {
-            Some(w) => *w = Workspace { name, tabs },
-            None => self.cfg.workspaces.push(Workspace { name, tabs }),
+            Some(w) => *w = Workspace { name, tabs, panels },
+            None => {
+                let new = Workspace { name, tabs, panels };
+                self.cfg.workspaces.push(new);
+            }
         }
         if left_out > 0 {
             msg.push(' ');
@@ -8315,7 +8441,7 @@ impl OxideMergeApp {
     /// Opens every tab of the workspace at `idx` of [`Config::workspaces`], alongside whatever
     /// is open already, and focuses its last tab. Tabs that could not be reopened are counted
     /// in a message.
-    fn open_workspace(&mut self, idx: usize) {
+    fn open_workspace(&mut self, idx: usize, ctx: &egui::Context) {
         let Some(tabs) = self.cfg.workspaces.get(idx).map(|w| w.tabs.clone()) else {
             return;
         };
@@ -8324,6 +8450,13 @@ impl OxideMergeApp {
         // Named after it only once some of it opened, including revision tabs still capturing.
         if failed < tabs.len() {
             self.workspace_name = self.cfg.workspaces.get(idx).map(|w| w.name.clone());
+            // A workspace saved before there were panels leaves them as they are.
+            let panels = self.cfg.workspaces.get(idx).map(|w| w.panels.clone());
+            for (kind, mut layout) in panels.unwrap_or_default() {
+                outline_panel::restore_sizes(ctx, &kind, Some(&layout));
+                layout.sizes = Default::default();
+                self.cfg.panels.insert(kind, layout);
+            }
         }
         if let Some(a) = active {
             self.active = a;
@@ -8870,7 +9003,9 @@ impl OxideMergeApp {
                 .iter()
                 .map(|p| web::location(p))
                 .collect::<anyhow::Result<Vec<_>>>()?;
-            self.push_tab(Content::Web(WebView::new(urls, &self.cfg)), paths);
+            let mut view = WebView::new(urls, &self.cfg);
+            view.read_only = req.read_only.clone();
+            self.push_tab(Content::Web(view), paths);
             return Ok(());
         }
         // a folder compared with a file: use the same file name inside the folder
@@ -9002,6 +9137,15 @@ impl OxideMergeApp {
                 FileKind::Text
             }
         });
+        if self.opens_in_parts(&req, &paths, &missing, kind) {
+            let binary = kind == FileKind::Binary;
+            let config = self.content_config();
+            let mut view = LargeView::open(paths, binary, req.rules.clone(), &config)?;
+            view.read_only = req.read_only.clone();
+            self.push_tab(Content::Large(Box::new(view)), source);
+            self.tabs.last_mut().unwrap().descriptions = req.descriptions.clone();
+            return Ok(());
+        }
         let content = match kind {
             FileKind::Text => {
                 let mut docs = Vec::new();
@@ -9033,6 +9177,9 @@ impl OxideMergeApp {
                 if paths.len() == 3 {
                     // The files merged from, the base too when the result goes elsewhere.
                     v.set_merge_sources(&paths);
+                    if self.result_apart(&req, &paths) {
+                        v.keep_base();
+                    }
                 }
                 if req.output.is_some() {
                     v.merge_output = true;
@@ -9052,7 +9199,9 @@ impl OxideMergeApp {
                 Content::Text(v)
             }
             FileKind::Binary => {
+                let ask_result = self.result_apart(&req, &paths);
                 let mut v = BinaryView::load(paths)?;
+                v.ask_result = ask_result;
                 if let Some(out) = &req.output {
                     let target = if v.paths.len() == 3 {
                         1
@@ -9085,7 +9234,9 @@ impl OxideMergeApp {
                 if missing.iter().any(|&m| m) {
                     anyhow::bail!("{}", tr("msg.image_missing"));
                 }
+                let ask_result = self.result_apart(&req, &paths);
                 let mut v = ImageView::load(paths, &self.cfg)?;
+                v.ask_result = ask_result;
                 if let Some(out) = &req.output {
                     v.redirect_output(out);
                 }
@@ -10291,6 +10442,95 @@ impl OxideMergeApp {
         }
     }
 
+    /// Whether `paths` are compared in parts: two files too large to hold (or any two, as the
+    /// options say), of which nothing is asked that needs them whole.
+    fn opens_in_parts(
+        &self,
+        req: &OpenRequest,
+        paths: &[PathBuf],
+        missing: &[bool],
+        kind: FileKind,
+    ) -> bool {
+        let options = self.cfg.comparison_options();
+        let is_binary = kind == FileKind::Binary;
+        let converted = |p: &PathBuf| unpacker::find(&options, p).is_some();
+        let whole = req.whole
+            || req.output.is_some()
+            || req.table.is_some()
+            || req.snapshot_options.is_some()
+            || missing.contains(&true);
+        !whole
+            && (is_binary || kind == FileKind::Text && !paths.iter().any(converted))
+            && large_file::wanted(self.cfg.large_files, paths, is_binary)
+    }
+
+    /// Opens what the view of large files asked for: a part of them, or all of them held.
+    fn open_from_large(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let Content::Large(view) = &mut tab.content else {
+            return;
+        };
+        let kind = match view.is_binary() {
+            true => FileKind::Binary,
+            false => FileKind::Text,
+        };
+        let mut request = OpenRequest {
+            kind: Some(kind),
+            whole: true,
+            rules: view.rules.clone(),
+            ..Default::default()
+        };
+        if let Some(part) = view.open_part.take() {
+            request.paths = part.paths;
+            request.descriptions = part.descriptions.into_iter().map(Some).collect();
+            request.read_only = vec![true; 2];
+            request.skip_recent = true;
+            request.wait = true;
+            let count = self.tabs.len();
+            self.open(request);
+            if self.tabs.len() > count {
+                let temp = std::sync::Arc::new(part.temp);
+                self.tabs.last_mut().unwrap().temps.push(temp);
+            }
+        } else if std::mem::take(&mut view.open_whole) {
+            self.open_same_files(request);
+        }
+    }
+
+    /// Opens the files of the active tab as `request` says, in a tab of their own. That tab
+    /// shows the same staged copies: it keeps them, writes a remote side back to its server,
+    /// leaves alone what may not be edited here, and is of the same revisions.
+    fn open_same_files(&mut self, mut request: OpenRequest) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        request.paths = tab.source.clone();
+        request.descriptions = tab.descriptions.clone();
+        request.read_only = match &tab.content {
+            // Text read out of a document cannot be edited, but the document can.
+            Content::Text(v) => {
+                let locked = |doc: &TextDoc| doc.read_only && !doc.compare_only;
+                v.panes.iter().map(|p| locked(&p.doc)).collect()
+            }
+            _ => tab_read_only_flags(tab),
+        };
+        request.recent = tab.recent.clone();
+        request.pins = tab.pins.clone();
+        // The base of a merge of folders, or of files of a server, is where the result goes. A
+        // name for it asked for here would lead into the folder of the temporary copies.
+        request.over_base |= tab.origin.is_some()
+            || tab.folder_item.is_some()
+            || tab.remote.iter().any(Option::is_some)
+            || tab.source.iter().any(|p| self.is_staged(p));
+        let (temps, remote) = (tab.temps.clone(), tab.remote.clone());
+        let revision = tab.revision.clone();
+        let before = (self.tabs.len(), self.opening.len());
+        self.open(request);
+        self.give_staged(before, temps, remote, revision);
+    }
+
     /// Whether a text comparison of `paths` opens on another thread: plain files (no unpacker,
     /// none missing, no compare rules, table matching, output file or frozen options) that are
     /// together at least [`Self::background_open_bytes`], unless the caller waits for the tab.
@@ -10312,6 +10552,16 @@ impl OxideMergeApp {
         plain && size >= self.background_open_bytes
     }
 
+    /// Whether the result of the merge of the three `paths` goes to a file of its own, which its
+    /// first save asks for. Not for a file of a server: its copy here is written back there.
+    fn result_apart(&self, req: &OpenRequest, paths: &[PathBuf]) -> bool {
+        paths.len() == 3
+            && req.output.is_none()
+            && !req.over_base
+            && !self.cfg.merge_over_base
+            && !(self.pending_remote.iter()).any(|p| paths.contains(&p.local))
+    }
+
     /// Loads and compares `paths` on another thread; [`Self::opening_progress`] shows it with a
     /// *Cancel* button and opens its tab when it is done. Cancelling stops the reading and the
     /// comparison at their next check, within a fraction of a second, and drops what they made.
@@ -10326,6 +10576,7 @@ impl OxideMergeApp {
         let (stop, cfg) = (cancel.clone(), self.cfg.clone());
         let read_only = req.read_only.clone();
         let descriptions = req.descriptions.clone();
+        let apart = self.result_apart(req, &paths);
         let names = paths
             .iter()
             .map(|p| {
@@ -10352,7 +10603,11 @@ impl OxideMergeApp {
                     docs.push(d);
                     crate::core::cancel::check();
                 }
-                Ok(Made::Text(Box::new(TextView::new(docs, &cfg))))
+                let mut view = TextView::new(docs, &cfg);
+                if apart {
+                    view.keep_base();
+                }
+                Ok(Made::Text(Box::new(view)))
             });
             let _ = tx.send(made);
         });
@@ -10371,6 +10626,7 @@ impl OxideMergeApp {
             archives: None,
             temps,
             remote,
+            revision: None,
             from_folder: None,
         });
     }
@@ -10423,6 +10679,7 @@ impl OxideMergeApp {
             archives: Some(retry),
             temps: Vec::new(),
             remote: Vec::new(),
+            revision: None,
             from_folder: None,
         });
     }
@@ -10434,16 +10691,20 @@ impl OxideMergeApp {
         (tabs, opening): (usize, usize),
         temps: Vec<std::sync::Arc<tempfile::TempDir>>,
         remote: Vec<Option<RemoteFile>>,
+        revision: Option<(PathBuf, String)>,
     ) {
-        let (to_temps, to_remote) = if self.tabs.len() > tabs {
+        let (to_temps, to_remote, to_revision) = if self.tabs.len() > tabs {
             let t = self.tabs.last_mut().unwrap();
-            (&mut t.temps, &mut t.remote)
+            (&mut t.temps, &mut t.remote, &mut t.revision)
         } else if self.opening.len() > opening {
             let o = self.opening.last_mut().unwrap();
-            (&mut o.temps, &mut o.remote)
+            (&mut o.temps, &mut o.remote, &mut o.revision)
         } else {
             return;
         };
+        if to_revision.is_none() {
+            *to_revision = revision;
+        }
         to_temps.extend(temps);
         to_remote.resize(remote.len().max(to_remote.len()), None);
         for (slot, r) in to_remote.iter_mut().zip(remote) {
@@ -10487,7 +10748,7 @@ impl OxideMergeApp {
                         let opened = self.open_quietly(req, o.recent);
                         self.extracted = None;
                         // Staged copies handed to this open go to its tab, as for text.
-                        self.give_staged(before, o.temps, o.remote);
+                        self.give_staged(before, o.temps, o.remote, o.revision);
                         // The archive's own folder compare: opened again from the same item,
                         // it comes back here.
                         if let (Some(from), true) = (&o.from_folder, self.tabs.len() > before.0) {
@@ -10525,7 +10786,8 @@ impl OxideMergeApp {
                     let opening = self.opening.len();
                     self.push_tab(Content::Text(*view), o.source);
                     self.tabs.last_mut().unwrap().descriptions = o.descriptions;
-                    self.give_staged((self.tabs.len() - 1, opening), o.temps, o.remote);
+                    let made = (self.tabs.len() - 1, opening);
+                    self.give_staged(made, o.temps, o.remote, o.revision);
                     // Read on another thread, it learns where it came from now, as it would
                     // have when opened at once.
                     if let Some(from) = o.from_folder {
@@ -10718,7 +10980,7 @@ impl OxideMergeApp {
         }
         if save {
             if let Some((name, _)) = self.workspace_save_dlg.take() {
-                self.save_workspace(name.trim().to_string());
+                self.save_workspace(name.trim().to_string(), ctx);
             }
         } else if cancel {
             self.workspace_save_dlg = None;
@@ -10886,7 +11148,7 @@ impl OxideMergeApp {
             self.delete_workspace(i);
         }
         if let Some(i) = open {
-            self.open_workspace(i);
+            self.open_workspace(i, ctx);
             self.manage_workspaces = false;
         }
         if close {
@@ -11047,6 +11309,7 @@ impl OxideMergeApp {
             }
             CapturedComparison::Source { docs, line } => {
                 let mut view = TextView::new(docs, &self.cfg);
+                view.active_pane = view.panes.len().saturating_sub(1);
                 view.goto_line(line);
                 self.push_tab(Content::Text(view), Vec::new());
             }
@@ -11172,6 +11435,7 @@ impl OxideMergeApp {
             revision: None,
             recent: None,
             pins: [None, None],
+            panels: Default::default(),
         });
         self.activate_tab(self.tabs.len() - 1);
     }
@@ -11261,6 +11525,13 @@ impl OxideMergeApp {
         else {
             return;
         };
+        // The next file takes the place of this one, and would stop what it is writing.
+        if let Content::Large(v) = &self.tabs[ti].content {
+            if let Some(told) = v.still_writing() {
+                self.notify(told);
+                return;
+            }
+        }
         let temps = self.tabs[ti].temps.clone();
         // A file that cannot be opened is passed over, rather than tried again at every step;
         // the files passed over are named once, with why. A file missing on a side is not one
@@ -11310,6 +11581,7 @@ impl OxideMergeApp {
                 descriptions,
                 kind,
                 skip_recent: true,
+                over_base: true,
                 rules: Some(rules),
                 snapshot_options,
                 ..Default::default()
@@ -11351,6 +11623,8 @@ impl OxideMergeApp {
             }
             Content::Text(v) if forward => v.first_diff(),
             Content::Text(v) => v.last_diff(),
+            Content::Large(v) if forward => v.first_diff(),
+            Content::Large(v) => v.last_diff(),
             Content::Binary(v) if forward => v.first_diff(),
             Content::Binary(v) => v.last_diff(),
             Content::Image(v) if forward => v.first_diff(),
@@ -11426,7 +11700,12 @@ impl OxideMergeApp {
         }
         self.take_review_updates();
         self.refresh_saved_folders();
-        let closed = self.tabs.remove(i);
+        let mut closed = self.tabs.remove(i);
+        if let Content::Large(v) = &mut closed.content {
+            if let Some(told) = v.stop_writing() {
+                self.push_toast(told, true, None);
+            }
+        }
         self.hand_down_remote(&closed);
         self.remember_closed_tab(&closed);
         drop(closed);
@@ -11553,6 +11832,13 @@ impl OxideMergeApp {
             kept.push(t);
         }
         self.tabs = kept;
+        for t in &mut closed {
+            if let Content::Large(v) = &mut t.content {
+                if let Some(told) = v.stop_writing() {
+                    self.push_toast(told, true, None);
+                }
+            }
+        }
         for t in &closed {
             self.hand_down_remote(t);
         }
@@ -11738,6 +12024,9 @@ impl OxideMergeApp {
     fn tab_rules(&self, i: usize) -> Option<String> {
         match self.tabs.get(i).map(|t| t.content.view())? {
             Content::Text(v) => Some(v.rules.clone().unwrap_or_else(|| self.cfg.rules.clone())),
+            Content::Large(v) if !v.is_binary() => {
+                Some(v.rules.clone().unwrap_or_else(|| self.cfg.rules.clone()))
+            }
             Content::Folder(v) => Some(v.rules.clone()),
             _ => None,
         }
@@ -11747,6 +12036,7 @@ impl OxideMergeApp {
     fn use_rules(&mut self, i: usize, name: String) {
         match self.tabs.get_mut(i).map(|t| t.content.view_mut()) {
             Some(Content::Text(v)) => v.set_rules(Some(name)),
+            Some(Content::Large(v)) => v.set_rules(name),
             Some(Content::Folder(v)) => {
                 v.rules = name;
                 v.refresh(&self.cfg, &self.named_filters);
@@ -11768,6 +12058,9 @@ impl OxideMergeApp {
                 Content::Text(v) if v.rules.as_deref().is_some_and(uses) => {
                     v.set_rules(Some(new.to_string()));
                 }
+                Content::Large(v) if v.rules.as_deref().is_some_and(uses) => {
+                    v.set_rules(new.to_string());
+                }
                 Content::Folder(f) if uses(&f.rules) => f.set_rules(&cfg, new.to_string()),
                 Content::Diffs(v) if uses(v.rules()) => v.rules_renamed(new),
                 _ => {}
@@ -11782,6 +12075,7 @@ impl OxideMergeApp {
         for t in &mut self.tabs {
             match t.content.view_mut() {
                 Content::Text(v) => v.reload_rules(),
+                Content::Large(v) => v.reload_rules(),
                 Content::RemoteFolder(v) => v.reload_rules(&self.cfg),
                 _ => {}
             }
@@ -12224,6 +12518,10 @@ impl OxideMergeApp {
                     }
                     running |= v.job_running();
                 }
+                Content::Large(v) => {
+                    v.poll();
+                    running |= v.is_running();
+                }
                 _ => {}
             }
         }
@@ -12280,7 +12578,7 @@ impl OxideMergeApp {
             }
             Cmd::CompareClipboard => self.start_clipboard_read(),
             Cmd::SaveWorkspace => self.workspace_save_dlg = Some((String::new(), true)),
-            Cmd::OpenWorkspace(i) => self.open_workspace(i),
+            Cmd::OpenWorkspace(i) => self.open_workspace(i, ctx),
             Cmd::ManageWorkspaces => self.manage_workspaces = true,
             Cmd::DeleteWorkspace(i) => self.delete_workspace(i),
             Cmd::OpenProject => {
@@ -12335,6 +12633,25 @@ impl OxideMergeApp {
             Cmd::ToggleCollapse => self.cfg.collapse_unchanged ^= true,
             Cmd::ToggleWrap => self.cfg.word_wrap ^= true,
             Cmd::ToggleFilePane => self.cfg.folder_file_pane ^= true,
+            Cmd::ToggleOutline | Cmd::ToggleInspector | Cmd::ExplainDifference => {
+                self.toggle_panel(cmd)
+            }
+            Cmd::ResetPanels => {
+                let kinds: Vec<String> = self.cfg.panels.keys().cloned().collect();
+                for kind in kinds {
+                    outline_panel::restore_sizes(ctx, &kind, None);
+                }
+                self.cfg.panels.clear();
+            }
+            Cmd::ReviewComment => {
+                match self.tabs.get_mut(self.active).map(|t| t.content.view_mut()) {
+                    Some(Content::Text(v)) => {
+                        v.open_review();
+                    }
+                    Some(Content::Folder(v)) => v.open_review(),
+                    _ => {}
+                }
+            }
             Cmd::Palette => {
                 let entries = self.palette_entries();
                 self.palette = Some((Palette::default(), entries));
@@ -12396,6 +12713,21 @@ impl OxideMergeApp {
                     Some(Content::Folder(v)) if v.is_running()) =>
             {
                 self.notify(tr("msg.comparing"));
+            }
+            Cmd::Patch | Cmd::HtmlReport
+                if matches!(
+                    self.tabs.get(self.active).map(|t| t.content.view()),
+                    Some(Content::Large(_))
+                ) =>
+            {
+                if let Some(Content::Large(v)) =
+                    self.tabs.get_mut(self.active).map(|t| &mut t.content)
+                {
+                    match cmd {
+                        Cmd::Patch => v.export_patch(),
+                        _ => v.export_report(),
+                    }
+                }
             }
             Cmd::Patch => {
                 self.patch_dlg = Some(PatchDialog {
@@ -12474,22 +12806,16 @@ impl OxideMergeApp {
             Cmd::CompareAs(kind) => {
                 if let Some(tab) = self.tabs.get(self.active) {
                     if !matches!(tab.content, Content::Folder(_)) && tab.source.len() >= 2 {
-                        let paths = tab.source.clone();
                         let rules = match tab.content.view() {
                             Content::Text(v) => v.rules.clone(),
+                            Content::Large(v) => v.rules.clone(),
                             _ => None,
                         };
-                        // The new tab shows the same staged copies: it keeps them, and writes a
-                        // remote side back to its server, as this one does.
-                        let (temps, remote) = (tab.temps.clone(), tab.remote.clone());
-                        let before = (self.tabs.len(), self.opening.len());
-                        self.open(OpenRequest {
-                            paths,
+                        self.open_same_files(OpenRequest {
                             kind: Some(kind),
                             rules,
                             ..Default::default()
                         });
-                        self.give_staged(before, temps, remote);
                     }
                 }
             }
@@ -12534,7 +12860,18 @@ impl OxideMergeApp {
                         | Cmd::LastDiff
                         | Cmd::NextConflict
                         | Cmd::PrevConflict
-                            if !v.difference_navigation_available() => {}
+                            if !v.difference_navigation_available() =>
+                        {
+                            // Nothing is to be stepped through in a file that cannot be shown.
+                            let failed = v.view_failed();
+                            match cmd {
+                                Cmd::NextDiff if failed => v.step_file = Some(true),
+                                Cmd::PrevDiff if failed => v.step_file = Some(false),
+                                Cmd::NextConflict if failed => v.step_conflict = Some(true),
+                                Cmd::PrevConflict if failed => v.step_conflict = Some(false),
+                                _ => {}
+                            }
+                        }
                         Cmd::NextDiff if !v.next_diff(false) => v.step_file = Some(true),
                         Cmd::PrevDiff if !v.prev_diff(false) => v.step_file = Some(false),
                         Cmd::FirstDiff => v.first_diff(),
@@ -12584,6 +12921,18 @@ impl OxideMergeApp {
                         Cmd::CopyLeft => v.copy_current(false),
                         Cmd::CopyAllRight => v.copy_all(true),
                         Cmd::CopyAllLeft => v.copy_all(false),
+                        _ => {}
+                    },
+                    Content::Large(v) => match cmd {
+                        Cmd::Find => v.open_find(),
+                        Cmd::FindNext => v.find_next(true),
+                        Cmd::FindPrev => v.find_next(false),
+                        Cmd::GotoLine => v.goto = Some(String::new()),
+                        Cmd::NextDiff if !v.next_diff() => v.step_file = Some(true),
+                        Cmd::PrevDiff if !v.prev_diff() => v.step_file = Some(false),
+                        Cmd::FirstDiff => v.first_diff(),
+                        Cmd::LastDiff => v.last_diff(),
+                        Cmd::Refresh => v.refresh(),
                         _ => {}
                     },
                     Content::Image(v) => match cmd {
@@ -12686,6 +13035,7 @@ impl OxideMergeApp {
                     None => v.step_file.take().map(|f| (f, false)),
                 },
                 Content::Binary(v) => v.step_file.take().map(|f| (f, false)),
+                Content::Large(v) => v.step_file.take().map(|f| (f, false)),
                 Content::Image(v) => v.step_file.take().map(|f| (f, false)),
                 Content::Web(v) => v
                     .formatted
@@ -13626,6 +13976,7 @@ impl OxideMergeApp {
             }
             if !reloaded.is_empty() {
                 match tab.content.view_mut() {
+                    Content::Large(v) => v.refresh(),
                     Content::Folder(v) => {
                         for &s in &reloaded {
                             v.take_remote_dirty(s);
@@ -14198,7 +14549,7 @@ impl OxideMergeApp {
                 if let Some(loc) = v.structured_or_table_location(file.clone()) {
                     return Some(loc);
                 }
-                Some(match v.cur_block {
+                Some(match v.current_difference() {
                     Some(block) => ChangeLocation::TextHunk { file, block },
                     None => ChangeLocation::FolderFile { file },
                 })
@@ -14404,20 +14755,24 @@ impl OxideMergeApp {
             self.error(tr("msg.job_folder_only"));
             return;
         };
-        // A web page, an archive or two revisions are compared through temporary copies,
-        // which a job run later would not find; a folder compared with a revision is not.
+        let mut job = v.as_job(&self.cfg);
+        // The revisions are read again by the job, at the commits this tab compares.
+        if let Some(req) = tab.revisions() {
+            job.left = None;
+            job.right = Some(req.path.display().to_string());
+            job.revisions = Some(project::ProjectRevisions::of(&req, &tab.pins));
+        }
+        // A web page or an archive is compared through temporary copies, which a job run later
+        // would not find; a revision is read again from its repository.
         let temps = tab.shown_temps();
         let temps: Vec<&std::path::Path> = temps.iter().map(|t| t.path()).collect();
-        if v.job_needs_copies(&temps) {
+        if job.revisions.is_none() && v.job_needs_copies(&temps) {
             self.error(tr("msg.job_temp_folders"));
             return;
         }
         let name = report::html_file_name(&v.display_roots);
         let stem = name.strip_suffix(".html").unwrap_or(&name).to_string();
-        self.save_job = Some(crate::ui::job_dialog::SaveJob::new(
-            v.as_job(&self.cfg),
-            &stem,
-        ));
+        self.save_job = Some(crate::ui::job_dialog::SaveJob::new(job, &stem));
     }
 
     fn save_job_dialog(&mut self, ctx: &egui::Context) {
@@ -14485,6 +14840,11 @@ impl OxideMergeApp {
             Some(RunStep::CompareRevision(path, rev)) => {
                 self.run_job = None;
                 self.open_git_revision(&path, &rev, None);
+            }
+            Some(RunStep::CompareRevisions(req)) => {
+                self.run_job = None;
+                let d = super::revisions_dialog::RevisionsDialog::from_request(&req);
+                self.start_revisions(*req, d);
             }
             None => {}
         }
@@ -14973,6 +15333,15 @@ impl OxideMergeApp {
                 ],
             ));
         }
+        if !capture.skipped_differ.is_empty() {
+            self.notify(trf(
+                "revisions.skipped_differ",
+                &[
+                    ("n", capture.skipped_differ.len().to_string()),
+                    ("paths", capture.skipped_differ.join(", ")),
+                ],
+            ));
+        }
         let temps = capture.into_temps();
         if paths.iter().all(|p| p.is_dir()) {
             let filter = self.cfg.filter.clone();
@@ -15180,8 +15549,9 @@ impl OxideMergeApp {
         // A Go to dialog is as good as typing, also with the focus on one of its buttons: the
         // keys of the view behind it, such as copying a difference, stay away.
         let going = match self.tabs.get(self.active).map(|t| t.content.view()) {
-            Some(Content::Text(v)) => v.goto.is_some(),
+            Some(Content::Text(v)) => v.goto.is_some() || v.shows_table_dialog(),
             Some(Content::Binary(v)) => v.goto.is_some(),
+            Some(Content::Large(v)) => v.has_dialog(),
             Some(Content::Folder(v)) => v.has_dialog(),
             _ => false,
         };
@@ -15196,12 +15566,14 @@ impl OxideMergeApp {
             self.recent_rename = None;
         }
         let escape_reserved = egui::Popup::is_any_open(ctx)
+            || self.tabs.get(self.active).is_some_and(|t| t.panels.take_escape())
             || widgets::overflow_menu_open(ctx)
             // Escape leaves the name of a recent comparison as it was.
             || self.recent_rename.is_some()
             || match self.tabs.get(self.active).map(|t| t.content.view()) {
                 Some(Content::Text(v)) => v.handles_escape(),
                 Some(Content::Binary(v)) => v.find.open || v.goto.is_some(),
+                Some(Content::Large(v)) => v.handles_escape(),
                 Some(Content::Folder(v)) => v.handles_escape(),
                 // In focus mode Escape leaves it first, as in the other views.
                 Some(Content::Image(v)) => v.handles_escape() && !self.focus_diff,
@@ -15285,6 +15657,7 @@ impl OxideMergeApp {
                 None => ViewKind::Empty,
                 Some(Content::Text(_)) => ViewKind::Text,
                 Some(Content::Binary(_)) => ViewKind::Binary,
+                Some(Content::Large(_)) => ViewKind::Large,
                 Some(Content::Image(_)) => ViewKind::Image,
                 Some(Content::Folder(_)) => ViewKind::Folder,
                 Some(Content::Web(_)) => ViewKind::Web,
@@ -15298,9 +15671,12 @@ impl OxideMergeApp {
             sides: match view {
                 Some(Content::Text(v)) => v.n(),
                 Some(Content::Folder(v)) => v.n(),
+                // The lines of large files, which a patch can hold.
+                Some(Content::Large(v)) if !v.is_binary() => 2,
                 _ => 0,
             },
             can_take_both: matches!(view, Some(Content::Text(v)) if v.can_take_both()),
+            own_changes: matches!(view, Some(Content::Text(v)) if v.text_differences_hidden()),
             inline_view: matches!(view, Some(Content::Text(v)) if v.shows_inline()),
             no_lines: matches!(view, Some(Content::Text(v)) if !v.shows_lines()),
             compare_only: matches!(view, Some(Content::Text(v)) if v.compare_only()),
@@ -15317,6 +15693,15 @@ impl OxideMergeApp {
             formatted: matches!(view, Some(Content::Web(w)) if w.formatted.is_some()),
             tabs: self.tabs.len(),
             unpinned_tabs: self.tabs.iter().filter(|t| !t.pinned).count(),
+            panels: tab.is_some_and(|t| t.content.panel_kind().is_some()) && !self.showing_start,
+            layout: tab
+                .and_then(|t| self.cfg.panels.get(t.content.panel_kind()?))
+                .cloned(),
+            reviewed: match view {
+                Some(Content::Text(v)) => v.has_review(),
+                Some(Content::Folder(v)) => !v.is_running(),
+                _ => false,
+            },
             focus_diff: self.focus_diff,
             picked: None,
             rules: None,
@@ -15821,6 +16206,21 @@ impl OxideMergeApp {
                 widgets::radio_value(ui, &mut cfg.text_layout, layout, tr(layout.key()));
             }
         });
+        let open = m.layout.as_ref();
+        let panels = [
+            (Cmd::ToggleOutline, open.is_some_and(|l| l.outline)),
+            (Cmd::ToggleInspector, open.is_some_and(|l| l.inspector)),
+        ];
+        ui.separator();
+        ui.add_enabled_ui(m.enabled(Cmd::ToggleOutline), |ui| {
+            for (cmd, on) in panels {
+                if widgets::menu_check(ui, on, tr(cmd.label()), &cmd.shown_key()).clicked() {
+                    m.picked = Some(cmd);
+                    ui.close();
+                }
+            }
+        });
+        m.item(ui, Cmd::ResetPanels);
         ui.separator();
         submenu(ui, tr("label.zoom"), |ui| {
             m.item(ui, Cmd::ZoomIn);
@@ -16114,6 +16514,7 @@ impl OxideMergeApp {
             descriptions,
             kind,
             skip_recent: true,
+            over_base: true,
             rules: Some(rules),
             snapshot_options,
             ..Default::default()
@@ -16420,6 +16821,8 @@ impl OxideMergeApp {
         }
         let cfg = self.content_config();
         let named = self.named_filters.clone();
+        let spacing = ui.spacing().item_spacing.y;
+        let picked = self.panels_ui(ui);
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut folder_action = None;
         let mut remote_files = None;
@@ -16428,7 +16831,63 @@ impl OxideMergeApp {
             Some(Content::RemoteFolder(view)) => remote_files = view.ui(ui, &cfg, &named),
             Some(content) => folder_action = content_ui(content, ui, &cfg, colors, &named),
         }
+        ui.spacing_mut().item_spacing.y = spacing;
+        if let Some(cmd) = picked {
+            let ctx = ui.ctx().clone();
+            self.run(cmd, &ctx);
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            // The panels were drawn before what the view did in this frame.
+            if let Some((_, nav)) = tab.content.navigable() {
+                if tab.panels.outdated(nav, ui.ctx()) {
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         (folder_action, remote_files)
+    }
+
+    /// The Outline and the Change inspector of the active tab, where they are open. Returns
+    /// the command chosen in them.
+    fn panels_ui(&mut self, ui: &mut egui::Ui) -> Option<Cmd> {
+        let content = &mut self.tabs.get_mut(self.active)?.content;
+        let (kind, _) = content.navigable()?;
+        let mut layout = self.cfg.panels.get(kind).cloned().unwrap_or_default();
+        let before = layout.clone();
+        // What the commands do now is only worked out for the buttons that run them.
+        let menus = layout.inspector.then(|| self.menus());
+        let can = |cmd| menus.as_ref().is_some_and(|m| m.enabled(cmd));
+        let tab = self.tabs.get_mut(self.active)?;
+        let id = egui::Id::unique(("panels", tab.id));
+        let (kind, nav) = tab.content.navigable()?;
+        let picked = outline_panel::show(ui, id, kind, &mut tab.panels, &mut layout, nav, &can);
+        if layout != before {
+            self.cfg.panels.insert(kind.to_owned(), layout);
+        }
+        picked
+    }
+
+    /// Opens or closes a panel beside comparisons such as the one shown. Asking why something
+    /// differs only opens it.
+    fn toggle_panel(&mut self, cmd: Cmd) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let Some((kind, _)) = tab.content.navigable() else {
+            return;
+        };
+        let layout = self.cfg.panels.entry(kind.to_owned()).or_default();
+        match cmd {
+            Cmd::ToggleOutline => layout.outline ^= true,
+            Cmd::ToggleInspector => layout.inspector ^= true,
+            _ => layout.inspector = true,
+        }
+        if cmd == Cmd::ToggleOutline && layout.outline {
+            tab.panels.focus_list();
+        }
+        if cmd != Cmd::ToggleOutline && layout.inspector {
+            tab.panels.inspector_first();
+        }
     }
 
     fn apply_tab_outcome(&mut self, ctx: &egui::Context, outcome: TabOutcome) {
@@ -16589,6 +17048,8 @@ impl OxideMergeApp {
             Content::Folder(v) => v.read_only.iter().any(|&r| r),
             Content::Diffs(v) => v.any_read_only(),
             Content::Web(_) | Content::RemoteFolder(_) => false,
+            // Never written to.
+            Content::Large(_) => true,
         };
         let rules = self
             .tab_rules(index)
@@ -18544,11 +19005,15 @@ impl OxideMergeApp {
         Some(label)
     }
 
-    /// Status line. Returns whether to leave focus mode, and whether to open the tab switcher.
-    fn status_bar(&self, ui: &mut egui::Ui) -> (bool, bool) {
+    /// Status line. Returns the command chosen in it: the way out of focus mode, the tab
+    /// switcher or a panel.
+    fn status_bar(&self, ui: &mut egui::Ui) -> Option<Cmd> {
         let p = pal(ui);
-        let mut leave_focus = false;
-        let mut open_switch = false;
+        let mut picked = None;
+        let tab = self.tabs.get(self.active).filter(|_| !self.showing_start);
+        let panels = tab.and_then(|t| t.content.panel_kind());
+        let layout = panels.and_then(|kind| self.cfg.panels.get(kind));
+        let open = layout.map_or((false, false), |l| (l.outline, l.inspector));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let on_start = self.tabs.is_empty() || self.showing_start;
@@ -18600,11 +19065,19 @@ impl OxideMergeApp {
                     let button = widgets::icon_button(ui, Icon::ChevronDown, &tip);
                     note_switcher_anchor(ui, button.interact_rect);
                     if button.clicked() {
-                        open_switch = true;
+                        picked = Some(Cmd::SwitchTabs);
                     }
                     let tip = widgets::with_key(tr("cmd.focus_diff_tip"), Cmd::FocusDiff.key());
                     if widgets::icon_button(ui, Icon::Fold, &tip).clicked() {
-                        leave_focus = true;
+                        picked = Some(Cmd::FocusDiff);
+                    }
+                }
+                if panels.is_some() {
+                    for (cmd, on) in [(Cmd::ToggleInspector, open.1), (Cmd::ToggleOutline, open.0)]
+                    {
+                        if widgets::status_toggle(ui, cmd.icon(), on, &cmd.tip()).clicked() {
+                            picked = Some(cmd);
+                        }
                     }
                 }
                 // The text gets the room that is left: what does not fit ends in an ellipsis,
@@ -18630,7 +19103,7 @@ impl OxideMergeApp {
                 });
             });
         });
-        (leave_focus, open_switch)
+        picked
     }
 
     fn start_page(&mut self, ui: &mut egui::Ui) {
@@ -18790,6 +19263,7 @@ impl OxideMergeApp {
                                         &[],
                                         &self.cfg.comparison_options(),
                                         &self.cfg.filter,
+                                        None,
                                     );
                                 });
                         } else {
@@ -18799,6 +19273,7 @@ impl OxideMergeApp {
                                 &[],
                                 &self.cfg.comparison_options(),
                                 &self.cfg.filter,
+                                None,
                             );
                         }
                         if let Some(comparison) = captured {
@@ -20415,6 +20890,36 @@ impl OxideMergeApp {
                                                     .on_hover_text(tr("opt.highlight_limit_tip"));
                                                 });
                                             });
+                                            // Wraps, as the names are long in some languages.
+                                            ui.horizontal_wrapped(|ui| {
+                                                let caption = ui.label(tr("opt.large_files")).id;
+                                                let modes = [
+                                                    (large_file::Mode::Auto, "opt.large_auto"),
+                                                    (large_file::Mode::Always, "opt.large_always"),
+                                                    (large_file::Mode::Never, "opt.large_never"),
+                                                ];
+                                                let texts = modes.map(|(_, key)| tr(key));
+                                                let now =
+                                                    modes.iter().find(|m| m.0 == c.large_files);
+                                                egui::ComboBox::from_id_salt("large_files")
+                                                    .icon(widgets::combo_chevron)
+                                                    .width(widgets::combo_width_for(ui, &texts))
+                                                    .selected_text(now.map_or("", |m| tr(m.1)))
+                                                    .show_ui(ui, |ui| {
+                                                        for (mode, key) in modes {
+                                                            let to = &mut c.large_files;
+                                                            widgets::combo_value(
+                                                                ui,
+                                                                to,
+                                                                mode,
+                                                                tr(key),
+                                                            );
+                                                        }
+                                                    })
+                                                    .response
+                                                    .labelled_by(caption)
+                                                    .on_hover_text(tr("opt.large_files_hint"));
+                                            });
                                             widgets::checkbox(
                                                 ui,
                                                 &mut c.collapse_unchanged,
@@ -20435,6 +20940,12 @@ impl OxideMergeApp {
                                                 &mut c.backup_on_save,
                                                 tr("opt.backup_on_save"),
                                             );
+                                            widgets::checkbox(
+                                                ui,
+                                                &mut c.merge_over_base,
+                                                tr("opt.merge_over_base"),
+                                            )
+                                            .on_hover_text(tr("opt.merge_over_base_tip"));
                                             widgets::checkbox(
                                                 ui,
                                                 &mut c.use_recycle_bin,
@@ -21566,6 +22077,8 @@ impl OxideMergeApp {
                 Content::Diffs(_) => help::HelpFocus::Diffs,
                 Content::Folder(_) | Content::RemoteFolder(_) => help::HelpFocus::Folder,
                 Content::Binary(_) => help::HelpFocus::Binary,
+                Content::Large(v) if v.is_binary() => help::HelpFocus::Binary,
+                Content::Large(_) => help::HelpFocus::Text,
                 Content::Image(_) => help::HelpFocus::Image,
                 Content::Web(_) => help::HelpFocus::Web,
             });
@@ -22059,17 +22572,35 @@ impl eframe::App for OxideMergeApp {
                 .tabs
                 .iter()
                 .any(|t| matches!(t.content.view(), Content::Folder(f) if f.syncing()));
-        // Quitting (⌘Q, the Dock, logging out) turns into a close request, which a sync
-        // refuses below and unsaved changes ask about. Automated screenshot/smoke closes set
+        // It would cut short a patch or report of very large files.
+        let writing = self
+            .tabs
+            .iter()
+            .enumerate()
+            .find_map(|(i, t)| match t.content.view() {
+                Content::Large(v) => Some((i, v.still_writing()?)),
+                _ => None,
+            });
+        // Quitting (⌘Q, the Dock, logging out) turns into a close request, which a sync or a
+        // file being written refuses below and unsaved changes ask about. Automated screenshot/smoke closes set
         // `allow_close` and must not be cancelled, or the process can sit open forever.
         #[cfg(target_os = "macos")]
         crate::ui::macos::set_guarded(
-            (unsaved && !self.allow_close) || (syncing && !self.allow_close),
+            (unsaved || syncing || writing.is_some()) && !self.allow_close,
         );
         if ctx.input(|i| i.viewport().close_requested()) && syncing && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_queue.clear();
             self.notify(tr("folder_sync.wait_to_close"));
+        } else if let Some((tab, told)) =
+            writing.filter(|_| ctx.input(|i| i.viewport().close_requested()) && !self.allow_close)
+        {
+            // Its tab has the button that cancels it.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_queue.clear();
+            self.showing_start = false;
+            self.active = tab;
+            self.notify(told);
         } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && unsaved {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_queue.clear();
@@ -22204,8 +22735,7 @@ impl eframe::App for OxideMergeApp {
                 .show_separator_line(true)
                 .show(root, |ui| self.tab_bar(ui));
         }
-        let mut leave_focus = false;
-        let mut open_switch = false;
+        let mut status_cmd = None;
         // The status bar belongs to the window, as in Plasma, not to the bars above.
         let status = egui::Frame::new().fill(p.background);
         let status_h = theme::density::status_bar();
@@ -22223,14 +22753,14 @@ impl eframe::App for OxideMergeApp {
             // sits in the middle of it.
             ui.spacing_mut().interact_size.y = row.y;
             ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
-                (leave_focus, open_switch) = self.status_bar(ui);
+                status_cmd = self.status_bar(ui);
             });
         });
-        if leave_focus {
-            self.toggle_focus_diff();
-        }
-        if open_switch {
-            self.toggle_switcher(ctx);
+        match status_cmd {
+            Some(Cmd::FocusDiff) => self.toggle_focus_diff(),
+            Some(Cmd::SwitchTabs) => self.toggle_switcher(ctx),
+            Some(cmd) => self.run(cmd, ctx),
+            None => {}
         }
 
         let colors = theme::colors(self.cfg.dark_mode);
@@ -22375,22 +22905,27 @@ impl eframe::App for OxideMergeApp {
                 FolderAction::FolderOptions => self.open_options(OptTab::Folder),
                 FolderAction::HtmlReport => self.save_html_report(),
                 FolderAction::AllDiffs => self.show_all_diffs(),
+                FolderAction::Explain => self.toggle_panel(Cmd::ExplainDifference),
                 FolderAction::SaveReview(selected_only) => self.save_folder_review(selected_only),
                 FolderAction::ExportFileReport { name, job } => {
                     self.write_html_report(tr("menu.export_html"), &name, job);
                 }
             }
         }
-        let (request, export, sheet, want_diagnostics) =
+        let (request, export, sheet, want_diagnostics, explain) =
             match self.tabs.get_mut(self.active).map(|t| t.content.view_mut()) {
                 Some(Content::Text(v)) => (
                     v.rule_request.take(),
                     std::mem::take(&mut v.export_request),
                     v.take_sheet_request(&self.cfg),
                     std::mem::take(&mut v.diagnostics_request),
+                    std::mem::take(&mut v.explain_request),
                 ),
-                _ => (None, false, None, false),
+                _ => (None, false, None, false, false),
             };
+        if explain {
+            self.toggle_panel(Cmd::ExplainDifference);
+        }
         if let Some(draft) = request {
             self.open_rule_dialog(self.active, draft);
         }
@@ -22450,6 +22985,7 @@ impl eframe::App for OxideMergeApp {
         self.git_dialog(ctx);
         self.revisions_dialog(ctx);
         self.revisions_load_dialog(ctx);
+        self.open_from_large();
         if let Some(r) = &mut self.sync_recovery {
             if !r.show(ctx) {
                 let changed = r.changed;
@@ -22731,6 +23267,7 @@ impl OxideMergeApp {
             Some(Content::Text(_)) => "text",
             Some(Content::Folder(_)) => "folder",
             Some(Content::Binary(_)) => "binary",
+            Some(Content::Large(_)) => "large",
             Some(Content::Image(_)) => "image",
             Some(Content::RemoteFolder(_) | Content::Web(_) | Content::Diffs(_)) => "other",
         };
@@ -22793,7 +23330,9 @@ impl OxideMergeApp {
         ctx: &egui::Context,
     ) -> bool {
         use super::screenshot_steps::{Hovering, Step, StepPlugin};
-        let tried = self.screenshot.as_ref().map_or(0, |s| s.tried);
+        let now = ctx.input(|i| i.time);
+        let shot = self.screenshot.as_ref();
+        let (tried, waited) = shot.map_or((0, 0.0), |s| (s.tried, now - s.trying_since));
         // A hover waiting for its tooltip is not stuck, however fast frames come.
         let mut resting = false;
         let done = match step {
@@ -22845,8 +23384,9 @@ impl OxideMergeApp {
                 }
             }
         };
-        // Two seconds or so at 60 frames a second of trying this step, not of earlier waits.
-        if !done && !resting && tried > 120 {
+        // Two seconds or so at 60 frames a second of trying this step, not of earlier waits. A
+        // window that no display slows down draws that many in much less, so time counts too.
+        if !done && !resting && tried > 120 && waited > 3.0 {
             eprintln!("OXIDEMERGE_SCREENSHOT_COMMAND: {step:?} could not be done");
             if matches!(step, Step::Click(_) | Step::RightClick(_) | Step::Hover(_)) {
                 let names = ctx
@@ -22932,6 +23472,9 @@ impl OxideMergeApp {
             return;
         }
         if let Some(step) = shot.steps.front().cloned() {
+            if shot.tried == 0 {
+                shot.trying_since = ctx.input(|i| i.time);
+            }
             shot.tried = shot.tried.saturating_add(1);
             if self.screenshot_step(&step, ctx) {
                 if let Some(shot) = &mut self.screenshot {
@@ -23027,6 +23570,30 @@ mod gui_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The editor shows the text rules alone; the rest of the file is not lost by editing them.
+    #[test]
+    fn editing_rules_keeps_what_the_editor_does_not_show() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Site.oxrules");
+        let text = r#"{"schema_version":2,"ignore_lines":["^a$"],"compare":{},"semantic":{"version":1,"ignore":["$.at"],"schema":{"file":"s.json","required":true}}}"#;
+        std::fs::write(&path, text).unwrap();
+        let set = RuleSet::load(&path).unwrap();
+        let mut edit = RuleEdit::new(Some(set.clone()), "Site");
+        edit.lines = "^b$".into();
+        let made = edit.to_set(dir.path());
+        assert_eq!(made.ignore_lines, ["^b$"]);
+        assert!(made.semantic.is_some() && made.semantic == set.semantic);
+        assert!(made.compare.is_some() && made.compare == set.compare);
+        made.save().unwrap();
+        // The path of the schema stays as it is written, and is found from the file's folder.
+        let read = RuleSet::load(&path).unwrap();
+        assert_eq!(read.semantic, set.semantic);
+        let mut opts = crate::core::diff::DiffOptions::default();
+        read.apply(&mut opts);
+        let schema = opts.semantic.unwrap().schema.unwrap();
+        assert!(schema.required && schema.file == dir.path().join("s.json"));
+    }
 
     #[test]
     fn sizes_show_whole_tenth_and_quarter_points() {

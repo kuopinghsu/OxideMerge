@@ -1,5 +1,7 @@
 //! Binary (hex) compare view.
 
+mod outline;
+
 use crate::config::{Config, TextLayout};
 use crate::core::binary;
 use crate::i18n::{tr, trf};
@@ -147,6 +149,8 @@ pub struct BinaryView {
     pub merge_output: bool,
     /// Inputs of that merge, so a save is not finalized after they change.
     pub merge_sources: Option<crate::core::merge_session::Sources>,
+    /// The result of a 3-way merge goes to a file of its own, which the first save asks for.
+    pub ask_result: bool,
     /// The mergetool output path is not the file the result was opened from, and has not
     /// been written yet. Undo back to the opened bytes must not clear that.
     pub output_pending: bool,
@@ -183,6 +187,10 @@ pub struct BinaryView {
     runs: Vec<Run>,
     pub cur: Option<usize>,
     pub cursor: Option<usize>,
+    /// What was chosen in the Outline, with the cursor it left.
+    chosen: Option<(crate::core::outline::Place, usize)>,
+    /// The sections and symbols of the files, for the Outline.
+    programs: outline::Programs,
     scroll: f32,
     /// Shared horizontal offset keeps corresponding byte columns aligned.
     hscroll: f32,
@@ -227,7 +235,9 @@ pub struct BinaryView {
     marks_key: Option<MarksKey>,
     marks_cur: Option<usize>,
     /// The side the last find hit is on, to bring into view rather than the side being edited.
-    scroll_side: Option<usize>,
+    pub scroll_side: Option<usize>,
+    /// Of this view alone.
+    serial: u64,
     /// Side and contents state left by "Copy all", which its undo toast may undo.
     bulk_step: Option<(usize, u64)>,
 }
@@ -281,6 +291,7 @@ impl BinaryView {
             read_only: vec![false; n],
             merge_output: false,
             merge_sources: None,
+            ask_result: false,
             output_pending: false,
             result_written: false,
             result_digest: None,
@@ -301,6 +312,8 @@ impl BinaryView {
             runs: Vec::new(),
             cur: None,
             cursor: None,
+            chosen: None,
+            programs: Default::default(),
             scroll: 0.0,
             hscroll: 0.0,
             scroll_to: None,
@@ -329,6 +342,7 @@ impl BinaryView {
             marks_key: None,
             marks_cur: None,
             scroll_side: None,
+            serial: super::outline_panel::next_serial(),
             bulk_step: None,
         };
         v.recompute();
@@ -1268,10 +1282,29 @@ impl BinaryView {
         self.bulk_edit = Some(trf("msg.copied_blocks", &[("n", n.to_string())]));
     }
 
+    /// Saves what is changed, a merge result kept apart from its inputs to a file it asks for.
+    pub fn save(&mut self) -> anyhow::Result<()> {
+        if self.result_unsaved() {
+            let Some(out) = crate::ui::file_dialog::ask_result(Some(&self.paths[1])) else {
+                return Ok(());
+            };
+            let before = std::mem::replace(&mut self.paths[1], out);
+            self.ask_result = false;
+            let saved = self.save_changed();
+            // Not written there: the next save asks again, rather than try the same file.
+            if self.modified[1] {
+                self.paths[1] = before;
+                self.ask_result = true;
+            }
+            return saved;
+        }
+        self.save_changed()
+    }
+
     /// Writes each changed side that is not read-only, even when another cannot be written,
     /// and returns the first error. Typing after saving starts a new undo step, though the
     /// second digit of a half-typed byte still completes it.
-    pub fn save(&mut self) -> anyhow::Result<()> {
+    fn save_changed(&mut self) -> anyhow::Result<()> {
         self.run = None;
         let mut error = None;
         let mut saved = Vec::new();
@@ -1338,6 +1371,11 @@ impl BinaryView {
             self.status = saved.join(" · ");
         }
         error.map_or(Ok(()), Err)
+    }
+
+    /// Whether the merge result is changed and no file has been chosen for it yet.
+    pub fn result_unsaved(&self) -> bool {
+        self.ask_result && self.n() == 3 && self.modified[1] && !self.read_only[1]
     }
 
     /// Undoes "Copy all" from its toast, unless something was changed or undone since.
@@ -3114,6 +3152,26 @@ mod tests {
         v.merge_output = true;
         v.output_pending = true;
         (dir, v, paths, out)
+    }
+
+    /// A result that could not be written where it was to go is asked for again.
+    #[test]
+    fn a_result_that_could_not_be_saved_is_asked_for_again() {
+        let (dir, mut v, paths, out) = mergetool_binary();
+        v.paths[1] = paths[1].clone();
+        v.merge_output = false;
+        v.output_pending = false;
+        v.ask_result = true;
+        v.copy_all(true);
+        let before = std::fs::read(&paths[1]).unwrap();
+        crate::ui::file_dialog::answer_save(&dir.path().join("no-folder/x.bin"));
+        assert!(v.save().is_err());
+        assert!(v.result_unsaved() && v.paths[1] == paths[1]);
+        crate::ui::file_dialog::answer_save(&out);
+        v.save().unwrap();
+        assert!(!v.result_unsaved() && v.paths[1] == out);
+        assert_eq!(std::fs::read(&out).unwrap(), *v.data[1]);
+        assert_eq!(std::fs::read(&paths[1]).unwrap(), before);
     }
 
     #[test]

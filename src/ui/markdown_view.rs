@@ -1,6 +1,8 @@
 //! Formatted web page compare: the pages as Markdown, shown block by block side by side, with
 //! the blocks that differ highlighted.
 
+mod outline;
+
 use crate::core::diff::DiffOptions;
 use crate::core::web_markdown::{self, Block, Cell, Marks, Row, Slot};
 use crate::i18n::{tr, trf};
@@ -63,6 +65,8 @@ pub struct MarkdownView {
     pub middle_is_base: bool,
     /// Keeps cached slide previews available for the lifetime of the view.
     _slide_media_pins: Vec<std::sync::Arc<std::fs::File>>,
+    /// Of this view alone.
+    serial: u64,
     pages: Vec<Vec<Block>>,
     /// For a presentation, which rows start a slide: each slide is then shown as a page of its
     /// own. Empty for other documents.
@@ -316,6 +320,7 @@ impl MarkdownView {
             }
         }
         MarkdownView {
+            serial: super::outline_panel::next_serial(),
             middle_is_base: true,
             _slide_media_pins: slide_media_pins,
             heights: vec![ESTIMATE; rows.len()],

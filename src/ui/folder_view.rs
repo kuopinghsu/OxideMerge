@@ -1,5 +1,7 @@
 //! Folder compare view.
 
+mod outline;
+
 use crate::config::{ChangeFilter, Config, StatisticsPolicy};
 use crate::core::archive;
 use crate::core::diff::DiffOptions;
@@ -33,6 +35,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 pub enum FolderAction {
+    /// Tell in the Change inspector why the item under the cursor differs.
+    Explain,
     OpenPair {
         paths: [PathBuf; 2],
         rules: String,
@@ -344,6 +348,8 @@ enum MenuCmd {
     Bookmark(usize),
     Comment(usize),
     SaveReview,
+    /// Tell in the Change inspector why the item under the cursor differs.
+    Explain,
     /// Open Baselines and focus potential-impact findings for this file.
     Investigate(usize),
 }
@@ -496,6 +502,8 @@ pub struct FolderView {
     /// [`widgets::remember_open`].
     drawer_seen: Option<bool>,
     pub drawer_tab: FolderPanel,
+    /// An item chosen in the Outline, to go to when the list is next laid out.
+    reveal_next: Option<usize>,
     merge_verification: Box<super::merge_verification::FolderVerification>,
     pub workspace: crate::core::review_state::Workspace,
     pub baseline_panel: Box<super::baseline_panel::BaselinePanel>,
@@ -2187,6 +2195,7 @@ impl FolderView {
             drawer_open: false,
             drawer_seen: None,
             drawer_tab: FolderPanel::Review,
+            reveal_next: None,
             merge_verification: Default::default(),
             workspace: Default::default(),
             baseline_panel: Box::new(super::baseline_panel::BaselinePanel::with_review_links()),
@@ -4529,6 +4538,15 @@ impl FolderView {
             _ => None,
         };
         Some((self.items[cur].rel_path(), at))
+    }
+
+    /// Opens the review of the file under the cursor, beside the list.
+    pub fn open_review(&mut self) {
+        self.drawer_open = true;
+        self.drawer_tab = FolderPanel::Review;
+        if let Some(i) = self.cursor_item().filter(|&i| !self.items[i].is_dir) {
+            self.workspace.current = Some(self.items[i].rel_path());
+        }
     }
 
     /// Selects item `i`, expanding its folders and scrolling to it; whether it is listed.
@@ -7725,11 +7743,18 @@ impl FolderView {
             self.running.is_some() || self.file_job.is_some(),
             &self.filter_spec,
         );
+        let (entries, dopts) = (&self.workspace.entries, &self.dopts);
+        let review = || crate::core::policy::check::Review {
+            entries: entries.clone(),
+            options: dopts.clone(),
+            sha256: None,
+        };
         let captured = self.baseline_panel.ui(
             ui_for(FolderPanel::Baselines),
             &self.roots,
             &self.dopts,
             &self.filter_spec,
+            Some(&review),
         );
         (navigate, captured)
     }
@@ -7759,6 +7784,12 @@ impl FolderView {
         self.poll();
         // Before the header, whose chips show the counts worked out with the list.
         self.update_visible(ui.ctx(), cfg);
+        if let Some(i) = self.reveal_next.take().filter(|&i| i < self.items.len()) {
+            if !self.reveal(i, cfg) {
+                let name = self.items[i].rel_path();
+                self.status = trf("outline.hidden", &[("name", name)]);
+            }
+        }
         self.nav_text = self.nav_label(cfg);
         self.update_cursor_statistics(cfg);
         widgets::remember_open(
@@ -8945,6 +8976,11 @@ impl FolderView {
                                 }
                             });
                             ui.separator();
+                            let differs = self.change_of(it).is_some();
+                            let label = tr(Cmd::ExplainDifference.label());
+                            if ui.add_enabled(differs, egui::Button::new(label)).clicked() {
+                                menu = Some(MenuCmd::Explain);
+                            }
                             if ui.button(tr("cmd.toggle_bookmark")).clicked() {
                                 menu = Some(MenuCmd::Bookmark(idx));
                             }
@@ -9151,6 +9187,7 @@ impl FolderView {
                     ));
                 }
                 MenuCmd::SaveReview => result = Some(FolderAction::SaveReview(true)),
+                MenuCmd::Explain => result = Some(FolderAction::Explain),
                 MenuCmd::Investigate(i) => {
                     let path = self.items[i].rel_path();
                     self.drawer_open = true;

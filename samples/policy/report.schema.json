@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OxideMerge policy report",
+  "description": "What oxidemerge --check-policy prints, and writes to a .json report. A later version of the program may add fields without a new version number.",
+  "type": "object",
+  "required": ["version", "tool", "policy", "outcome", "comparison", "checks", "files", "algorithms", "notes"],
+  "properties": {
+    "version": { "const": 1 },
+    "tool": { "type": "string", "pattern": "^OxideMerge \\d" },
+    "policy": { "type": "string" },
+    "outcome": { "$ref": "#/$defs/status" },
+    "comparison": {
+      "type": "object",
+      "required": ["outcome", "left", "right", "counts", "filter", "out_of_scope"],
+      "properties": {
+        "outcome": { "enum": ["identical", "different", "incomplete"] },
+        "left": { "$ref": "#/$defs/side" },
+        "right": { "$ref": "#/$defs/side" },
+        "counts": { "type": "object", "additionalProperties": { "$ref": "#/$defs/count" } },
+        "filter": { "type": "string" },
+        "out_of_scope": { "$ref": "#/$defs/count" }
+      }
+    },
+    "checks": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/check" } },
+    "files": {
+      "description": "The policy and every file it names.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "sha256"],
+        "properties": {
+          "name": { "type": "string" },
+          "sha256": { "$ref": "#/$defs/digest" }
+        }
+      }
+    },
+    "algorithms": { "type": "object", "additionalProperties": { "type": "string" } },
+    "notes": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0 },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "status": { "enum": ["pass", "warn", "fail", "not_evaluated"] },
+    "side": {
+      "type": "object",
+      "required": ["kind", "files", "fingerprint"],
+      "properties": {
+        "kind": { "enum": ["file", "folder", "git", "svn", "hg", "p4", "review"] },
+        "commit": { "type": "string" },
+        "files": { "$ref": "#/$defs/count" },
+        "fingerprint": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["check", "name", "level", "status", "examined", "finding_count", "not_evaluated_count"],
+      "properties": {
+        "check": { "type": "string" },
+        "name": { "type": "string" },
+        "level": { "enum": ["fail", "warn"] },
+        "status": { "$ref": "#/$defs/status" },
+        "examined": { "$ref": "#/$defs/count" },
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+        "finding_count": { "$ref": "#/$defs/count" },
+        "not_evaluated": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+        "not_evaluated_count": { "$ref": "#/$defs/count" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["what", "message"],
+      "properties": {
+        "what": { "type": "string", "pattern": "^[a-z_]+$" },
+        "path": { "type": "string" },
+        "renamed_to": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "field": { "type": "string" },
+        "message": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string" },
+        "left": { "type": "string" },
+        "right": { "type": "string" }
+      }
+    }
+  }
+}

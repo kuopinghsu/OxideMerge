@@ -190,12 +190,14 @@ The version-control tests use the real programs: Git, `svn` and `svnadmin` from 
 from Mercurial. When Subversion or Mercurial is missing, its tests print that they were skipped and
 pass, so install both to run them. The CI workflow does not install Subversion or Mercurial, so
 there these tests run only where the runner already has them; the
-[Docker test environment](#docker-test-environment) installs both. Perforce is tested only with a stand-in for `p4`; no test starts a real server.
+[Docker test environment](#docker-test-environment) installs both. Perforce is tested with a stand-in
+for `p4` everywhere. Where `p4` and `p4d` are installed, on Linux and macOS, more tests run a real server
+in a temporary folder, which `p4` starts by itself for each command.
 
 ### Saved reports
 
-The semantic, release summary and impact reports of fixed inputs must match the JSON and XML reports
-in `tests/fixtures/reports`. Only the capture times may differ. If you change a report on purpose,
+The semantic, release summary, impact and policy reports of fixed inputs must match the reports in
+`tests/fixtures/reports`. Only the capture times may differ. If you change a report on purpose,
 update the saved reports with this command, then review their changes:
 
 ```sh

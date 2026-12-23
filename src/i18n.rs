@@ -995,6 +995,10 @@ mod tests {
                 if let Err(e) = crate::ui::theme_file::import(text) {
                     problems.push(format!("{at}: not a theme file: {e:?}"));
                 }
+            } else if has("version") && has("checks") {
+                if let Err(e) = crate::core::policy::Policy::parse(text) {
+                    problems.push(format!("{at}: not a policy: {e:#}"));
+                }
             } else if ["ignore_lines", "substitutions", "ignore_blocks", "compare"]
                 .iter()
                 .any(|k| has(k))
@@ -1007,6 +1011,14 @@ mod tests {
                         &mut unknown,
                     ),
                     Err(e) => problems.push(format!("{at}: not a rules file: {e}")),
+                }
+            } else if has("version") && ["ignore", "arrays", "schema"].iter().any(|k| has(k)) {
+                if let Err(e) = crate::core::semantic::profile::Profile::parse(text) {
+                    problems.push(format!("{at}: not a semantic profile: {e:#}"));
+                }
+            } else if has("version") && ["table", "sheets"].iter().any(|k| has(k)) {
+                if let Err(e) = crate::core::table_report::TableProfile::parse(text) {
+                    problems.push(format!("{at}: not a table profile: {e:#}"));
                 }
             } else {
                 problems.push(format!(

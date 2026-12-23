@@ -1,5 +1,7 @@
 //! Bounded immutable baseline captures and reproducible release summaries.
-use super::{analysis, diff::DiffOptions, filter::FileFilter, semantic, text};
+use super::{
+    analysis, diff::DiffOptions, filter::FileFilter, fsutil, revisions::Provider, semantic, text,
+};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,16 +12,39 @@ use std::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BaselineSpec {
-    Folder { path: PathBuf },
-    GitRef { path: PathBuf, revision: String },
-    ReviewSnapshot { path: PathBuf, side: usize },
+    Folder {
+        path: PathBuf,
+    },
+    GitRef {
+        path: PathBuf,
+        revision: String,
+    },
+    /// A folder in a revision of another version control system.
+    Revision {
+        path: PathBuf,
+        vcs: Provider,
+        revision: String,
+    },
+    ReviewSnapshot {
+        path: PathBuf,
+        side: usize,
+    },
 }
 impl BaselineSpec {
     pub fn path(&self) -> &Path {
         match self {
             Self::Folder { path }
             | Self::GitRef { path, .. }
+            | Self::Revision { path, .. }
             | Self::ReviewSnapshot { path, .. } => path,
+        }
+    }
+    /// What is read as it is on the disk. The working folder of a revision only says where the
+    /// repository is, so a report may be written into it, but see [`check_report`].
+    pub fn input(&self) -> Option<&Path> {
+        match self {
+            Self::Folder { path } | Self::ReviewSnapshot { path, .. } => Some(path),
+            Self::GitRef { .. } | Self::Revision { .. } => None,
         }
     }
     pub fn parse(value: &str) -> Result<Self> {
@@ -28,6 +53,23 @@ impl BaselineSpec {
             return Ok(Self::GitRef {
                 path: path.into(),
                 revision: rev.into(),
+            });
+        }
+        for vcs in [
+            Provider::Subversion,
+            Provider::Mercurial,
+            Provider::Perforce,
+        ] {
+            let given = value.strip_prefix(vcs.name());
+            let Some(given) = given.and_then(|v| v.strip_prefix(':')) else {
+                continue;
+            };
+            let (revision, path) = split_revision(vcs, given)
+                .with_context(|| format!("Use {}:REV:PATH", vcs.name()))?;
+            return Ok(Self::Revision {
+                path: path.into(),
+                vcs,
+                revision: revision.into(),
             });
         }
         if let Some(value) = value.strip_prefix("review:") {
@@ -44,6 +86,42 @@ impl BaselineSpec {
         })
     }
 }
+/// `REV:PATH`, where a revision of Subversion may be the URL of a tag or a date in braces and one
+/// of Perforce a time, which have colons of their own.
+fn split_revision(vcs: Provider, text: &str) -> Option<(&str, &str)> {
+    let first = text.find(':')?;
+    let colon = if vcs == Provider::Perforce {
+        // `@2026/01/02:10:00:00`: the colons of a time are followed by two digits each.
+        let mut colon = first;
+        if text[..colon].starts_with('@') && text[..colon].contains('/') {
+            for _ in 0..3 {
+                let rest = &text.as_bytes()[colon + 1..];
+                let is_part = rest.len() > 2 && rest[..2].iter().all(u8::is_ascii_digit);
+                if !is_part || rest[2] != b':' {
+                    break;
+                }
+                colon += 3;
+            }
+        }
+        colon
+    } else {
+        let mut from = 0;
+        if text[first..].starts_with("://") {
+            let host = first + 3;
+            from = host + text[host..].find('/')?;
+        }
+        // A date in braces, by itself or after the `@` of a tag, before the path.
+        match text[from..].find(['{', ':']).map(|i| from + i) {
+            Some(open) if text[open..].starts_with('{') => {
+                let close = open + text[open..].find('}')?;
+                close + text[close..].find(':')?
+            }
+            other => other?,
+        }
+    };
+    Some((&text[..colon], &text[colon + 1..]))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BaselineMetadata {
     pub spec: BaselineSpec,
@@ -66,6 +144,11 @@ pub struct Capture {
     pub files: BTreeMap<String, CapturedFile>,
     pub directories: BTreeSet<String>,
     pub excluded: BTreeMap<String, String>,
+    /// What of `excluded` is known to be a file and not a folder, though it was not read.
+    pub unread: BTreeSet<String>,
+    /// The folders that the filter leaves out of a revision and what files they have, for
+    /// [`check_report`].
+    left_out: BTreeMap<String, BTreeSet<String>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -167,16 +250,28 @@ pub fn capture(
     progress: &AtomicUsize,
 ) -> Result<Capture> {
     analysis::check_cancel(cancel)?;
-    let mut git_temp = None;
     let mut review_temp = None;
+    let mut revision_temp = None;
     let mut resolved_commit = None;
     let path = match spec {
         BaselineSpec::Folder { path } => path.clone(),
         BaselineSpec::GitRef { path, revision } => {
-            let id = super::git::resolve_commit(path, revision)?;
-            let (temp, copy) = super::git::export_folder(path, &id, cancel)?;
-            resolved_commit = Some(id);
-            git_temp = Some(temp);
+            let git = super::revisions::Provider::Git;
+            let at = super::revisions::folder_at(git, path, revision, cancel)?;
+            resolved_commit = at.pin.clone();
+            let copy = at.copy.clone();
+            revision_temp = Some(at);
+            copy
+        }
+        BaselineSpec::Revision {
+            path,
+            vcs,
+            revision,
+        } => {
+            let at = super::revisions::folder_at(*vcs, path, revision, cancel)?;
+            resolved_commit = at.pin.clone();
+            let copy = at.copy.clone();
+            revision_temp = Some(at);
             copy
         }
         BaselineSpec::ReviewSnapshot { path, side } => {
@@ -197,6 +292,8 @@ pub fn capture(
     let mut files = BTreeMap::new();
     let mut directories = BTreeSet::new();
     let mut excluded = BTreeMap::new();
+    let mut unread = BTreeSet::new();
+    let mut left_out = BTreeMap::new();
     let mut total = 0;
     anyhow::ensure!(
         filter.len() <= 4096 && !filter.contains('\0'),
@@ -210,6 +307,18 @@ pub fn capture(
         );
     }
     let mask = FileFilter::resolve(filter, &named);
+    for name in revision_temp.iter().flat_map(|at| &at.skipped) {
+        let (path, folder) = match name.strip_suffix('/') {
+            Some(path) => (path, true),
+            None => (&name[..], false),
+        };
+        let why = match in_scope(&mask, path, folder) {
+            true => NOT_COPIED,
+            false if folder => "Directory excluded by scope",
+            false => "File excluded by scope",
+        };
+        excluded.insert(path.to_owned(), why.into());
+    }
     let mut walk = walkdir::WalkDir::new(&root)
         .follow_links(false)
         .sort_by_file_name()
@@ -248,6 +357,11 @@ pub fn capture(
         if entry.file_type().is_dir() {
             directories.insert(rel.clone());
             if name == ".git" || !mask.include_dir(&rel, &name) {
+                if revision_temp.is_some() {
+                    if let Some(names) = names_below(entry.path(), &root) {
+                        left_out.insert(rel.clone(), names);
+                    }
+                }
                 excluded.insert(rel, "Directory excluded by scope".into());
                 walk.skip_current_dir();
             }
@@ -256,17 +370,27 @@ pub fn capture(
         if files.len() + excluded.len() >= analysis::MAX_FILES {
             bail!("Baseline exceeds 10,000 entries; narrow the filter");
         }
-        if !mask.include_file(&rel, &name) {
+        let kind = entry.file_type();
+        // In a submodule or a linked worktree this is a file, which no revision has.
+        if name == ".git" || !mask.include_file(&rel, &name) {
+            // A link may lead to a folder.
+            if kind.is_file() || entry.path().is_file() {
+                unread.insert(rel.clone());
+            }
             excluded.insert(rel, "File excluded by scope".into());
             continue;
         }
-        if entry.file_type().is_symlink() || !entry.file_type().is_file() {
+        if kind.is_symlink() || !kind.is_file() {
+            if entry.path().is_file() {
+                unread.insert(rel.clone());
+            }
             excluded.insert(rel, "Link or special file; not assessed".into());
             continue;
         }
         let bytes = match analysis::read_in_root(entry.path(), &root) {
             Ok(b) => b,
             Err(e) => {
+                unread.insert(rel.clone());
                 excluded.insert(rel, e.to_string());
                 continue;
             }
@@ -294,7 +418,7 @@ pub fn capture(
         options,
         filter,
     ));
-    let _keep_alive = (git_temp, review_temp);
+    let _keep_alive = (review_temp, revision_temp);
     Ok(Capture {
         metadata: BaselineMetadata {
             spec: spec.clone(),
@@ -302,7 +426,10 @@ pub fn capture(
             fingerprint,
             filter: filter.into(),
             rules: options.clone(),
-            working_tree: if matches!(spec, BaselineSpec::GitRef { .. }) {
+            working_tree: if matches!(
+                spec,
+                BaselineSpec::GitRef { .. } | BaselineSpec::Revision { .. }
+            ) {
                 "Excluded: committed tree only"
             } else {
                 "Captured file bytes; unreadable/excluded paths listed separately"
@@ -313,28 +440,183 @@ pub fn capture(
         files,
         directories,
         excluded,
+        unread,
+        left_out,
     })
 }
+/// The files in `folder` and below as paths in `root`; `None` when they are too many to keep, or
+/// not all are known.
+fn names_below(folder: &Path, root: &Path) -> Option<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for entry in walkdir::WalkDir::new(folder) {
+        let entry = entry.ok()?;
+        if !entry.file_type().is_dir() {
+            if names.len() >= analysis::MAX_FILES {
+                return None;
+            }
+            let rel = entry.path().strip_prefix(root).ok()?;
+            names.insert(rel.to_str()?.replace('\\', "/"));
+        }
+    }
+    Some(names)
+}
+/// One file on each side, captured under `name` as if it were all of a folder.
+pub fn capture_file(path: &Path, name: &str, options: &DiffOptions) -> Result<Capture> {
+    Ok(capture_bytes(analysis::read(path)?, path, name, options))
+}
+/// What the file at `path` is to hold, captured as [`capture_file`] captures a file.
+pub fn capture_bytes(bytes: Vec<u8>, path: &Path, name: &str, options: &DiffOptions) -> Capture {
+    let digest = analysis::digest(&bytes);
+    Capture {
+        metadata: BaselineMetadata {
+            spec: BaselineSpec::Folder { path: path.into() },
+            resolved_commit: None,
+            fingerprint: analysis::identity(&(name, &digest, options)),
+            filter: String::new(),
+            rules: options.clone(),
+            working_tree: "Captured file bytes".into(),
+            captured_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        },
+        files: BTreeMap::from([(name.to_owned(), CapturedFile { bytes, digest })]),
+        directories: BTreeSet::new(),
+        excluded: BTreeMap::new(),
+        unread: BTreeSet::new(),
+        left_out: BTreeMap::new(),
+    }
+}
+/// Refuses a report at `path` that would take the place of a file which a revision in `captures`
+/// has: what the working folder has of it is not what was read, and may be nowhere else.
+pub fn check_report(path: &Path, captures: [&Capture; 2]) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let at = path.canonicalize()?;
+    for capture in captures {
+        let spec = &capture.metadata.spec;
+        if spec.input().is_some() {
+            continue;
+        }
+        let Ok(top) = spec.path().canonicalize() else {
+            continue;
+        };
+        let known = match at.strip_prefix(&top) {
+            Ok(rel) if rel.as_os_str().is_empty() => true,
+            Ok(rel) => {
+                let plain = |name: &str| fsutil::compose(name).to_lowercase();
+                let rel = plain(&rel.to_string_lossy().replace('\\', "/"));
+                // The same but for letter case or accents may be the same file.
+                let is_it = |name: &String| {
+                    let same = || same_file::is_same_file(top.join(name), &at).unwrap_or(false);
+                    plain(name) == rel && same()
+                };
+                // What is not looked at may be a folder.
+                let holds = |name: &String| {
+                    if let Some(files) = capture.left_out.get(name) {
+                        return files.iter().any(is_it);
+                    }
+                    let name = plain(name);
+                    let below = rel.strip_prefix(name.trim_end_matches('/'));
+                    below.is_some_and(|rest| rest.starts_with('/'))
+                };
+                capture.files.keys().any(is_it)
+                    || capture
+                        .excluded
+                        .keys()
+                        .any(|name| is_it(name) || holds(name))
+            }
+            Err(_) => false,
+        };
+        if known {
+            bail!(
+                "{}: a report cannot replace a file of the repository",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+/// Why it is not known whether a side has a file that the other has.
+pub const BELOW: &str = "Below a link that the filter leaves out; not assessed";
 pub fn is_scope_exclusion(reason: &str) -> bool {
     matches!(
         reason,
         "File excluded by scope" | "Directory excluded by scope"
     )
 }
-fn excluded(exclusions: &BTreeMap<String, String>, mut path: &str) -> bool {
-    if exclusions.contains_key("") {
-        return true;
-    }
-    loop {
-        if exclusions.contains_key(path) {
-            return true;
+/// Why something of a revision is not looked at.
+pub const NOT_COPIED: &str =
+    "Submodule, link that leads out of the folder, or name not valid here; not assessed";
+
+/// Whether `path`, a file or a `folder`, would be looked at if it were in the folder compared.
+fn in_scope(mask: &FileFilter, path: &str, folder: bool) -> bool {
+    let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+    let mut above = path.match_indices('/').map(|(end, _)| &path[..end]);
+    above.all(|dir| mask.include_dir(dir, &name(dir)))
+        && match folder {
+            true => mask.include_dir(path, &name(path)),
+            false => mask.include_file(path, &name(path)),
         }
-        match path.rsplit_once('/') {
-            Some((parent, _)) => path = parent,
-            None => return false,
+}
+
+impl Capture {
+    /// What was left out at or above `path`, and why, so that it is not known whether there is a
+    /// file at `path`. There is none where a folder is, nor below a file.
+    pub fn hides(&self, path: &str) -> Option<(&str, &str)> {
+        if let Some(reason) = self.excluded.get("") {
+            return Some(("", reason));
+        }
+        let mut at = path;
+        loop {
+            if let Some((name, reason)) = self.excluded.get_key_value(at) {
+                let sure = match at == path {
+                    // A `.git` file and a `.git` folder are the same to a comparison.
+                    true => self.directories.contains(at) && !is_git(at),
+                    false => self.unread.contains(at),
+                };
+                if !sure {
+                    return Some((name, reason));
+                }
+            }
+            at = at.rsplit_once('/')?.0;
         }
     }
 }
+
+/// Whether `path` is of what Git keeps for itself, which is never compared.
+pub fn is_git(path: &str) -> bool {
+    path == ".git" || path.ends_with("/.git")
+}
+
+/// A file of one side that the other may have too, below something that it leaves out.
+pub struct Hidden<'a> {
+    pub path: &'a str,
+    /// The other side, what it leaves out, and why.
+    pub other: usize,
+    pub below: &'a str,
+    pub reason: &'a str,
+}
+
+pub fn hidden(sides: [&Capture; 2]) -> Vec<Hidden<'_>> {
+    let mut out = Vec::new();
+    for (side, capture) in sides.into_iter().enumerate() {
+        let other = 1 - side;
+        for path in capture.files.keys() {
+            let Some((below, reason)) = sides[other].hides(path) else {
+                continue;
+            };
+            if !below.is_empty() && below != path && !is_git(below) {
+                out.push(Hidden {
+                    path,
+                    other,
+                    below,
+                    reason,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// Smallest share of matching lines for a suspected rename with edits, in percent.
 const RENAME_SIMILARITY: usize = 50;
 /// Files larger than this are never rename candidates.
@@ -447,7 +729,7 @@ pub fn compare_with(
     let mut removed: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut added: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (path, f) in &left.files {
-        if !right.files.contains_key(path) && !excluded(&right.excluded, path) {
+        if !right.files.contains_key(path) && right.hides(path).is_none() {
             removed
                 .entry(f.digest.clone())
                 .or_default()
@@ -455,7 +737,7 @@ pub fn compare_with(
         }
     }
     for (path, f) in &right.files {
-        if !left.files.contains_key(path) && !excluded(&left.excluded, path) {
+        if !left.files.contains_key(path) && left.hides(path).is_none() {
             added
                 .entry(f.digest.clone())
                 .or_default()
@@ -501,10 +783,7 @@ pub fn compare_with(
         .collect::<BTreeSet<_>>()
     {
         analysis::check_cancel(cancel)?;
-        if consumed.contains(path)
-            || excluded(&left.excluded, path)
-            || excluded(&right.excluded, path)
-        {
+        if consumed.contains(path) || left.hides(path).is_some() || right.hides(path).is_some() {
             continue;
         }
         let old_path = moved.get(path).cloned();
@@ -512,10 +791,7 @@ pub fn compare_with(
         let b = right.files.get(path);
         let conflict_marker_candidates = b.is_some_and(|file| {
             !text::looks_binary(&file.bytes)
-                && text::decode(&file.bytes, None)
-                    .0
-                    .lines()
-                    .any(|line| line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>"))
+                && text::conflict_marker(&text::decode(&file.bytes, None).0).is_some()
         });
         let mut semantic = None;
         let mut ignored = false;
@@ -549,7 +825,12 @@ pub fn compare_with(
                     );
                     let format = semantic::Format::of_extension(&text::extension(Path::new(path)));
                     if let Some(f) = format {
-                        semantic = Some(semantic::compare(&da.text(), &db.text(), f));
+                        let options = semantic::Options {
+                            array_key: None,
+                            profile: left.metadata.rules.semantic.clone(),
+                        };
+                        let report = semantic::compare_with(&da.text(), &db.text(), f, &options);
+                        semantic = Some(report);
                     }
                     if old_path.is_some() {
                         Category::RenamedModified
@@ -619,8 +900,15 @@ pub fn compare_with(
         .flat_map(|(side, e)| {
             e.iter()
                 .map(move |(p, reason)| (side.into(), p.clone(), reason.clone()))
-        })
-        .collect();
+        });
+    // What the filter leaves out is no gap in the comparison, but this is.
+    let below = hidden([left, right]).into_iter();
+    let below = below.filter(|file| is_scope_exclusion(file.reason));
+    let below = below.map(|file| {
+        let side = ["left", "right"][file.other];
+        (side.into(), file.path.into(), BELOW.into())
+    });
+    let excluded = excluded.chain(below).collect();
     Ok(ReleaseSummary {
         version: 1,
         left: left.metadata.clone(),
@@ -780,6 +1068,62 @@ pub fn html_report(summary: &ReleaseSummary, left: &Capture, right: &Capture) ->
 mod tests {
     use super::*;
     #[test]
+    fn a_source_names_its_system_its_revision_and_its_folder() {
+        let parse = |text: &str| match BaselineSpec::parse(text).unwrap() {
+            BaselineSpec::Revision {
+                path,
+                vcs,
+                revision,
+            } => format!("{} | {revision} | {}", vcs.name(), path.display()),
+            BaselineSpec::GitRef { path, revision } => {
+                format!("git | {revision} | {}", path.display())
+            }
+            other => format!("{other:?}"),
+        };
+        assert_eq!(parse("git:v1.0:C:/repo"), "git | v1.0 | C:/repo");
+        assert_eq!(parse("hg:.^:wc"), "hg | .^ | wc");
+        assert_eq!(parse("p4:@12://depot/a"), "p4 | @12 | //depot/a");
+        assert_eq!(parse("p4:rel:C:/ws"), "p4 | rel | C:/ws");
+        assert_eq!(
+            parse("p4:@2026/01/02:10:00:00://depot/a"),
+            "p4 | @2026/01/02:10:00:00 | //depot/a"
+        );
+        assert_eq!(
+            parse("p4:@2026/01/02:10:00:00:/ws"),
+            "p4 | @2026/01/02:10:00:00 | /ws"
+        );
+        assert_eq!(parse("p4:@2026/01/02:C:/ws"), "p4 | @2026/01/02 | C:/ws");
+        assert_eq!(parse("svn:^/tags/1.0@7:wc"), "svn | ^/tags/1.0@7 | wc");
+        assert_eq!(
+            parse("svn:^/tags/1.0@{2026-01-01T10:00}:C:/wc"),
+            "svn | ^/tags/1.0@{2026-01-01T10:00} | C:/wc"
+        );
+        assert_eq!(
+            parse("svn:https://h/r/t@{2026-01-01T10:00}:wc"),
+            "svn | https://h/r/t@{2026-01-01T10:00} | wc"
+        );
+        assert_eq!(parse("svn:7:a{b"), "svn | 7 | a{b");
+        assert_eq!(
+            parse("svn:{2026-01-01T10:00}:C:/wc"),
+            "svn | {2026-01-01T10:00} | C:/wc"
+        );
+        assert_eq!(
+            parse("svn:https://me@h:8443/repo/tags/1:C:/wc"),
+            "svn | https://me@h:8443/repo/tags/1 | C:/wc"
+        );
+        // A folder whose name only begins like one.
+        assert!(parse("svn-wc").starts_with("Folder"));
+        for bad in [
+            "svn:12",
+            "svn:https://h/repo",
+            "svn:{2026",
+            "hg:",
+            "git:HEAD",
+        ] {
+            assert!(BaselineSpec::parse(bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
     fn ignored_text_changes_use_the_same_full_content_policy_as_folders() {
         let root = tempfile::tempdir().unwrap();
         let left = root.path().join("left");
@@ -819,6 +1163,35 @@ mod tests {
             .unwrap()
             .findings
             .is_empty());
+    }
+
+    /// A profile for structured files in the options decides what is a change in them.
+    #[test]
+    fn structured_files_are_compared_with_the_profile_of_the_options() {
+        let root = tempfile::tempdir().unwrap();
+        let sides = [("left", 1), ("right", 2)].map(|(side, n)| {
+            let folder = root.path().join(side);
+            std::fs::create_dir(&folder).unwrap();
+            let text = format!("{{\"built\":{n},\"limit\":{n}}}");
+            std::fs::write(folder.join("a.json"), text).unwrap();
+            folder
+        });
+        let cancel = AtomicBool::new(false);
+        let changed = |options: &DiffOptions| {
+            let [a, b] = sides.clone().map(|path| {
+                let spec = BaselineSpec::Folder { path };
+                capture(&spec, options, "*", &cancel, &AtomicUsize::new(0)).unwrap()
+            });
+            let report = compare(&a, &b, &[], &cancel).unwrap();
+            let semantic = report.changes[0].semantic.as_ref().unwrap();
+            let paths = semantic.changes.iter().map(|e| e.path.clone());
+            paths.collect::<Vec<_>>()
+        };
+        let mut options = DiffOptions::default();
+        assert_eq!(changed(&options).len(), 2);
+        let profile = r#"{"version":1,"ignore":["$.built"]}"#;
+        options.semantic = Some(serde_json::from_str(profile).unwrap());
+        assert_eq!(changed(&options), [r#"$["limit"]"#]);
     }
 
     #[test]
@@ -1102,6 +1475,55 @@ mod tests {
         .err()
         .unwrap();
         assert!(error.to_string().contains("out of range"), "{error:#}");
+    }
+
+    /// A file is gone when a file took the place of its folder, or a folder its own place, also
+    /// when that is one that the filter leaves out. Below a link to a folder it is not known.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_not_hidden_by_another_kind_of_thing_in_its_place() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let [left, right, outside] = ["l", "r", "o"].map(|name| dir.path().join(name));
+        for (at, name) in [
+            (&left, "conf/a.txt"),
+            (&left, "link/b.txt"),
+            (&left, "far/c.txt"),
+            (&left, "build.txt"),
+            (&left, "same.txt"),
+            (&right, "conf"),
+            (&right, "build.txt/x.txt"),
+            (&right, "same.txt"),
+            (&outside, "x"),
+        ] {
+            let path = at.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, name).unwrap();
+        }
+        symlink(outside.join("x"), right.join("link")).unwrap();
+        symlink(&outside, right.join("far")).unwrap();
+        let take = |path: &Path| {
+            let spec = BaselineSpec::Folder { path: path.into() };
+            let (options, stop, read) = Default::default();
+            capture(&spec, &options, "*.txt;!build.txt/", &stop, &read).unwrap()
+        };
+        let [left, right] = [take(&left), take(&right)];
+        for (a, b, gone) in [(&left, &right, "deleted"), (&right, &left, "added")] {
+            let summary = compare(a, b, &[], &AtomicBool::new(false)).unwrap();
+            let found = summary.changes.iter();
+            let found: Vec<_> = found.map(|c| (&*c.path, c.category.name())).collect();
+            let wanted = [
+                ("build.txt", "file_type_changed"),
+                ("conf/a.txt", gone),
+                ("link/b.txt", gone),
+                ("same.txt", "unchanged"),
+            ];
+            assert_eq!(found, wanted);
+            let unknown = |(_, path, reason): &&(String, String, String)| {
+                path == "far/c.txt" && !is_scope_exclusion(reason)
+            };
+            assert_eq!(summary.excluded.iter().filter(unknown).count(), 1);
+        }
     }
 
     #[cfg(unix)]

@@ -141,6 +141,28 @@ equals 75.50 within the tolerance of 0.01. Change the key, the column pairing, t
 order or the tolerance above the table, and write a report from the **File** menu to
 record how the records were matched.
 
+## Measurements and workbooks: `measurements`
+
+    cargo run -- --table --table-profile samples/measurements/readings.profile.json samples/measurements/left.csv samples/measurements/right.csv
+
+`left.csv` and `right.csv` are the readings of two instruments. The right file has its columns in
+another order under other names, separates them with semicolons, and writes widths in metres and
+dates the other way round. `readings.profile.json` pairs the columns, gives the units and date
+formats, and says how far apart two readings may be. Two stations agree. Station `A2` is 0.12 °C
+warmer, which is more than the 0.1 °C allowed, `A6` is 0.6 mm wider and `A4` has a temperature on
+one side only. The temperature of `A6` differs by exactly 0.1 °C and is within its tolerance.
+
+`lab-left.xlsx` and `lab-right.xlsx` are workbooks, which `lab.profile.json` compares with a key for
+each sheet:
+
+- A new first sample moves all formulas down by a row. They are still the same formulas.
+- The mean of `s2`, in cell `D3` on the left, has another formula with the same result.
+- The mean of `s3` has the same formula with another result, and that of `s4` has no stored result.
+- A merged range and a number format differ on the sheet *Limits*, and *Draft* is gone.
+
+In the window, open `readings.oxmproj`, a project of the two files with the settings of that profile,
+and choose *Measurements*; or open the two files and load the profile there. For the workbooks, *Formulas and Formats* lists what differs besides the values.
+
 ## Folder synchronization: `sync`
 
 Synchronizing changes the files, so copy the folders first:
@@ -169,6 +191,61 @@ One small pair for each format that OxideMerge reads itself and the folders abov
   files changed and one is new. Changes to them can be saved.
 
 [Supported formats](../docs/supported-formats.md#samples-to-try) lists a sample for every family.
+
+## What counts in a structured file: `structured`
+
+    cargo run -- --semantic --semantic-profile samples/structured/sensors.profile.json \
+        samples/structured/left.json samples/structured/right.json
+
+Two weekly exports of the sensors of a site, `left.json` and `right.json`. Without a profile,
+`--semantic` lists 14 changes, because the sensors are written in another order. The profile
+`sensors.profile.json` pairs them by `id`, ignores the time of the export and the order of the tags,
+and allows an offset to drift by 0.001. Three changes remain: a sensor that moved, a limit raised
+from 40 to 45, and a limit that became a text. The three differences that the profile leaves out are
+listed apart.
+
+`sensors.schema.json` is the JSON Schema of these files. It finds the same mistake:
+
+    cargo run -- --schema samples/structured/sensors.schema.json \
+        samples/structured/left.json samples/structured/right.json
+
+The left file is valid; in the right one, line 8 has a text where a number is expected.
+
+## A policy for releases: `policy`
+
+    cargo run -- --check-policy samples/policy/release.policy.json \
+        samples/policy/left samples/policy/right
+
+Two versions of the files of a pump controller, and what a release of them has to meet, in
+`release.policy.json`: nothing is left out or in conflict, the notice in `legal` stays, the limits in
+`config/limits.json` move in small steps and meet `limits.schema.json`, and the offsets in
+`calibration/offsets.csv` stay within the tolerance of `calibration.profile.json`. Version 2 breaks one
+of them, the speed limit raised by 25 %, so the command exits with `1` and its report says so. The
+changed line in `src/pump.c` and the reordered table are allowed.
+
+- `policy.schema.json` and `report.schema.json`: the JSON Schemas of a policy and of the report. Name the
+  first in your editor's settings and it completes and checks the policy as you write it.
+- `ci/github-actions.yml`, `ci/gitlab-ci.yml` and `ci/Jenkinsfile`: a check of every pull request on
+  GitHub, GitLab and Jenkins. Each takes the policy from the branch that the change is for, asks for no
+  right to write, and keeps the report alone. Write the digest of the release you use where the file
+  says so. The file itself comes from the change, as every such file does: ask for the approval of its
+  owners, or require the check in the settings of the branch.
+
+## Firmware by address, section and symbol: `firmware`
+
+    cargo run -- --firmware samples/firmware/left/board.elf samples/firmware/right/board.elf \
+        --region FLASH:0x08000000:64K --region RAM:0x20000000:16K
+
+Two versions of a small program for a RISC-V board, built from the sources beside them,
+`main.c` and `sensor.c`, with `start.S` and `board.ld`. Version 1.1 keeps 64 samples in place of 32 and has a new function,
+`sensor_peak`. The same program is there as:
+
+- `board.elf`: the report lists the sections and symbols that were added, changed or moved, and
+  the flash and RAM in use: flash grows from 364 to 424 bytes and RAM from 80 to 144.
+- `board.hex` and `board.srec`: Intel HEX and Motorola S-record files with records of different
+  lengths. Compared with each other, or with `board.elf` of the same side, they are identical: the
+  bytes are compared by their address, not by the lines of the file.
+- `board.map`: the map of the GNU linker, which also names the object file each part came from.
 
 ## Image rows that moved: `moved-rows`
 

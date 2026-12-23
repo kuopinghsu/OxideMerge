@@ -216,6 +216,10 @@ pub fn table_extras(
                 "diagnostics.warn_dup_header",
                 &[("side", (side + 1).to_string()), ("column", column.clone())],
             ),
+            Warning::UnknownColumn { side, column } => trf(
+                "table.warn_unknown_column",
+                &[("side", (side + 1).to_string()), ("column", column.clone())],
+            ),
             Warning::UnpairedColumns { side, columns } => trf(
                 "diagnostics.warn_unpaired",
                 &[

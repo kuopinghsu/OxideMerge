@@ -176,12 +176,13 @@ powershell -ExecutionPolicy Bypass -File scripts/launcher-smoke.ps1 target/relea
 版本控制的測試會使用實際的程式：Git、Subversion 的 `svn` 與 `svnadmin`，以及 Mercurial 的 `hg`。
 找不到 Subversion 或 Mercurial 時，相關測試會印出已略過並視為通過，因此請先安裝它們再執行這些測試。
 持續整合工作流程不會安裝 Subversion 或 Mercurial，只有執行環境本身已有時才會執行；
-[Docker 測試環境](#docker-測試環境)則兩者都會安裝。Perforce 只以模擬的 `p4` 測試；沒有測試會啟動真正的伺服器。
+[Docker 測試環境](#docker-測試環境)則兩者都會安裝。Perforce 一律以模擬的 `p4` 測試。在 Linux 與 macOS 上，若已安裝 `p4` 與 `p4d`，還會有測試在暫存資料夾中執行真正的伺服器；
+每次執行命令時，`p4` 會自行啟動該伺服器。
 
 ### 已保存的報告
 
-以固定輸入產生的語意、版本摘要與影響報告，必須與 `tests/fixtures/reports` 中的 JSON 與 XML
-報告相同，只有擷取時間可以不同。若您有意變更報告內容，請執行下列指令更新已保存的報告，
+以固定輸入產生的語意、版本摘要、影響與原則報告，必須與 `tests/fixtures/reports` 中的報告
+相同，只有擷取時間可以不同。若您有意變更報告內容，請執行下列指令更新已保存的報告，
 再檢查其中的變更：
 
 ```sh

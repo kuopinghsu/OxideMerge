@@ -2006,6 +2006,18 @@ pub(super) fn number_formats(
     Ok((formats, date1904))
 }
 
+/// Whether `xl/workbook.xml` has formulas calculated only when asked for, and whether it has them
+/// all calculated when it is opened.
+pub(super) fn calculation(xml: &[u8], cancel: Option<&AtomicBool>) -> Result<(bool, bool)> {
+    let workbook = parse(xml, cancel)?;
+    let settings = workbook.child(SHEET_NS, "calcPr");
+    let setting = |name: &str| settings.and_then(|p| p.attr(name)).unwrap_or("");
+    Ok((
+        setting("calcMode") == "manual",
+        matches!(setting("fullCalcOnLoad"), "1" | "true"),
+    ))
+}
+
 /// The number formats of `xl/styles.xml`, by cell style.
 #[derive(Default)]
 pub(super) struct NumberFormats {
@@ -2043,20 +2055,40 @@ impl NumberFormats {
         NumberFormats { styles, codes }
     }
 
+    /// The number format of cell style `style`, or nothing for a cell without one.
+    pub(super) fn code(&self, style: usize) -> Option<&str> {
+        let id = self.styles.get(style).copied().unwrap_or(0);
+        let own = self.codes.get(&id).map(String::as_str);
+        own.or_else(|| builtin_format(id))
+            .filter(|code| !code.eq_ignore_ascii_case("general"))
+    }
+
+    /// Whether cell style `style` shows numbers as dates or times.
+    pub(super) fn is_date(&self, style: usize) -> bool {
+        self.code(style).is_some_and(|code| {
+            let first = split_sections(code).first().copied().unwrap_or("");
+            is_date_pattern(&pattern_of(first).1.to_ascii_lowercase())
+        })
+    }
+
     /// The number `value` as a cell of style `style` shows it.
     pub(super) fn show(&self, value: &str, style: usize, date1904: bool) -> String {
-        let id = self.styles.get(style).copied().unwrap_or(0);
-        let code = self
-            .codes
-            .get(&id)
-            .map(String::as_str)
-            .or_else(|| builtin_format(id));
-        match (code, value.trim().parse::<f64>()) {
+        match (self.code(style), value.trim().parse::<f64>()) {
             (Some(code), Ok(n)) if n.is_finite() => {
-                number_format(n, code, date1904).unwrap_or_else(|| value.trim().to_string())
+                number_format(n, code, date1904, false).unwrap_or_else(|| value.trim().to_string())
             }
             _ => value.trim().to_string(),
         }
+    }
+
+    /// A date or time as [`Self::show`] has it, with what its format leaves out where there is
+    /// any: a time of day, seconds, or parts of one.
+    pub(super) fn stored_date(&self, value: &str, style: usize, date1904: bool) -> String {
+        let number = value.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+        self.code(style)
+            .zip(number)
+            .and_then(|(code, n)| number_format(n, code, date1904, true))
+            .unwrap_or_else(|| value.trim().to_string())
     }
 }
 
@@ -2085,14 +2117,66 @@ fn builtin_format(id: u32) -> Option<&'static str> {
 /// `n` shown in the number format `code`: dates and times in ISO form whatever order the code
 /// puts their parts in, so that they read the same in every locale, and numbers with their
 /// decimals, thousands separators, percent sign and the text around them. `None` for a format
-/// that shows the number as it is.
-fn number_format(n: f64, code: &str, date1904: bool) -> Option<String> {
+/// that shows the number as it is. With `whole`, a date or time has all that is stored.
+fn number_format(n: f64, code: &str, date1904: bool, whole: bool) -> Option<String> {
     let sections: Vec<&str> = split_sections(code);
     let (section, n) = match sections.get(1) {
         Some(negative) if n < 0.0 => (*negative, -n),
         _ => (sections.first().copied().unwrap_or(""), n),
     };
-    // What the code writes as it is, and the code without it.
+    let (literal_before, pattern, literal_after) = pattern_of(section);
+    let lower = pattern.to_ascii_lowercase();
+    if lower.trim().is_empty() || lower.contains("general") || lower.contains('@') {
+        return None;
+    }
+    if is_date_pattern(&lower) {
+        return date_time(n, &lower, date1904, whole);
+    }
+    let (body, percent) = match pattern.find('%') {
+        Some(_) => (pattern.replace('%', ""), true),
+        None => (pattern.clone(), false),
+    };
+    let value = if percent { n * 100.0 } else { n };
+    let shown = if let Some(e) = body.to_ascii_uppercase().find('E') {
+        let decimals = body[..e].split_once('.').map_or(0, |(_, d)| {
+            d.chars().filter(|c| matches!(c, '0' | '#')).count()
+        });
+        let decimals = decimals.min(MAX_DECIMALS);
+        let s = format!("{value:.decimals$E}");
+        let (mantissa, exponent) = s.split_once('E').unwrap_or((&s, "0"));
+        let exponent: i32 = exponent.parse().unwrap_or(0);
+        format!(
+            "{mantissa}E{}{:02}",
+            if exponent < 0 { '-' } else { '+' },
+            exponent.abs()
+        )
+    } else {
+        let decimals = body.split_once('.').map_or(0, |(_, d)| {
+            d.chars().filter(|c| matches!(c, '0' | '#' | '?')).count()
+        });
+        let decimals = decimals.min(MAX_DECIMALS);
+        let grouped = body.split('.').next().unwrap_or("").contains(',');
+        // Halves are rounded away from zero, as a spreadsheet rounds them.
+        let scale = 10f64.powi(decimals.min(15) as i32);
+        let s = format!("{:.decimals$}", (value * scale).round() / scale);
+        if grouped {
+            group_thousands(&s)
+        } else {
+            s
+        }
+    };
+    let mut out = literal_before;
+    out.push_str(&shown);
+    if percent {
+        out.push('%');
+    }
+    out.push_str(&literal_after);
+    Some(out.trim().to_string())
+}
+
+/// The text that a section of a number format writes before the number, the section without any
+/// text, and what it writes after.
+fn pattern_of(section: &str) -> (String, String, String) {
     let mut literal_before = String::new();
     let mut literal_after = String::new();
     let mut pattern = String::new();
@@ -2154,54 +2238,15 @@ fn number_format(n: f64, code: &str, date1904: bool) -> Option<String> {
             }
         }
     }
-    let lower = pattern.to_ascii_lowercase();
-    if lower.trim().is_empty() || lower.contains("general") || lower.contains('@') {
-        return None;
-    }
-    if lower.contains(['y', 'd', 'h', 's']) || (lower.contains('m') && !lower.contains(['0', '#']))
-    {
-        return date_time(n, &lower, date1904);
-    }
-    let (body, percent) = match pattern.find('%') {
-        Some(_) => (pattern.replace('%', ""), true),
-        None => (pattern.clone(), false),
-    };
-    let value = if percent { n * 100.0 } else { n };
-    let shown = if let Some(e) = body.to_ascii_uppercase().find('E') {
-        let decimals = body[..e].split_once('.').map_or(0, |(_, d)| {
-            d.chars().filter(|c| matches!(c, '0' | '#')).count()
-        });
-        let decimals = decimals.min(MAX_DECIMALS);
-        let s = format!("{value:.decimals$E}");
-        let (mantissa, exponent) = s.split_once('E').unwrap_or((&s, "0"));
-        let exponent: i32 = exponent.parse().unwrap_or(0);
-        format!(
-            "{mantissa}E{}{:02}",
-            if exponent < 0 { '-' } else { '+' },
-            exponent.abs()
-        )
-    } else {
-        let decimals = body.split_once('.').map_or(0, |(_, d)| {
-            d.chars().filter(|c| matches!(c, '0' | '#' | '?')).count()
-        });
-        let decimals = decimals.min(MAX_DECIMALS);
-        let grouped = body.split('.').next().unwrap_or("").contains(',');
-        // Halves are rounded away from zero, as a spreadsheet rounds them.
-        let scale = 10f64.powi(decimals.min(15) as i32);
-        let s = format!("{:.decimals$}", (value * scale).round() / scale);
-        if grouped {
-            group_thousands(&s)
-        } else {
-            s
-        }
-    };
-    let mut out = literal_before;
-    out.push_str(&shown);
-    if percent {
-        out.push('%');
-    }
-    out.push_str(&literal_after);
-    Some(out.trim().to_string())
+    (literal_before, pattern, literal_after)
+}
+
+/// Whether the pattern of a section, in lower case, shows a date or a time.
+fn is_date_pattern(lower: &str) -> bool {
+    !lower.contains("general")
+        && !lower.contains('@')
+        && (lower.contains(['y', 'd', 'h', 's'])
+            || (lower.contains('m') && !lower.contains(['0', '#'])))
 }
 
 /// The sections of a number format, split at the `;` outside quotes.
@@ -2244,18 +2289,23 @@ fn group_thousands(s: &str) -> String {
 }
 
 /// The date and time serial number `n` stands for, in ISO form: the date when the format shows
-/// one, the time when it shows one.
-fn date_time(n: f64, pattern: &str, date1904: bool) -> Option<String> {
+/// one, the time when it shows one. With `whole`, also what the format does not show and is not
+/// zero, down to the thousandths of a second that spreadsheet programs keep.
+fn date_time(n: f64, pattern: &str, date1904: bool, whole: bool) -> Option<String> {
     if !(0.0..2_958_466.0).contains(&n) {
         return None;
     }
     let days = n.floor() as i64;
-    let seconds = ((n - n.floor()) * 86_400.0).round() as i64;
-    let (days, seconds) = if seconds >= 86_400 {
-        (days + 1, seconds - 86_400)
+    // Thousandths of a second, of which only those of whole seconds are shown.
+    let unit = if whole { 1 } else { 1000 };
+    let parts = 86_400_000 / unit;
+    let time = ((n - n.floor()) * parts as f64).round() as i64;
+    let (days, time) = if time >= parts {
+        (days + 1, 0)
     } else {
-        (days, seconds)
+        (days, time * unit)
     };
+    let (seconds, thousandths) = (time / 1000, time % 1000);
     // Serial 1 is 1900-01-01, and 60 the 29 February 1900 that never was.
     let base = if date1904 {
         chrono::NaiveDate::from_ymd_opt(1904, 1, 1)?
@@ -2267,7 +2317,7 @@ fn date_time(n: f64, pattern: &str, date1904: bool) -> Option<String> {
     let date = base.checked_add_signed(chrono::Duration::days(days))?;
     let has_date =
         pattern.contains(['y', 'd']) || (pattern.contains('m') && !pattern.contains(['h', 's']));
-    let has_time = pattern.contains(['h', 's']);
+    let has_time = pattern.contains(['h', 's']) || whole && time != 0;
     let mut out = String::new();
     if has_date {
         out.push_str(&date.format("%Y-%m-%d").to_string());
@@ -2282,8 +2332,11 @@ fn date_time(n: f64, pattern: &str, date1904: bool) -> Option<String> {
             seconds % 60,
         );
         out.push_str(&format!("{h:02}:{m:02}"));
-        if pattern.contains('s') {
+        if pattern.contains('s') || whole && time % 60_000 != 0 {
             out.push_str(&format!(":{s:02}"));
+        }
+        if thousandths != 0 {
+            out.push_str(&format!(".{thousandths:03}"));
         }
     }
     Some(out)
@@ -2945,9 +2998,32 @@ mod tests {
         );
     }
 
+    /// What is compared of a date does not depend on what its format shows.
+    #[test]
+    fn a_stored_date_has_the_time_that_its_format_leaves_out() {
+        let whole = |n: f64, code: &str| number_format(n, code, false, true).unwrap();
+        for (n, code, text) in [
+            (45000.0, "yyyy-mm-dd", "2023-03-15"),
+            (45000.0, "yyyy-mm-dd hh:mm", "2023-03-15 00:00"),
+            (45000.25, "yyyy-mm-dd", "2023-03-15 06:00"),
+            (45000.25, "yyyy-mm-dd hh:mm", "2023-03-15 06:00"),
+            (45000.2503, "yyyy-mm-dd hh:mm", "2023-03-15 06:00:25.920"),
+            (45000.2503125, "d-mmm-yy", "2023-03-15 06:00:27"),
+            (45000.430555555555, "yyyy-mm-dd hh:mm", "2023-03-15 10:20"),
+            (45000.999999999, "yyyy-mm-dd", "2023-03-16"),
+            (1.5, "[h]:mm", "36:00"),
+            (0.25001, "h:mm", "06:00:00.864"),
+        ] {
+            assert_eq!(whole(n, code), text, "{n} {code}");
+        }
+        let shown = |code: &str| number_format(45000.2503, code, false, false).unwrap();
+        assert_eq!(shown("yyyy-mm-dd"), "2023-03-15");
+        assert_eq!(shown("yyyy-mm-dd hh:mm:ss.000"), "2023-03-15 06:00:26");
+    }
+
     #[test]
     fn number_formats_show_dates_money_and_percentages() {
-        let f = |n: f64, code: &str| number_format(n, code, false);
+        let f = |n: f64, code: &str| number_format(n, code, false, false);
         assert_eq!(f(46295.0, "yyyy-mm-dd").as_deref(), Some("2026-09-30"));
         assert_eq!(f(46295.0, "d-mmm-yy").as_deref(), Some("2026-09-30"));
         assert_eq!(
@@ -2967,7 +3043,7 @@ mod tests {
         assert_eq!(f(3.0, "@"), None);
         // 1904 dates count from 1904, and the leap day 1900 never had is passed over.
         assert_eq!(
-            number_format(0.0, "yyyy-mm-dd", true).as_deref(),
+            number_format(0.0, "yyyy-mm-dd", true, false).as_deref(),
             Some("1904-01-01")
         );
         assert_eq!(f(59.0, "yyyy-mm-dd").as_deref(), Some("1900-02-28"));

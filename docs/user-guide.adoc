@@ -396,7 +396,8 @@ tab menu.
 image::vertical-tabs.png["Six open tabs in a list on the left, the first one pinned, with the comparison of the current tab beside it"]
 
 Status bar:: Shows whether the sides are different, and the current line or offset.
-The interface language is at the right end. The numbers of differences and items are shown in the
+The interface language is at the right end, after the buttons of the Outline and the Change inspector
+(see <<outline>>). The numbers of differences and items are shown in the
 toolbar and in the folder chips.
 
 To work with tabs:
@@ -437,6 +438,72 @@ the menu bar. The dialog also shows a build identifier:
 
 The window title names the active comparison, such as `old.c ↔ new.c — OxideMerge`, with a leading
 `*` while it has unsaved changes. Files with the same name add the folders that tell them apart.
+
+[[outline]]
+=== The Outline and the Change inspector
+
+Two panels can be shown beside any comparison of text, tables, structured files, binary files, images
+or folders, and beside *All differences*. Both are closed until you open them, and both go by what is
+selected in the comparison: a step to the next difference moves the list, and a click in the list
+moves the comparison.
+
+.The Outline and the Change inspector beside a Markdown file
+image::outline.png["Two versions of a release notes file with the Outline on the left, listing its differences below their headings, and the Change inspector on the right with the selected difference"]
+
+*View → Outline* (kbd:[Alt+O]) lists what differs, on the left:
+
+* Text: each difference, by its first line, with its line numbers on each side. Differences of a
+  Markdown file, and of the text read from a document, are below the headings they are under, and
+  those of a workbook below its sheets.
+* A table: each record that differs, by its key or number, with the columns that changed.
+* The *Tree* and *Semantic* views: each change, below the keys or elements that lead to it.
+* The *Formatted* view: each block that differs, below its heading.
+* A binary comparison: each range of bytes that differs and each moved block. For ELF, PE, COFF and
+  Mach-O programs, the sections and symbols that differ come first; click one to see its first byte.
+* An image comparison: each region.
+* A folder comparison: each item that differs, below its folder, including items that the filters of
+  the list hide. Clicking one of those says that it is hidden and does not change the filters.
+
+A sign before the name says what each one is: `~` changed, `+` added, `−` removed, `↕` moved, `?`
+ambiguous and `!` a conflict.
+
+Type in the search field to list only names and places that contain all the words typed. The chips below it show
+how many differences there are of each kind, and list only those: *All*, *Changes* (what counts as a
+difference), *Conflicts*, *Ambiguous*, *Ignored* (what the comparison options leave out) and
+*Unreviewed* (while the folder or file is being reviewed). *All* also lists the headings of a text
+without a difference below them, which lead to their place and are not counted. A difference that is selected stays in the
+list when the search or the chip would leave it out, with a dashed line under it.
+
+With the keyboard, kbd:[Alt+O] opens the list with the keyboard in it. The up and down arrow keys,
+kbd:[PgUp], kbd:[PgDn], kbd:[Home] and kbd:[End] go through the lines, the left and right arrow keys
+fold and unfold a heading, and kbd:[Tab] leaves the list.
+
+*View → Change inspector* (kbd:[Alt+I]) tells about the selected difference, on the right:
+
+* Where it is, and what each side has there. A changed number also shows how far apart the two are.
+* Why it is a difference, or why it does not count: the options that leave it out, the options that
+  would, how rows or elements were paired, a pairing that could as well be another, and the rules of
+  the compare profile and the messages of the schema for that place (see <<semantic-profiles>>).
+* Buttons for the next and previous difference, for copying it, for a bookmark, for a review comment
+  and for *Copy change location*. Only those that do something in this comparison are shown. *Show in
+  text* goes to the lines of a record or a value in the *Text* view.
+
+*Explain why different* in the context menu of a text line, a table cell or a folder item opens the
+Change inspector for it.
+
+Drag the inner edge of a panel to resize it. The button beside *Close the Change inspector* moves it
+below the comparison and back. When the window is too narrow for a panel and a readable comparison,
+the Outline lies over the comparison, and the Change inspector moves below it if there is room there.
+Click beside a panel that lies over the comparison, or press kbd:[Esc], to close it. The two buttons
+at the right end of the status bar open and close the panels too.
+
+OxideMerge remembers which panels are open, and how large they are, for each kind of comparison: text,
+table, structured (*Tree*, *Semantic* and *Formatted*), binary, large files, image, folder and *All
+differences*. A workspace keeps them as well (see <<workspaces>>). *View → Reset panel layout* closes
+them all and gives them their first sizes again.
+
+NOTE: The Outline lists the first 100,000 differences and says how many more there are. The reasons
+are worked out for differences of up to 2,000 lines; a longer one shows only the general reason.
 
 === Opening a comparison
 
@@ -1180,12 +1247,11 @@ Each side of the comparison has a header above the text and a footer below it:
 * The footer shows the line-ending style and the encoding that OxideMerge uses when it saves the
   file, together with the current line and the total number of lines.
 
-*Side panel*, at the right end of the toolbar, opens a drawer for inspecting differences
-(*Changes*), hunk review and merge verification. Its *Changes* tab lists every difference with its
-line numbers on each side (a dash where a side has no lines) and what changed: *Added*, *Removed*
-or *Changed*, or, in a three-way merge, which side changed, *Conflict* or *Resolved conflict*.
-Click one to go to it. The current difference is checked, and the list scrolls to it as you move
-from one difference to another. The table, Tree and Formatted views have no *Changes* tab. Opening
+To see all differences in a list, and why each one counts, open the Outline and the Change inspector
+(see <<outline>>).
+
+*Side panel*, at the right end of the toolbar, opens a drawer for hunk review and merge verification.
+The button is there while a file is being reviewed and in a three-way merge. Opening
 a reviewed file from a folder review opens the hunk review panel. In a narrow window the drawer
 overlays the comparison instead of shrinking the panes, so left and right keep a readable width;
 click the dimmed area to close it.
@@ -1308,7 +1374,8 @@ comparison.
 |Go to a line number, or paste a change location (`oxidemerge:v1:…`) copied with *Edit → Copy change location*
 |===
 
-The *Formatted* and *Semantic* views show no line numbers, so *Go to line* by number is not
+The *Tree*, *Semantic* and *Formatted* views have differences of their own, and the keys go through
+those. The *Formatted* and *Semantic* views show no line numbers, so *Go to line* by number is not
 available in them. *Copy change location* (*Edit → Copy change location*) puts a shareable
 `oxidemerge:v1:…` string on the clipboard. Paths stay relative (no absolute paths). The kinds are:
 
@@ -1462,11 +1529,12 @@ Edit any pane that is not read-only. Click in the text and type as in a normal e
 * On macOS, while the cursor is in the text, kbd:[Option+←] and kbd:[Option+→] move by word instead
   of copying the difference; press kbd:[Esc] to leave the text, or use the copy buttons. Because
   kbd:[Option] with a letter, a digit or a symbol types a character (kbd:[Option+S] types ß),
-  kbd:[Alt+C], kbd:[Alt+F], kbd:[Alt+P], kbd:[Alt+S] and kbd:[Alt+Z] wait until the cursor leaves the
-  text; their commands remain available in the menus.
+  kbd:[Alt+C], kbd:[Alt+F], kbd:[Alt+I], kbd:[Alt+O], kbd:[Alt+P], kbd:[Alt+S] and kbd:[Alt+Z] wait
+  until the cursor leaves the text; their commands remain available in the menus.
 * Each press of kbd:[Esc] does one thing, the first of these that applies:
 . Closes an open menu.
 . Closes a dialog, or a field you are typing in.
+. Closes the Outline or the Change inspector, where it lies over the comparison.
 . Closes the search bar.
 . Goes back from several cursors to one.
 . Ends the selection (the cursor stays where it was).
@@ -1869,7 +1937,8 @@ markers are `+` for added, `−` for removed, `~` for modified, `↕` for moved 
 * *Copy cell* copies into the paired column of the matching record. Copying a whole record replaces
   the cells of the matching record, or adds or removes the record.
 * A key that is empty, or that more than one record uses, is _ambiguous_. Ambiguous records are
-  never copied; *Next ambiguous row* finds them.
+  never copied; *Next ambiguous row* finds them. Records that share a key, or have none, are matched
+  only when both sides have the same ones in the same order, as with empty rows.
 * If a key column is missing on one side, OxideMerge matches by position and tells you why.
 
 Tables with more than 100,000 records on both sides together are matched in the background. The line
@@ -1883,6 +1952,110 @@ reports hold this information in a `<table-match>` element.
 The settings are saved in projects. Projects created with older versions open with matching by
 position.
 
+[[table-profiles]]
+==== Measurements: tolerances, units and dates for each column
+
+NOTE: This is new in 0.9.13, which is not released yet.
+
+One tolerance rarely fits all columns of a table of measurements. A _table profile_ is a JSON file
+with a rule for each column. It also says which columns are the keys and which columns belong
+together when the two files name them differently:
+
+[source,json]
+----
+{
+  "version": 1,
+  "table": {
+    "header": true,
+    "keys": [{ "name": "station" }],
+    "columns": "name",
+    "aliases": [["station", "Station"], ["temp", "Temperature"], ["width_mm", "Width m"]],
+    "rules": [
+      { "column": "temp", "as": "number", "absolute": 0.1, "unit": "°C", "missing": ["n/a"] },
+      { "column": "width_mm", "as": "number", "relative": 0.01, "scale": [1, 1000], "unit": "mm" },
+      {
+        "column": "taken",
+        "as": "date",
+        "absolute": 60,
+        "dates": [{ "format": "YYYY-MM-DD hh:mm" }, { "format": "DD.MM.YYYY hh:mm", "offset": "+01:00" }]
+      },
+      { "column": "operator", "as": "ignore" }
+    ]
+  }
+}
+----
+
+Each entry of `aliases` is the name in the left table and the name in the right one. It goes before
+columns that have the same name by themselves: such a column is then listed as only on one side.
+
+Without a header row, give a key by its place, counted from 0: `{ "index": 0 }`.
+
+A rule can have these settings. Only `column` is required.
+
+[cols="1,3"]
+|===
+|Setting |Meaning
+
+|`column`
+|The name of the column in the left table, `#3` for the third column, or `*` for all columns that
+have no rule of their own.
+
+|`as`
+|`auto` (the default) compares as text and, when both cells are numbers, as numbers. `number` reports a
+cell that is not a number as invalid. `text` never uses a tolerance. `date` reads both cells by
+`dates`. `ignore` leaves the column out.
+
+|`absolute`
+|How far apart two values may be, after `scale`. For dates, in seconds.
+
+|`relative`
+|A fraction of the larger of the two numbers without their signs: `0.01` is one percent. Two values
+are close enough when either `absolute` or `relative` allows their difference. Zero is only
+relatively close to zero.
+
+|`round`
+|Rounds both values to this many decimals first, halves away from zero.
+
+|`scale`, `unit`
+|What the left and the right values are multiplied by to have the same unit, and its name.
+
+|`missing`
+|Cells that mean no value, such as `n/a`. Add `""` for empty cells. Two sides without a value are
+equal; a value on one side only is a difference.
+
+|`dates`
+|The date formats of the left and the right table: `YYYY`, `MM`, `DD`, `hh`, `mm`, `ss` and `Z` (an
+offset such as `+02:00`). `offset` is the offset of dates that do not write one. A time or seconds after
+the date count even when the format does not name them.
+|===
+
+Numbers are compared as exact decimals, so `0.3` and `0.1` are exactly `0.2` apart, and a difference that is
+exactly the tolerance is allowed. `NaN` and `Infinity` are not numbers.
+
+*Measurements*, above a table matched by key, shows for each column how many pairs of values are
+equal, within and outside the tolerance or could not be measured, and the median, mean and largest
+difference. Added, removed and ambiguous records are counted apart from them.
+
+.The measurements of two instruments
+image::measurements.png["The Measurements panel above a table of readings, with the number of values within and outside the tolerance and the largest difference of each column"]
+
+* The strip under *Where* shows where in the table the differences are. A dot marks a stretch with
+  values outside the tolerance. Click a stretch to go to its largest difference.
+* Click the largest difference of a column to sort the rows by the differences of that column,
+  and again for the usual order.
+* Click a column name to change its tolerance there.
+* *Load Table Profile...* and *Save Table Profile...* read and write the settings as a file. A
+  project keeps them too.
+
+The *Outside tolerance* chip lists only the records with such a value. The details of the selected
+cell show the difference, in percent too, the tolerance and the decision. HTML and XML reports of
+the table describe the rules and list the figures of each column.
+
+Workbooks have *Formulas and Formats* above the table. It lists formulas that were changed, those with another
+stored result, merged ranges and number formats, each with a button that goes to its cell. OxideMerge
+does not calculate formulas: it says when a result is missing, or when it may be out of date because the
+formula depends on the time or on another file. For `.ods` files only the values are compared.
+
 [[git-revision]]
 === Comparing with a revision
 
@@ -1895,7 +2068,8 @@ The revision you can enter depends on the version control system:
 * In Git, the version can be `HEAD`, a branch, a tag or a commit; if you leave it empty, `HEAD` is
   used.
 * In Subversion, it can be `BASE` (the revision the working copy was updated to), `PREV`, `HEAD`, a
-  number such as `1234` or `r1234`, or a date such as `{2026-11-01}`; if you leave it empty, `BASE`
+  number such as `1234` or `r1234`, a date such as `{2026-11-01}`, or the place of a tag or branch such
+  as `^/tags/1.0` (see <<two-revisions>>); if you leave it empty, `BASE`
   is used.
 * In Mercurial, it can be `.` (the working copy's parent), `.^`, `tip`, a number, a hash, a tag, a
   bookmark or another revset; if you leave it empty, `.` is used.
@@ -1983,8 +2157,10 @@ Each system names its revisions in its own way:
 staged files and the working tree.
 |Subversion
 |`HEAD`, `BASE`, `COMMITTED`, `PREV`, a number such as `1234` or `r1234`, or a date such as
-`{2026-11-01}`. A branch or tag is a path in Subversion, not a revision, so both sides are the same
-path; to compare two branch or tag paths, use `svn diff` (see <<other-vcs>>).
+`{2026-11-01}`. A branch or tag is a path in Subversion: name its place in the repository, such as
+`^/tags/1.0`, `^/branches/2.x@1234` for that branch at revision 1234, or the whole URL. For a file or
+a folder below the top, name it there too (`^/tags/1.0/src`). A place in another repository than the
+working copy's is refused.
 |Mercurial
 |`.`, `.^`, `tip`, a number, a hash, a tag, a bookmark or another revset.
 |Perforce
@@ -2014,6 +2190,8 @@ oxidemerge --rev-left v1.0 --rev-right HEAD --revision-scope changed
 oxidemerge --rev-left HEAD --rev-right INDEX --revision-scope changed
 # Mercurial: the folder src of the working copy in ~/work/app, revision 10 against tip.
 oxidemerge --repo ~/work/app --vcs hg --rev-left 10 --rev-right tip src
+# Subversion: the tag 1.0 against the branch 2.x, both of the repository trunk is checked out from.
+oxidemerge --vcs svn --rev-left ^/tags/1.0 --rev-right ^/branches/2.x trunk
 # Perforce: a depot folder at label rel-1.0 and at changelist 4512.
 oxidemerge --vcs p4 --rev-left rel-1.0 --rev-right 4512 //depot/app/src
 ----
@@ -2034,16 +2212,23 @@ OxideMerge exits.
   it left out; the default, `full`, keeps every file of both revisions. For a folder at two Git
   commits, only the changed files are copied; with `INDEX` or `WORKTREE`, and with Subversion,
   Mercurial and Perforce, both revisions are copied and the files the same on both sides are then
-  taken out. Submodules and names that cannot be written on this system are
-  listed and left out.
+  taken out. Submodules, Mercurial subrepositories, links that lead out of the folder, and names that cannot
+  be written on this system, or not beside another name that differs only in case, are listed and left out
+  of both sides. OxideMerge also says which of them are known not to
+  be the same in the two revisions, such as a submodule at another commit, or a link that leads elsewhere in
+  the other one or is a file there. With Git, this includes the links in a submodule. The exit code is then `1`, even when nothing else differs. The same holds
+  for `--rev`, which compares a revision with the working copy. There, a submodule or subrepository with
+  edited or new files also counts.
 * `--repo <DIR>` names the working copy's top folder: a relative path is taken inside it, and its
   system is used. `--vcs git|svn|hg|p4` names the system. Perforce is never detected from the path:
   name it with `--vcs p4`, or give a `+//depot/...+` path.
-* With Subversion and Mercurial, `--rev-left` and `--rev-right` accept the revisions `--rev` does;
-  a moving name there (`HEAD`, `tip`) is read once for each side.
+* With Subversion and Mercurial, `--rev-left` and `--rev-right` accept the revisions `--rev` does. A
+  name that moves (`HEAD`, `tip`, a bookmark, a tag's place without a revision) is resolved to a
+  revision number or a changeset ID before anything is read, and the pane's label shows it.
 * With Perforce (`--vcs p4`, or a `+//depot/...+` path), a revision is a file revision (`#3`,
   `#head`), a changelist (`@4512`, or just `4512`) or a label, client or date (`@rel-1.0`, or just
-  `rel-1.0`). The path is a depot path or a local one in the current workspace. Each file is read
+  `rel-1.0`). The path is a depot path or a local one in the current workspace, and a folder may end with
+  `+/...+`, as `p4` writes it. Each file is read
   with `p4 print` at the revision `p4 files` listed, so nothing is synced or opened in the
   workspace; deleted files are not on that side. Shelved changes hold only the files that were
   shelved, so compare them one file at a time: in a folder, every other file would be on the other
@@ -2051,10 +2236,11 @@ OxideMerge exits.
   run `p4 login` or `p4 trust`.
 
 A compare of two revisions can be saved as a project (*File → Projects and jobs → Save as project...*) or kept in a
-workspace. Either keeps the commits the revisions resolved to (Git), and reads those again when
-reopened, so it compares the same revisions however the branches have moved since; the panes are
-still named as typed. In the project file, `"floating": true` under `revisions` resolves the names
-again instead. A recent comparison is captured again by its names.
+workspace. Either keeps what the revisions resolved to (a Git commit, a Subversion revision number, a
+Mercurial changeset), and reads those again when reopened, so it compares the same revisions however
+the branches have moved since; the panes are still named as typed. In the project file,
+`"floating": true` under `revisions` resolves the names again instead. A recent comparison is captured
+again by its names. It can be saved as a job as well (see <<jobs-in-the-program>>).
 
 A revision that cannot be read, a path that is in neither revision, a stopped capture, or a failure
 to authenticate is an error, never an identical result.
@@ -2120,8 +2306,13 @@ holds only the lines both sides share.
 
 ==== Step 1: Choose the output file
 
-By default, saving the middle pane overwrites the base file. To leave the base untouched, name a
-separate output file when you start OxideMerge:
+The first time you save a merge opened in the window, OxideMerge asks for a file for the result, and
+offers `name.merged.ext` beside the base. The base stays as it is, unless you pick it. To save over the
+base file without being asked for another, as version 0.9.12 did, turn on *Save three-way merges over
+the base file* in *Options → General*.
+
+On the command line, name the output file when you start OxideMerge; without `-o`, saving the middle
+pane replaces the base file, after asking once:
 
 [source,sh]
 ----
@@ -2130,6 +2321,7 @@ oxidemerge mine.txt base.txt theirs.txt -o merged.txt
 
 The middle pane starts with the content of the base file. When you save, OxideMerge writes the
 result to `merged.txt`. You can also choose *File → Save as* to save the result to another file.
+Three-way merges of images and of bytes in the Hex view ask for a file in the same way.
 
 TIP: If you use the left and right panes only as sources, make them read-only.
 
@@ -2141,7 +2333,7 @@ Use the merge bar above the panes to move through conflicts and apply a resoluti
 * *Take left*, *Take both* and *Take right*, which apply to the current conflict. *Take left* and
   *Take right* are disabled when the result already has that side's lines; pointing at one says so.
 * *Mark resolved*, for a conflict that you have edited by hand. It keeps the middle text as it is
-  and counts the conflict as resolved.
+  and counts the conflict as resolved, until you edit it again or an input changes there.
 * *Save draft* or *Finalize merge*, at the right end, which saves the middle pane. It reads *Save
   draft* while conflicts are left and *Finalize merge*, the main button, when none are. Beside it,
   the bar names the file the result is saved to (point at it for the whole path) and says *Not
@@ -2166,8 +2358,8 @@ image::merge-draft.png["The merge bar with two conflicts left, asking to confirm
   because *Auto merge* was not used or you took one out again, the bar says how many. *Add them* puts
   them into the middle pane, where you can look at them before you finalize; what you decided or
   edited stays. *Finalize anyway* leaves them out, and the bar does not ask about them again.
-* *Writing over an input asks first.* When the result would replace one of the merged files, the
-  base above all when no separate output was given, the bar asks once per comparison before
+* *Writing over an input asks first.* When the result would replace one of the merged files, such as
+  the base of a merge started on the command line without `-o`, the bar asks once per comparison before
   anything is written: choose *Overwrite input* or *Cancel*. Merges started by a version-control
   tool write to the result file it passes and do not ask.
 * *Changed inputs.* When another program changes the left or right file after the merge opened
@@ -2654,6 +2846,7 @@ The following settings in *Options → General* control file operations:
   without a trash, OxideMerge does not delete it. With the option off, deleting is permanent.
 * *Keep a .bak copy when saving over a file*: applies to saved text files and to automatic folder
   merges. Copying items in the folder list does not make a `.bak` copy.
+* *Save three-way merges over the base file* (off by default): see <<three-way-merge>>.
 
 Copying follows links: a linked file is copied as a regular file and a linked folder's contents
 are copied. A destination path that passes through a linked folder is refused. Deleting a link
@@ -3168,6 +3361,67 @@ A side that is read-only cannot be changed. To change this, click the lock icon 
 The toolbar's copy buttons that would copy into a read-only side are disabled; pointing at one
 says which side is read-only. In a three-way merge, the tooltips of *Copy all from left to
 middle* and *Copy all from right to middle* also show their keyboard shortcuts.
+
+[[large-files]]
+== Comparing very large files
+
+Two files that are too large to load, such as logs or disk images of several gigabytes, are compared
+in parts: OxideMerge reads them a block at a time and keeps only where their lines and differences
+are. The files are read-only in this view, and nothing in it changes them.
+
+.Two logs compared in parts
+image::large-files.png["The view of files compared in parts, with two build logs side by side and the current difference marked"]
+
+By default this happens when loading both files would take more than about 2 GiB of memory: text
+files of about 580 MB together, or binary files of 2 GiB together. To change that, choose
+*Automatic*, *Always* or *Never* in *Options → General → Compare large files in parts*, or use
+`--large-files` on the command line. Three-way comparisons, merges and files that OxideMerge reads
+the text from (documents and workbooks) are always loaded.
+
+While the files are read and compared, the view shows which step it is at and how far that step is.
+*Cancel* or closing the tab stops it. While a patch or report is being written, OxideMerge does not quit
+or go on to the next file, and says which file it is writing. You can move through the differences, search
+(kbd:[Ctrl+F]), and go to a line or an offset (kbd:[Ctrl+G]) as in other comparisons. A search looks
+through the whole of the side that you choose, not only what is on the screen.
+
+* *Save report…* writes the list of differences as `.html` or `.json`.
+* *Generate patch…* (text) writes a unified patch. It is refused where a patch would not make exactly
+  the right file, such as for UTF-16 files, for lines that end with CR alone, or when options let lines
+  with other bytes count as equal.
+* *Save byte range…* (binary) writes part of one side to a file, and next to it a `.json` file with
+  where the bytes come from and the SHA-256 of both.
+* *Open this part* compares what is around the current difference in a tab of its own, with all
+  compare options. It is a read-only copy.
+* *Open whole* loads both files, to edit them or to use the other views. The tooltip says about how
+  much memory that takes.
+
+[[large-files-results]]
+=== What the result means
+
+Lines and bytes shown as equal were compared, not only their checksums. Differences can be less
+exact in files that differ almost everywhere:
+
+* *Approximate* (text) means that the files differ too much to look for the fewest changes: some
+  lines shown as different have their like nearby.
+* *Approximate* (binary) means that there are too many differences to list each one, so those close
+  together are joined. The highlighted bytes are exact.
+
+A note above the files names the compare options that are not applied: ignoring comments, the numeric
+tolerance, block filters, moved lines and formatting before comparing. Whitespace, letter case, line
+endings, blank lines, numbers, line filters and substitutions work as usual. A line longer than
+16 MiB is compared byte by byte, without the options.
+
+Binary files are compared at the same offsets. *Moved blocks* also looks for blocks of 4 KiB or more
+that stand at another place on the other side, so that bytes put in near the start do not hide that
+the rest is the same. A block that is on the left side more than once is not paired, because there is
+no telling which one moved; *ambiguous* counts those. In files of more than 8 GiB, only larger
+blocks are found.
+
+If a file changes after it was compared, the view says so and no longer shows a result. Click
+*Compare again*.
+
+OxideMerge compares two pairs of large files at a time; others wait. Lists that do not fit in memory
+are kept in temporary files, which are deleted when the tab is closed.
 
 [[image-comparison]]
 == Comparing images
@@ -4235,8 +4489,11 @@ A rules file is a JSON file. The name of the rules is the file name without `.ox
 
 Every field is optional:
 
-`schema_version`:: Format version of this file. OxideMerge writes `1`. A file with a higher version
+`schema_version`:: Format version of this file. OxideMerge writes `2` for a file with a `semantic`
+field and `1` for any other, which earlier versions can read too. A file with a higher version
 is refused; an older or missing version is loaded with defaults for any new fields.
+`semantic`:: A semantic profile for JSON, XML, TOML and YAML files (see <<semantic-profiles>>). The
+rules editor keeps it as it is.
 `compare`:: Compare options stored with these rules, such as *Ignore case* or numeric tolerance.
 Line filters, substitutions and blocks in this section are ignored; use the fields below for rules.
 `description`:: Shown next to the name in *Options → Compare rules*.
@@ -4479,7 +4736,8 @@ TIP: To share the text as it is now, together with your review notes, save a com
 
 A workspace is a named set of comparison tabs you can reopen together. Choose *File → Workspaces → Save as workspace...* and enter a name of up to
 80 characters. OxideMerge stores the name and each tab's paths and settings in your application
-settings (not a separate file). Every open text, binary, image, web and folder tab that has files of
+settings (not a separate file). It also stores which panels are open beside each kind of comparison and
+how large they are (see <<outline>>). Every open text, binary, image, web and folder tab that has files of
 its own is included.
 
 Tabs that have nothing of their own to reopen from are left out, in the same way as they are left
@@ -5015,6 +5273,7 @@ matching rules, see xref:analysis-guide.md[the analysis guide].
 * <<review-workspace>> — decisions per file and difference in a folder review.
 * <<baselines>> — overview between two captured sides.
 * <<impact>> — likely callers and references of changed files.
+* <<policies>> — checks that a release or a merge has to pass.
 
 [[merge-verification]]
 === Merge verification
@@ -5024,7 +5283,7 @@ preview, for text files and for folders.
 
 ==== Text files
 
-Open the *Merge verification* tab in a three-way text comparison.
+In a three-way text comparison, click *Side panel* on the toolbar to open *Merge verification*.
 
 .Merge verification after Preview merge
 image::verify.png["The Merge verification panel after Preview merge, with two planned changes and a warning that both sides edit lines close together"]
@@ -5116,7 +5375,7 @@ The following limits apply:
 * A YAML file must contain a single document, without aliases, complex keys or custom tags. A core
   tag such as `!!int` must match its value.
 
-The compare rules for text are not used as filters in the semantic view. *Treat numbers as equal within* does not apply either: numbers are equal only when their values are.
+The compare rules for text are not used as filters in the semantic view. *Treat numbers as equal within* does not apply either: numbers are equal only when their values are. To leave out a path, or to allow a difference between two numbers, use a semantic profile (see <<semantic-profiles>>).
 
 ==== Reading the results
 
@@ -5151,6 +5410,9 @@ For each change, reports record its `confidence` (`parser_exact`, `array_key`, `
 Each change has *Copy value to left* and *Copy value to right* buttons for the panes that are not
 read-only. A copy replaces the value on the other side, adds it where it belongs, or removes it when
 the source side does not have it.
+
+*Copy to right* and *Copy to left* of the toolbar and the menus copy differences of the text, which this
+view does not show, so they are off here. The same holds in the *Formatted* view.
 
 * Only the text where the value is written changes. Comments, layout and the rest of the file stay
   as they are. A removed member takes its own lines with it, including a comment at the end of them;
@@ -5299,10 +5561,109 @@ the middle pane, in the same way as *Copy value*. The middle pane is compared as
 you take a side, that path no longer differs from the side you took.
 
 Choose *Preview non-conflicting merge* to see how many changes can be applied together. The preview
-uses the original middle file as the common ancestor. Conflicting paths, ambiguous matches,
-moves, insertions and removals at positional paths, and edits that would override changes in the
-middle pane are left for review. *Merge non-conflicting changes* updates the middle pane in one
+uses the original middle file as the common ancestor. Conflicting paths, ambiguous matches and edits
+that would override changes in the middle pane are left for review. So are moves, insertions and
+removals in an array, unless the array matching key names every element of it. With such a key they
+are merged too, except where the result is not clear: both sides gave the elements a different
+order, both added elements at the same place, one side added elements to an array that the other
+reordered, one side removed an element that the other changed, or an element that moved was changed as
+well. An array with comments between its
+elements is not reordered. In XML, where one side added or removed an element, its changes to all
+that the parent element holds are left for review, because elements are compared by their place. The same
+goes for an array without a key when a side moved its elements, and one of its changes there cannot be
+merged or is in an element that the other side changed as well. An element that a side replaced with
+another one is taken whole or not at all.
+*Merge non-conflicting changes* updates the middle pane in one
 undoable edit. Use *Save* to write the result to disk.
+
+[[semantic-profiles]]
+==== Semantic profiles
+
+A semantic profile says what does not count in one kind of file. It is a JSON file, such as
+`samples/structured/sensors.profile.json`:
+
+.sensors.profile.json
+[source,json]
+----
+{
+  "version": 1,
+  "description": "Weekly export of a site's sensors",
+  "ignore": ["$.exported"],
+  "arrays": [
+    { "path": "$.sensors", "key": "id" },
+    { "path": "$.tags", "order": "ignore" }
+  ],
+  "tolerances": [{ "path": "$.sensors[*].offset", "absolute": 0.001 }],
+  "schema": { "file": "sensors.schema.json" }
+}
+----
+
+Every field except `version` is optional:
+
+`version`:: Always `1`. A profile with a higher version is refused.
+`description`:: What the profile is for.
+`ignore`:: Paths that do not count, with everything below them.
+`arrays`:: How the elements of an array are paired. `key` names the member that identifies an
+element. `order` is `moves` (the default: an element in another place is reported as moved),
+`strict` (elements are compared by position only) or `ignore` (the order does not count, but the
+number of equal elements does).
+`tolerances`:: Numbers that count as equal when they differ by no more than `absolute`, or by no
+more than `relative` times the larger of the two. One of them is enough. The numbers are compared
+exactly, in decimal.
+`schema`:: The JSON Schema of the files (see <<schema-check>>).
+`namespaces`:: For XML, the namespace of each prefix that the paths use.
+
+For JSON, YAML and TOML, a path is written as in JSONPath: `$` is the file, `.name` or `['name']` a
+member, `[0]` an element, `*` or `[*]` every member or element, and `..` any depth, as in
+`$..updated_at`. For XML, it is written as in XPath: `/catalog/book/@id`, `//price`, `*`, `text()`
+and `comment()`. Filters and conditions are not supported: a profile that uses one is refused, with
+the place of the error.
+
+When several rules of one kind fit a path, the last one in the file applies. Ignored paths come
+before all other rules. A note names each rule that fits nothing in the files, as after a spelling
+mistake.
+
+What a profile leaves out is not hidden. *Differences left out by the profile* above the changes
+lists each path with the reason, and reports have the same in `ignored` and `ignored_count`.
+
+To use a profile in the window, put it in a compare rules file as its `semantic` field (see
+<<compare-rules>>) and select these rules. It then applies to the semantic view, and to the folder
+option that treats files with the same structure as identical. On the command line, use
+`--semantic-profile`.
+
+[[schema-check]]
+==== Checking files against a JSON Schema
+
+A JSON Schema says which members a file has and which values they can hold. OxideMerge checks JSON,
+YAML and TOML files against one, and shows the result for each file above the changes. Each error
+has its path, its line and the part of the schema that is not met.
+
+The schema is named in a semantic profile, with a path that starts at the folder of the profile or
+of the compare rules file:
+
+[source,json]
+----
+{ "version": 1, "schema": { "file": "sensors.schema.json", "required": true } }
+----
+
+With `"required": true`, a merge result that does not meet the schema cannot be finalized; it can
+still be saved as a draft (see <<safe-merge>>). Otherwise the check is advice: *Verify result* shows
+what is wrong, and nothing is held back. The check is of single files; the automatic merge of a
+folder does not run it.
+
+On the command line, `--schema` checks files without comparing them. With `--semantic`,
+`--merge-plan` or `--validate-merge`, it is a part of that analysis, and is required.
+
+These limits apply:
+
+* Nothing is downloaded. A `$ref` can lead only to a place in the same schema file.
+* The keywords of drafts 6 to 2020-12 are supported, except `unevaluatedProperties`,
+  `unevaluatedItems`, `$dynamicRef` and `$recursiveRef`. `format` is not checked.
+* A pattern with look-around or a back-reference is not supported.
+* A schema file can be at most 4 MiB, and a check that takes too long stops.
+
+If something in the schema could not be checked, the result is *not fully checked*, never valid. A
+file that meets its schema can still be wrong for the program that reads it.
 
 [[review-workspace]]
 === Review workspace
@@ -5384,14 +5745,25 @@ sources:
 |The current content of a folder.
 
 |`git:REV:PATH`
-|A path in a Git revision.
+|A folder in a Git revision.
 OxideMerge resolves the revision once and records its commit ID.
-Uncommitted changes are not included.
+Uncommitted changes are not included. A folder that the revision does not have is an error.
+
+|`svn:REV:PATH`, `hg:REV:PATH`, `p4:REV:PATH`
+|A path at a revision of Subversion, Mercurial or Perforce, named as in <<two-revisions>>, such as
+`svn:^/tags/1.0:trunk`, `hg:v1.0:app` or `p4:@rel-1.0://depot/app`. The revision number or changeset
+it stands for is recorded.
 
 |`review:SIDE:PATH`
 |One side of a saved folder review.
 The first side is `0`.
 |===
+
+What cannot be copied from a revision is listed as excluded, not as the same on both sides:
+submodules that are not checked out here, Mercurial subrepositories, links that lead out of the folder, and
+names that cannot be written on this system. The summary is then incomplete, unless a filter leaves these out. On the
+command line, the exit code is then `2`, and the paths that were not assessed are listed with the reason.
+What Git keeps for itself, the `.git` folder or file of a checkout, is never compared.
 
 For Git sources, the filters of your own and the system Git configuration run, as for
 <<git-revision,Git revision comparisons>>, so that configuration must be trusted.
@@ -5515,6 +5887,226 @@ affects nothing.
 * Changing a source clears the old findings.
 * If you cancel the analysis, no partial result is shown.
 
+[[firmware-comparison]]
+=== Compare firmware and programs by address, section and symbol
+
+NOTE: This is new in 0.9.13, which is not released yet.
+
+A firmware file built again has other bytes nearly everywhere: a function that grew moves all that
+follow it, and a HEX file puts the same bytes on other lines. `--firmware` compares what two files
+hold instead of their bytes in order. It only reads them: nothing is run, loaded or written to a
+device.
+
+[source,shell]
+----
+oxidemerge --firmware old.hex new.srec
+oxidemerge --firmware --address-right 0x08000000 app.hex app.bin
+oxidemerge --firmware --region FLASH:0x08000000:512K --region RAM:0x20000000:128K old.elf new.elf --report size.html
+oxidemerge --firmware --arch arm64 old/tool new/tool
+----
+
+What is compared depends on the two files:
+
+[cols="1,3"]
+|===
+|Files |What the report lists
+
+|Intel HEX, Motorola S-record and raw images, in any combination
+|The ranges of addresses with other bytes, and the ones that only one image has.
+How the records are cut and ordered does not count.
+An address without a byte is not the same as a byte `00` or `FF`, unless `--erased` says so.
+
+|An ELF program with a HEX, S-record or raw image
+|The same, for the bytes that the program loads, at the addresses they are loaded to.
+
+|Two ELF, two PE or COFF, or two Mach-O files
+|The header facts, sections, symbols and libraries that were added, removed, changed or moved.
+For a universal Mach-O file, `--arch` chooses the processor.
+
+|Two linker maps, of GNU `ld` or LLVM `lld`
+|The sections, symbols and object files that grew or shrank, whether what each object file brought is
+still in the same place, the addresses that sections run at and are
+loaded from, and the memory regions the map lists with their use. The number of lines that were not
+understood is reported, and so are symbols that an `lld` map sets to an expression, as it does not give
+their value. When those lines are not the same in both maps and nothing else differs, the result is
+`incomplete`.
+|===
+
+* A raw image has no addresses. Give the address of its first byte with `--address-left` or
+  `--address-right`; it is never guessed.
+* With `--region NAME:ORIGIN:LENGTH`, the report counts the bytes in use in that memory. Initialized
+  data counts twice, where it is stored and where it runs; memory that is only cleared counts where
+  it runs. Without regions, no flash or RAM figure is given for a program.
+* Symbols that share a name, such as `static` functions of two files, are paired by their section,
+  kind, size and address. When these do not decide, the pair is marked `ambiguous`.
+* A file whose checksum or structure is wrong is refused. One that ends without its end record, or
+  gives one address two different bytes, is reported as `incomplete` and never as identical, not even
+  with a copy of itself.
+* For a PE file, the report says whether it has a certificate, not whether the signature is valid.
+* The machine code is compared as bytes, section by section. It is not disassembled.
+
+To try it, see *Firmware by address, section and symbol* in `samples/README.md`.
+
+[[table-reports]]
+=== Compare tables and workbooks by record
+
+NOTE: This is new in 0.9.13, which is not released yet.
+
+`--table` compares the records of two CSV or TSV files, or the sheets of two workbooks, and reports
+what differs with the rules of <<table-profiles>>. It writes nothing but the report.
+
+[source,shell]
+----
+oxidemerge --table --key order_id old.csv new.csv
+oxidemerge --table --table-profile lab.profile.json old.xlsx new.xlsx --report lab.html
+----
+
+* `--key` is enough when only the keys matter. The first row then holds the column names, and columns are
+  paired by name. Without a key, records are lined up as lines of text are, by the columns that are
+  compared. When each record is within the tolerances of the one at its own place, they are paired so.
+  Columns with a tolerance do not count for lining up when the others, such as a time, are different in
+  every record. When they are not and records were added or removed, use a key.
+* A record that ends early has empty cells in the columns after its end, as rows of a workbook do.
+* In a profile, `sheets` holds the settings of single sheets by name, and `table` those of all other
+  sheets. `sheet_aliases` pairs sheets that were renamed, such as `[["March", "April"]]`.
+* `workbook` chooses what is compared: `values`, `formulas`, `merges` and `formats`. All but `formats`
+  are on without it.
+* A column that only one side has, or whose name has no partner on the other, is a difference. The report
+  names it. An `ignore` rule for its name leaves it out.
+* Dates and times in a workbook are compared as they are stored, to a thousandth of a second. When the format of
+  a cell hides the time of day or the seconds, the report shows them.
+* A formula or a merged range that only moved with its row or column is the same one. The report tells apart another
+  formula with the same result, another result of the same formula, and results that are missing or
+  may be out of date.
+* The report lists up to 10,000 records of each sheet and counts all. For each column it gives the
+  number of pairs equal, within and outside the tolerance, and the smallest, median, mean and largest difference.
+
+The exit code is `0` when nothing differs, `1` when something does, and `2` when the files could not
+be compared in full, such as when a key column is missing.
+
+To try it, see *Measurements and workbooks* in `samples/README.md`.
+
+[[policies]]
+=== Check files against a policy
+
+NOTE: This is new in 0.9.13, which is not released yet.
+
+A policy is a JSON file that says what a new version of some files has to meet, such as "no conflict is
+left", "nobody deleted the license" or "this limit rose by 10 % at most". A build server runs it on every
+change, and you can run it yourself before that.
+
+[source,json]
+----
+{
+  "version": 1,
+  "name": "Pump controller release",
+  "compare": { "filter": "*.*;!build/" },
+  "checks": [
+    { "check": "no_conflicts" },
+    { "check": "no_deletions", "paths": ["legal/**"] },
+    { "check": "max_changed_files", "max": 50, "level": "warn" },
+    { "check": "field_limits", "paths": ["config/limits.json"],
+      "fields": [{ "path": "$.speed_rpm", "max_change_percent": 10 }] }
+  ]
+}
+----
+
+[source,shell]
+----
+oxidemerge --check-policy release.policy.json old new --report policy.md
+oxidemerge --check-policy release.policy.json --baseline-left git:v1.0:. --baseline-right git:HEAD:.
+oxidemerge --check-policy release.policy.json --review release.oxmreview old new
+oxidemerge --check-policy merge.policy.json --validate-merge merged.txt left.txt base.txt right.txt
+----
+
+[cols="1,3"]
+|===
+|Check |What it asks for
+
+|`no_conflicts`
+|No file of the right side has conflict markers, and the merge, when there is one, has no open conflict.
+
+|`no_ambiguous_matches`
+|Nothing in a changed structured file was paired where another pairing is as likely.
+
+|`complete`
+|Every file was read, and every changed structured file was understood.
+
+|`reviewed`
+|Every changed file was accepted or resolved in the folder review, and is still as it was then.
+With `"each_change": true`, so was every single change of a text file.
+
+|`no_deletions`
+|No file is gone from the right side. A file that was moved or renamed is gone from its place.
+
+|`max_changed_files`
+|At most `max` files are changed, added or removed.
+
+|`field_limits`
+|Numbers in JSON, YAML, TOML and XML files stay between `min` and `max`, and change by at most
+`max_change` or `max_change_percent`. The elements of a list are paired by their place. When some were
+added before others, removed or moved, which number was which is not known, and the check says so instead of
+passing.
+
+|`table_limits`
+|Tables differ by no more than the table profile `profile` allows (see <<table-profiles>>), and have
+the same columns, but for those that the profile ignores.
+
+|`schema`
+|Files of the right side meet the JSON Schema `schema`.
+
+|`merge_verified`
+|The verification of the merge found nothing (see <<merge-verification>>).
+|===
+
+* `paths` and `except` choose the files that a check is about, from the top of the compared folders.
+  `*` and `?` match within one name, `**` any folders, and `legal/` is everything in that folder.
+  Capital and small letters count.
+* A check that is not met lets the policy fail. With `"level": "warn"` it is only a warning.
+* A check that could not look at everything it is about is *not evaluated*, never passed: when a file
+  was not read, when the filter leaves out what it names, or when no file has a path of `paths`. With
+  `"optional": true`, a path that no file has does not matter.
+* Only the policy says how files are compared. Your settings are not read. To ignore something, name a
+  rules file (`.oxrules`) as `rules` in `compare`.
+* A policy with a field or a check that OxideMerge does not know is refused, so a misspelled word is never
+  a check that is missing.
+* Checking a policy changes no file, runs no command and needs no network.
+
+The report says separately whether the sides are the same and whether the policy is met. Its format
+follows the extension: `.json`, `.md` for people, `.xml` (JUnit) for build servers, or `.html`. The JSON
+also goes to the standard output. Files are named from the top of the compared folders. In `report`,
+`hide_paths` replaces the names of some files with numbers, and `hide_values` leaves out what the files
+hold. Values of fields that are named like a password or a token, and sign-ins in URLs, are always hidden.
+
+[cols="1,3"]
+|===
+|Exit code |Meaning
+
+|`0`
+|Every check passed, or there are only warnings.
+
+|`1`
+|A check failed.
+
+|`2`
+|An error: the policy or a side could not be read. There is no report.
+
+|`3`
+|No check failed, but one could not be evaluated.
+|===
+
+In a folder comparison, open *Release summary / Compare baselines* and click *Check a policy...*. The decisions
+you made in the folder's review count. Click a finding to open its file at the line. In a three-way text
+comparison, *Side panel → Merge verification* has the same button; it checks the result as it is, before you
+save it.
+
+NOTE: A review file is not signed. Whoever can change it can also change its decisions, so take it from a
+place that others cannot write to.
+
+A job of the kind `check_policy` does the same as `--check-policy` (see <<jobs>>). `samples/policy` has a
+policy to try, JSON Schemas for policies and reports, and examples for GitHub Actions, GitLab CI and Jenkins.
+The analysis guide lists xref:analysis-guide.md#policies[every field and what each check looks at].
+
 [[analysis-limits]]
 === Limits
 
@@ -5543,9 +6135,14 @@ oxidemerge --validate-merge merged.txt left.txt base.txt right.txt --report vali
 oxidemerge --semantic --format json old.json new.json --report semantic.html
 oxidemerge --semantic --array-key id old.yaml new.yaml
 oxidemerge --semantic left.yaml base.yaml right.yaml --report conflicts.json
+oxidemerge --semantic --semantic-profile sensors.profile.json old.json new.json
+oxidemerge --semantic --json-patch changes.json old.json new.json --report semantic.json
+oxidemerge --schema sensors.schema.json config.json other.yaml
 oxidemerge --review-summary review.oxmreview --report review-summary.json
 oxidemerge --baseline-left git:v1.0:/repo --baseline-right git:v1.1:/repo --release-report release.html
 oxidemerge --impact old-folder new-folder --report impact.json
+oxidemerge --firmware old.elf new.elf --report firmware.html
+oxidemerge --table --key id old.csv new.csv --report table.json
 ----
 
 Output:
@@ -5567,11 +6164,12 @@ Exit codes:
 |Identical, or the plan or summary was created successfully.
 
 |`1`
-|Different, a warning, conflicts left in a plan, or a review summary with decisions that are out of
-date.
+|Different, a warning, conflicts left in a plan, a review summary with decisions that are out of
+date, or a file that does not meet its `--schema`.
 
 |`2`
-|An error, or the baseline scope is not complete.
+|An error, the baseline scope is not complete, a firmware file is `incomplete`, a file could not be
+fully checked against its schema, or a compared file does not meet a schema that is required.
 Files that a filter excludes on purpose are outside the scope, so they are not errors.
 
 |`3`
@@ -5590,6 +6188,14 @@ Other notes:
 * A three-file `--semantic` report lists each path with its `state` (`left`, `right`, `both` or
   `conflict`) and the changes from each side. It exits with `1` when any path differs, including
   conflicts.
+* `--json-patch` and `--merge-patch` hold every change between the two files, also those that a
+  semantic profile leaves out. Before a patch is written, it is applied to the first file in memory,
+  and the result must equal the second file.
+* A JSON Patch tests each value before it replaces or removes it, so it fails on a file where that
+  value is different. Elements inserted in the middle of an array together with other changes can be
+  written as changes to the elements after them.
+* A JSON Merge Patch writes changed arrays as a whole. It cannot set a member to `null`, because that
+  removes the member; such a change is refused, and `--json-patch` can be used instead.
 * Source positions in semantic results are byte ranges of the decoded UTF-8 text and line numbers of
   the file. They are not offsets in a UTF-16 or legacy-encoded file.
 
@@ -5763,7 +6369,9 @@ NaN and infinity are refused.
 |Writes a report.
 Folder comparisons: `.html`, `.pdf`, `.csv`, `.txt` or `.xml`.
 Text comparisons: `.html`, `.pdf` or `.xml`.
-See <<pdf-reports>>.
+See <<pdf-reports>>. The report cannot replace a compared file, a file that both compared folders have,
+or the file of `--patch`. This also holds for a file in a folder whose revisions are compared, or in a
+submodule there, and for one in a folder compared with an archive.
 
 |`--report-diffs`
 |Adds the differences of each changed text file to an HTML or PDF folder report.
@@ -5785,7 +6393,8 @@ others, each named on the error output: a file that is not text, such as a pictu
 a workbook, as a `note:`; a text file whose changes cannot be written, such as one not in
 UTF-8, as an `error:`, which makes the run end with exit code `2`. The patch is written
 either way. With three paths, a note says that no patch is written. Two binary files or images
-get no patch and no report.
+get no patch and no report. The patch cannot replace a compared file, or one that both compared
+folders have.
 
 |`--patch-style <STYLE>`
 |Sets the patch format: `normal`, `context` or `unified` (the default).
@@ -5827,12 +6436,72 @@ With three files (left, base, right), lists what each side changed from the base
 the conflicts.
 
 |`--format <FORMAT>`
-|Sets the semantic format: `json`, `xml`, `toml` or `yaml` (also `yml`). Requires `--semantic`.
+|Sets the semantic format: `json`, `xml`, `toml` or `yaml` (also `yml`). Requires `--semantic` or
+`--schema`.
 Without it, the format comes from the first file's extension, or is JSON when that extension is
 none of these.
 
 |`--array-key <MEMBER>`
 |Pairs the objects in arrays by this member. Requires `--semantic`.
+
+|`--semantic-profile <FILE>`
+|Applies a semantic profile: ignored paths, array keys and order, and tolerances (see
+<<semantic-profiles>>). Takes the place of the profile in `--rules`. Requires `--semantic`.
+
+|`--schema <FILE>`
+|Checks the files against a JSON Schema (see <<schema-check>>). Exits with `0` when all are valid,
+`1` when one is not, and `2` when a file could not be fully checked. With `--semantic`,
+`--merge-plan` or `--validate-merge`, it is a part of that analysis; the merge of XML files, which
+have no JSON Schema, is refused with it.
+
+|`--json-patch <FILE>`
+|Writes the changes between two JSON files as a JSON Patch (RFC 6902). Requires `--semantic`.
+
+|`--merge-patch <FILE>`
+|Writes the changes between two JSON files as a JSON Merge Patch (RFC 7396). Requires `--semantic`.
+
+|`--firmware`
+|Compares two firmware images, programs or linker maps by address, section and symbol (see
+<<firmware-comparison>>).
+
+|`--address-left <ADDRESS>`, `--address-right <ADDRESS>`
+|The address of the first byte of a raw image, such as `0x08000000`. Requires `--firmware`.
+
+|`--erased <BYTE>`
+|The value of erased memory, such as `0xFF`.
+Where only one image has bytes and all are this value, the images count as the same.
+Requires `--firmware`.
+
+|`--arch <NAME>`
+|The processor to compare of a universal Mach-O file, such as `arm64`. Requires `--firmware`.
+
+|`--region <NAME:ORIGIN:LENGTH>`
+|Memory whose use is counted, such as `FLASH:0x08000000:512K`. You can repeat this option.
+Requires `--firmware`.
+
+|`--table`
+|Compares two tables or workbooks by record (see <<table-reports>>).
+
+|`--table-profile <FILE>`
+|The keys, columns, tolerances and sheets to compare by (see <<table-profiles>>). Requires
+`--table`.
+
+|`--key <COLUMN>`
+|A column whose values tell the records apart, by its name in the first row or by its place, such as
+`#2`. You can repeat this option. Requires `--table`.
+
+|`--check-policy <FILE>`
+|Checks two files or folders, two baselines or a finished merge against a policy file (see
+<<policies>>). Takes only `--review`, `--baseline-left`, `--baseline-right`, `--validate-merge`,
+`--report` and `--lang` beside it.
+
+|`--review <SNAPSHOT>`
+|A saved `.oxmreview` folder review whose decisions count for the policy. Requires `--check-policy`.
+
+|`--large-files <WHEN>`
+|Whether two files are compared in parts instead of being loaded: `auto` (the default setting),
+`always` or `never` (see <<large-files>>). With `always`, a note says when it does not apply, as for
+three files, images and web pages.
 
 |`--review-summary <SNAPSHOT>`
 |Summarizes the decisions in a saved `.oxmreview` folder review. Takes no other paths.
@@ -5841,7 +6510,8 @@ none of these.
 |Lists where the changed files of two folders or baselines may be used.
 
 |`--baseline-left <SPEC>`, `--baseline-right <SPEC>`
-|Specifies release baselines: `folder:PATH`, `git:REV:PATH` or `review:SIDE:PATH`.
+|Specifies release baselines: `folder:PATH`, `git:REV:PATH` (or `svn:`, `hg:`, `p4:`) or
+`review:SIDE:PATH`.
 Give both options instead of the paths.
 
 |`--release-report <FILE>`
@@ -6044,7 +6714,8 @@ Other commands have exit codes of their own:
 journal folder when the whole journal was refused, such as one written by a newer version.
 `journals` lists the journals kept, so that a later run can try again. Empty fields are left
 out.
-* The analysis commands use `0` to `3`; see <<analysis-command-line>>.
+* The analysis commands use `0` to `3`; see <<analysis-command-line>>. `--check-policy` has a meaning of
+  its own for each; see <<policies>>.
 
 When you script OxideMerge:
 
@@ -6259,6 +6930,27 @@ each time the job runs, and a folder leaves out what Git ignores in it. A revisi
 was saved; give a commit hash to always compare with the same one. `right` must then be a local file
 or folder. *Save as job...* writes such a job for a folder opened with *Compare with revision*; for a
 file, write it by hand (see <<jobs-in-the-program>>).
++
+To compare two revisions of `right`, give `revisions` instead of `left` and `rev`. It holds `left` and
+`right`, the two revisions as you would type them; optionally `left_commit` and `right_commit`, what
+they resolved to, which are read in their place unless `floating` is `true`; `merge_base` and
+`changed_only`, for `--merge-base` and `--revision-scope changed`; and `vcs`, for `--vcs`:
++
+[source,json]
+----
+{
+  "version": 1,
+  "jobs": [
+    {
+      "name": "what changed since 1.0",
+      "right": "app",
+      "recursive": true,
+      "revisions": { "left": "v1.0", "right": "main", "floating": true, "changed_only": true },
+      "report": "since-1.0.html"
+    }
+  ]
+}
+----
 `sync_plan`:: Writes a sync plan. Requires `source`, `destination`, `mode` (`mirror` or `update`)
 and `report` (the plan file).
 `sync`:: Plans and applies a synchronization in one step. Requires `source`, `destination`,
@@ -6268,7 +6960,11 @@ refused unless the job has `"allow_large_deletion": true`. Both sync kinds alway
 subfolders, so they take no `recursive`, and accept `"copy_links": true` as the equivalent of
 `--sync-links`.
 
-All kinds also accept `filter`, `method`, `rules`, `whitespace`, `ignore_case`, `ignore_blank`,
+`check_policy`:: Checks two files or folders against a policy (see <<policies>>). Requires `policy` (the
+policy file), `left`, `right` and `report`; `review` names a saved folder review. All of them are local
+paths. No other field applies, because the policy says how the files are compared.
+
+The compare and sync kinds also accept `filter`, `method`, `rules`, `whitespace`, `ignore_case`, `ignore_blank`,
 `ignore_eol`, `ignore_numbers`, `ignore_comments`, `prettify`, `structured` and `numeric_tolerance`,
 and the compare kind also accepts `page_size`, `portrait`, `unified` and `whole_file` for a `.pdf`
 report. These fields have the same meanings and values as the command-line options of the same
@@ -6296,7 +6992,8 @@ replace your files.
 
 `--job` prints a JSON summary. Its `exit_code` is the worst of the jobs' exit codes, and it is also
 the exit code of the run: for a compare job `0`, `1` or `2` as on the command line, for a
-`sync_plan` job `0` (nothing to do) or `1` (changes), and for a sync job the codes of
+`sync_plan` job `0` (nothing to do) or `1` (changes), for a `check_policy` job the codes of
+`--check-policy` (`0` to `3`), and for a sync job the codes of
 `--sync-apply` (`0`, `2`, `4` or `5`; see <<scripting>>). Each entry of `jobs` has the `name`, the
 `kind` and the `exit_code`, plus an `error` when the job failed and, for a sync job, the same `sync`
 result that `--sync-apply` prints. `not_run` lists the jobs skipped after a failure, and `stopped`
@@ -6340,8 +7037,10 @@ otherwise the paths are absolute.
 Only a comparison of two folders on disk can be saved as a sync job. A folder opened with *Compare
 with revision* is saved as a compare job with the working folder as `right` and the revision as
 `rev`, not the revision's temporary copy: each run reads that revision from the repository again.
-Two revisions, a web page or an archive are compared through temporary copies, so they cannot be
-saved as a job.
+A comparison of two revisions is saved with its path and both revisions. Its job compares the commits
+compared now, however the branches move; select *Use the branches and tags as they are when the job
+runs* to resolve the names at each run instead.
+A web page or an archive is compared through temporary copies, so it cannot be saved as a job.
 
 *File → Projects and jobs → Run job...* runs a job file and lists how each job ended. Click *Open*
 to open the report or plan that a job wrote, or *Compare* to open its folders in a tab. *Open* is
@@ -6810,8 +7509,8 @@ image::p4v-resolve.png[P4V Resolve dialog with Run Merge Tool]
 
 NOTE: Checked on Windows with SlikSVN 1.14.2, Mercurial 7.1.2 and p4/p4d 2026.1, and on Linux with
 Git 2.55.0, Subversion 1.14.5, Mercurial 7.2.4 and p4/p4d 2026.1 (3089746), using local repositories
-and a local Perforce server; on macOS the steps of the p4 command line, and two revisions compared
-with each other, with p4/p4d 2026.2 (3151160). *Compare with revision* covers Git, Subversion and Mercurial, including
+and a local Perforce server; on macOS with Subversion 1.15.0, Mercurial 7.2.6 and, for the steps of the
+p4 command line and two revisions compared with each other, p4/p4d 2026.2 (3151160). *Compare with revision* covers Git, Subversion and Mercurial, including
 a Subversion file whose name is not ASCII (on Linux that path is passed to `svn` directly) and, on
 Windows, a Mercurial name the ANSI code page can spell. Merges from `git mergetool`,
 `svn update --accept launch`, `hg merge` and `p4 resolve` were tried with the settings above, both
@@ -6889,6 +7588,7 @@ General::
   the band between the panes with the connectors and copy arrows (48 to 120, 56 by default; a
   three-way merge draws its two bands a little narrower), and the space added under each line
   (0 to 12, none by default).
+* *Compare large files in parts*: *Automatic* (default), *Always* or *Never* (see <<large-files>>).
 * *Highlight files up to*: the size in MB above which a file is shown without syntax highlighting
   (16 MB by default; see <<troubleshooting>>, _Performance_).
 * *Layout* (see the view options in <<text-comparison>>).
@@ -7318,6 +8018,8 @@ afterward.
 |kbd:[Ctrl+Tab], kbd:[Ctrl+Shift+Tab] |Next or previous tab
 |kbd:[Ctrl+Shift+A] |Switch tab: search open tabs, close one, or reopen a recently closed comparison
 |kbd:[Alt+F] |Focus on differences: hide the tabs and the location pane, or show them again
+|kbd:[Alt+I] |Open or close the Change inspector
+|kbd:[Alt+O] |Open or close the Outline
 |kbd:[Alt+F4] (kbd:[Cmd+Q] on macOS) |Exit. OxideMerge first asks about unsaved changes
 |kbd:[Ctrl+{plus}], kbd:[Ctrl+-], kbd:[Ctrl+0] |Zoom in, zoom out, reset the zoom
 |===
@@ -7866,6 +8568,9 @@ memory. The memory use depends on the content and on what you do. Binary and ima
 the complete files.
 +
 --
+* Two files that would take more than about 2 GiB of memory are compared in parts instead, read-only
+  (see <<large-files>>). To do so with smaller files, set *Compare large files in parts* to *Always*
+  in *Options → General*.
 * Valid UTF-8 files of 16 MiB or more load in parts. UTF-16 files and legacy encodings are decoded
   completely. The text stays editable, and the compare rules work as usual.
 * Text comparisons whose files add up to 32 MB or more open in the background: an *Opening* window
@@ -7883,7 +8588,7 @@ the complete files.
 * Editing, undo, word wrap and unusual compare rules can still use more memory.
 --
 +
-_Solution:_ To use less memory, use a binary comparison, or compare folders by size and date instead
+_Solution:_ To use less memory, compare the files in parts, or compare folders by size and date instead
 of by content (see <<compare-methods>>).
 
 [[limitations]]
@@ -7907,10 +8612,10 @@ these areas in a workflow.
   is not compared.
 * Semantic comparison copies a value only when it can confirm the edit by reading the file again.
   In a three-way comparison, *Merge non-conflicting changes* applies the eligible changes together
-  as one undoable edit (see <<semantic>>). Conflicts, ambiguous matches, moved array elements,
-  insertions and removals at positional paths, and changes that would override edits in the middle
-  pane are not merged automatically; review them yourself. Semantic comparison never moves array
-  elements. A merged result is a text edit: saving it and finalizing it follow
+  as one undoable edit (see <<semantic>>). Conflicts, ambiguous matches and changes that would
+  override edits in the middle pane are not merged automatically; review them yourself. Array
+  elements are added, removed or moved only when a key names all of them, and XML elements never.
+  A merged result is a text edit: saving it and finalizing it follow
   <<safe-merge>>, and a result that parses does not prove the configuration is correct.
 * Folder synchronization changes files one at a time and runs only when you start it; it does not watch
   for changes. Remote synchronization works on downloaded copies and then uploads the result (see

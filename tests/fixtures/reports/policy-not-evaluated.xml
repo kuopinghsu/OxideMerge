@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="OxideMerge" tests="4" failures="1" errors="2">
+  <testsuite name="not-evaluated" tests="4" failures="1" errors="2" skipped="0">
+    <properties>
+      <property name="tool" value="OxideMerge VERSION"/>
+      <property name="comparison" value="The files differ. 1 added, 4 modified"/>
+      <property name="left.fingerprint" value="af83b853a71fb427ba0ea96c17f79c2180d15f8b655ced8bb92e3d22db494993"/>
+      <property name="right.fingerprint" value="056f3adb2f17341764a10493046537ce4fbc1edf9b38cc8979b3989c759aeecb"/>
+      <property name="sha256.policy" value="738fc39ae03ba32797af5dea277d10c4a80c864df7df6e08989406f15e3b17cb"/>
+    </properties>
+    <testcase classname="policy.complete" name="Everything was compared">
+      <failure type="policy.complete" message="broken.json: could not be understood (Side 2: EOF while parsing an object at line 2 column 0; use Text view)">broken.json: could not be understood (Side 2: EOF while parsing an object at line 2 column 0; use Text view)</failure>
+    </testcase>
+    <testcase classname="policy.field_limits" name="Values within their limits">
+      <error type="policy.field_limits" message="not evaluated: broken.json: could not be understood (EOF while parsing an object at line 2 column 0)">not evaluated: broken.json: could not be understood (EOF while parsing an object at line 2 column 0)&#10;not evaluated: gone/*.json: no file is called this</error>
+    </testcase>
+    <testcase classname="policy.reviewed" name="Changes are reviewed">
+      <error type="policy.reviewed" message="not evaluated: no review was given">not evaluated: no review was given</error>
+    </testcase>
+    <testcase classname="policy.merge_verified" name="The merge is verified">
+      <system-out>not evaluated: no merge was given to verify</system-out>
+    </testcase>
+  </testsuite>
+</testsuites>

@@ -10,7 +10,9 @@ mod config;
 mod console;
 mod core;
 mod i18n;
+mod large_cli;
 mod perf_monitor;
+mod policy_cli;
 mod prompt;
 mod settings_transfer;
 mod shell;
@@ -25,6 +27,7 @@ use core::folder::{CmpStatus, CompareMethod, Progress, Scanner};
 use core::patch::PatchStyle;
 use core::report::ReportFormat;
 use core::text::FileKind;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,7 +130,8 @@ enum PatchArg {
     long_about = None,
     // Help wraps to the console's width, but no wider than this: longer lines are hard to
     // read. Where the width is unknown, as written to a file, clap takes 100.
-    max_term_width = 100
+    max_term_width = 100,
+    group(clap::ArgGroup::new("structured_files").multiple(true).args(["semantic", "schema"]))
 )]
 struct Cli {
     /// Files, folders or http(s) URLs to compare (2 or 3; a single conflict file is opened for
@@ -314,6 +318,12 @@ struct Cli {
     /// Compare in the console only: print differences, exit code 0 = identical, 1 = different, 2 = error
     #[arg(long)]
     cli: bool,
+    /// When two files are read in parts instead of being held in memory: when they would need more
+    /// than 2 GiB of it (auto), always or never. Files read in parts cannot be edited, and compare
+    /// options that need more than a line at a time are named and left out (default: as set in the
+    /// options, which is auto)
+    #[arg(long, value_enum, value_name = "WHEN")]
+    large_files: Option<core::large_file::Mode>,
     /// Read-only three-way merge plan (JSON on stdout, or --report)
     #[arg(long)]
     merge_plan: bool,
@@ -358,18 +368,88 @@ struct Cli {
     #[arg(long)]
     semantic: bool,
     /// Semantic format: json, xml, toml or yaml (default: from the first file's extension)
-    #[arg(long, value_name = "FORMAT", requires = "semantic")]
+    #[arg(long, value_name = "FORMAT", requires = "structured_files")]
     format: Option<String>,
     /// Pair object elements of arrays by this member's value instead of by position
     #[arg(long, value_name = "MEMBER", requires = "semantic")]
     array_key: Option<String>,
+    /// Rules for some paths of the semantic comparison: ignored paths, array keys and order,
+    /// and tolerances (a JSON file). Takes the place of those in --rules
+    #[arg(long, value_name = "FILE", requires = "semantic")]
+    semantic_profile: Option<PathBuf>,
+    /// Check the files against this JSON Schema: exit code 0 = valid, 1 = not valid, 2 = could not
+    /// be fully checked. With --semantic, also checks the compared files; with --merge-plan or
+    /// --validate-merge, the merge result
+    #[arg(long, value_name = "FILE")]
+    schema: Option<PathBuf>,
+    /// With --semantic and two JSON files: write the changes from the first to the second as a
+    /// JSON Patch (RFC 6902)
+    #[arg(long, value_name = "FILE", requires = "semantic")]
+    json_patch: Option<PathBuf>,
+    /// With --semantic and two JSON files: write the changes from the first to the second as a
+    /// JSON Merge Patch (RFC 7396), which cannot set a member to null
+    #[arg(long, value_name = "FILE", requires = "semantic")]
+    merge_patch: Option<PathBuf>,
+    /// Read-only comparison of two tables or workbooks by record: CSV and TSV files, and the
+    /// sheets of XLSX and ODS files, whose formulas, merged ranges and number formats are
+    /// compared apart from their values. Prints JSON, or writes a report with --report (.json,
+    /// .md or .html). Exits with 0 when nothing differs, 1 when something does and 2 when the
+    /// tables could not be compared as asked
+    #[arg(long)]
+    table: bool,
+    /// With --table: the keys, columns, tolerances and sheets to compare by, a JSON file
+    #[arg(long, value_name = "FILE", requires = "table")]
+    table_profile: Option<PathBuf>,
+    /// With --table: a column whose values tell the records apart, by its name in the first row
+    /// or by its place, such as #2; repeatable. Columns are then paired by name
+    #[arg(
+        long,
+        value_name = "COLUMN",
+        requires = "table",
+        conflicts_with = "table_profile"
+    )]
+    key: Vec<String>,
+    /// Read-only comparison of two firmware files or programs by what they hold: Intel HEX,
+    /// S-record and raw images by address; ELF, PE, COFF and Mach-O files and GNU ld or lld
+    /// linker maps by section and symbol. JSON on stdout, or --report. Exit code 0 = identical,
+    /// 1 = different, 2 = error or not everything could be compared
+    #[arg(long)]
+    firmware: bool,
+    /// With --firmware: the left file is a raw image whose first byte is at this address
+    #[arg(long, value_name = "ADDRESS", requires = "firmware", value_parser = number)]
+    address_left: Option<u64>,
+    /// With --firmware: the right file is a raw image whose first byte is at this address
+    #[arg(long, value_name = "ADDRESS", requires = "firmware", value_parser = number)]
+    address_right: Option<u64>,
+    /// With --firmware: the value of erased memory, such as 0xFF; where only one image has
+    /// bytes, those of this value are no difference
+    #[arg(long, value_name = "BYTE", requires = "firmware", value_parser = byte)]
+    erased: Option<u8>,
+    /// With --firmware: the processor to compare of a universal Mach-O file, such as arm64
+    #[arg(long, value_name = "NAME", requires = "firmware")]
+    arch: Option<String>,
+    /// With --firmware: memory whose use is counted, such as FLASH:0x08000000:512K; repeatable.
+    /// A linker map brings its own
+    #[arg(long, value_name = "NAME:ORIGIN:LENGTH", requires = "firmware", value_parser = core::firmware::parse_region)]
+    region: Vec<core::firmware::program::Region>,
+    /// Check two files or folders, or with --validate-merge what a merge has made, against a
+    /// policy file (JSON). Prints a JSON report; --report also writes it as .json, .md, .xml
+    /// (JUnit) or .html. The compare rules are those of the policy, and your settings are not
+    /// used. Exit code 0 = met, also with warnings, 1 = not met, 2 = error, 3 = could not be
+    /// fully evaluated
+    #[arg(long, value_name = "FILE")]
+    check_policy: Option<PathBuf>,
+    /// With --check-policy: the folder review (.oxmreview) whose decisions count
+    #[arg(long, value_name = "SNAPSHOT", requires = "check_policy")]
+    review: Option<PathBuf>,
     /// Summarize annotations from this portable .oxmreview
     #[arg(long, value_name = "SNAPSHOT")]
     review_summary: Option<PathBuf>,
     /// Evidence-only potential references for the two selected folder baselines
     #[arg(long)]
     impact: bool,
-    /// folder:PATH, git:REV:PATH or review:SIDE:PATH (zero-based snapshot side)
+    /// folder:PATH, git:REV:PATH, svn:REV:PATH, hg:REV:PATH, p4:REV:PATH or review:SIDE:PATH
+    /// (zero-based snapshot side)
     #[arg(long, value_name = "SPEC", requires = "baseline_right")]
     baseline_left: Option<String>,
     #[arg(long, value_name = "SPEC", requires = "baseline_left")]
@@ -456,20 +536,28 @@ enum ThemeArg {
 }
 
 /// Translates WinMerge style "/switch" arguments into the equivalent long options.
-fn winmerge_args() -> Vec<String> {
-    normalize_launch_args(std::env::args())
+fn winmerge_args() -> Vec<OsString> {
+    normalize_launch_args(std::env::args_os())
 }
 
-fn normalize_launch_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut out = Vec::new();
+fn normalize_launch_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut out: Vec<OsString> = Vec::new();
     for a in args {
+        // A name that is not Unicode is a path, and no switch.
+        let a = match a.into_string() {
+            Ok(a) => a,
+            Err(a) => {
+                out.push(a);
+                continue;
+            }
+        };
         if a == "-geometry" {
-            out.push("--geometry".to_string());
+            out.push("--geometry".into());
             continue;
         }
         if let Some(value) = a.strip_prefix("-geometry=") {
-            out.push("--geometry".to_string());
-            out.push(value.to_string());
+            out.push("--geometry".into());
+            out.push(value.into());
             continue;
         }
         if cfg!(windows) && a.starts_with('/') && a.len() > 1 && !a[1..].contains(['/', '\\', ':'])
@@ -491,16 +579,16 @@ fn normalize_launch_args(args: impl IntoIterator<Item = String>) -> Vec<String> 
                 "e" | "u" | "x" | "s" | "minimize" | "maximize" | "noninteractive" | "noprefs"
                 | "ub" | "fl" | "fm" | "fr" => None,
                 _ => {
-                    out.push(a);
+                    out.push(a.into());
                     continue;
                 }
             };
             if let Some(m) = mapped {
-                out.push(m.to_string());
+                out.push(m.into());
             }
             continue;
         }
-        out.push(a);
+        out.push(a.into());
     }
     out
 }
@@ -530,6 +618,9 @@ fn apply_cli_options(cli: &Cli, cfg: &mut Config) {
         cfg.folder.recursive = true;
     }
     cfg.folder.structured |= cli.structured;
+    if let Some(mode) = cli.large_files {
+        cfg.large_files = mode;
+    }
 }
 
 fn method(m: MethodArg) -> CompareMethod {
@@ -560,10 +651,6 @@ fn patch_style(p: PatchArg) -> PatchStyle {
     }
 }
 
-/// `path` as it was in revision `rev` of its Git repository, Subversion working copy or
-/// Mercurial repository, in a temporary folder that lives as long as the returned guard.
-/// With --rev-left/--rev-right or --commit, captures both revisions of the one path given
-/// (or the current folder) and puts their copies in its place, read-only and labeled.
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 enum VcsArg {
     Git,
@@ -572,9 +659,12 @@ enum VcsArg {
     P4,
 }
 
+/// With --rev-left/--rev-right or --commit, captures both revisions of the one path given
+/// (or the current folder) and puts their copies in its place, read-only and labeled.
 fn capture_revisions(
     cli: &mut Cli,
     paths: &mut Vec<PathBuf>,
+    stop: &AtomicBool,
 ) -> anyhow::Result<Option<core::revisions::Capture>> {
     use core::revisions::{Request, Scope};
     if cli.rev_left.is_none() && cli.commit.is_none() {
@@ -619,7 +709,7 @@ fn capture_revisions(
         },
         ..req
     };
-    let capture = core::revisions::capture(&req, &AtomicBool::new(false))?;
+    let capture = core::revisions::capture(&req, stop)?;
     let labels = capture.labels();
     if let Some(n) = capture.unchanged_omitted {
         let note = i18n::trf("revisions.unchanged_omitted", &[("n", n.to_string())]);
@@ -627,10 +717,39 @@ fn capture_revisions(
     }
     if !capture.skipped.is_empty() {
         eprintln!(
-            "note: {} changed paths not captured (submodules or names not valid here): {}",
-            capture.skipped.len(),
-            capture.skipped.join(", ")
+            "note: {}",
+            i18n::trf(
+                "revisions.skipped",
+                &[
+                    ("n", capture.skipped.len().to_string()),
+                    ("paths", capture.skipped.join(", ")),
+                ],
+            )
         );
+    }
+    if !capture.skipped_differ.is_empty() {
+        note_known_to_differ(&capture.skipped_differ);
+    }
+    // The file given, by whatever path. A file of the folder given is one of those compared when a
+    // revision has it as well: a new file, such as an earlier report, is only in the working tree.
+    let given = &capture.request.path;
+    if core::perforce::is_depot_path(given) {
+        for out in cli.report.iter().chain(&cli.patch) {
+            let places = match std::fs::symlink_metadata(out) {
+                Ok(there) if !there.is_dir() => core::perforce::places_in(given, out, stop),
+                _ => Vec::new(),
+            };
+            let mut compared = false;
+            for rel in places {
+                compared |= rel.as_os_str().is_empty() || capture.has_file(&rel, stop)?;
+            }
+            anyhow::ensure!(!compared, replaces_compared(out));
+        }
+    } else {
+        for out in cli.report.iter().chain(&cli.patch) {
+            anyhow::ensure!(!same_output(given, out), replaces_compared(out));
+        }
+        refuse_outputs_in(cli, given, |rel| capture.has_file(rel, stop))?;
     }
     cli.dl.get_or_insert(labels[0].clone());
     cli.dr.get_or_insert(labels[1].clone());
@@ -641,6 +760,24 @@ fn capture_revisions(
     Ok(Some(capture))
 }
 
+/// Says which of the paths that could not be copied are not the same on both sides.
+fn note_known_to_differ(paths: &[String]) {
+    let facts = [("n", paths.len().to_string()), ("paths", paths.join(", "))];
+    eprintln!("note: {}", i18n::trf("revisions.skipped_differ", &facts));
+}
+
+/// The exit code of a compare of two revisions: they differ too when what does is in the paths
+/// that could not be copied, such as a submodule at another commit.
+fn with_left_out(code: u8, revisions: &Option<core::revisions::Capture>) -> u8 {
+    let differ = revisions.as_ref().map(|c| !c.skipped_differ.is_empty());
+    match (code, differ) {
+        (0, Some(true)) => 1,
+        _ => code,
+    }
+}
+
+/// `path` as it was in revision `rev` of its Git repository, Subversion working copy or
+/// Mercurial repository, in a temporary folder that lives as long as the returned guard.
 fn git_copy(path: &std::path::Path, rev: &str) -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
     core::vcs::copy_of(path, rev, &AtomicBool::new(false))
 }
@@ -673,6 +810,19 @@ fn warn_bad_patterns(d: &core::diff::DiffOptions) {
     }
 }
 
+/// An address or size: decimal or `0x…`.
+fn number(s: &str) -> Result<u64, String> {
+    core::firmware::parse_number(s).ok_or_else(|| "expected a number such as 0x08000000".into())
+}
+
+/// A byte: decimal or `0x…`.
+fn byte(s: &str) -> Result<u8, String> {
+    number(s)
+        .ok()
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(|| "expected a byte such as 0xFF".into())
+}
+
 fn finite_number(s: &str) -> Result<f64, String> {
     match s.parse::<f64>() {
         Ok(v) if v.is_finite() => Ok(v),
@@ -689,6 +839,109 @@ thread_local! {
 /// Writes a report or patch whole or not at all, so a failed run leaves no file that looks done.
 fn export(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
     write_output(path, text.as_bytes())
+}
+
+/// Where a file is or would be: its folder without links, and its name as given.
+fn place_of(path: &std::path::Path) -> Option<PathBuf> {
+    let path = std::path::absolute(path).ok()?;
+    match (
+        path.parent().map(std::path::Path::canonicalize),
+        path.file_name(),
+    ) {
+        (Some(Ok(folder)), Some(name)) => Some(folder.join(name)),
+        _ => Some(path),
+    }
+}
+
+/// Whether two paths are one file, that is there or is not yet. What is no regular file, such as
+/// `/dev/null`, takes any number of outputs.
+fn same_output(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let special = |p: &std::path::Path| {
+        // `NUL` and the like, which Windows says nothing about
+        let device = |p: PathBuf| cfg!(windows) && p.to_string_lossy().starts_with(r"\\.\");
+        std::fs::metadata(p).is_ok_and(|m| !m.is_file() && !m.is_dir())
+            || std::path::absolute(p).is_ok_and(device)
+    };
+    if special(a) && special(b) {
+        return false;
+    }
+    let place = |p: &std::path::Path| {
+        let place = place_of(p)?;
+        // Two files that are not there yet are one in most folders of these systems.
+        match cfg!(any(windows, target_os = "macos")) {
+            true => Some(PathBuf::from(place.to_string_lossy().to_lowercase())),
+            false => Some(place),
+        }
+    };
+    same_file::is_same_file(a, b).unwrap_or(false) || (place(a).is_some() && place(a) == place(b))
+}
+
+fn replaces_compared(out: &std::path::Path) -> String {
+    let out = out.display();
+    format!("{out}: a report or patch cannot replace a compared file")
+}
+
+/// Refuses a report or patch that would take the place of a file in `folder` that what is
+/// compared with it, or in its place, has as well, as `has` tells by the path in the folder.
+fn refuse_outputs_in(
+    cli: &Cli,
+    folder: &std::path::Path,
+    has: impl Fn(&std::path::Path) -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
+    let Ok(folder) = core::git::dunce_canonical(folder) else {
+        return Ok(());
+    };
+    for out in cli.report.iter().chain(&cli.patch) {
+        // A link in the folder is one of its files, wherever it leads.
+        let places = [
+            core::git::canonical_path(out),
+            core::git::dunce_canonical(out),
+        ];
+        let mut compared = false;
+        for place in places.into_iter().flatten() {
+            let file = std::fs::symlink_metadata(&place).is_ok_and(|m| !m.is_dir());
+            match place.strip_prefix(&folder) {
+                Ok(rel) if file && !rel.as_os_str().is_empty() => compared |= has(rel)?,
+                _ => {}
+            }
+        }
+        anyhow::ensure!(!compared, replaces_compared(out));
+    }
+    Ok(())
+}
+
+/// Refuses a report or patch that would take the place of a compared file, or of the other one.
+/// `paths` are those given, or what is compared in their place. A file of a compared folder is one
+/// when another side has it too: an earlier report in a folder is on that side only.
+fn check_outputs(cli: &Cli, paths: &[PathBuf]) -> anyhow::Result<()> {
+    let outputs: Vec<&PathBuf> = cli.report.iter().chain(&cli.patch).collect();
+    for out in &outputs {
+        let compared = paths.iter().any(|input| same_output(input, out));
+        anyhow::ensure!(!compared, replaces_compared(out));
+    }
+    for (i, folder) in paths.iter().enumerate() {
+        let others = paths.iter().enumerate().filter(|(j, _)| *j != i);
+        let others: Vec<&PathBuf> = others.map(|(_, other)| other).collect();
+        refuse_outputs_in(cli, folder, |rel| {
+            let file = |other: &&PathBuf| {
+                let there = std::fs::symlink_metadata(other.join(rel));
+                // The copy of a revision is without what could not be copied.
+                there.is_ok_and(|m| !m.is_dir())
+                    || core::git::unexported(other)
+                        .iter()
+                        .any(|name| core::git::left_out_has(name, rel))
+            };
+            Ok(others.iter().any(file))
+        })?;
+    }
+    if let [report, patch] = outputs[..] {
+        anyhow::ensure!(
+            !same_output(report, patch),
+            "{}: the report and the patch cannot be one file",
+            report.display()
+        );
+    }
+    Ok(())
 }
 
 fn write_output(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
@@ -771,6 +1024,7 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
             _git_work_temp = Some(work_temp);
         }
     }
+    check_outputs(cli, &cli_paths)?;
     // Archives are compared as the folders they unpack to, as the window compares them,
     // under their own names; so is an archive with a folder. An encrypted one is opened with
     // the password in `OXIDEMERGE_ARCHIVE_PASSWORD`, kept out of the command line, where other
@@ -821,6 +1075,8 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
             roots.push(temp.path().to_path_buf());
             _archive_temps.push(temp);
         }
+        // A file in an archive is known only now.
+        check_outputs(cli, &roots)?;
         archive_names = Some(std::mem::replace(&mut cli_paths, roots));
     }
     let paths = &cli_paths;
@@ -874,10 +1130,11 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
         let filter = FileFilter::resolve(&filter_spec, &core::filter::load_all_filters());
         // A folder compared with a revision leaves out what Git ignores in it, as the window
         // does: build output and the like are in no revision.
+        let mut left_out_differs = false;
         let filter = match (&cli.git_rev, &cli.paths[..]) {
-            (Some(_), [work]) => {
+            (Some(rev), [work]) => {
                 let never = std::sync::atomic::AtomicBool::new(false);
-                let left_out = core::git::unexported(&paths[0]);
+                let (left_out, differ) = core::vcs::left_out(work, rev, &paths[0], &never)?;
                 if !left_out.is_empty() {
                     eprintln!(
                         "note: {}",
@@ -886,6 +1143,10 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
                             &[("names", left_out.join(", "))]
                         )
                     );
+                }
+                if !differ.is_empty() {
+                    note_known_to_differ(&differ);
+                    left_out_differs = true;
                 }
                 core::vcs::without_ignored(filter, work, &paths[0], &never)
             }
@@ -1028,7 +1289,10 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
                 )
             );
         }
-        return Ok(if failed { 2 } else { u8::from(different) });
+        return Ok(match failed {
+            true => 2,
+            false => u8::from(different || left_out_differs),
+        });
     }
     if cli.report_diffs && cli.report.is_some() {
         eprintln!("note: --report-diffs only applies to folder compares");
@@ -1059,6 +1323,9 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
             }
         }
     };
+    if let Some(code) = large_cli::compare(cli, cfg, paths, kind, patch)? {
+        return Ok(code);
+    }
     if matches!(kind, FileKind::Binary | FileKind::Image) {
         if cli.report.is_some() {
             eprintln!("note: --report is not written for binary or image files");
@@ -1258,6 +1525,28 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
     Ok(u8::from(!result.is_identical()))
 }
 
+/// Whether `--schema` is what is asked for, and not a part of another analysis.
+fn schema_alone(cli: &Cli) -> bool {
+    let with = cli.semantic || cli.merge_plan || cli.validate_merge.is_some();
+    cli.schema.is_some() && !with
+}
+
+/// The structured format of the files on the command line: as `--format` has it, or as the name
+/// of the first file does.
+fn structured_format(cli: &Cli) -> anyhow::Result<core::semantic::Format> {
+    use core::semantic::Format;
+    match cli.format.as_deref() {
+        Some(name) => Format::of_extension(name).ok_or_else(|| {
+            anyhow::anyhow!("Unsupported semantic format {name}; use json, xml, toml or yaml")
+        }),
+        None => Ok(cli
+            .paths
+            .first()
+            .and_then(|path| Format::of_extension(&core::text::extension(path)))
+            .unwrap_or(Format::Json)),
+    }
+}
+
 fn analysis_mode(cli: &Cli) -> bool {
     cli.merge_plan
         || cli.sync_plan.is_some()
@@ -1266,6 +1555,10 @@ fn analysis_mode(cli: &Cli) -> bool {
         || cli.merge_recover
         || cli.validate_merge.is_some()
         || cli.semantic
+        || cli.schema.is_some()
+        || cli.firmware
+        || cli.table
+        || cli.check_policy.is_some()
         || cli.review_summary.is_some()
         || cli.impact
         || cli.baseline_left.is_some()
@@ -1429,8 +1722,12 @@ fn run_sync(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
 }
 
 fn run_analysis(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
-    use core::{analysis, baseline, merge_validation, review, semantic};
+    use core::semantic::{self, schema};
+    use core::{analysis, baseline, merge_validation, review};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
+    if let Some(policy) = &cli.check_policy {
+        return policy_cli::run(cli, policy);
+    }
     anyhow::ensure!(
         cli.patch.is_none()
             && cli.output.is_none()
@@ -1445,6 +1742,9 @@ fn run_analysis(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
         + usize::from(cli.sync_recover)
         + usize::from(cli.merge_recover)
         + usize::from(cli.semantic)
+        + usize::from(schema_alone(cli))
+        + usize::from(cli.firmware)
+        + usize::from(cli.table)
         + usize::from(cli.review_summary.is_some())
         + usize::from(cli.impact || cli.baseline_left.is_some() || cli.release_report.is_some());
     anyhow::ensure!(
@@ -1455,6 +1755,47 @@ fn run_analysis(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
         "--important-path and --split-rename need --impact, --release-report or --baseline-left/--baseline-right"
     );
     anyhow::ensure!(modes == 1, "Choose one analysis mode per invocation");
+    // A profile and a schema on the command line take the place of those of the compare rules.
+    let mut own = cfg.clone();
+    if let Some(path) = &cli.semantic_profile {
+        own.diff.semantic = Some(Box::new(semantic::profile::Profile::load(path)?));
+    }
+    if let Some(file) = &cli.schema {
+        let merge = cli.merge_plan || cli.validate_merge.is_some();
+        let profile = own.diff.semantic.get_or_insert_default();
+        profile.schema = Some(semantic::profile::SchemaRule {
+            file: file.clone(),
+            required: true,
+            format: match merge && cli.format.is_some() {
+                true => Some(structured_format(cli)?),
+                false => None,
+            },
+        });
+        if merge {
+            // The check is never left out without a word.
+            anyhow::ensure!(
+                !cli.paths.iter().any(|p| p.is_dir()),
+                "--schema checks the result of merging files, not folders"
+            );
+            let names = cli.validate_merge.iter().chain(&cli.paths);
+            let known = core::merge_session::naming_format(names.map(PathBuf::as_path));
+            anyhow::ensure!(
+                cli.format.is_some() || known.is_some(),
+                "--schema: the names do not tell what kind of files these are; give --format"
+            );
+            let format = match cli.format {
+                Some(_) => Some(structured_format(cli)?),
+                None => {
+                    known.and_then(|p| semantic::Format::of_extension(&core::text::extension(p)))
+                }
+            };
+            anyhow::ensure!(
+                format != Some(semantic::Format::Xml),
+                "--schema checks JSON, YAML and TOML files, not XML"
+            );
+        }
+    }
+    let cfg = &own;
     if cli.sync_plan.is_some() || cli.sync_apply.is_some() || cli.sync_recover {
         return run_sync(cli, cfg);
     }
@@ -1501,18 +1842,56 @@ fn run_analysis(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
         analysis_output(cli, &summary, vec![path.clone()])?;
         return Ok(u8::from(summary.stale > 0));
     }
+    if cli.table {
+        use core::table_report::{self, Outcome, TableProfile};
+        let [left, right] = &cli.paths[..] else {
+            anyhow::bail!("Table comparison requires two files");
+        };
+        let profile = match &cli.table_profile {
+            Some(path) => TableProfile::load(path)?,
+            None => table_report::keyed(&cli.key),
+        };
+        let report = table_report::compare([left, right], &profile, &cfg.diff)?;
+        let mut inputs = cli.paths.clone();
+        inputs.extend(cli.table_profile.clone());
+        match &cli.report {
+            Some(path) => table_report::write_report(&report, path, &inputs)?,
+            None => println!("{}", analysis::json(&report)?),
+        }
+        return Ok(match report.outcome {
+            Outcome::Identical => 0,
+            Outcome::Different => 1,
+            Outcome::Incomplete => 2,
+        });
+    }
+    if cli.firmware {
+        use core::firmware;
+        let [left, right] = &cli.paths[..] else {
+            anyhow::bail!("Firmware comparison requires two files");
+        };
+        let options = firmware::Options {
+            base: [cli.address_left, cli.address_right],
+            memory: firmware::memory::Options { erased: cli.erased },
+            arch: cli.arch.clone(),
+            regions: cli.region.clone(),
+        };
+        let report = firmware::compare([left, right], &options)?;
+        match &cli.report {
+            Some(path) => firmware::write_report(&report, path, &cli.paths)?,
+            None => println!("{}", analysis::json(&report)?),
+        }
+        return Ok(match report.outcome {
+            firmware::Outcome::Identical => 0,
+            firmware::Outcome::Different => 1,
+            firmware::Outcome::Incomplete => 2,
+        });
+    }
     if cli.semantic {
         anyhow::ensure!(
             matches!(cli.paths.len(), 2 | 3),
             "Semantic comparison requires two files, or three: left, base, right"
         );
-        let format = match cli.format.as_deref() {
-            Some(name) => semantic::Format::of_extension(name).ok_or_else(|| {
-                anyhow::anyhow!("Unsupported semantic format {name}; use json, xml, toml or yaml")
-            })?,
-            None => semantic::Format::of_extension(&core::text::extension(&cli.paths[0]))
-                .unwrap_or(semantic::Format::Json),
-        };
+        let format = structured_format(cli)?;
         let docs: Vec<_> = cli
             .paths
             .iter()
@@ -1520,24 +1899,99 @@ fn run_analysis(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
             .collect::<anyhow::Result<_>>()?;
         let options = semantic::Options {
             array_key: cli.array_key.clone().filter(|k| !k.is_empty()),
+            profile: cfg.diff.semantic.clone(),
         };
+        let rule = options.profile.as_ref().and_then(|p| p.schema.as_ref());
+        // The code for a side that does not meet a schema that it has to.
+        let unmet = |report: &Option<schema::SchemaReport>| {
+            let failed =
+                |r: &schema::SchemaReport| r.schema.required && r.status() != schema::Status::Valid;
+            report.as_ref().is_some_and(failed)
+        };
+        // Read as the compared files are, and no more to be written over by a report.
+        let mut rules_files: Vec<_> = cli.semantic_profile.iter().cloned().collect();
+        rules_files.extend(rule.map(|rule| rule.file.clone()));
+        let patches = [&cli.json_patch, &cli.merge_patch];
+        if patches.iter().any(|p| p.is_some()) {
+            anyhow::ensure!(
+                docs.len() == 2 && format == semantic::Format::Json,
+                "--json-patch and --merge-patch need two JSON files"
+            );
+            let to = [&cli.json_patch, &cli.merge_patch, &cli.report];
+            let to: Vec<_> = to.into_iter().flatten().collect();
+            let shared = |(i, a): (usize, &&PathBuf)| to[..i].iter().any(|b| same_output(a, b));
+            anyhow::ensure!(
+                !to.iter().enumerate().any(shared),
+                "--json-patch, --merge-patch and --report need a file each"
+            );
+        }
         if let [left, base, right] = &docs[..] {
-            let report = semantic::three_way::compare_three(left, base, right, format, &options);
-            let code = if !report.errors.is_empty() {
+            let mut report =
+                semantic::three_way::compare_three(left, base, right, format, &options);
+            let files = [("left", &**left), ("base", base), ("right", right)];
+            report.schema = rule.map(|rule| schema::check(rule, &files, format));
+            let code = if !report.errors.is_empty() || unmet(&report.schema) {
                 2
             } else {
                 u8::from(!report.identical())
             };
-            analysis_output(cli, &report, Vec::new())?;
+            analysis_output(cli, &report, rules_files)?;
             return Ok(code);
         }
-        let report = semantic::compare_with(&docs[0], &docs[1], format, &options);
-        let code = if !report.errors.is_empty() {
+        let mut report = semantic::compare_with(&docs[0], &docs[1], format, &options);
+        let files = [("left", &*docs[0]), ("right", &docs[1])];
+        report.schema = rule.map(|rule| schema::check(rule, &files, format));
+        let code = if !report.errors.is_empty() || unmet(&report.schema) {
             2
         } else {
             u8::from(!report.identical())
         };
-        analysis_output(cli, &report, Vec::new())?;
+        // Both are made before either is written, and only from files that read.
+        if report.errors.is_empty() {
+            let mut made = Vec::new();
+            if let Some(path) = &cli.json_patch {
+                made.push((path, semantic::patch::json_patch(&docs[0], &docs[1])?));
+            }
+            if let Some(path) = &cli.merge_patch {
+                made.push((path, semantic::patch::merge_patch(&docs[0], &docs[1])?));
+            }
+            let mut inputs = cli.paths.clone();
+            inputs.extend(rules_files.clone());
+            inputs.extend(cli.report.clone());
+            for (path, patch) in made {
+                let text = analysis::json(&patch)? + "\n";
+                analysis::write_report_text(path, &text, &inputs)?;
+                inputs.push(path.clone());
+            }
+        }
+        analysis_output(cli, &report, rules_files)?;
+        return Ok(code);
+    }
+    if schema_alone(cli) {
+        anyhow::ensure!(!cli.paths.is_empty(), "--schema needs a file to check");
+        let rule = cfg.diff.semantic.as_ref().and_then(|p| p.schema.as_ref());
+        let rule = rule.expect("set from the command line");
+        let mut report = schema::SchemaReport {
+            schema: rule.clone(),
+            files: Vec::new(),
+        };
+        for path in &cli.paths {
+            let format = match cli.format {
+                Some(_) => structured_format(cli)?,
+                None => semantic::Format::of_extension(&core::text::extension(path))
+                    .unwrap_or(semantic::Format::Json),
+            };
+            let text = core::text::decode(&analysis::read(path)?, None).0;
+            let name = path.display().to_string();
+            let checked = schema::check(rule, &[(&name, &text)], format);
+            report.files.extend(checked.files);
+        }
+        let code = match report.status() {
+            schema::Status::Valid => 0,
+            schema::Status::Invalid => 1,
+            schema::Status::Incomplete | schema::Status::NoSchema => 2,
+        };
+        analysis_output(cli, &report, vec![rule.file.clone()])?;
         return Ok(code);
     }
     if cli.merge_plan || cli.validate_merge.is_some() {
@@ -1545,57 +1999,26 @@ fn run_analysis(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
             cli.paths.len() == 3,
             "Merge analysis requires left, base, right paths"
         );
-        if cli.paths.iter().all(|p| p.is_dir()) {
-            let progress = Progress::default();
-            let mut folder = cfg.folder.clone();
-            folder.recursive = true;
-            let mask = FileFilter::resolve(
-                cli.filter.as_deref().unwrap_or(&cfg.filter),
-                &core::filter::load_all_filters(),
-            );
-            let items = Scanner {
-                roots: &cli.paths,
-                filter: &mask,
-                fopts: &folder,
-                dopts: &cfg.diff,
-                progress: &progress,
-            }
-            .run();
-            let report = merge_validation::folder_plan(&items, &cli.paths, &cfg.diff);
-            if let Some(destination) = &cli.validate_merge {
-                let validated = merge_validation::validate_folder(&report, destination)?;
-                let code = match validated.status {
-                    merge_validation::ValidationStatus::Failed => 3,
-                    merge_validation::ValidationStatus::Warning => 1,
-                    _ => 0,
-                };
-                analysis_output(cli, &validated, vec![destination.clone()])?;
-                return Ok(code);
-            }
-            let code = u8::from(
-                report.actions.iter().any(|a| a.operation == "conflict")
-                    || !report.findings.is_empty(),
-            );
-            analysis_output(cli, &report, Vec::new())?;
-            return Ok(code);
-        }
-        let docs: Vec<_> = cli
-            .paths
-            .iter()
-            .map(|p| {
-                analysis::read(p).map(|b| core::text::doc_from_bytes(Some(p.clone()), &b, None))
-            })
-            .collect::<anyhow::Result<_>>()?;
-        let view = ui::text_view::TextView::new(docs, cfg);
-        let plan = view.preview_merge(cfg)?;
+        let mask = FileFilter::resolve(
+            cli.filter.as_deref().unwrap_or(&cfg.filter),
+            &core::filter::load_all_filters(),
+        );
         if let Some(path) = &cli.validate_merge {
-            let report = merge_validation::validate_file(&plan, path)?;
+            let report = merge_validation_of(&cli.paths, path, cfg, &mask)?;
             let code = match report.status {
                 merge_validation::ValidationStatus::Failed => 3,
                 merge_validation::ValidationStatus::Warning => 1,
                 _ => 0,
             };
             analysis_output(cli, &report, vec![path.clone()])?;
+            return Ok(code);
+        }
+        let plan = merge_plan_of(&cli.paths, cfg, &mask)?;
+        if cli.paths.iter().all(|p| p.is_dir()) {
+            let code = u8::from(
+                plan.actions.iter().any(|a| a.operation == "conflict") || !plan.findings.is_empty(),
+            );
+            analysis_output(cli, &plan, Vec::new())?;
             return Ok(code);
         }
         let code = u8::from(
@@ -1639,6 +2062,9 @@ fn run_analysis(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
     let filter = cli.filter.as_deref().unwrap_or(&cfg.filter);
     let left = baseline::capture(&specs[0], &cfg.diff, filter, &cancel, &progress)?;
     let right = baseline::capture(&specs[1], &cfg.diff, filter, &cancel, &progress)?;
+    for report in cli.release_report.iter().chain(&cli.report) {
+        baseline::check_report(report, [&left, &right])?;
+    }
     // written as baseline paths are: with `/` between folders, from the top of the folder
     let baseline_path = |p: &String| {
         let p = p.replace('\\', "/");
@@ -1660,14 +2086,8 @@ fn run_analysis(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
             eprintln!("--split-rename {path}: not an added path of this comparison");
         }
     }
-    let inputs: Vec<PathBuf> = specs
-        .iter()
-        .map(|s| match s {
-            baseline::BaselineSpec::Folder { path }
-            | baseline::BaselineSpec::GitRef { path, .. }
-            | baseline::BaselineSpec::ReviewSnapshot { path, .. } => path.clone(),
-        })
-        .collect();
+    let inputs = specs.iter().filter_map(baseline::BaselineSpec::input);
+    let inputs: Vec<PathBuf> = inputs.map(PathBuf::from).collect();
     if cli.impact {
         let report = core::impact::Index::default().analyze(&summary, &left, &right, &cancel)?;
         analysis_output(cli, &report, inputs)?;
@@ -1682,22 +2102,78 @@ fn run_analysis(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
     } else {
         analysis_output(cli, &summary, inputs)?;
     }
-    Ok(
-        if summary
-            .excluded
-            .iter()
-            .any(|(_, _, reason)| !baseline::is_scope_exclusion(reason))
-        {
-            2
-        } else {
-            u8::from(
-                summary
-                    .changes
-                    .iter()
-                    .any(|c| !matches!(c.category, baseline::Category::Unchanged)),
-            )
-        },
-    )
+    let unassessed: Vec<_> = summary
+        .excluded
+        .iter()
+        .filter(|(_, _, reason)| !baseline::is_scope_exclusion(reason))
+        .collect();
+    if !unassessed.is_empty() {
+        const SHOWN: usize = 10;
+        eprintln!("incomplete: not assessed, so whether they differ is not known:");
+        for (side, path, reason) in unassessed.iter().take(SHOWN) {
+            eprintln!("  {side}: {path} ({reason})");
+        }
+        if let Some(more) = unassessed.len().checked_sub(SHOWN + 1) {
+            eprintln!("  and {} more, in the report", more + 1);
+        }
+    }
+    Ok(if !unassessed.is_empty() {
+        2
+    } else {
+        u8::from(
+            summary
+                .changes
+                .iter()
+                .any(|c| !matches!(c.category, baseline::Category::Unchanged)),
+        )
+    })
+}
+
+/// What merging left, base and right, three folders or three files, does by itself.
+fn merge_plan_of(
+    paths: &[PathBuf],
+    cfg: &Config,
+    mask: &FileFilter,
+) -> anyhow::Result<core::merge_validation::MergePlan> {
+    if paths.iter().all(|p| p.is_dir()) {
+        let progress = Progress::default();
+        let mut folder = cfg.folder.clone();
+        folder.recursive = true;
+        let items = Scanner {
+            roots: paths,
+            filter: mask,
+            fopts: &folder,
+            dopts: &cfg.diff,
+            progress: &progress,
+        }
+        .run();
+        return Ok(core::merge_validation::folder_plan(
+            &items, paths, &cfg.diff,
+        ));
+    }
+    let docs: Vec<_> = paths
+        .iter()
+        .map(|p| {
+            let bytes = core::analysis::read(p)?;
+            Ok(core::text::doc_from_bytes(Some(p.clone()), &bytes, None))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    ui::text_view::TextView::new(docs, cfg).preview_merge(cfg)
+}
+
+/// Checks `result` as the outcome of merging left, base and right.
+fn merge_validation_of(
+    paths: &[PathBuf],
+    result: &std::path::Path,
+    cfg: &Config,
+    mask: &FileFilter,
+) -> anyhow::Result<core::merge_validation::MergeValidationReport> {
+    let plan = merge_plan_of(paths, cfg, mask)?;
+    if paths.iter().all(|p| p.is_dir()) {
+        core::merge_validation::validate_folder(&plan, result)
+    } else {
+        core::merge_validation::validate_file(&plan, result)
+    }
 }
 
 /// True when the command line named paths and no option. Defaults such as the page size do
@@ -1990,6 +2466,12 @@ pub(crate) fn job_summary(
                     )]
                 )
             );
+            // The two copies are there until the job is done.
+            let mut paths = std::mem::take(&mut cli.paths);
+            // Before copies take the place of what was given.
+            check_outputs(&cli, &paths)?;
+            let revisions = capture_revisions(&mut cli, &mut paths, stop)?;
+            cli.paths = paths;
             let filter = cli.filter.clone().unwrap_or_else(|| cfg.filter.clone());
             let subfolders = job.kind == JobKind::Sync || reads_subfolders(&cli, &cfg);
             let staged = stage_remote(&mut cli, cfg.remote_in_place, &filter, subfolders, stop)?;
@@ -1997,7 +2479,7 @@ pub(crate) fn job_summary(
                 sync_now(&cli, &cfg, prepared.allow_large_deletion, stop)
                     .map(|(code, report)| (code, Some(report)))
             } else {
-                run_batch(&cli, &cfg).map(|code| (code, None))
+                run_batch(&cli, &cfg).map(|code| (with_left_out(code, &revisions), None))
             };
             let code = result.as_ref().map_or(2, |(code, _)| *code);
             let journals = core::folder_sync::journal_root();
@@ -2137,6 +2619,30 @@ fn main() -> ExitCode {
     } else {
         cli.paths.clone()
     };
+    // Before the settings are read: they have no part in it, and none are written.
+    if let Some(policy) = &cli.check_policy {
+        let command = <Cli as clap::CommandFactory>::command();
+        let other = command.get_arguments().find(|arg| {
+            let id = arg.get_id().as_str();
+            !policy_cli::OPTIONS.contains(&id)
+                && matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
+        });
+        if let Some(name) = other.and_then(|arg| arg.get_long()) {
+            eprintln!(
+                "error: --{name} does not go with --check-policy: what is compared, and how, is in \
+                 the policy file"
+            );
+            return ExitCode::from(2);
+        }
+        i18n::set_language(cli.lang.as_deref().unwrap_or_default());
+        return match policy_cli::run(&cli, policy) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let mut window_size = [1280.0_f32, 820.0];
     let mut window_pos = None;
     let mut geometry_set_size = false;
@@ -2368,9 +2874,14 @@ fn main() -> ExitCode {
         eprintln!("error: --git-rev compares exactly one file or folder with a revision");
         return ExitCode::from(2);
     }
+    // Before copies take the place of what was given.
+    if let Err(e) = check_outputs(&cli, &paths) {
+        eprintln!("error: {e:#}");
+        return ExitCode::from(2);
+    }
     // Two revisions are captured before anything else, and kept until the program ends,
     // whichever compare, report or window then reads them.
-    let _revisions = match capture_revisions(&mut cli, &mut paths) {
+    let _revisions = match capture_revisions(&mut cli, &mut paths, &AtomicBool::new(false)) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("error: {e:#}");
@@ -2409,7 +2920,7 @@ fn main() -> ExitCode {
     if cli.cli || cli.report.is_some() || cli.patch.is_some() || analysis_mode(&cli) {
         use_rules(&mut cfg, &cli_rules, &rules);
         let mut code = match run_batch(&cli, &cfg) {
-            Ok(code) => code,
+            Ok(code) => with_left_out(code, &_revisions),
             Err(e) => {
                 eprintln!("error: {e:#}");
                 2
@@ -2475,6 +2986,7 @@ fn main() -> ExitCode {
             filter: cli.filter.clone(),
             method: cli.method.map(method),
             output: cli.output.clone(),
+            over_base: true,
             rules: cli_rules.clone(),
             ..Default::default()
         })
@@ -2634,6 +3146,18 @@ mod tests {
             args,
             ["oxidemerge", "--geometry", "1280x800+100+100", "left"]
         );
+    }
+
+    /// A file may have a name that is not Unicode.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_unicode_is_kept() {
+        use std::os::unix::ffi::OsStringExt;
+        let name = OsString::from_vec(b"caf\xe9.txt".to_vec());
+        let args = normalize_launch_args(["oxidemerge".into(), "--cli".into(), name.clone()]);
+        assert_eq!(args[2], name);
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(cli.paths, [PathBuf::from(name)]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Files and folders as they were in a Git revision, read with the `git` command.
 
 use anyhow::{bail, Context, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -24,7 +24,19 @@ fn hooks_path_override() -> String {
     }
 }
 
+/// `git` run in `dir`, which takes the names it is given as they are. As it is set up on macOS, it
+/// changes how the accents in them are written, and does not find a name that it has otherwise.
 fn command(dir: &Path) -> Command {
+    let mut cmd = command_on_disk(dir);
+    if cfg!(target_os = "macos") {
+        cmd.arg("-c").arg("core.precomposeunicode=false");
+    }
+    cmd
+}
+
+/// [`command`] for listing what is in folders on the disk, where names have to be written as Git
+/// has them.
+fn command_on_disk(dir: &Path) -> Command {
     let mut cmd = tool("git", dir);
     // Block network transports for every invocation: `GIT_NO_LAZY_FETCH` alone is ignored on
     // git before 2.44, and `protocol.<scheme>.allow` in the repository can override
@@ -311,7 +323,59 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
 /// The repository holding `path` and the path relative to its top folder, with `/`
 /// separators (empty for the top folder itself).
 pub fn locate(path: &Path) -> Result<(PathBuf, String)> {
-    locate_with(path, top_folder)
+    locate_in(path, None)
+}
+
+/// [`locate`], with the path as revision `rev` writes it when it is there.
+fn locate_in(path: &Path, rev: Option<&str>) -> Result<(PathBuf, String)> {
+    let (root, rel) = locate_with(path, top_folder)?;
+    let rel = match cfg!(target_os = "macos") && !rel.is_ascii() {
+        true => written_in_git(&root, rel, rev),
+        false => rel,
+    };
+    Ok((root, rel))
+}
+
+/// Whether folder `path` has its accents written in another way in commit `left` than in `right`.
+pub fn written_apart(path: &Path, left: &str, right: &str) -> Result<bool> {
+    let [left, right] = [left, right].map(|rev| locate_in(path, Some(rev)));
+    Ok(left?.1 != right?.1)
+}
+
+/// The path `rel` of the disk as the repository at `root` writes it, for a file system that takes
+/// the ways to write an accent for the same. In `rev` first.
+fn written_in_git(root: &Path, rel: String, rev: Option<&str>) -> String {
+    use super::fsutil::{compose, decompose};
+    let composed = compose(&rel).into_owned();
+    let mut ways = vec![rel.clone(), composed.clone(), decompose(&rel).into_owned()];
+    ways.dedup();
+    let commit = |rev| ["ls-tree", "-z", "--name-only", "--full-tree", rev, "--"];
+    let index = ["ls-files", "-z", "--cached", "--"];
+    // One that Git does not have yet is written as Git lists it.
+    let new = ["ls-files", "-z", "--others", "--directory", "--"];
+    let mut lists = vec![(&index[..], false)];
+    let [asked, head] = [rev.map(commit), Some(commit("HEAD"))];
+    lists.extend(head.iter().map(|list| (&list[..], false)));
+    lists.push((&new, true));
+    lists.splice(0..0, asked.iter().map(|list| (&list[..], false)));
+    for (list, new) in lists {
+        let mut cmd = match new {
+            true => command_on_disk(root),
+            false => command(root),
+        };
+        cmd.arg("--literal-pathspecs").args(list).args(&ways);
+        let listed = run(cmd, None).unwrap_or_default();
+        let has = |way: &&String| {
+            let names = listed.split(|&b| b == 0);
+            let mut rest = names.filter_map(|name| name.strip_prefix(way.as_bytes()));
+            rest.any(|rest| rest.is_empty() || rest[0] == b'/')
+        };
+        if let Some(way) = ways.iter().find(has) {
+            return way.clone();
+        }
+    }
+    // What Git makes of it.
+    composed
 }
 
 /// What `git rev-parse --show-toplevel` prints in `dir`. One compare of a revision asks this
@@ -393,7 +457,7 @@ pub(super) fn locate_with(
 }
 
 /// Canonical path without the `\\?\` prefix Windows adds, which git does not print.
-pub(super) fn dunce_canonical(path: &Path) -> Result<PathBuf> {
+pub(crate) fn dunce_canonical(path: &Path) -> Result<PathBuf> {
     let p = std::fs::canonicalize(path).with_context(|| path.display().to_string())?;
     #[cfg(windows)]
     if let Some(s) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
@@ -402,6 +466,15 @@ pub(super) fn dunce_canonical(path: &Path) -> Result<PathBuf> {
         }
     }
     Ok(p)
+}
+
+/// `path` as Git, and a list of paths, writes it. A `\` is part of a name except on Windows.
+pub(super) fn with_slashes(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    match cfg!(windows) {
+        true => path.replace('\\', "/"),
+        false => path.into_owned(),
+    }
 }
 
 /// Absolute path of `path` without following a final symlink to a file (so an index
@@ -418,6 +491,7 @@ pub fn canonical_path(path: &Path) -> Result<PathBuf> {
                 Some(p) => dunce_canonical(p)?,
                 None => dunce_canonical(Path::new("."))?,
             };
+            let name = spelled(&parent, name);
             Ok(parent.join(name))
         }
         Ok(_) => dunce_canonical(path),
@@ -432,6 +506,23 @@ pub fn canonical_path(path: &Path) -> Result<PathBuf> {
             Ok(parent.join(name))
         }
     }
+}
+
+/// The name of the entry of `folder` that `name` finds, which is spelled in another way where a
+/// file system takes capitals and small letters, or two ways to write an accent, for the same.
+fn spelled(folder: &Path, name: &std::ffi::OsStr) -> std::ffi::OsString {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let names: Vec<_> = entries.map(|entry| entry.file_name()).collect();
+    if names.iter().any(|entry| entry == name) {
+        return name.into();
+    }
+    let fold = super::folder::NameFold {
+        case: true,
+        unicode: true,
+    };
+    let key = |name: &std::ffi::OsStr| fold.key(&name.to_string_lossy());
+    let found = names.into_iter().find(|entry| key(entry) == key(name));
+    found.unwrap_or_else(|| name.into())
 }
 
 /// Whether `path` is present as a directory entry, including a dangling symlink.
@@ -461,7 +552,7 @@ pub(crate) fn existing_dir(path: &Path) -> PathBuf {
 /// still a folder in the revisions that have it.
 pub fn tree_in_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<bool> {
     let rev = check_rev(rev)?;
-    let (root, rel) = locate(path)?;
+    let (root, rel) = locate_in(path, Some(rev))?;
     if rel.is_empty() {
         return Ok(true);
     }
@@ -538,7 +629,7 @@ pub(super) fn check_rev(rev: &str) -> Result<&str> {
 /// Whether file `path` is present in revision `rev` (a blob or a symlink), without writing it.
 pub fn path_in_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<bool> {
     let rev = check_rev(rev)?;
-    let (root, rel) = locate(path)?;
+    let (root, rel) = locate_in(path, Some(rev))?;
     let object = format!("{rev}:{rel}");
     let mut cmd = command(&root);
     cmd.args(["cat-file", "-e", &object]);
@@ -550,13 +641,57 @@ pub fn path_in_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<bool> 
     }
 }
 
+/// Whether commit `commit` has a file at `rel` in `folder`, a folder in a working copy, or a
+/// submodule there or above it, of which it has only the name. Names that the file system takes for
+/// the same are the same.
+pub fn file_in_commit(
+    folder: &Path,
+    rel: &Path,
+    commit: &str,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    let (root, base) = locate(folder)?;
+    let fold = super::folder::NameFold::of(std::slice::from_ref(&root));
+    let names: Vec<_> = rel.components().map(|c| c.as_os_str()).collect();
+    let mut folders = vec![base];
+    for (n, name) in names.iter().enumerate() {
+        let key = fold.key(&name.to_string_lossy());
+        let mut inner = Vec::new();
+        for folder in &folders {
+            let mut cmd = command(&root);
+            cmd.args(["--literal-pathspecs", "ls-tree", "-z", "--full-tree"]);
+            cmd.args(["--end-of-options", check_rev(commit)?]);
+            if !folder.is_empty() {
+                cmd.args(["--", &format!("{folder}/")]);
+            }
+            for entry in run_cancellable(cmd, cancel)?.split(|&b| b == 0) {
+                let entry = String::from_utf8_lossy(entry);
+                let Some((about, at)) = entry.split_once('\t') else {
+                    continue;
+                };
+                if at.rsplit('/').next().map(|name| fold.key(name)) != Some(key.clone()) {
+                    continue;
+                }
+                match about.split(' ').nth(1) {
+                    Some("commit") => return Ok(true),
+                    Some("blob") if n + 1 == names.len() => return Ok(true),
+                    Some("tree") => inner.push(at.to_owned()),
+                    _ => {}
+                }
+            }
+        }
+        folders = inner;
+    }
+    Ok(false)
+}
+
 /// Writes file `path` as it was in revision `rev` (a commit, branch, tag, `HEAD~2`, ...) to the
 /// new file `dest`, with the line endings and filters a checkout would apply, like the working
 /// copy it is compared to. Refuses a file larger than [`MAX_EXPORT_BYTES`], as a folder export
 /// would.
 pub fn save_file(path: &Path, rev: &str, dest: &Path, cancel: &AtomicBool) -> Result<()> {
     let rev = check_rev(rev)?;
-    let (root, rel) = locate(path)?;
+    let (root, rel) = locate_in(path, Some(rev))?;
     save_rel(&root, rev, &rel, dest, cancel)
 }
 
@@ -606,7 +741,7 @@ pub fn export_folder(
     cancel: &AtomicBool,
 ) -> Result<(tempfile::TempDir, PathBuf)> {
     let rev = check_rev(rev)?;
-    let (root, rel) = locate(path)?;
+    let (root, rel) = locate_in(path, Some(rev))?;
     let dir = tempfile::Builder::new()
         .prefix("oxidemerge-git-")
         .tempdir()?;
@@ -628,7 +763,11 @@ pub fn export_folder(
     // crafted to point outside the temporary folder could otherwise be opened and shown as if
     // it were part of the revision, the same risk `archive::remove_links_outside` already
     // guards extracting an archive against.
-    super::archive::remove_links_outside(dir.path())?;
+    for (gone, _) in super::archive::remove_links_outside(dir.path())? {
+        if let Ok(gone) = gone.strip_prefix(EXPORT_TREE) {
+            unexported.push(with_slashes(gone));
+        }
+    }
     // The budget was taken from the objects' sizes before checking out, but a Git LFS file is
     // stored as a small pointer and written out whole, so where the revision uses LFS, what
     // was written is checked too.
@@ -663,23 +802,69 @@ pub fn export_folder(
         })
         .filter(|p| !p.is_empty() && p != "/")
         .collect();
-    if !within.is_empty() {
-        std::fs::write(dir.path().join(UNEXPORTED_LIST), within.join("\0"))?;
-    }
+    note_unexported(dir.path(), &within)?;
     Ok((dir, copy))
 }
 
+/// Writes the list of `paths` that an export in the temporary folder `dir` could not
+/// materialize, relative to the folder exported, for [`unexported`] to read.
+pub(super) fn note_unexported(dir: &Path, paths: &[String]) -> Result<()> {
+    if !paths.is_empty() {
+        std::fs::write(dir.join(UNEXPORTED_LIST), paths.join("\0"))?;
+    }
+    Ok(())
+}
+
+/// Writes what the links in the list of [`note_unexported`] held, for [`unexported_links`].
+pub(super) fn note_links(dir: &Path, links: &[(String, String)]) -> Result<()> {
+    if !links.is_empty() {
+        let fields = links.iter().flat_map(|(name, target)| [&name[..], target]);
+        let fields: Vec<&str> = fields.collect();
+        std::fs::write(dir.join(UNEXPORTED_LINKS), fields.join("\0"))?;
+    }
+    Ok(())
+}
+
 /// The folder of an export that holds the revision's tree, and the file beside it that lists
-/// paths the export could not materialize (submodules, case collisions, …), separated by NUL,
-/// relative to the folder exported. A folder or submodule ends with `/`. Neither file is
-/// inside the folder compared.
+/// paths the export could not materialize (submodules, case collisions, links that lead out of
+/// it, …), separated by NUL, relative to the folder exported. A folder or submodule ends with
+/// `/`. Neither is inside the folder compared.
 const EXPORT_TREE: &str = "oxidemerge-tree";
 const UNEXPORTED_LIST: &str = "oxidemerge-unexported-submodules.txt";
+/// The links among them, each name followed by what the link held.
+const UNEXPORTED_LINKS: &str = "oxidemerge-unexported-links.txt";
 
-/// Paths that [`export_folder`] could not materialize for the copy `copy` it returned,
-/// relative to `copy` with `/` separators: a folder or submodule ends with `/`. Each is left
-/// out of a compare on both sides. None for any other folder.
+/// Paths that [`export_folder`], or the export of another version control system, could not
+/// materialize for the copy `copy` it returned, relative to `copy` with `/` separators: a folder
+/// or submodule ends with `/`. Each is left out of a compare on both sides. None for any other
+/// folder.
 pub fn unexported(copy: &Path) -> Vec<String> {
+    export_notes(copy, UNEXPORTED_LIST)
+}
+
+/// What tells those of [`unexported`] from another state of them: where a link led, the revision of a
+/// subrepository, or after a line end what the version control system knows a file by. Git's own
+/// exports do not tell, as [`differing`] compares them.
+pub fn unexported_links(copy: &Path) -> std::collections::BTreeMap<String, String> {
+    let fields = export_notes(copy, UNEXPORTED_LINKS);
+    let (links, _) = fields.as_chunks::<2>();
+    links
+        .iter()
+        .cloned()
+        .map(<(String, String)>::from)
+        .collect()
+}
+
+/// Whether `rel`, a path in the folder compared, is what `name` of [`unexported`] stands for, or
+/// is in it: with a submodule, all that it holds was left out.
+pub fn left_out_has(name: &str, rel: &Path) -> bool {
+    let fold = super::folder::NameFold::USUAL;
+    let [name, rel] = [fold.key(name), fold.key(&with_slashes(rel))];
+    name == rel || name.ends_with('/') && format!("{rel}/").starts_with(&name)
+}
+
+/// The fields of the file `list` beside the export that `copy` is of, or is in.
+fn export_notes(copy: &Path, list: &str) -> Vec<String> {
     // The outermost match: a revision may itself contain an `oxidemerge-tree` folder, and that
     // must not supply the list of paths left out of the compare.
     let export = copy
@@ -691,9 +876,14 @@ pub fn unexported(copy: &Path) -> Vec<String> {
                     .is_some_and(|n| n.to_string_lossy().starts_with("oxidemerge-git-"))
         })
         .last();
+    let other = |a: &&Path| {
+        let name = a.file_name().map(|n| n.to_string_lossy());
+        name.is_some_and(|n| n.starts_with("oxidemerge-svn-") || n.starts_with("oxidemerge-hg-"))
+    };
     export
         .and_then(Path::parent)
-        .and_then(|dir| std::fs::read(dir.join(UNEXPORTED_LIST)).ok())
+        .or_else(|| copy.ancestors().filter(other).last())
+        .and_then(|dir| std::fs::read(dir.join(list)).ok())
         .map(|list| {
             list.split(|&b| b == 0)
                 .filter(|e| !e.is_empty())
@@ -814,8 +1004,10 @@ fn export_component_ok(part: &[u8]) -> bool {
     match std::str::from_utf8(part) {
         Ok(text) => export_name_ok(text),
         // Windows paths are UTF-16. Raw bytes are how a reserved name is smuggled past a
-        // filter that only looks at Unicode paths, and checkout would still write them.
-        Err(_) => !cfg!(windows) && part.len() <= 255,
+        // filter that only looks at Unicode paths, and checkout would still write them. macOS
+        // refuses to make such a file, which would end the whole export. Linux makes it, but a
+        // folder with such a name in it cannot be listed, which would end the whole compare.
+        Err(_) => false,
     }
 }
 
@@ -1065,11 +1257,13 @@ fn checkout_into(
         let target = dest.join(&path);
         std::fs::create_dir_all(&target)?;
         let work = root.join(&path);
-        // A submodule not checked out is empty on both sides. One that is, but cannot be
-        // filled in, such as at a commit never fetched, would look empty in the revision only,
-        // as if all its files were new: it is listed, to be left out on both sides. Going
-        // over the limits or being stopped ends the whole export.
-        if work.join(".git").exists() {
+        // One that is not checked out would look empty at every commit, and one that cannot be
+        // filled in, such as at a commit never fetched, only in the revision, as if all its files
+        // were new: each is listed, to be left out on both sides. Going over the limits or being
+        // stopped ends the whole export.
+        if !work.join(".git").exists() {
+            leave_out(unexported, prefix, &path, true);
+        } else {
             let inner = format!("{prefix}{path}/");
             let filled = checkout_into(
                 &work,
@@ -1610,7 +1804,7 @@ fn write_exported(root: &Path, path: &Path, bytes: Vec<u8>, executable: bool) ->
 /// submodule a file naming where the repository is, so both are listed.
 pub fn ignored(path: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
     let (_, rel) = locate(path)?;
-    let mut cmd = command(path);
+    let mut cmd = command_on_disk(path);
     cmd.args([
         "ls-files",
         "--others",
@@ -1766,7 +1960,8 @@ pub struct ChangedExport {
     /// Files under the folder in the right-hand commit that did not change, so are not in
     /// either copy.
     pub unchanged_omitted: usize,
-    /// Changed paths that could not be written: submodules, names not valid here.
+    /// Changed paths that could not be written: submodules, which end with `/`, and names not
+    /// valid here.
     pub skipped: Vec<String>,
 }
 
@@ -1782,17 +1977,19 @@ pub fn export_changed(
 ) -> Result<ChangedExport> {
     let right = check_rev(right)?;
     let left = left.map(check_rev).transpose()?;
-    let (root, rel) = locate(path)?;
+    let (root, rel) = locate_in(path, Some(right))?;
     let filters = filter_overrides(&root, cancel)?;
     let spec = |rest: &mut Vec<String>| {
         if !rel.is_empty() {
             rest.extend(["--".to_string(), rel.clone()]);
         }
     };
-    // Raw output gives modes, to leave out submodules; renames are a delete and an add.
+    // Raw output gives modes, to leave out submodules; renames are a delete and an add. A
+    // submodule at another commit is told even where the settings say to ignore it.
     let mut args: Vec<String> = match left {
         Some(left) => [
             "diff-tree",
+            "--ignore-submodules=none",
             "-r",
             "-z",
             "--raw",
@@ -1847,9 +2044,8 @@ pub fn export_changed(
         let (left_mode, right_mode) = modes;
         let (left_hash, right_hash) = hashes;
         let Some(full) = std::str::from_utf8(&path_bytes).ok() else {
-            export
-                .skipped
-                .push(String::from_utf8_lossy(&path_bytes).into_owned());
+            let full = String::from_utf8_lossy(&path_bytes);
+            export.skipped.push(inside(&rel, &full));
             if present(&right_mode) {
                 skipped_right += 1;
             }
@@ -1924,7 +2120,7 @@ pub fn export_changed(
         let left_link = gitlink(&entry.left_mode);
         let right_link = gitlink(&entry.right_mode);
         if left_link || right_link {
-            export.skipped.push(entry.inner.clone());
+            export.skipped.push(format!("{}/", entry.inner));
             if right_link && present(&entry.right_mode) {
                 skipped_right += 1;
             }
@@ -2016,7 +2212,7 @@ pub fn export_changed(
         let mut gone = drop_escaping_symlinks(dest)?;
         gone.extend(drop_dangling_symlinks(dest)?);
         for gone in gone {
-            let shown = gone.to_string_lossy().replace('\\', "/");
+            let shown = with_slashes(&gone);
             if let Some(c) = export.changed.iter_mut().find(|c| c.rel == shown) {
                 if side == 0 {
                     c.in_left = false;
@@ -2147,7 +2343,7 @@ fn fill_symlink_targets(
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 bail!("stopped");
             }
-            let inner = rel.to_string_lossy().replace('\\', "/");
+            let inner = with_slashes(&rel);
             let full = if prefix.is_empty() {
                 inner.clone()
             } else {
@@ -2216,7 +2412,7 @@ fn mirror_export_paths(
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 bail!("stopped");
             }
-            let inner = rel.to_string_lossy().replace('\\', "/");
+            let inner = with_slashes(&rel);
             let full = if prefix.is_empty() {
                 inner
             } else {
@@ -2598,17 +2794,17 @@ mod tests {
         assert!(!export_path_bytes_ok(b"../outside"));
         assert!(!export_path_bytes_ok(b"a/\0b"));
         assert!(!export_path_bytes_ok(b"dir/../x"));
+        assert!(!export_path_bytes_ok(b"dir/b\xffd.txt"));
         if cfg!(windows) {
             assert!(!export_path_bytes_ok(b"CON"));
             assert!(!export_path_bytes_ok(b"CON/\xFF"));
             assert!(!export_path_bytes_ok(b"dir/file."));
             assert!(!export_path_bytes_ok(b"dir/file. "));
-            assert!(!export_path_bytes_ok(b"\xFF"));
         } else {
             assert!(export_path_bytes_ok(b"CON"));
-            assert!(export_path_bytes_ok(b"dir/\xFF"));
-            assert!(!export_path_bytes_ok(b"CON/\xFF/../x"));
         }
+        assert!(!export_path_bytes_ok(b"\xFF"));
+        assert!(!export_path_bytes_ok(b"CON/\xFF/../x"));
     }
 
     #[test]
@@ -2895,6 +3091,52 @@ mod tests {
         assert!(envs
             .iter()
             .any(|(k, v)| { *k == "GIT_NO_LAZY_FETCH" && v.map(|v| v == "1").unwrap_or(false) }));
+    }
+
+    /// Names that end with a carriage return, as that of the file with the picture of a folder on
+    /// macOS does, or have a line end or quotes in them, are read like others. One that cannot be
+    /// read does not keep the others from it.
+    #[cfg(unix)]
+    #[test]
+    fn files_and_links_with_odd_names_are_known_to_be_as_they_were() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        if git(repo, &["init", "-q"]).is_err() {
+            return;
+        }
+        let names = [
+            "Icon\r",
+            "\"quoted\"",
+            "a\nb \\",
+            "last ",
+            "secret",
+            "edited",
+        ];
+        for name in names {
+            std::fs::write(repo.join(name), format!("content of {name}\n")).unwrap();
+        }
+        symlink("to\r", repo.join("link\r")).unwrap();
+        git(repo, &["add", "-A"]).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut cmd = command(repo);
+        cmd.args(["ls-files", "--stage", "-z"]);
+        let entries = tree_entries(&run_cancellable(cmd, &cancel).unwrap());
+        assert_eq!(entries.len(), 7);
+        std::fs::write(repo.join("edited"), "other\n").unwrap();
+        let secret = repo.join("secret");
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o0)).unwrap();
+        let root_reads_all = std::fs::read(&secret).is_ok();
+        let mut same: Vec<String> = on_disk(repo, &entries, &cancel)
+            .unwrap()
+            .into_iter()
+            .collect();
+        same.sort();
+        let mut expected = vec!["\"quoted\"", "Icon\r", "a\nb \\", "last ", "link\r"];
+        if root_reads_all {
+            expected.push("secret");
+        }
+        assert_eq!(same, expected);
     }
 
     #[test]
@@ -3872,6 +4114,492 @@ pub struct StateExport {
     pub missing: bool,
 }
 
+/// `full`, a path from the top folder of the repository, from the folder `rel` in it.
+fn inside(rel: &str, full: &str) -> String {
+    let inner = full.strip_prefix(rel).and_then(|p| p.strip_prefix('/'));
+    inner
+        .filter(|_| !rel.is_empty())
+        .unwrap_or(full)
+        .to_string()
+}
+
+/// A state of a folder in Git.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State<'a> {
+    Commit(&'a str),
+    Index,
+    Worktree,
+}
+
+/// Paths named at most in one call of Git, as a command line has a limit.
+const MAX_PATHSPECS: usize = 100;
+
+/// The commit that `state` of the repository at `root` has for the submodule at `path`; for the
+/// working tree, that of the submodule. None where there is no submodule.
+fn submodule_state(
+    root: &Path,
+    path: &str,
+    state: State,
+    cancel: &AtomicBool,
+) -> Result<Option<Option<String>>> {
+    // `<mode> commit <id>\t<path>` of a commit, `<mode> <id> <stage>\t<path>` of the index.
+    let (entries, id_at) = match state {
+        // A folder of ordinary files can have a repository of its own as well.
+        State::Worktree => {
+            let known = submodule_state(root, path, State::Index, cancel)?;
+            return Ok(known.map(|_| None));
+        }
+        State::Index => (listed_files(root, path, &["--stage"], cancel)?, 1),
+        State::Commit(commit) => {
+            let mut cmd = command(root);
+            cmd.args(["--literal-pathspecs", "ls-tree", "-z", "--full-tree"]);
+            cmd.args(["--end-of-options", check_rev(commit)?, "--", path]);
+            let out = run_cancellable(cmd, cancel)?;
+            (out.split(|&b| b == 0).map(<[u8]>::to_vec).collect(), 2)
+        }
+    };
+    let id = entries.iter().find_map(|entry| {
+        let entry = String::from_utf8_lossy(entry);
+        let (about, at) = entry.split_once('\t')?;
+        let mut fields = about.split(' ');
+        let link = at == path && fields.next() == Some("160000");
+        link.then(|| fields.nth(id_at - 1).map(str::to_owned))?
+    });
+    Ok(id.map(Some))
+}
+
+/// Those of `among`, paths relative to folder `path` that a capture left out, which are not the
+/// same in the two states: a submodule at another commit, say. What is in a submodule is looked up
+/// in the repository of that one.
+pub fn differing(
+    path: &Path,
+    states: [State; 2],
+    among: &[String],
+    cancel: &AtomicBool,
+) -> Result<Vec<String>> {
+    if among.is_empty() || states[0] == states[1] {
+        return Ok(Vec::new());
+    }
+    let (root, rel) = locate(path)?;
+    let mut own = Vec::new();
+    // By submodule, what the two states have for it, and what was left out in it.
+    type Submodule<'a> = ([Option<Option<String>>; 2], Vec<(&'a String, String)>);
+    let mut submodules: BTreeMap<String, Submodule> = BTreeMap::new();
+    for name in among {
+        let full = match rel.is_empty() {
+            true => name.clone(),
+            false => format!("{rel}/{name}"),
+        };
+        let bare = full.trim_end_matches('/');
+        let mut above = bare.match_indices('/').map(|(at, _)| &bare[..at]);
+        let submodule = above
+            .find(|above| root.join(above).join(".git").exists() && !through_link(&root, above));
+        let Some(sub) = submodule else {
+            own.push(name.clone());
+            continue;
+        };
+        if !submodules.contains_key(sub) {
+            let of = |state| submodule_state(&root, sub, state, cancel);
+            let at = [of(states[0])?, of(states[1])?];
+            submodules.insert(sub.to_owned(), (at, Vec::new()));
+        }
+        match submodules.get_mut(sub) {
+            Some(([None, None], _)) | None => own.push(name.clone()),
+            Some((_, names)) => names.push((name, full[sub.len() + 1..].to_owned())),
+        }
+    }
+    let mut found = differing_in(&root, &rel, states, &own, cancel)?;
+    for (sub, (at, names)) in &submodules {
+        let differ: Vec<String> = match at {
+            [Some(a), Some(b)] => {
+                fn state(id: &Option<String>) -> State<'_> {
+                    id.as_deref().map_or(State::Worktree, State::Commit)
+                }
+                let states = [state(a), state(b)];
+                let rests: Vec<String> = names.iter().map(|(_, rest)| rest.clone()).collect();
+                match differing(&root.join(sub), states, &rests, cancel) {
+                    Ok(differ) => differ,
+                    Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+                    // Damaged, or without one of the commits: nothing is known of it.
+                    Err(_) => Vec::new(),
+                }
+            }
+            _ => names.iter().map(|(_, rest)| rest.clone()).collect(),
+        };
+        let differs = names.iter().filter(|(_, rest)| differ.contains(rest));
+        found.extend(differs.map(|(name, _)| (*name).clone()));
+    }
+    if states.contains(&State::Worktree) {
+        for name in own.iter().filter(|name| name.ends_with('/')) {
+            let sub = match rel.is_empty() {
+                true => root.join(name),
+                false => root.join(&rel).join(name),
+            };
+            if !found.contains(name) && edited(&sub, cancel)? {
+                found.push(name.clone());
+            }
+        }
+    }
+    let differs = |name: &&String| found.contains(name);
+    Ok(among.iter().filter(differs).cloned().collect())
+}
+
+/// Whether the files of the submodule at `sub`, or of one in it, are not those of the commit it is
+/// at. False for what cannot be looked into.
+pub(super) fn edited(sub: &Path, cancel: &AtomicBool) -> Result<bool> {
+    if !sub.join(".git").exists() {
+        return Ok(false);
+    }
+    let look = || -> Result<bool> {
+        let states = [State::Commit("HEAD"), State::Worktree];
+        let (changed, new) = changed_in(sub, "", states, &[], cancel)?;
+        if !changed.is_empty() || !new.is_empty() {
+            return Ok(true);
+        }
+        for entry in listed_files(sub, "", &["--stage"], cancel)? {
+            let Some(tab) = entry.iter().position(|&b| b == b'\t') else {
+                continue;
+            };
+            let name = String::from_utf8_lossy(&entry[tab + 1..]);
+            let submodule = entry.starts_with(b"160000 ") && !through_link(sub, &name);
+            if submodule && edited(&sub.join(&*name), cancel)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    match look() {
+        Err(e) if cancel.load(Ordering::Relaxed) => Err(e),
+        looked => Ok(looked.unwrap_or(false)),
+    }
+}
+
+/// [`differing`] for paths of the repository at `root` itself, relative to its folder `rel`.
+fn differing_in(
+    root: &Path,
+    rel: &str,
+    states: [State; 2],
+    among: &[String],
+    cancel: &AtomicBool,
+) -> Result<Vec<String>> {
+    if among.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Only what is asked for, unless that is a lot, or a name that is not text as it is in Git.
+    let exact = among.len() <= MAX_PATHSPECS && !among.iter().any(|n| n.contains('\u{FFFD}'));
+    let names: Vec<String> = match (exact, rel.is_empty()) {
+        (true, _) => {
+            let names = among.iter().map(|name| name.trim_end_matches('/'));
+            let full = |name: &str| match rel.is_empty() {
+                true => name.to_owned(),
+                false => format!("{rel}/{name}"),
+            };
+            names.map(full).collect()
+        }
+        (false, false) => vec![rel.to_owned()],
+        (false, true) => Vec::new(),
+    };
+    let mut names = names;
+    if cfg!(target_os = "macos") {
+        // The other state can have a name with its accents written in another way.
+        let other = |name: &String| {
+            let ways = [super::fsutil::compose(name), super::fsutil::decompose(name)];
+            ways.map(|way| way.into_owned())
+        };
+        let more: Vec<String> = names
+            .iter()
+            .filter(|n| !n.is_ascii())
+            .flat_map(other)
+            .collect();
+        names.extend(more);
+        names.sort();
+        names.dedup();
+    }
+    let (mut changed, new) = changed_in(root, rel, states, &names, cancel)?;
+    let trimmed = |name: &str| name.trim_end_matches('/').to_owned();
+    let asked: HashSet<String> = among.iter().map(|name| trimmed(name)).collect();
+    let asked = |name: &str| asked.contains(inside(rel, name).trim_end_matches('/'));
+    // One that is only taken out of the index is still there.
+    let (kept, new): (Vec<String>, Vec<String>) = new.into_iter().partition(|name| asked(name));
+    changed.extend(new);
+    let commit = states.iter().find_map(|state| match state {
+        State::Commit(id) => Some(*id),
+        _ => None,
+    });
+    let entries = match commit.filter(|_| !kept.is_empty()) {
+        Some(commit) => {
+            let mut cmd = command(root);
+            cmd.args(["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree"]);
+            cmd.args(["--end-of-options", check_rev(commit)?, "--"]);
+            cmd.args(names.iter().filter(|name| !name.is_empty()));
+            tree_entries(&run_cancellable(cmd, cancel)?)
+        }
+        None => Vec::new(),
+    };
+    let kept: std::collections::BTreeSet<String> = kept.iter().map(|name| trimmed(name)).collect();
+    let entries: Vec<GitEntry> = entries
+        .into_iter()
+        .filter(|entry| kept.contains(&entry.name))
+        .collect();
+    let same = on_disk(root, &entries, cancel)?;
+    changed.retain(|name| !same.contains(name.trim_end_matches('/')));
+    changed.extend(kept.into_iter().filter(|name| !same.contains(name)));
+    if states.contains(&State::Worktree) {
+        // Git does not look at files that it was told not to, unlike a compare.
+        let mut unseen = Vec::new();
+        for entry in listed_files(root, rel, &["--stage", "-v"], cancel)? {
+            // `<tag> <mode> <id> <stage>\t<path>`
+            let sees = !entry
+                .first()
+                .is_some_and(|&b| b == b'S' || b.is_ascii_lowercase());
+            if !sees {
+                unseen.extend(tree_entries(&entry[2..]));
+            }
+        }
+        unseen.retain(|entry| asked(&entry.name) && entry_present(&root.join(&entry.name)));
+        let same = on_disk(root, &unseen, cancel)?;
+        let names = unseen.into_iter().map(|entry| entry.name);
+        changed.extend(names.filter(|name| !same.contains(name)));
+    }
+    let changed: std::collections::BTreeSet<String> = changed
+        .iter()
+        .map(|name| trimmed(&inside(rel, name)))
+        .collect();
+    let differs = |name: &&String| {
+        let name = trimmed(name);
+        let below = format!("{name}/");
+        let mut above = name.match_indices('/').map(|(at, _)| &name[..at]);
+        changed.contains(&name)
+            || (changed.range(below.clone()..).next()).is_some_and(|next| next.starts_with(&below))
+            || above.any(|folder| changed.contains(folder))
+    };
+    Ok(among.iter().filter(differs).cloned().collect())
+}
+
+/// What a commit or the index has at `name`, from the top folder of the repository.
+struct GitEntry {
+    mode: String,
+    id: String,
+    name: String,
+}
+
+/// The entries of `ls-tree -z`, `<mode> <type> <id>\t<path>`, or `ls-files --stage -z`,
+/// `<mode> <id> <stage>\t<path>`.
+fn tree_entries(listed: &[u8]) -> Vec<GitEntry> {
+    let entry = |entry: &[u8]| {
+        let entry = String::from_utf8_lossy(entry);
+        let (about, name) = entry.split_once('\t')?;
+        let about: Vec<&str> = about.split(' ').collect();
+        let id = about.iter().find(|field| field.len() >= 40)?;
+        Some(GitEntry {
+            mode: about[0].to_owned(),
+            id: (*id).to_owned(),
+            name: name.to_owned(),
+        })
+    };
+    listed.split(|&b| b == 0).filter_map(entry).collect()
+}
+
+/// The names of those of `entries` that are in the working tree at `root` as the entry says.
+fn on_disk(root: &Path, entries: &[GitEntry], cancel: &AtomicBool) -> Result<HashSet<String>> {
+    let mut same = HashSet::new();
+    // Files, which Git reads as it does to add them, and links, whose text it reads from files.
+    let mut files: [Vec<(&GitEntry, String)>; 2] = Default::default();
+    let texts = tempfile::tempdir()?;
+    for entry in entries {
+        let path = root.join(&entry.name);
+        let Ok(there) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        match &entry.mode[..] {
+            "120000" if there.is_symlink() => {
+                let text = texts.path().join(files[1].len().to_string());
+                std::fs::write(&text, with_slashes(&std::fs::read_link(&path)?))?;
+                files[1].push((entry, text.display().to_string()));
+            }
+            "160000" if there.is_dir() && path.join(".git").exists() => {
+                if resolve_commit(&path, "HEAD").is_ok_and(|id| id == entry.id) {
+                    same.insert(entry.name.clone());
+                }
+            }
+            mode if mode.starts_with("100") && there.is_file() => {
+                files[0].push((entry, entry.name.clone()));
+            }
+            _ => {}
+        }
+    }
+    let filters = match files[0].is_empty() {
+        true => Vec::new(),
+        false => filter_overrides(root, cancel)?,
+    };
+    for (files, options) in files.iter().zip([Some(&filters[..]), None]) {
+        let paths: Vec<&str> = files.iter().map(|(_, path)| &path[..]).collect();
+        let mut ids = Vec::new();
+        hash_objects(root, options, &paths, &mut ids, cancel)?;
+        let alike = files.iter().zip(ids);
+        let alike = alike.filter(|((entry, _), id)| entry.id == *id);
+        same.extend(alike.map(|((entry, _), _)| entry.name.clone()));
+    }
+    Ok(same)
+}
+
+/// Adds the ids that Git has for the content of the files `paths` to `ids`, empty for one that cannot
+/// be read. As they are with the options for the filters, or just as they are without.
+fn hash_objects(
+    root: &Path,
+    filters: Option<&[String]>,
+    paths: &[&str],
+    ids: &mut Vec<String>,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut cmd = command(root);
+    cmd.args(filters.unwrap_or_default());
+    cmd.args(["hash-object", "--stdin-paths"]);
+    if filters.is_none() {
+        cmd.arg("--no-filters");
+    }
+    // One to a line; a name in quotes can have a line end in it.
+    let quoted = |path: &&str| match path.starts_with('"') || path.contains(['\n', '\r']) {
+        true => {
+            let path = path.replace('\\', "\\\\").replace('"', "\\\"");
+            let path = path.replace('\n', "\\n").replace('\r', "\\r");
+            format!("\"{path}\"\n")
+        }
+        false => format!("{path}\n"),
+    };
+    let input: String = paths.iter().map(quoted).collect();
+    match run_until(cmd, Some(input.into_bytes()), cancel) {
+        Err(e) if cancel.load(Ordering::Relaxed) => Err(e),
+        // One that cannot be read ends it: the others are read without it.
+        Err(_) if paths.len() > 1 => {
+            let (some, rest) = paths.split_at(paths.len() / 2);
+            hash_objects(root, filters, some, ids, cancel)?;
+            hash_objects(root, filters, rest, ids, cancel)
+        }
+        Err(_) => {
+            ids.push(String::new());
+            Ok(())
+        }
+        Ok(told) => {
+            let told = String::from_utf8_lossy(&told);
+            ids.extend(told.lines().map(str::to_owned));
+            Ok(())
+        }
+    }
+}
+
+/// The paths from the top folder of the repository at `root` that are not the same in the two
+/// states, and those that Git does not track, when one of the states is the working tree. Only
+/// those of `names`, when there are any. `rel` is the folder looked into for untracked files.
+fn changed_in(
+    root: &Path,
+    rel: &str,
+    states: [State; 2],
+    names: &[String],
+    cancel: &AtomicBool,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let worktree = states.contains(&State::Worktree);
+    let mut cmd = command(root);
+    if worktree {
+        // Git runs the filters on a changed file of the working tree, also to compare it.
+        cmd.args(filter_overrides(root, cancel)?);
+        cmd.args(["-c", "core.fileMode=false"]);
+    }
+    cmd.args(["--no-optional-locks", "--literal-pathspecs", "diff"]);
+    cmd.args(["-z", "--raw", "--no-abbrev", "--no-renames"]);
+    cmd.args(["--no-ext-diff", "--no-textconv", "--no-relative"]);
+    // Whatever the settings say of submodules, but only which commit they are at: to look at the
+    // files in them, Git would run what their own settings name (see [`edited`]).
+    cmd.arg("--ignore-submodules=dirty");
+    // The index with a commit; otherwise what is not named is the working tree.
+    if states.contains(&State::Index) && !worktree {
+        cmd.arg("--cached");
+    }
+    cmd.arg("--end-of-options");
+    for state in states {
+        if let State::Commit(id) = state {
+            cmd.arg(check_rev(id)?);
+        }
+    }
+    cmd.arg("--").args(names);
+    let out = run_cancellable(cmd, cancel)?;
+    // `:<mode> <mode> <id> <id> <letter>`, then the path.
+    let mut fields = out.split(|&b| b == 0).map(String::from_utf8_lossy);
+    let mut changed = Vec::new();
+    // What is only in one of the states by its name, with the accents in that written in one way: the
+    // same can be in the other state with a name that has them written in the other way.
+    let mut by_accents: HashMap<[String; 3], (&str, usize)> = HashMap::new();
+    let mut the_same: HashSet<usize> = HashSet::new();
+    while let (Some(about), Some(name)) = (fields.next(), fields.next()) {
+        let about: Vec<&str> = about.trim_start_matches(':').split(' ').collect();
+        let file = |mode: &str| mode.starts_with("100");
+        if let (true, false, [a, b, x, y, _]) =
+            (cfg!(target_os = "macos"), name.is_ascii(), &about[..])
+        {
+            let (side, mode, id) = match a.trim_matches('0').is_empty() {
+                true => ("new", b, y),
+                false => ("gone", a, x),
+            };
+            let one_way = side == "new" || b.trim_matches('0').is_empty();
+            if one_way && !id.trim_matches('0').is_empty() {
+                let name = super::fsutil::compose(&name).into_owned();
+                let key = [name, (*mode).to_owned(), (*id).to_owned()];
+                match by_accents.get(&key) {
+                    Some((other, at)) if *other != side => {
+                        the_same.extend([*at, changed.len()]);
+                    }
+                    _ => drop(by_accents.insert(key, (side, changed.len()))),
+                }
+            }
+        }
+        let only_mode = matches!(about[..], [a, b, x, y, _] if file(a) && file(b) && x == y);
+        if !only_mode {
+            changed.push(name.into_owned());
+        }
+    }
+    let changed = changed.into_iter().enumerate();
+    let changed = changed.filter(|(at, _)| !the_same.contains(at));
+    let changed = changed.map(|(_, name)| name).collect();
+    let new = match worktree {
+        true => untracked(root, rel, cancel)?,
+        false => Vec::new(),
+    };
+    let new = new
+        .iter()
+        .map(|name| String::from_utf8_lossy(name).into_owned());
+    Ok((changed, new.collect()))
+}
+
+/// The files under `rel` (empty: the whole repository) that Git neither tracks nor ignores,
+/// relative to the repository's top folder.
+fn untracked(root: &Path, rel: &str, cancel: &AtomicBool) -> Result<Vec<Vec<u8>>> {
+    let args = ["--others", "--exclude-standard"];
+    let mut new = list_files(command_on_disk(root), rel, &args, cancel)?;
+    if !cfg!(target_os = "macos") || new.iter().all(|name| name.is_ascii()) {
+        return Ok(new);
+    }
+    // Git wrote the accents in them in its own way: `rel` has to be found in them again, and one
+    // that it has with other accents is not new.
+    let compose = |name: &[u8]| {
+        let name = String::from_utf8_lossy(name);
+        super::fsutil::compose(&name).into_owned()
+    };
+    let folder = compose(rel.as_bytes());
+    for name in &mut new {
+        if let Some(rest) = name.strip_prefix(folder.as_bytes()) {
+            *name = [rel.as_bytes(), rest].concat();
+        }
+    }
+    let tracked = listed_files(root, rel, &["--cached"], cancel)?;
+    let tracked = tracked.iter().filter(|name| !name.is_ascii());
+    let tracked: HashSet<String> = tracked.map(|name| compose(name)).collect();
+    new.retain(|name| name.is_ascii() || !tracked.contains(&compose(name)));
+    Ok(new)
+}
+
 /// The paths under `rel` (empty: the whole repository) that `ls-files` lists with `args`,
 /// relative to the repository's top folder.
 fn listed_files(
@@ -3880,7 +4608,15 @@ fn listed_files(
     args: &[&str],
     cancel: &AtomicBool,
 ) -> Result<Vec<Vec<u8>>> {
-    let mut cmd = command(root);
+    list_files(command(root), rel, args, cancel)
+}
+
+fn list_files(
+    mut cmd: Command,
+    rel: &str,
+    args: &[&str],
+    cancel: &AtomicBool,
+) -> Result<Vec<Vec<u8>>> {
     cmd.arg("--literal-pathspecs")
         .arg("ls-files")
         .args(args)
@@ -3910,9 +4646,14 @@ fn export_dest(copy: &Path, rel: &str, full: &str, is_dir: bool) -> Option<PathB
     export_path_bytes_ok(inner.as_bytes()).then(|| copy.join(inner))
 }
 
+/// Whether names in `dest` that differ only in case or in how an accent is written are the same.
+pub(super) fn folds_names(dest: &Path) -> bool {
+    super::fsutil::ignores_case(dest) || super::fsutil::ignores_normalization(dest)
+}
+
 /// Relative paths under `dest` that collide when the volume folds names, as
 /// [`checkout_into`] / [`export_changed`] leave out.
-fn folded_path_collisions(dest: &Path, paths: &[String]) -> HashSet<String> {
+pub(super) fn folded_path_collisions(dest: &Path, paths: &[String]) -> HashSet<String> {
     let fold = super::folder::NameFold {
         case: super::fsutil::ignores_case(dest),
         unicode: super::fsutil::ignores_normalization(dest),
@@ -3956,7 +4697,7 @@ fn finish_state_export(export: &mut StateExport, is_dir: bool, dest_dir: &Path) 
             dest_dir
         };
         for gone in drop_escaping_symlinks(root_for_links)? {
-            let shown = gone.to_string_lossy().replace('\\', "/");
+            let shown = with_slashes(&gone);
             if !export.skipped.iter().any(|s| s == &shown) {
                 export.skipped.push(shown);
             }
@@ -3966,7 +4707,7 @@ fn finish_state_export(export: &mut StateExport, is_dir: bool, dest_dir: &Path) 
         // regular file, and leaving it makes the folder compare exit with an error.
         if is_dir {
             for gone in drop_dangling_symlinks(root_for_links)? {
-                let shown = gone.to_string_lossy().replace('\\', "/");
+                let shown = with_slashes(&gone);
                 if !export.skipped.iter().any(|s| s == &shown) {
                     export.skipped.push(shown);
                 }
@@ -4037,13 +4778,12 @@ pub fn export_index_as(
         let mut parts = meta.split(' ');
         let (mode, stage) = (parts.next().unwrap_or(""), parts.nth(1).unwrap_or("0"));
         let Ok(full) = std::str::from_utf8(full) else {
-            export
-                .skipped
-                .push(String::from_utf8_lossy(full).into_owned());
+            let full = String::from_utf8_lossy(full);
+            export.skipped.push(inside(&rel, &full));
             continue;
         };
         if mode == "160000" {
-            export.skipped.push(full.to_string());
+            export.skipped.push(inside(&rel, full) + "/");
             continue;
         }
         if stage != "0" {
@@ -4062,7 +4802,7 @@ pub fn export_index_as(
         }
         let Some(dest) = export_dest(&copy, &rel, full, is_dir) else {
             if is_dir {
-                export.skipped.push(full.to_string());
+                export.skipped.push(inside(&rel, full));
             }
             continue;
         };
@@ -4076,7 +4816,7 @@ pub fn export_index_as(
     for (full, (mode, stage)) in unmerged {
         let Some(dest) = export_dest(&copy, &rel, &full, is_dir) else {
             if is_dir {
-                export.skipped.push(full);
+                export.skipped.push(inside(&rel, &full));
             }
             continue;
         };
@@ -4095,7 +4835,7 @@ pub fn export_index_as(
         .map(|i| {
             i.dest
                 .strip_prefix(&copy)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .map(with_slashes)
                 .unwrap_or_else(|_| i.full.clone())
         })
         .collect();
@@ -4103,7 +4843,7 @@ pub fn export_index_as(
     let (mut files, mut bytes) = (0usize, 0u64);
     for (item, fold_key) in items.into_iter().zip(fold_paths) {
         if collided.contains(&fold_key) {
-            export.skipped.push(item.full);
+            export.skipped.push(inside(&rel, &item.full));
             continue;
         }
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -4130,12 +4870,12 @@ pub fn export_index_as(
                 }
                 #[cfg(not(unix))]
                 {
-                    export.skipped.push(item.full);
+                    export.skipped.push(inside(&rel, &item.full));
                 }
                 continue;
             }
             if !meta.is_file() {
-                export.skipped.push(item.full);
+                export.skipped.push(inside(&rel, &item.full));
                 continue;
             }
             std::fs::copy(&source, &item.dest)?;
@@ -4164,7 +4904,7 @@ pub fn export_index_as(
             }
             #[cfg(not(unix))]
             {
-                export.skipped.push(item.full);
+                export.skipped.push(inside(&rel, &item.full));
             }
             continue;
         }
@@ -4206,7 +4946,7 @@ pub fn export_worktree_as(
     // A conflicted file is listed once for each of its stages: once is enough.
     let mut tracked = listed_files(&root, &rel, &["--cached"], cancel)?;
     tracked.dedup();
-    let untracked = listed_files(&root, &rel, &["--others", "--exclude-standard"], cancel)?;
+    let untracked = untracked(&root, &rel, cancel)?;
     struct Item {
         full: String,
         source: PathBuf,
@@ -4223,9 +4963,8 @@ pub fn export_worktree_as(
         let full = match String::from_utf8(full) {
             Ok(s) => s,
             Err(e) => {
-                export
-                    .skipped
-                    .push(String::from_utf8_lossy(e.as_bytes()).into_owned());
+                let full = String::from_utf8_lossy(e.as_bytes());
+                export.skipped.push(inside(&rel, &full));
                 continue;
             }
         };
@@ -4236,7 +4975,7 @@ pub fn export_worktree_as(
         };
         let Some(dest) = export_dest(&copy, &rel, &full, is_dir) else {
             if is_dir {
-                export.skipped.push(full);
+                export.skipped.push(inside(&rel, &full));
             }
             continue;
         };
@@ -4251,7 +4990,10 @@ pub fn export_worktree_as(
             continue;
         }
         if !meta.is_file() {
-            export.skipped.push(full);
+            let folder = if meta.is_dir() { "/" } else { "" };
+            // A repository that is not tracked is listed with its `/`.
+            let name = inside(&rel, full.trim_end_matches('/'));
+            export.skipped.push(name + folder);
             continue;
         }
         items.push(Item {
@@ -4267,7 +5009,7 @@ pub fn export_worktree_as(
         .map(|i| {
             i.dest
                 .strip_prefix(&copy)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .map(with_slashes)
                 .unwrap_or_else(|_| i.full.clone())
         })
         .collect();
@@ -4275,7 +5017,7 @@ pub fn export_worktree_as(
     let (mut files, mut bytes) = (0usize, 0u64);
     for (item, fold_key) in items.into_iter().zip(fold_paths) {
         if collided.contains(&fold_key) {
-            export.skipped.push(item.full);
+            export.skipped.push(inside(&rel, &item.full));
             continue;
         }
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -4300,7 +5042,7 @@ pub fn export_worktree_as(
             }
             #[cfg(not(unix))]
             {
-                export.skipped.push(item.full);
+                export.skipped.push(inside(&rel, &item.full));
             }
             continue;
         }

@@ -450,6 +450,22 @@ pub fn icon_button_toggle(ui: &mut Ui, on: bool, icon: Icon, tip: &str) -> Respo
     .on_hover_text(tip)
 }
 
+/// [`icon_button_toggle`] as low as the status bar.
+pub fn status_toggle(ui: &mut Ui, icon: Icon, on: bool, tip: &str) -> Response {
+    let height = (theme::density::status_bar() - 4.0).max(18.0);
+    paint_button(
+        ui,
+        Some(icon),
+        "",
+        tip,
+        FontId::proportional(theme::size::small()),
+        Vec2::new(height + 6.0, height),
+        Look::Toggle(on),
+        true,
+    )
+    .on_hover_text(tip)
+}
+
 /// Smallest width of an [`icon_button`] at the classic interface size.
 const ICON_BUTTON_MIN_WIDTH: f32 = 30.0;
 
@@ -3013,6 +3029,8 @@ fn drawer_overlay<T: PartialEq + Copy>(
 ) -> bool {
     let p = pal(ui);
     let full = ui.max_rect();
+    // The id under which egui keeps the size of the panel beside the comparison.
+    let panel_id = ui.scope_id().with(panel_id);
     let stored = egui::containers::panel::PanelState::load(ui.ctx(), panel_id)
         .map(|s| s.size().x)
         .unwrap_or(DRAWER_DEFAULT);

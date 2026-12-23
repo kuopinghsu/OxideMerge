@@ -1,0 +1,89 @@
+
+Merging object attributes
+
+
+There are no discarded input sections
+
+Memory Configuration
+
+Name             Origin             Length             Attributes
+FLASH            0x08000000         0x00010000         xr
+RAM              0x20000000         0x00004000         xrw
+*default*        0x00000000         0xffffffff
+
+Linker script and memory map
+
+
+.text           0x08000000      0x150
+ *(.init)
+ .init          0x08000000       0x58 start.o
+                0x08000000                _start
+ *(.text .text.*)
+ .text          0x08000058        0x0 start.o
+ .text          0x08000058       0x24 main.o
+ .text.startup  0x0800007c       0x74 main.o
+                0x0800007c                main
+ .text          0x080000f0       0x60 sensor.o
+                0x080000fa                sensor_start
+                0x08000102                sensor_put
+                0x08000126                sensor_mean
+                0x08000150                        . = ALIGN (0x4)
+
+.rodata         0x08000150       0x14
+ *(.rodata .rodata.* .srodata .srodata.*)
+ .rodata.str1.4
+                0x08000150        0x6 main.o
+ *fill*         0x08000156        0x2 
+ .rodata        0x08000158        0xb main.o
+                0x08000158                banner
+                0x08000164                        . = ALIGN (0x4)
+ *fill*         0x08000163        0x1 
+
+.rela.dyn       0x08000164        0x0
+ .rela.init     0x08000164        0x0 start.o
+
+.data           0x20000000        0x8 load address 0x08000164
+                0x20000000                        __data_start = .
+ *(.data .data.* .sdata .sdata.*)
+ .data          0x20000000        0x0 start.o
+ .data          0x20000000        0x0 main.o
+ .sdata         0x20000000        0x4 main.o
+                0x20000000                limit
+ .data          0x20000004        0x0 sensor.o
+ .sdata         0x20000004        0x4 sensor.o
+                0x20000004                sensor_scale
+                0x20000008                        . = ALIGN (0x4)
+                0x20000008                        __data_end = .
+                0x08000164                        __data_load = LOADADDR (.data)
+
+.bss            0x20000008       0x48 load address 0x0800016c
+                0x20000008                        __bss_start = .
+ *(.bss .bss.* .sbss .sbss.* COMMON)
+ .bss           0x20000008        0x0 start.o
+ .bss           0x20000008        0x0 main.o
+ .sbss          0x20000008        0x4 main.o
+ .bss           0x2000000c       0x40 sensor.o
+ .sbss          0x2000004c        0x4 sensor.o
+                0x20000050                        . = ALIGN (0x4)
+                0x20000050                        __bss_end = .
+                0x20004000                        __stack_top = (ORIGIN (RAM) + LENGTH (RAM))
+LOAD start.o
+LOAD main.o
+LOAD sensor.o
+OUTPUT(board.elf elf32-littleriscv)
+
+.riscv.attributes
+                0x00000000       0x57
+ .riscv.attributes
+                0x00000000       0x55 start.o
+ .riscv.attributes
+                0x00000055       0x57 main.o
+ .riscv.attributes
+                0x000000ac       0x57 sensor.o
+
+.note.GNU-stack
+                0x00000000        0x0
+ .note.GNU-stack
+                0x00000000        0x0 main.o
+ .note.GNU-stack
+                0x00000000        0x0 sensor.o

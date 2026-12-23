@@ -8,10 +8,11 @@
 //! memory can be measured (with `/usr/bin/time` where there is one). The median is reported,
 //! with the fastest and slowest run beside it, and the median processor time the workload used
 //! on all its threads, with how many cores that kept busy on average. Inputs are generated once
-//! into `target/bench-data`; results are printed and written to `target/bench/results.md`.
+//! into `target/bench-data.noindex`; results are printed and written to `target/bench/results.md`.
 //!
-//! - `OXIDEMERGE_BENCH_LARGE=1` adds 100 MB inputs, `=2` also a 1 GB binary compare and a
-//!   synchronization of 2 GB files, `=3` 500 MB and 1 GB text compares.
+//! - `OXIDEMERGE_BENCH_LARGE=1` adds 100 MB inputs and the largest tables, images and folders,
+//!   `=2` also 1 GB binary compares and a synchronization of 2 GB files, `=3` 500 MB and 1 GB
+//!   text compares and 4 GB binary ones.
 //! - `OXIDEMERGE_BENCH_ONLY=text,folder` runs the workloads whose names contain one of these.
 //! - `OXIDEMERGE_BENCH_RUNS=<n>` sets the number of measured runs (default 3; `make bench` uses 5).
 //! - `OXIDEMERGE_BENCH_WARMUP=<n>` runs the workload that many extra times first and drops them,
@@ -23,8 +24,11 @@
 //!   leaves the file unchanged.
 //! - `OXIDEMERGE_BENCH_BASELINE=<file>` reads that file and fails when a workload that took at
 //!   least 50 ms in the baseline is now slower by more than `OXIDEMERGE_BENCH_TOLERANCE`
-//!   (default 1.5) times. It does not write the file. Baselines only compare runs on the same
-//!   machine.
+//!   (default 1.5) times, or one that took at least 100 MB takes more than 1.25 times that.
+//!   It does not write the file. Baselines only compare runs on the same machine.
+//!
+//! Some workloads have a limit on the memory they may take, whatever the machine ([`BUDGETS`]):
+//! above it, the run fails.
 
 use super::diff::{self, DiffOptions};
 use super::filter::FileFilter;
@@ -44,6 +48,31 @@ struct Workload {
 }
 
 const MB: usize = 1 << 20;
+
+/// The most memory in MB that a workload may take, all of the process with it.
+const BUDGETS: &[(&str, f64)] = &[
+    ("text-parts-1gb", 640.0),
+    ("text-parts-view-1gb", 640.0),
+    ("binary-parts-4gb", 512.0),
+    ("binary-parts-view-4gb", 512.0),
+    ("table-1m", 1024.0),
+    ("folder-100k", 512.0),
+    ("image-50mp", 1024.0),
+];
+
+/// Times of frames or steps: the median, and what 95 of 100 stay below.
+pub fn spread(times: &mut [Duration]) -> String {
+    times.sort();
+    let at = |part: usize| times.get((times.len().max(1) - 1) * part / 100).copied();
+    match (at(50), at(95)) {
+        (Some(median), Some(slow)) => format!(
+            "{:.2} ms (95% within {:.2} ms)",
+            median.as_secs_f64() * 1000.0,
+            slow.as_secs_f64() * 1000.0
+        ),
+        _ => "none".into(),
+    }
+}
 
 const WORKLOADS: &[Workload] = &[
     Workload {
@@ -80,6 +109,34 @@ const WORKLOADS: &[Workload] = &[
         level: 3,
         make: |d| text_pair(d, 1024 * MB, 200),
         run: |d| diff_files(d, &["a.txt", "b.txt"]),
+    },
+    Workload {
+        name: "text-parts-100mb",
+        what: "the files of text-100mb compared in parts",
+        level: 1,
+        make: |d| text_pair(d, 100 * MB, 200),
+        run: |d| compare_parts(d, ["a.txt", "b.txt"]),
+    },
+    Workload {
+        name: "text-parts-1gb",
+        what: "the files of text-1gb compared in parts",
+        level: 3,
+        make: |d| text_pair(d, 1024 * MB, 200),
+        run: |d| compare_parts(d, ["a.txt", "b.txt"]),
+    },
+    Workload {
+        name: "text-parts-view-1gb",
+        what: "the files of text-1gb opened in the view for large files: compare, first frame, scrolling and stepping",
+        level: 3,
+        make: |d| text_pair(d, 1024 * MB, 200),
+        run: |d| crate::ui::large_view::render_bench([d.join("a.txt"), d.join("b.txt")], false),
+    },
+    Workload {
+        name: "text-parts-cancel-1gb",
+        what: "the files of text-1gb compared in parts, cancelled at 10% to 90% of the way",
+        level: 3,
+        make: |d| text_pair(d, 1024 * MB, 200),
+        run: |d| cancel_parts(d, ["a.txt", "b.txt"]),
     },
     Workload {
         name: "text-view-10mb",
@@ -152,6 +209,28 @@ const WORKLOADS: &[Workload] = &[
         run: table_by_position,
     },
     Workload {
+        name: "table-1m",
+        what: "2 CSV tables of 1,000,000 records in another order, matched by key, 1% changed",
+        level: 1,
+        make: |d| table_pair(d, 1_000_000),
+        run: match_tables,
+    },
+    Workload {
+        name: "table-2m",
+        what: "2 CSV tables of 1,990,000 records in another order, matched by key, 1% changed",
+        level: 3,
+        // Just below the 2,000,000 records that are matched by key at most.
+        make: |d| table_pair(d, 1_990_000),
+        run: match_tables,
+    },
+    Workload {
+        name: "table-5m-position",
+        what: "2 CSV tables of 5,000,000 records in another order, compared row by row",
+        level: 3,
+        make: |d| table_pair(d, 5_000_000),
+        run: table_by_position,
+    },
+    Workload {
         name: "table-cancel-1m",
         what: "2 CSV tables of 1,000,000 records matched by key, stopped half way",
         level: 0,
@@ -220,6 +299,27 @@ const WORKLOADS: &[Workload] = &[
         level: 1,
         make: |d| binary_pair(d, 100 * MB),
         run: diff_binary,
+    },
+    Workload {
+        name: "binary-parts-1gb",
+        what: "the files of binary-1gb compared in parts, then searched for moved blocks",
+        level: 2,
+        make: |d| binary_pair(d, 1024 * MB),
+        run: |d| compare_parts(d, ["a.bin", "b.bin"]),
+    },
+    Workload {
+        name: "binary-parts-4gb",
+        what: "2 binary files of 4 GB, the second with 64 KB put in near the start, compared in parts, then searched for moved blocks",
+        level: 3,
+        make: |d| binary_shifted(d, 4096),
+        run: |d| compare_parts(d, ["a.bin", "b.bin"]),
+    },
+    Workload {
+        name: "binary-parts-view-4gb",
+        what: "the files of binary-parts-4gb opened in the view for large files: compare, first frame, scrolling and stepping",
+        level: 3,
+        make: |d| binary_shifted(d, 4096),
+        run: |d| crate::ui::large_view::render_bench([d.join("a.bin"), d.join("b.bin")], true),
     },
     Workload {
         name: "binary-1gb",
@@ -302,14 +402,42 @@ const WORKLOADS: &[Workload] = &[
         name: "image-4k",
         what: "2 PNG images of 3840 x 2160, 1% of the pixels changed",
         level: 0,
-        make: image_pair,
+        make: |d| image_pair(d, 3840, 2160),
         run: diff_images,
+    },
+    Workload {
+        name: "image-50mp",
+        what: "2 PNG images of 8660 x 5774, 1% of the pixels changed",
+        level: 1,
+        make: |d| image_pair(d, 8660, 5774),
+        run: diff_images,
+    },
+    Workload {
+        name: "image-view-4k",
+        what: "the images of image-4k opened in the image view: load and compare, first frame, zooming",
+        level: 0,
+        make: |d| image_pair(d, 3840, 2160),
+        run: crate::ui::image_view::render_bench,
     },
     Workload {
         name: "folder-small-files",
         what: "2 folders of 20,000 files of about 400 bytes, 8 levels deep, 1% changed",
         level: 0,
         make: small_files,
+        run: compare_folders,
+    },
+    Workload {
+        name: "folder-100k",
+        what: "2 folders of 100,000 files of about 400 bytes, 8 levels deep, 1% changed",
+        level: 1,
+        make: |d| small_files_n(d, 100_000),
+        run: compare_folders,
+    },
+    Workload {
+        name: "folder-1m",
+        what: "2 folders of 1,000,000 files of about 400 bytes, 8 levels deep, 1% changed",
+        level: 3,
+        make: |d| small_files_n(d, 1_000_000),
         run: compare_folders,
     },
     Workload {
@@ -691,6 +819,27 @@ fn binary_pair(dir: &Path, size: usize) {
     write(&dir.join("b.bin"), &a);
 }
 
+/// `size` MB of random bytes, and the same with 64 KB put in after the first 4 MB, written a part
+/// at a time.
+fn binary_shifted(dir: &Path, size: usize) {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).unwrap();
+    let mut files = ["a.bin", "b.bin"].map(|n| std::fs::File::create(dir.join(n)).unwrap());
+    let mut rng = Rng(29);
+    let mut part = vec![0u8; MB];
+    for n in 0..size {
+        for chunk in part.as_chunks_mut::<8>().0 {
+            *chunk = rng.next().to_le_bytes();
+        }
+        if n == 4 {
+            files[1].write_all(&[0x5a; 64 << 10]).unwrap();
+        }
+        for file in &mut files {
+            file.write_all(&part).unwrap();
+        }
+    }
+}
+
 fn moved_data(size: usize, mut state: u32) -> Vec<u8> {
     (0..size)
         .map(|_| {
@@ -713,8 +862,7 @@ fn moved_binary(dir: &Path, names: &[&str]) -> String {
     format!("{} moved blocks, {matched} matched bytes", blocks.len())
 }
 
-fn image_pair(dir: &Path) {
-    let (w, h) = (3840, 2160);
+fn image_pair(dir: &Path, w: u32, h: u32) {
     let mut a = image::RgbaImage::from_fn(w, h, |x, y| {
         image::Rgba([(x / 15) as u8, (y / 9) as u8, ((x + y) / 23) as u8, 255])
     });
@@ -1180,6 +1328,62 @@ fn diff_binary(dir: &Path) -> String {
     format!("{} ranges", super::binary::diff_ranges(&[&a, &b]).len())
 }
 
+/// The files compared a part at a time, as files too large to be held are.
+fn compare_parts(dir: &Path, names: [&str; 2]) -> String {
+    use super::large_file::{binary, source::Source, text, Progress};
+    let sources = names.map(|n| Source::open(&dir.join(n)).unwrap());
+    let both = [&sources[0], &sources[1]];
+    let progress = Progress::default();
+    if names[0].ends_with(".txt") {
+        let d = text::compare(both, &DiffOptions::default(), [None, None], &progress).unwrap();
+        let kind = if d.exact { "exact" } else { "coarse" };
+        return format!("{} differences, {kind}", d.significant());
+    }
+    let started = Instant::now();
+    let d = binary::compare(both, &progress).unwrap();
+    let compared = started.elapsed();
+    let moves = binary::moved(both, &d, &progress).unwrap();
+    format!(
+        "{} ranges in {}, {} moved blocks",
+        d.runs.len(),
+        ms(compared),
+        moves.blocks.len()
+    )
+}
+
+/// [`compare_parts`] stopped at nine points of the way: how long after it was asked to.
+fn cancel_parts(dir: &Path, names: [&'static str; 2]) -> String {
+    use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc};
+    let started = Instant::now();
+    compare_parts(dir, names);
+    let whole = started.elapsed();
+    let (mut stopped, mut finished) = (Vec::new(), 0);
+    for tenth in 1..10 {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (flag, dir) = (stop.clone(), dir.to_path_buf());
+        let job = std::thread::spawn(move || {
+            super::cancel::run(flag, move || compare_parts(&dir, names)).is_none()
+        });
+        std::thread::sleep(whole * tenth / 10);
+        let asked = Instant::now();
+        stop.store(true, Ordering::Relaxed);
+        if job.join().unwrap() {
+            stopped.push(asked.elapsed());
+        } else {
+            finished += 1;
+        }
+    }
+    stopped.sort();
+    let worst = stopped.last().copied().unwrap_or_default();
+    let median = stopped.get(stopped.len() / 2).copied().unwrap_or_default();
+    format!(
+        "whole {}; stopped and freed in {} median, {} at worst; {finished} of 9 finished first",
+        ms(whole),
+        ms(median),
+        ms(worst)
+    )
+}
+
 fn diff_images(dir: &Path) -> String {
     let load = |n| image::open(dir.join(n)).unwrap().to_rgba8();
     let (a, b) = (load("a.png"), load("b.png"));
@@ -1494,7 +1698,7 @@ fn verify_merge(dir: &Path, ext: &str) -> String {
     let bytes = super::text::encode(&text, doc.encoding, doc.bom);
     let (opened, _, sources) = timed(|| Sources::capture([&*left, &*base, &*right]));
     let (verified, _, verification) =
-        timed(|| merge_session::verify(0, &doc.lines, &bytes, &text, Some(&base), &sources));
+        timed(|| merge_session::verify(0, &doc.lines, &bytes, &text, Some(&base), &sources, None));
     assert!(verification.passed(), "{verification:?}");
     let syntax = format!("{:?}", verification.syntax);
     // As when the left was copied over and *Auto merge* not used: the right's changes are missing.
@@ -1524,8 +1728,9 @@ fn verify_merge(dir: &Path, ext: &str) -> String {
     let draft = dir.join(format!("draft.{ext}"));
     std::fs::write(&draft, "").unwrap();
     doc.path = Some(draft.clone());
-    let (checked, _, blockers) =
-        timed(|| merge_session::blockers_for(1, &doc.lines, &doc.text(), Some(&draft), &sources));
+    let (checked, _, blockers) = timed(|| {
+        merge_session::blockers_for(1, &doc.lines, &doc.text(), Some(&draft), &sources, None)
+    });
     assert_eq!(blockers.len(), 1);
     let (saved, wrote, result) = timed(|| doc.save_with(false));
     result.unwrap();
@@ -1601,9 +1806,11 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
+/// Where the inputs of a workload are. Spotlight on macOS leaves a folder of such a name alone, and
+/// would otherwise read millions of files while the next workloads are measured.
 fn data_dir(w: &Workload) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target/bench-data")
+        .join("target/bench-data.noindex")
         .join(w.name)
 }
 
@@ -1615,16 +1822,37 @@ fn workload() {
         return;
     };
     let w = WORKLOADS.iter().find(|w| w.name == name).unwrap();
+    // Only an uncounted run looks at its folder for temporary files, as looking takes time too.
+    let named = env("OXIDEMERGE_BENCH_TEMP").map(|dir| {
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let watch = std::thread::spawn(move || {
+            let mut most = 0;
+            loop {
+                most = tree_size(Path::new(&dir)).1.max(most);
+                let wait = stopped.recv_timeout(Duration::from_millis(20));
+                if !matches!(wait, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                    return most;
+                }
+            }
+        });
+        (stop, watch)
+    });
     let cpu = process_cpu_ms();
     let started = Instant::now();
     let detail = (w.run)(&data_dir(w));
     let secs = started.elapsed().as_secs_f64();
+    let named = named.map_or(0, |(stop, watch)| {
+        drop(stop);
+        watch.join().unwrap()
+    });
+    let unnamed = super::large_file::spill::MOST.load(std::sync::atomic::Ordering::Relaxed);
+    let temporary = (named + unnamed) as f64 / MB as f64;
     // The processor time of the workload alone, every thread it ran: not the test harness's.
     let cpu = match (cpu, process_cpu_ms()) {
         (Some(before), Some(after)) => format!("{:.4}", (after - before) / 1000.0),
         _ => "-".into(),
     };
-    println!("BENCH {secs:.4} {cpu} {detail}");
+    println!("BENCH {secs:.4} {cpu} {temporary:.1} {detail}");
 }
 
 struct Measured {
@@ -1638,6 +1866,8 @@ struct Measured {
     /// Median processor time of the measured runs, in seconds, where it can be read.
     cpu: Option<f64>,
     peak_mb: Option<f64>,
+    /// The most that its temporary files took at once.
+    temporary_mb: f64,
     /// What the last run reported.
     detail: String,
     /// The time and report of every measured run, in order.
@@ -1656,9 +1886,18 @@ fn peak_mb(stderr: &str) -> Option<f64> {
     })
 }
 
-/// One measured process: its time, processor time and peak memory, and what it reported.
-/// Warmup runs use the same path and are discarded by the caller.
-fn run_once(w: &Workload) -> (f64, Option<f64>, Option<f64>, String) {
+/// What one process measured and reported.
+struct Run {
+    secs: f64,
+    cpu: Option<f64>,
+    peak_mb: Option<f64>,
+    temporary_mb: f64,
+    detail: String,
+}
+
+/// Runs `w` in a process of its own. An uncounted run also watches how much its temporary files
+/// take; the caller discards the rest of it.
+fn run_once(w: &Workload, counted: bool) -> Run {
     let exe = std::env::current_exe().unwrap();
     let args = [
         "core::bench::workload",
@@ -1679,11 +1918,14 @@ fn run_once(w: &Workload) -> (f64, Option<f64>, Option<f64>, String) {
     } else {
         Command::new(&exe)
     };
-    let out = cmd
-        .args(args)
-        .env("OXIDEMERGE_BENCH_RUN", w.name)
-        .output()
-        .unwrap();
+    cmd.args(args).env("OXIDEMERGE_BENCH_RUN", w.name);
+    let temp = tempfile::tempdir_in(data_dir(w)).unwrap();
+    if !counted {
+        for name in ["TMPDIR", "TMP", "TEMP", "OXIDEMERGE_BENCH_TEMP"] {
+            cmd.env(name, temp.path());
+        }
+    }
+    let out = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let line = stdout
@@ -1692,29 +1934,33 @@ fn run_once(w: &Workload) -> (f64, Option<f64>, Option<f64>, String) {
         .unwrap_or_else(|| panic!("{}: no result\n{stdout}\n{stderr}", w.name));
     let (secs, rest) = line.split_once(' ').unwrap();
     let (cpu, rest) = rest.split_once(' ').unwrap_or((rest, ""));
-    (
-        secs.parse::<f64>().unwrap(),
-        cpu.parse::<f64>().ok(),
-        peak_mb(&stderr),
-        rest.to_string(),
-    )
+    let (temporary, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+    Run {
+        secs: secs.parse().unwrap(),
+        cpu: cpu.parse().ok(),
+        peak_mb: peak_mb(&stderr),
+        temporary_mb: temporary.parse().unwrap(),
+        detail: rest.to_string(),
+    }
 }
 
 fn measure(w: &Workload, runs: usize, warmup: usize) -> Measured {
+    let mut temporary = 0.0_f64;
     for _ in 0..warmup {
-        let _ = run_once(w);
+        temporary = temporary.max(run_once(w, false).temporary_mb);
     }
     let mut times = Vec::with_capacity(runs);
     let mut cpus = Vec::with_capacity(runs);
     let (mut peak, mut detail) = (None::<f64>, String::new());
     let mut each = Vec::with_capacity(runs);
     for _ in 0..runs.max(1) {
-        let (secs, cpu, mb, rest) = run_once(w);
-        times.push(secs);
-        cpus.extend(cpu);
-        each.push((secs, rest.clone()));
-        detail = rest;
-        if let Some(mb) = mb {
+        let run = run_once(w, true);
+        times.push(run.secs);
+        cpus.extend(run.cpu);
+        each.push((run.secs, run.detail.clone()));
+        detail = run.detail;
+        temporary = temporary.max(run.temporary_mb);
+        if let Some(mb) = run.peak_mb {
             peak = Some(peak.map_or(mb, |p| p.max(mb)));
         }
     }
@@ -1728,6 +1974,7 @@ fn measure(w: &Workload, runs: usize, warmup: usize) -> Measured {
         high: *times.last().unwrap(),
         cpu: cpus.get(cpus.len() / 2).copied(),
         peak_mb: peak,
+        temporary_mb: temporary,
         detail,
         each,
     }
@@ -1894,15 +2141,35 @@ fn machine() -> String {
     )
 }
 
-/// One `name seconds` line, or nothing when the line is a header note or blank.
-fn baseline_sample(line: &str) -> Option<(&str, f64)> {
+/// One line of a baseline: a workload, its seconds, and its peak memory in MB, which files saved
+/// before 2026-12-22 do not have.
+type Sample<'a> = (&'a str, f64, Option<f64>);
+
+/// The sample of a line, or nothing when the line is a header note or blank.
+fn baseline_sample(line: &str) -> Option<Sample<'_>> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
         return None;
     }
-    let (name, secs) = line.split_once(' ')?;
-    let secs = secs.trim().parse().ok()?;
-    Some((name, secs))
+    let mut words = line.split_whitespace();
+    let name = words.next()?;
+    let secs = words.next()?.parse().ok()?;
+    Some((name, secs, words.next().and_then(|mb| mb.parse().ok())))
+}
+
+/// What of `now` is worse than `before` allows: slower by more than `tolerance` times, or with
+/// more than 1.25 times the memory. Short and small workloads vary too much to tell.
+fn worse(before: Sample, now: Sample, tolerance: f64) -> Vec<String> {
+    let mut out = Vec::new();
+    if before.1 >= 0.05 && now.1 > before.1 * tolerance {
+        out.push(format!("{}: {:.3} s -> {:.3} s", before.0, before.1, now.1));
+    }
+    if let (Some(was), Some(is)) = (before.2, now.2) {
+        if was >= 100.0 && is > was * 1.25 {
+            out.push(format!("{}: {was:.0} MB -> {is:.0} MB", before.0));
+        }
+    }
+    out
 }
 
 struct BaselineHeader {
@@ -1924,7 +2191,7 @@ struct BaselineHeader {
     path: String,
 }
 
-fn format_baseline(h: &BaselineHeader, rows: &[(&str, f64)]) -> String {
+fn format_baseline(h: &BaselineHeader, rows: &[Sample]) -> String {
     let dirty = if h.dirty { ", dirty" } else { "" };
     let mut run = format!("LARGE={}, RUNS={}", h.large, h.runs);
     if h.warmup > 0 {
@@ -1950,8 +2217,9 @@ fn format_baseline(h: &BaselineHeader, rows: &[(&str, f64)]) -> String {
         commit = h.commit,
         rustc = h.rustc,
     );
-    for (name, secs) in rows {
-        let _ = writeln!(out, "{name} {secs:.4}");
+    for (name, secs, peak) in rows {
+        let peak = peak.map_or(String::new(), |mb| format!(" {mb:.0}"));
+        let _ = writeln!(out, "{name} {secs:.4}{peak}");
     }
     out
 }
@@ -2035,18 +2303,19 @@ fn benchmarks() {
     );
     md.push('\n');
     md.push_str(
-        "| Workload | Input | Time (median, min–max) | CPU time (cores) | Peak memory | Result |\n",
+        "| Workload | Input | Time (median, min–max) | CPU time (cores) | Peak memory | Temporary files | Result |\n",
     );
-    md.push_str("| --- | --- | ---: | ---: | ---: | --- |\n");
+    md.push_str("| --- | --- | ---: | ---: | ---: | ---: | --- |\n");
     for m in &results {
         let peak = m.peak_mb.map_or("-".into(), |mb| format!("{mb:.0} MB"));
         let _ = writeln!(
             md,
-            "| {} | {} | {} | {} | {peak} | {} |",
+            "| {} | {} | {} | {} | {peak} | {:.1} MB | {} |",
             m.name,
             m.what,
             format_time(m, runs),
             format_cpu(m),
+            m.temporary_mb,
             m.detail
         );
     }
@@ -2068,23 +2337,31 @@ fn benchmarks() {
     if let Some(path) = env("OXIDEMERGE_BENCH_BASELINE") {
         let tolerance: f64 = env("OXIDEMERGE_BENCH_TOLERANCE").map_or(1.5, |t| t.parse().unwrap());
         let baseline = std::fs::read_to_string(&path).unwrap();
-        let slower: Vec<String> = baseline
-            .lines()
-            .filter_map(baseline_sample)
-            .filter_map(|(name, before)| {
-                let now = results.iter().find(|m| m.name == name)?.seconds;
-                (before >= 0.05 && now > before * tolerance)
-                    .then(|| format!("{name}: {before:.3} s -> {now:.3} s"))
-            })
-            .collect();
+        let mut found = Vec::new();
+        for before in baseline.lines().filter_map(baseline_sample) {
+            if let Some(m) = results.iter().find(|m| m.name == before.0) {
+                found.extend(worse(before, (m.name, m.seconds, m.peak_mb), tolerance));
+            }
+        }
         assert!(
-            slower.is_empty(),
-            "slower than {path} by more than {tolerance}x:\n{}",
-            slower.join("\n")
+            found.is_empty(),
+            "slower than {path} by more than {tolerance}x, or more memory than 1.25x:\n{}",
+            found.join("\n")
         );
     }
+    let over: Vec<String> = BUDGETS
+        .iter()
+        .filter_map(|(name, most)| {
+            let peak = results.iter().find(|m| m.name == *name)?.peak_mb?;
+            (peak > *most).then(|| format!("{name}: {peak:.0} MB of {most:.0} MB"))
+        })
+        .collect();
+    assert!(over.is_empty(), "too much memory:\n{}", over.join("\n"));
     if let Some(path) = env("OXIDEMERGE_BENCH_SAVE") {
-        let rows: Vec<(&str, f64)> = results.iter().map(|m| (m.name, m.seconds)).collect();
+        let rows: Vec<Sample> = results
+            .iter()
+            .map(|m| (m.name, m.seconds, m.peak_mb))
+            .collect();
         let text = format_baseline(&baseline_header(&path, runs, warmup), &rows);
         std::fs::write(path, text).unwrap();
     }
@@ -2092,7 +2369,7 @@ fn benchmarks() {
 
 #[cfg(test)]
 mod baseline_file {
-    use super::{baseline_sample, format_baseline, BaselineHeader};
+    use super::{baseline_sample, format_baseline, worse, BaselineHeader};
 
     fn header() -> BaselineHeader {
         BaselineHeader {
@@ -2117,7 +2394,8 @@ mod baseline_file {
 
     #[test]
     fn baseline_header_names_the_machine_and_the_run() {
-        let text = format_baseline(&header(), &[("text-10mb", 0.0926)]);
+        let rows = [("text-10mb", 0.0926, Some(71.4)), ("text-1gb", 5.0, None)];
+        let text = format_baseline(&header(), &rows);
         assert_eq!(
             text,
             "\
@@ -2125,11 +2403,28 @@ mod baseline_file {
 # OxideMerge 0.9.12 (commit 366dac5, dirty; rustc 1.100.1; LARGE=0, RUNS=5, WARMUP=1).
 # Compare: make bench BASELINE=docs/bench-baseline-windows.txt
 # That reads this file and does not rewrite it. To replace it: make bench SAVE=docs/bench-baseline-windows.txt
-text-10mb 0.0926
+text-10mb 0.0926 71
+text-1gb 5.0000
 "
         );
         let timings: Vec<_> = text.lines().filter_map(baseline_sample).collect();
-        assert_eq!(timings, vec![("text-10mb", 0.0926)]);
+        let read = [("text-10mb", 0.0926, Some(71.0)), ("text-1gb", 5.0, None)];
+        assert_eq!(timings, read);
+    }
+
+    #[test]
+    fn a_baseline_limits_time_and_memory() {
+        let before = ("w", 1.0, Some(200.0));
+        assert!(worse(before, ("w", 1.4, Some(249.0)), 1.5).is_empty());
+        assert_eq!(
+            worse(before, ("w", 1.6, Some(251.0)), 1.5),
+            ["w: 1.000 s -> 1.600 s", "w: 200 MB -> 251 MB"]
+        );
+        // Files saved earlier have no memory, and Windows has none to tell.
+        assert!(worse(("w", 1.0, None), ("w", 1.0, Some(900.0)), 1.5).is_empty());
+        assert!(worse(before, ("w", 1.0, None), 1.5).is_empty());
+        // Too short and too small to tell.
+        assert!(worse(("w", 0.04, Some(90.0)), ("w", 0.4, Some(400.0)), 1.5).is_empty());
     }
 
     #[test]

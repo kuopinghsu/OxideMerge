@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Limits of the pump",
+  "type": "object",
+  "required": ["pressure_bar", "speed_rpm"],
+  "properties": {
+    "pressure_bar": { "type": "number", "exclusiveMinimum": 0 },
+    "speed_rpm": { "type": "integer", "minimum": 0 },
+    "alarm": { "enum": ["on", "off"] }
+  },
+  "additionalProperties": false
+}
