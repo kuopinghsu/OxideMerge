@@ -106,6 +106,16 @@ pub struct MatchedRow {
 }
 
 impl MatchedRow {
+    pub(super) fn new(records: [Option<usize>; 2], state: RowState) -> MatchedRow {
+        MatchedRow {
+            records,
+            state,
+            moved: false,
+            header: false,
+            changed: [Vec::new(), Vec::new()],
+        }
+    }
+
     /// The row counts as a difference: a change, a record of one side, an ambiguous key, or
     /// unless the order is ignored, a move.
     pub fn differs(&self, ignore_order: bool) -> bool {
@@ -504,13 +514,12 @@ pub fn width(table: &Table) -> usize {
 
 /// Pairs the columns of the two sides.
 fn pair_columns(
-    tables: [&Table; 2],
+    widths: [usize; 2],
     names: &[Vec<String>; 2],
     policy: ColumnPolicy,
     aliases: &[[String; 2]],
     warnings: &mut Vec<Warning>,
 ) -> Vec<[Option<usize>; 2]> {
-    let widths = [width(tables[0]), width(tables[1])];
     if policy == ColumnPolicy::Position {
         let pairs: Vec<[Option<usize>; 2]> = (0..widths[0].max(widths[1]))
             .map(|c| [(c < widths[0]).then_some(c), (c < widths[1]).then_some(c)])
@@ -684,28 +693,59 @@ fn pair_rules(
 }
 
 /// Indices into `seq` of a longest increasing subsequence of it.
-fn longest_increasing(seq: &[usize]) -> Vec<usize> {
-    let mut tails: Vec<usize> = Vec::new();
-    let mut prev = vec![usize::MAX; seq.len()];
+fn longest_increasing(seq: &[u32]) -> Vec<u32> {
+    let mut tails: Vec<u32> = Vec::new();
+    let mut prev = vec![u32::MAX; seq.len()];
     for (i, &v) in seq.iter().enumerate() {
-        let pos = tails.partition_point(|&t| seq[t] < v);
+        let pos = tails.partition_point(|&t| seq[t as usize] < v);
         if pos > 0 {
             prev[i] = tails[pos - 1];
         }
         if pos == tails.len() {
-            tails.push(i);
+            tails.push(i as u32);
         } else {
-            tails[pos] = i;
+            tails[pos] = i as u32;
         }
     }
     let mut out = Vec::with_capacity(tails.len());
     let mut cur = tails.last().copied();
     while let Some(i) = cur {
         out.push(i);
-        cur = (prev[i] != usize::MAX).then(|| prev[i]);
+        cur = Some(prev[i as usize]).filter(|&before| before != u32::MAX);
     }
     out.reverse();
     out
+}
+
+/// Which matched records are out of their order: those with a key off a longest run in the same
+/// order, and of the others, which say less, those that do not fit in between that run. `matched`
+/// has the right record of each, in the order of the left ones, and whether a key of its own says
+/// that the two are the same.
+pub(super) fn moves(matched: &[(u32, bool)]) -> Vec<bool> {
+    let keyed = matched.iter().enumerate().filter(|(_, m)| m.1);
+    let keyed: Vec<u32> = keyed.map(|(n, _)| n as u32).collect();
+    let order: Vec<u32> = keyed.iter().map(|&n| matched[n as usize].0).collect();
+    let mut moved = vec![true; matched.len()];
+    for i in longest_increasing(&order) {
+        moved[keyed[i as usize] as usize] = false;
+    }
+    drop((keyed, order));
+    let mut next = vec![u32::MAX; matched.len()];
+    let mut following = u32::MAX;
+    for n in (0..matched.len()).rev() {
+        next[n] = following;
+        if !moved[n] {
+            following = matched[n].0;
+        }
+    }
+    let mut before = None;
+    for (n, &(right, keyed)) in matched.iter().enumerate() {
+        moved[n] &= keyed || before.is_some_and(|b| right < b) || right > next[n];
+        if !moved[n] {
+            before = Some(right);
+        }
+    }
+    moved
 }
 
 /// Matches the records of `left` and `right` by the key columns of `opts`, or without any, each
@@ -750,7 +790,7 @@ fn header_changes(
 /// The keys of the records of one side, one after another in one text: a list of texts for each
 /// of a million records would take many times the room.
 #[derive(Default)]
-struct Keys {
+pub(super) struct Keys {
     text: String,
     /// Where the key of each record ends in `text`; one that is empty is a record without a key.
     ends: Vec<usize>,
@@ -758,7 +798,7 @@ struct Keys {
 
 impl Keys {
     /// Adds the key made of the cells `parts`. There is none when all of them are blank.
-    fn push(&mut self, parts: impl Iterator<Item = String>) {
+    pub(super) fn push(&mut self, parts: impl Iterator<Item = String>) {
         let start = self.text.len();
         let mut blank = true;
         for part in parts {
@@ -772,7 +812,12 @@ impl Keys {
         self.ends.push(self.text.len());
     }
 
-    fn get(&self, record: usize) -> Option<&str> {
+    pub(super) fn clear(&mut self) {
+        self.text.clear();
+        self.ends.clear();
+    }
+
+    pub(super) fn get(&self, record: usize) -> Option<&str> {
         let end = *self.ends.get(record)?;
         let start = record.checked_sub(1).map_or(0, |i| self.ends[i]);
         (start < end).then(|| &self.text[start..end])
@@ -821,20 +866,22 @@ pub fn compare_with_stop(
 /// What pairs records without a key: their places, from the columns paired and their rules.
 type Places<'a> = &'a dyn Fn(&[[Option<usize>; 2]], &[Compiled]) -> [Vec<usize>; 2];
 
-/// [`compare_with_stop`], where records without a key are paired by `places` instead of by
-/// their positions.
-fn compare_placed(
-    left: &Table,
-    right: &Table,
+/// What is settled before records are matched: which columns are compared with which, and how.
+pub(super) struct Plan {
+    /// The key columns of each side.
+    pub keys: [Vec<usize>; 2],
+    pub columns: Vec<[Option<usize>; 2]>,
+    /// How each pair of `columns` is compared.
+    pub rules: Vec<Compiled>,
+    pub warnings: Vec<Warning>,
+    reach: [Reach; 2],
+}
+
+/// The key columns of each side. Of each table no more than its first record is looked at.
+pub(super) fn key_columns(
+    tables: [&Table; 2],
     opts: &TableMatch,
-    cmp: &Compare,
-    places: Option<Places>,
-    stop: &dyn Fn(usize) -> bool,
-) -> Result<TableDiff, Problem> {
-    let tables = [left, right];
-    if tables.iter().any(|t| t.records.len() > MAX_RECORDS) {
-        return Err(Problem::TooLarge);
-    }
+) -> Result<[Vec<usize>; 2], Problem> {
     if !opts.header
         && (opts.columns == ColumnPolicy::Name
             || !opts.aliases.is_empty()
@@ -842,26 +889,102 @@ fn compare_placed(
     {
         return Err(Problem::NoHeader);
     }
-    let names = if opts.header {
-        [header_names(left), header_names(right)]
-    } else {
-        [Vec::new(), Vec::new()]
-    };
     let mut keys = [Vec::new(), Vec::new()];
     for (side, k) in keys.iter_mut().enumerate() {
         // An empty side has no records to key, nor a header to find the columns in.
         if tables[side].records.is_empty() {
             continue;
         }
+        let names = match opts.header {
+            true => header_names(tables[side]),
+            false => Vec::new(),
+        };
         for key in &opts.keys {
-            k.push(key_index(&names[side], key, side, &opts.aliases)?);
+            k.push(key_index(&names, key, side, &opts.aliases)?);
         }
     }
-    let mut warnings = Vec::new();
-    let columns = pair_columns(tables, &names, opts.columns, &opts.aliases, &mut warnings);
-    let rules = pair_rules(opts, &names, &columns, &mut warnings)?;
+    Ok(keys)
+}
+
+impl Plan {
+    /// For tables that are `widths` columns wide and start with the same record as `tables`.
+    pub fn new(
+        tables: [&Table; 2],
+        widths: [usize; 2],
+        opts: &TableMatch,
+    ) -> Result<Plan, Problem> {
+        let keys = key_columns(tables, opts)?;
+        let names = match opts.header {
+            true => tables.map(header_names),
+            false => [Vec::new(), Vec::new()],
+        };
+        let mut warnings = Vec::new();
+        let columns = pair_columns(widths, &names, opts.columns, &opts.aliases, &mut warnings);
+        let rules = pair_rules(opts, &names, &columns, &mut warnings)?;
+        let reach = [0, 1].map(|side| Reach::new(&columns, side));
+        Ok(Plan {
+            keys,
+            columns,
+            rules,
+            warnings,
+            reach,
+        })
+    }
+
+    /// The columns of each side whose value in its record of `records` differs from the other.
+    pub fn changed(
+        &self,
+        tables: [&Table; 2],
+        records: [usize; 2],
+        eq: &dyn Fn(&str, &str) -> bool,
+    ) -> [Vec<usize>; 2] {
+        let [a, b] = [0, 1].map(|side| &tables[side].records[records[side]]);
+        let mut out = [Vec::new(), Vec::new()];
+        // Where both records have ended there is nothing to differ.
+        let most = self.reach[0].of(a).max(self.reach[1].of(b));
+        for (pair, rule) in self.columns.iter().zip(&self.rules).take(most) {
+            // A column that only one side has is not compared.
+            let [Some(x), Some(y)] = *pair else { continue };
+            if !rule.same(cell(a, x), cell(b, y), eq) {
+                out[0].extend(pair[0].filter(|&c| c < a.cells.len()));
+                out[1].extend(pair[1].filter(|&c| c < b.cells.len()));
+            }
+        }
+        out
+    }
+}
+
+/// The records of two tables put together by their keys, not yet in an order for both.
+pub(super) struct Paired {
+    /// The header row, if there is one, and a row for each record of the left side, in order.
+    pub rows: Vec<MatchedRow>,
+    /// The records of the right side that have no part in `rows`, in order.
+    pub right_only: Vec<MatchedRow>,
+    /// Which of `rows` are records that both sides have, and whether a key of their own says so.
+    pub matched: Vec<(usize, bool)>,
+    /// The keys of the records after the header.
+    pub keys: [Keys; 2],
+    /// Records of each side whose key others there have too, and those without a key.
+    pub duplicate: [usize; 2],
+    pub empty: [usize; 2],
+}
+
+/// Pairs the records of `tables` by their keys, or without any by `places`, or the place they are
+/// at. `stop` is told how many records were handled.
+pub(super) fn pair_records(
+    tables: [&Table; 2],
+    plan: &Plan,
+    opts: &TableMatch,
+    cmp: &Compare,
+    places: Option<Places>,
+    stop: &dyn Fn(usize) -> bool,
+) -> Result<Paired, Problem> {
+    if tables.iter().any(|t| t.records.len() > MAX_RECORDS) {
+        return Err(Problem::TooLarge);
+    }
+    let [left, right] = tables;
     let first = usize::from(opts.header);
-    let places = places.map(|places| places(&columns, &rules));
+    let places = places.map(|places| places(&plan.columns, &plan.rules));
 
     // Records handled, for `stop`: keys of both sides, then the left, then the right records.
     let mut done = 0;
@@ -881,7 +1004,7 @@ fn compare_placed(
         for (at, chunk) in records.chunks(STEP).enumerate() {
             for (i, r) in chunk.iter().enumerate() {
                 if opts.by_key() {
-                    let cells = keys[side].iter().map(|&c| cell(r, c));
+                    let cells = plan.keys[side].iter().map(|&c| cell(r, c));
                     out.push(cells.map(|v| (cmp.key)(v)));
                 } else {
                     let i = at * STEP + i;
@@ -909,36 +1032,14 @@ fn compare_placed(
     }
     let count = |side: usize, key: &str| index.get(key).map_or(0, |g| g[side].count);
 
-    let reach = [0, 1].map(|side| Reach::new(&columns, side));
-    let changed = |l: usize, r: usize| -> [Vec<usize>; 2] {
-        let (a, b) = (&left.records[l], &right.records[r]);
-        let mut out = [Vec::new(), Vec::new()];
-        // Where both records have ended there is nothing to differ.
-        let most = reach[0].of(a).max(reach[1].of(b));
-        for (pair, rule) in columns.iter().zip(&rules).take(most) {
-            // A column that only one side has is not compared.
-            let [Some(x), Some(y)] = *pair else { continue };
-            if !rule.same(cell(a, x), cell(b, y), cmp.eq) {
-                out[0].extend(pair[0].filter(|&c| c < a.cells.len()));
-                out[1].extend(pair[1].filter(|&c| c < b.cells.len()));
-            }
-        }
-        out
-    };
+    let changed = |l: usize, r: usize| plan.changed(tables, [l, r], cmp.eq);
 
     let mut rows: Vec<MatchedRow> = Vec::new();
-    let row = |records: [Option<usize>; 2], state: RowState| MatchedRow {
-        records,
-        state,
-        moved: false,
-        header: false,
-        changed: [Vec::new(), Vec::new()],
-    };
     if opts.header {
         let has = [!left.records.is_empty(), !right.records.is_empty()];
         let (state, ch) = match has {
             [true, true] => {
-                let ch = header_changes(tables, &columns, &rules, opts, cmp);
+                let ch = header_changes(tables, &plan.columns, &plan.rules, opts, cmp);
                 let same = ch[0].is_empty() && ch[1].is_empty();
                 let state = if same {
                     RowState::Identical
@@ -955,7 +1056,7 @@ fn compare_placed(
             rows.push(MatchedRow {
                 header: true,
                 changed: ch,
-                ..row([has[0].then_some(0), has[1].then_some(0)], state)
+                ..MatchedRow::new([has[0].then_some(0), has[1].then_some(0)], state)
             });
         }
     }
@@ -1018,17 +1119,17 @@ fn compare_placed(
                 matched.push((rows.len(), true));
                 rows.push(MatchedRow {
                     changed: ch,
-                    ..row([Some(l), Some(r)], state)
+                    ..MatchedRow::new([Some(l), Some(r)], state)
                 });
             }
             Some(k) if count(0, k) == 1 && count(1, k) == 0 => {
-                rows.push(row([Some(l), None], RowState::Removed));
+                rows.push(MatchedRow::new([Some(l), None], RowState::Removed));
             }
             _ if same_groups.contains(&k) => {
                 let r = right_groups.get_mut(&k).and_then(|g| g.pop_front());
                 placed_right[r.expect("as many on both sides")] = true;
                 matched.push((rows.len(), false));
-                rows.push(row([Some(l), r], RowState::Identical));
+                rows.push(MatchedRow::new([Some(l), r], RowState::Identical));
             }
             _ => {
                 let r = right_groups.get_mut(&k).and_then(|g| g.pop_front());
@@ -1038,21 +1139,13 @@ fn compare_placed(
                 }
                 rows.push(MatchedRow {
                     changed: ch,
-                    ..row([Some(l), r], RowState::Ambiguous)
+                    ..MatchedRow::new([Some(l), r], RowState::Ambiguous)
                 });
             }
         }
     }
 
-    // Records only on the right go after the row of the right record before them.
-    let mut after: Vec<(usize, MatchedRow)> = Vec::new();
-    let mut row_of_right = vec![u32::MAX; right.records.len()];
-    for (i, r) in rows.iter().enumerate() {
-        if let Some(rr) = r.records[1] {
-            row_of_right[rr] = i as u32;
-        }
-    }
-    let mut last: Option<usize> = None;
+    let mut right_only = Vec::new();
     let header_slots = first.min(right.records.len());
     for (r, k) in std::iter::repeat_n(None, header_slots)
         .chain(record_keys[1].iter())
@@ -1061,52 +1154,88 @@ fn compare_placed(
         if r % STEP == STEP - 1 {
             step(STEP)?;
         }
-        if placed_right[r] {
-            let row = row_of_right[r];
-            last = (row != u32::MAX).then_some(row as usize).or(last);
-            continue;
+        if !placed_right[r] {
+            let state = match k {
+                Some(k) if count(0, k) == 0 && count(1, k) == 1 => RowState::Added,
+                _ => RowState::Ambiguous,
+            };
+            right_only.push(MatchedRow::new([None, Some(r)], state));
         }
-        let state = match k {
-            Some(k) if count(0, k) == 0 && count(1, k) == 1 => RowState::Added,
-            _ => RowState::Ambiguous,
-        };
-        after.push((last.map_or(0, |i| i + 1), row([None, Some(r)], state)));
     }
+    let mut duplicate = [0usize; 2];
+    let mut empty = [0usize; 2];
+    for (side, keys) in record_keys.iter().enumerate() {
+        for k in keys.iter() {
+            match k {
+                _ if same_groups.contains(&k) => {}
+                None => empty[side] += 1,
+                Some(k) if count(side, k) > 1 => duplicate[side] += 1,
+                _ => {}
+            }
+        }
+    }
+    Ok(Paired {
+        rows,
+        right_only,
+        matched,
+        keys: record_keys,
+        duplicate,
+        empty,
+    })
+}
 
-    // Matched records out of their order: those with a key off a longest run in the same order,
-    // and of the others, which say less, those that do not fit in between that run.
-    let of_right = |&(i, _): &(usize, bool)| rows[i].records[1].unwrap();
-    let keyed: Vec<usize> = (0..matched.len()).filter(|&n| matched[n].1).collect();
-    let order: Vec<usize> = keyed.iter().map(|&n| of_right(&matched[n])).collect();
-    let mut moved = vec![true; matched.len()];
-    for i in longest_increasing(&order) {
-        moved[keyed[i]] = false;
+/// [`compare_with_stop`], where records without a key are paired by `places` instead of by
+/// their positions.
+fn compare_placed(
+    left: &Table,
+    right: &Table,
+    opts: &TableMatch,
+    cmp: &Compare,
+    places: Option<Places>,
+    stop: &dyn Fn(usize) -> bool,
+) -> Result<TableDiff, Problem> {
+    let tables = [left, right];
+    if tables.iter().any(|t| t.records.len() > MAX_RECORDS) {
+        return Err(Problem::TooLarge);
     }
-    let mut next = vec![usize::MAX; matched.len()];
-    let mut following = usize::MAX;
-    for n in (0..matched.len()).rev() {
-        next[n] = following;
-        if !moved[n] {
-            following = of_right(&matched[n]);
+    let first = usize::from(opts.header);
+    let plan = Plan::new(tables, tables.map(width), opts)?;
+    let paired = pair_records(tables, &plan, opts, cmp, places, stop)?;
+    let (mut rows, record_keys) = (paired.rows, paired.keys);
+
+    // Records only on the right go after the row of the right record before them.
+    let mut row_of_right = vec![u32::MAX; right.records.len()];
+    for (i, r) in rows.iter().enumerate() {
+        if let Some(rr) = r.records[1] {
+            row_of_right[rr] = i as u32;
         }
     }
-    let mut before = None;
-    for n in 0..matched.len() {
-        let r = of_right(&matched[n]);
-        moved[n] &= matched[n].1 || before.is_some_and(|b| r < b) || r > next[n];
-        if !moved[n] {
-            before = Some(r);
+    let mut after: Vec<(usize, MatchedRow)> = Vec::with_capacity(paired.right_only.len());
+    let (mut last, mut seen) = (None, 0);
+    for extra in paired.right_only {
+        let at = extra.records[1].unwrap_or(0);
+        for &row in &row_of_right[seen..at] {
+            last = Some(row).filter(|&row| row != u32::MAX).or(last);
         }
+        seen = at;
+        after.push((last.map_or(0, |i| i as usize + 1), extra));
     }
-    for (&(i, _), m) in matched.iter().zip(moved) {
-        rows[i].moved = m;
+    drop(row_of_right);
+
+    let right_of = |&(i, keyed): &(usize, bool)| (rows[i].records[1].unwrap_or(0) as u32, keyed);
+    let order: Vec<(u32, bool)> = paired.matched.iter().map(right_of).collect();
+    for (&(i, _), moved) in paired.matched.iter().zip(moves(&order)) {
+        rows[i].moved = moved;
     }
 
     // Put in from the last on, so that the rows are not held a second time.
     after.sort_by_key(|(at, _)| *at);
     let mut out = rows;
     let mut from = out.len();
-    out.resize(from + after.len(), row([None, None], RowState::Identical));
+    out.resize(
+        from + after.len(),
+        MatchedRow::new([None, None], RowState::Identical),
+    );
     let mut to = out.len();
     while let Some((at, extra)) = after.pop() {
         while from > at {
@@ -1125,18 +1254,6 @@ fn compare_placed(
     };
     reorder(&mut out, opts.order, key_of);
     let mut counts = Counts::default();
-    let mut dup = [0usize; 2];
-    let mut empty = [0usize; 2];
-    for (side, keys) in record_keys.iter().enumerate() {
-        for k in keys.iter() {
-            match k {
-                _ if same_groups.contains(&k) => {}
-                None => empty[side] += 1,
-                Some(k) if count(side, k) > 1 => dup[side] += 1,
-                _ => {}
-            }
-        }
-    }
     for r in out.iter().filter(|r| !r.header) {
         match r.state {
             RowState::Identical => counts.identical += 1,
@@ -1149,11 +1266,27 @@ fn compare_placed(
             counts.moved += 1;
         }
     }
+    let mut warnings = plan.warnings;
+    warnings.extend(key_warnings(paired.duplicate, paired.empty));
+    Ok(TableDiff {
+        rows: out,
+        columns: plan.columns,
+        rules: plan.rules,
+        key_columns: plan.keys,
+        counts,
+        warnings,
+        ignore_order: opts.ignore_order,
+    })
+}
+
+/// The warnings of the records of each side whose key is `duplicate` or `empty`.
+pub(super) fn key_warnings(duplicate: [usize; 2], empty: [usize; 2]) -> Vec<Warning> {
+    let mut warnings = Vec::new();
     for side in 0..2 {
-        if dup[side] > 0 {
+        if duplicate[side] > 0 {
             warnings.push(Warning::DuplicateKeys {
                 side,
-                records: dup[side],
+                records: duplicate[side],
             });
         }
         if empty[side] > 0 {
@@ -1163,15 +1296,7 @@ fn compare_placed(
             });
         }
     }
-    Ok(TableDiff {
-        rows: out,
-        columns,
-        rules,
-        key_columns: keys,
-        counts,
-        warnings,
-        ignore_order: opts.ignore_order,
-    })
+    warnings
 }
 
 /// `content`, a report of a 2-way compare as `format`, with what matching by key found added
@@ -1294,7 +1419,7 @@ pub fn annotate_report(
 }
 
 /// Puts `rows`, which are in left order, in the order `order` asks for.
-fn reorder<'k>(
+pub(super) fn reorder<'k>(
     rows: &mut Vec<MatchedRow>,
     order: RowOrder,
     key_of: impl Fn(&MatchedRow) -> Option<&'k str>,
@@ -1328,13 +1453,18 @@ fn reorder<'k>(
         RowOrder::Key => {
             let start = usize::from(rows.first().is_some_and(|r| r.header));
             // A stable sort keeps rows with the same key, and those without one, in left order.
-            rows[start..].sort_by(|a, b| match (key_of(a), key_of(b)) {
-                (Some(x), Some(y)) => compare_keys(&key_parts(x), &key_parts(y)),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            });
+            rows[start..].sort_by(|a, b| key_order(key_of(a), key_of(b)));
         }
+    }
+}
+
+/// The order of two keys of [`Keys`]; a record without one comes last.
+pub(super) fn key_order(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(x), Some(y)) => compare_keys(&key_parts(x), &key_parts(y)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
     }
 }
 

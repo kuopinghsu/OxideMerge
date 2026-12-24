@@ -179,6 +179,62 @@ pub fn largest_first(
     Some(apart.iter().map(|(_, row)| *row).chain(rest).collect())
 }
 
+/// What was measured of a pair of columns, before its differences are put in order.
+pub(super) struct Measured {
+    pub stats: ColumnStats,
+    largest: Decimal,
+    /// The differences that are not zero, without their signs.
+    pub apart: Vec<Decimal>,
+}
+
+impl Measured {
+    /// Adds what was measured in other records of the same columns, but for `apart`. The records
+    /// of `later` with the largest difference are those that count when `first` tells that they
+    /// come before these.
+    pub fn add(&mut self, later: Measured, first: impl FnOnce([usize; 2], [usize; 2]) -> bool) {
+        let (to, from) = (&mut self.stats, later.stats);
+        to.measured += from.measured;
+        to.equal += from.equal;
+        to.within += from.within;
+        to.outside += from.outside;
+        to.missing += from.missing;
+        to.invalid += from.invalid;
+        to.text += from.text;
+        to.largest_percent = match (to.largest_percent, from.largest_percent) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        let more = match (from.largest_at, to.largest_at) {
+            (Some(new), Some(old)) => match later.largest.cmp_abs(&self.largest) {
+                Ordering::Equal => first(new, old),
+                order => order == Ordering::Greater,
+            },
+            (new, _) => new.is_some(),
+        };
+        if more {
+            (self.largest, to.largest_at) = (later.largest, from.largest_at);
+        }
+    }
+
+    /// The statistics, with `apart` the differences of all records.
+    pub fn finish(mut self, apart: Vec<Decimal>) -> ColumnStats {
+        self.stats.absolute = spread(self.stats.measured - apart.len(), apart);
+        self.stats
+    }
+}
+
+/// [`columns`] before the differences are put in order, for some of the records.
+pub(super) fn measure(
+    tables: [&Table; 2],
+    diff: &TableDiff,
+    eq: &dyn Fn(&str, &str) -> bool,
+    stop: &dyn Fn() -> bool,
+) -> Option<Vec<Measured>> {
+    measurable(diff)
+        .map(|at| measured(tables, diff, at, eq, stop, &mut |_, _, _| {}))
+        .collect()
+}
+
 fn column(
     tables: [&Table; 2],
     diff: &TableDiff,
@@ -187,6 +243,19 @@ fn column(
     stop: &dyn Fn() -> bool,
     note: &mut dyn FnMut(usize, Verdict, &Decimal),
 ) -> Option<ColumnStats> {
+    let mut measured = measured(tables, diff, at, eq, stop, note)?;
+    let apart = std::mem::take(&mut measured.apart);
+    Some(measured.finish(apart))
+}
+
+fn measured(
+    tables: [&Table; 2],
+    diff: &TableDiff,
+    at: usize,
+    eq: &dyn Fn(&str, &str) -> bool,
+    stop: &dyn Fn() -> bool,
+    note: &mut dyn FnMut(usize, Verdict, &Decimal),
+) -> Option<Measured> {
     let mut stats = ColumnStats {
         pair: at,
         measured: 0,
@@ -259,8 +328,11 @@ fn column(
             apart.push(delta.abs());
         }
     }
-    stats.absolute = spread(stats.measured - apart.len(), apart);
-    Some(stats)
+    Some(Measured {
+        stats,
+        largest,
+        apart,
+    })
 }
 
 /// The spread of `zeros` differences of nothing and the others, `values`, without signs.
@@ -269,6 +341,8 @@ fn spread(zeros: usize, mut values: Vec<Decimal>) -> Option<Spread> {
     if count == 0 {
         return None;
     }
+    // In this order the sum is the same however the records are in the table.
+    values.sort_unstable_by(Decimal::cmp_abs);
     // The sum with what rounding took from it, so that many small values are not lost.
     let (mut sum, mut lost) = (0.0f64, 0.0f64);
     for value in values.iter().map(Decimal::to_f64) {
@@ -281,7 +355,6 @@ fn spread(zeros: usize, mut values: Vec<Decimal>) -> Option<Spread> {
         sum = next;
     }
     let sum = if sum.is_finite() { sum + lost } else { sum };
-    values.sort_unstable_by(Decimal::cmp_abs);
     let at = |place: usize| match place.checked_sub(zeros) {
         Some(place) => values[place].clone(),
         None => Decimal::default(),

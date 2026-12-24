@@ -1,0 +1,82 @@
+     VMA      LMA     Size Align Out     In      Symbol
+ 8000000  8000000      15c     2 .text
+ 8000000  8000000       52     1         start.o:(.init)
+ 8000000  8000000        0     1                 $xrv32i2p1_m2p0_a2p1_c2p0_zicsr2p0_zmmul1p0_zaamo1p0_zalrsc1p0_zca1p0
+ 8000000  8000000        0     1                 .L0 
+ 8000000  8000000        0     1                 _start
+ 8000008  8000008        0     1                 .L0 
+ 8000010  8000010        0     1                 .L0 
+ 8000018  8000018        0     1                 .L0 
+ 8000020  8000020        0     1                 .L11
+ 8000032  8000032        0     1                 .L0 
+ 8000032  8000032        0     1                 .L21
+ 800003a  800003a        0     1                 .L0 
+ 8000042  8000042        0     1                 .L31
+ 800004e  800004e        0     1                 .L41
+ 8000050  8000050        0     1                 .L51
+ 8000052  8000052       90     2         main.o:(.text.startup.main)
+ 8000052  8000052        0     1                 $xrv32i2p1_m2p0_a2p1_c2p0_zicsr2p0_zmmul1p0_zaamo1p0_zalrsc1p0_zca1p0
+ 8000052  8000052       90     1                 main
+ 800007e  800007e        0     1                 .L2
+ 80000a2  80000a2        0     1                 .L4
+ 80000b6  80000b6        0     1                 .L7
+ 80000c4  80000c4        0     1                 .L6
+ 80000d4  80000d4        0     1                 .L3
+ 80000da  80000da        0     1                 .L5
+ 80000e2  80000e2        a     2         libsensor.a(sensor.o):(.text.sensor_start)
+ 80000e2  80000e2        0     1                 $xrv32i2p1_m2p0_a2p1_c2p0_zicsr2p0_zmmul1p0_zaamo1p0_zalrsc1p0_zca1p0
+ 80000e2  80000e2        a     1                 sensor_start
+ 80000ec  80000ec       26     2         libsensor.a(sensor.o):(.text.sensor_put)
+ 80000ec  80000ec        0     1                 $xrv32i2p1_m2p0_a2p1_c2p0_zicsr2p0_zmmul1p0_zaamo1p0_zalrsc1p0_zca1p0
+ 80000ec  80000ec       26     1                 sensor_put
+ 8000112  8000112       2a     2         libsensor.a(sensor.o):(.text.sensor_mean)
+ 8000112  8000112        0     1                 $xrv32i2p1_m2p0_a2p1_c2p0_zicsr2p0_zmmul1p0_zaamo1p0_zalrsc1p0_zca1p0
+ 8000112  8000112       2a     1                 sensor_mean
+ 8000120  8000120        0     1                 .L4
+ 800013c  800013c       20     2         libsensor.a(sensor.o):(.text.sensor_peak)
+ 800013c  800013c        0     1                 $xrv32i2p1_m2p0_a2p1_c2p0_zicsr2p0_zmmul1p0_zaamo1p0_zalrsc1p0_zca1p0
+ 800013c  800013c       20     1                 sensor_peak
+ 800014a  800014a        0     1                 .L8
+ 8000154  8000154        0     1                 .L7
+ 800015c  800015c        0     1         . = ALIGN(4)
+ 800015c  800015c       14     4 .rodata
+ 800015c  800015c        6     4         <internal>:(.rodata.main.str1.4)
+ 8000164  8000164        b     4         main.o:(.rodata.banner)
+ 8000164  8000164        b     1                 banner
+ 800016f  800016f        1     1         . = ALIGN(4)
+20000000  8000170        8     4 .data
+20000000  8000170        0     1         __data_start = .
+20000000  8000170        4     4         main.o:(.sdata.limit)
+20000000  8000170        4     1                 limit
+20000004  8000174        4     4         libsensor.a(sensor.o):(.sdata.sensor_scale)
+20000004  8000174        4     1                 sensor_scale
+20000008  8000178        0     1         . = ALIGN(4)
+20000008  8000178        0     1         __data_end = .
+ 8000178  8000178       10     1 .version
+ 8000178  8000178        1     1         BYTE(0x11)
+ 8000179  8000179        2     1         SHORT(0x2233)
+ 800017b  800017b        1     1         . = ALIGN(4)
+ 800017c  800017c        4     1         LONG(DEFINED(main) ? 1 : 2)
+ 8000180  8000180        8     1         QUAD(__data_start)
+ 8000188  8000188        0     1 PROVIDE(__data_load = LOADADDR(.data))
+20000008 20000008       88     4 .bss
+20000008 20000008        0     1         __bss_start = .
+20000008 20000008        4     4         main.o:(.sbss.alarms)
+20000008 20000008        4     1                 alarms
+2000000c 2000000c        4     4         libsensor.a(sensor.o):(.sbss.next)
+2000000c 2000000c        4     1                 next
+20000010 20000010       80     4         libsensor.a(sensor.o):(.bss.samples)
+20000010 20000010       80     1                 samples
+20000090 20000090        0     1         . = ALIGN(4)
+20000090 20000090        0     1         __bss_end = .
+20000090 20000090        0     1 __stack_top = ORIGIN(RAM) + LENGTH(RAM)
+       0        0       57     1 .riscv.attributes
+       0        0       57     1         <internal>:(.riscv.attributes)
+       0        0       71     1 .comment
+       0        0       71     1         <internal>:(.comment)
+       0        0      2f0     4 .symtab
+       0        0      2f0     4         <internal>:(.symtab)
+       0        0       58     1 .shstrtab
+       0        0       58     1         <internal>:(.shstrtab)
+       0        0      2c5     1 .strtab
+       0        0      2c5     1         <internal>:(.strtab)

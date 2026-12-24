@@ -7,7 +7,7 @@ use super::table::{self, Table};
 use super::table_match::{self, CellText, Counts, KeyColumn, RowState, TableDiff, TableMatch};
 use super::table_rules::{Compiled, Verdict};
 use super::table_stats::{self, ColumnStats, Excluded};
-use super::{analysis, diff};
+use super::{analysis, diff, table_join};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 /// The largest text table read.
 const MAX_TEXT: u64 = 1 << 30;
 /// Changed records and cells listed for a sheet; more are counted.
-const MAX_LISTED: usize = 10_000;
+pub(super) const MAX_LISTED: usize = 10_000;
+/// Text tables that are larger than this together are matched by key a part at a time.
+const IN_PARTS: u64 = 64 << 20;
 
 /// Which parts of a workbook are compared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,15 +389,71 @@ fn load(path: &Path) -> Result<Side> {
     })
 }
 
+/// Whether `paths` are two text tables whose records are matched by key and take more than `size`
+/// bytes together.
+fn larger_than(size: u64, paths: [&Path; 2], profile: &TableProfile) -> bool {
+    use super::extract::Kind;
+    let text = |path: &&Path| {
+        Kind::of(path) != Some(Kind::Spreadsheet) && table::delimiter_for(path).is_some()
+    };
+    let bytes = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
+    profile.for_sheet("").by_key()
+        && paths.iter().all(text)
+        && bytes(paths[0]).saturating_add(bytes(paths[1])) > size
+}
+
+/// Compares two text tables by key without holding them.
+fn compare_in_parts(
+    paths: [&Path; 2],
+    profile: &TableProfile,
+    options: &diff::DiffOptions,
+) -> Result<Report> {
+    let mut sheet = alone("", Presence::Both);
+    match table_join::compare(paths, profile.for_sheet(""), options)? {
+        Ok((values, warnings)) => {
+            sheet.values = Some(values);
+            sheet.warnings = warnings.iter().map(ToString::to_string).collect();
+        }
+        // A part holds that many only when they have to be in the same one.
+        Err(table_match::Problem::TooLarge) => {
+            let most = table_match::MAX_RECORDS;
+            sheet.problem = Some(format!("More than {most} records share a key or have none"));
+        }
+        Err(problem) => sheet.problem = Some(problem.to_string()),
+    }
+    let notes = sheets_without_effect(profile, |name| name.is_empty());
+    Ok(report(paths, profile, vec![sheet], notes, false))
+}
+
+/// A note for each sheet that `profile` has settings for and the left file has not, as `there`
+/// tells.
+fn sheets_without_effect(profile: &TableProfile, there: impl Fn(&str) -> bool) -> Vec<String> {
+    let names = profile.sheets.keys().filter(|name| !there(name));
+    names
+        .map(|name| format!("The left file has no sheet {name:?}, so its settings have no effect"))
+        .collect()
+}
+
 /// Compares two tables, two workbooks, or a table with a workbook of one sheet.
 pub fn compare(
     paths: [&Path; 2],
     profile: &TableProfile,
     options: &diff::DiffOptions,
 ) -> Result<Report> {
+    if larger_than(IN_PARTS, paths, profile) {
+        return compare_in_parts(paths, profile, options);
+    }
     let load = |path: &Path| load(path).with_context(|| path.display().to_string());
     let sides = [load(paths[0])?, load(paths[1])?];
     super::cancel::check();
+    let many = |side: &Side| {
+        let mut parts = side.parts.iter();
+        parts.any(|p| p.table.records.len() > table_match::MAX_RECORDS)
+    };
+    if sides.iter().any(many) && larger_than(0, paths, profile) {
+        drop(sides);
+        return compare_in_parts(paths, profile, options);
+    }
     let mut notes = Vec::new();
     let mut incomplete = false;
     let in_text = sides.iter().all(|s| s.workbook.is_none());
@@ -465,14 +523,20 @@ pub fn compare(
             sheets.push(alone(&right.name, Presence::Added));
         }
     }
-    for name in profile.sheets.keys() {
-        if !sides[0].parts.iter().any(|p| p.name == *name) {
-            notes.push(format!(
-                "The left file has no sheet {name:?}, so its settings have no effect"
-            ));
-        }
-    }
-    incomplete |= sheets.iter().any(|s| s.problem.is_some());
+    notes.extend(sheets_without_effect(profile, |name| {
+        sides[0].parts.iter().any(|p| p.name == name)
+    }));
+    Ok(report(paths, profile, sheets, notes, incomplete))
+}
+
+fn report(
+    paths: [&Path; 2],
+    profile: &TableProfile,
+    sheets: Vec<SheetReport>,
+    notes: Vec<String>,
+    incomplete: bool,
+) -> Report {
+    let incomplete = incomplete || sheets.iter().any(|s| s.problem.is_some());
     let outcome = if incomplete {
         Outcome::Incomplete
     } else if sheets.iter().any(SheetReport::differs) {
@@ -480,14 +544,14 @@ pub fn compare(
     } else {
         Outcome::Identical
     };
-    Ok(Report {
+    Report {
         version: 1,
         outcome,
         files: paths.map(|p| p.display().to_string()),
         profile: profile.clone(),
         sheets,
         notes,
-    })
+    }
 }
 
 fn alone(name: &str, presence: Presence) -> SheetReport {
@@ -672,6 +736,70 @@ pub fn column_name(tables: [&Table; 2], header: bool, columns: [Option<usize>; 2
         .unwrap_or_else(|| format!("#{}", place + 1))
 }
 
+/// The statistics of a pair of columns, one of `pairs` with the name and the rule for each.
+pub(super) fn column(
+    stats: ColumnStats,
+    names: &[String],
+    pairs: &[[Option<usize>; 2]],
+    rules: &[Compiled],
+) -> Column {
+    Column {
+        name: names[stats.pair].clone(),
+        columns: pairs[stats.pair].map(|c| c.map_or(0, |c| c + 1)),
+        unit: rules[stats.pair].unit.clone(),
+        largest_records: stats.largest_at.map(|r| r.map(|r| r + 1)),
+        stats,
+    }
+}
+
+/// A row that differs as the report lists it, but for the lines it is at. `names` are those of
+/// the pairs of columns.
+pub(super) fn record(
+    tables: [&Table; 2],
+    diff: &TableDiff,
+    names: &[String],
+    row: &table_match::MatchedRow,
+    eq: &dyn Fn(&str, &str) -> bool,
+) -> Record {
+    let cell = |side: usize, column: Option<usize>| {
+        let record = tables[side].records.get(row.records[side]?)?;
+        Some(table_match::cell(record, column?).to_owned())
+    };
+    let side = usize::from(row.records[0].is_none());
+    let changed = |pair: &[Option<usize>; 2]| {
+        (0..2).any(|s| pair[s].is_some_and(|c| row.changed[s].contains(&c)))
+    };
+    let mut cells = Vec::new();
+    for (pair, columns) in diff.columns.iter().enumerate() {
+        if row.state == RowState::Ambiguous || !changed(columns) {
+            continue;
+        }
+        let judged = diff.judge(tables, row.records, pair, eq);
+        cells.push(Cell {
+            column: names[pair].clone(),
+            left: cell(0, columns[0]),
+            right: cell(1, columns[1]),
+            verdict: judged.as_ref().map_or(Verdict::Missing, |j| j.verdict),
+            percent: judged.as_ref().and_then(|j| j.percent()),
+            delta: judged.and_then(|j| j.delta).map(|d| d.to_string()),
+        });
+    }
+    Record {
+        state: match row.state {
+            RowState::Identical => "moved",
+            other => state(other),
+        },
+        records: row.records.map(|r| r.map(|r| r + 1)),
+        lines: None,
+        key: diff.key_columns[side]
+            .iter()
+            .filter_map(|c| cell(side, Some(*c)))
+            .collect(),
+        moved: row.moved,
+        cells,
+    }
+}
+
 fn values(
     tables: [&Table; 2],
     diff: &TableDiff,
@@ -702,16 +830,9 @@ fn values(
         }
     }
     let stats = table_stats::columns(tables, diff, eq, &stop).unwrap_or_default();
-    let columns = stats
-        .into_iter()
-        .map(|stats| Column {
-            name: names[stats.pair].clone(),
-            columns: diff.columns[stats.pair].map(|c| c.map_or(0, |c| c + 1)),
-            unit: diff.rules[stats.pair].unit.clone(),
-            largest_records: stats.largest_at.map(|r| r.map(|r| r + 1)),
-            stats,
-        })
-        .collect();
+    let columns = stats.into_iter();
+    let columns = columns.map(|stats| column(stats, &names, &diff.columns, &diff.rules));
+    let columns = columns.collect();
     let mut records = Vec::new();
     let mut omitted_records = 0;
     let mut listed = 0;
@@ -729,50 +850,16 @@ fn values(
             omitted_records += 1;
             continue;
         }
-        let cell = |side: usize, column: Option<usize>| {
-            let record = tables[side].records.get(row.records[side]?)?;
-            Some(table_match::cell(record, column?).to_owned())
-        };
-        let side = usize::from(row.records[0].is_none());
-        let changed = |pair: &[Option<usize>; 2]| {
-            (0..2).any(|s| pair[s].is_some_and(|c| row.changed[s].contains(&c)))
-        };
-        let mut cells = Vec::new();
-        for (pair, columns) in diff.columns.iter().enumerate() {
-            if row.state == RowState::Ambiguous || !changed(columns) {
-                continue;
-            }
-            let judged = diff.judge(tables, row.records, pair, eq);
-            cells.push(Cell {
-                column: names[pair].clone(),
-                left: cell(0, columns[0]),
-                right: cell(1, columns[1]),
-                verdict: judged.as_ref().map_or(Verdict::Missing, |j| j.verdict),
-                percent: judged.as_ref().and_then(|j| j.percent()),
-                delta: judged.and_then(|j| j.delta).map(|d| d.to_string()),
-            });
+        let mut record = record(tables, diff, &names, row, eq);
+        if in_text {
+            let line = |side: usize| {
+                let record = tables[side].records.get(row.records[side]?)?;
+                Some(record.lines.start + 1)
+            };
+            record.lines = Some([line(0), line(1)]);
         }
-        listed += 1 + cells.len();
-        records.push(Record {
-            state: match row.state {
-                RowState::Identical => "moved",
-                other => state(other),
-            },
-            records: row.records.map(|r| r.map(|r| r + 1)),
-            lines: in_text.then(|| {
-                let line = |side: usize| {
-                    let record = tables[side].records.get(row.records[side]?)?;
-                    Some(record.lines.start + 1)
-                };
-                [line(0), line(1)]
-            }),
-            key: diff.key_columns[side]
-                .iter()
-                .filter_map(|c| cell(side, Some(*c)))
-                .collect(),
-            moved: row.moved,
-            cells,
-        });
+        listed += 1 + record.cells.len();
+        records.push(record);
     }
     let Counts {
         identical,

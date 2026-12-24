@@ -824,6 +824,23 @@ fn what_a_sheet_does_not_show_is_compared() {
     }
 }
 
+/// Tables compared in parts are told the same of settings that have no effect.
+#[test]
+fn settings_for_a_sheet_that_is_not_there_are_told_however_a_table_is_compared() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("a.csv");
+    std::fs::write(&csv, "id,n\n1,2\n").unwrap();
+    let profile = profile(
+        r##"{"version":1,"table":{"header":true,"keys":[{"name":"id"}]},"sheets":{"Data":{},"":{"keys":[{"index":0}]}}}"##,
+    );
+    let whole = run(&csv, &csv, &profile);
+    assert_eq!(whole.notes.len(), 1, "{:?}", whole.notes);
+    assert!(whole.notes[0].contains("no sheet \"Data\""));
+    let parts = compare_in_parts([&csv, &csv], &profile, &DiffOptions::default()).unwrap();
+    assert_eq!(parts.notes, whole.notes);
+    assert_eq!(parts.outcome, whole.outcome);
+}
+
 /// Files of which the profile leaves out all that there is are not called the same.
 #[test]
 fn a_file_of_values_is_not_compared_without_them() {

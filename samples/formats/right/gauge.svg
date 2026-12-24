@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64" viewBox="0 0 96 64">
+  <rect width="96" height="64" fill="#eceff3"/>
+  <rect width="96" height="12" fill="#26466e"/>
+  <g id="bars">
+    <rect x="10" y="39" width="12" height="18" fill="#3e7cb1"/>
+    <rect x="30" y="19" width="12" height="38" fill="#56a078"/>
+    <rect x="50" y="23" width="12" height="34" fill="#d6963e"/>
+  </g>
+  <circle id="lamp" cx="81" cy="27" r="7" fill="#c83c32"/>
+</svg>

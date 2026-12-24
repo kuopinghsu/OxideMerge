@@ -1,0 +1,5 @@
+{"time": "08:00:02", "event": "start", "version": "2.3"}
+{"time": "08:00:04", "event": "self_test", "result": "ok", "ms": 812}
+{"time": "08:15:00", "event": "reading", "sensor": "inlet", "bar": 2.41}
+{"time": "08:30:00", "event": "reading", "sensor": "inlet", "bar": 2.44}
+{"time": "09:02:17", "event": "stop", "reason": "operator"}

@@ -187,8 +187,18 @@ One small pair for each format that OxideMerge reads itself and the folders abov
   a number and a few lines changed.
 - `stock.ods`: an OpenDocument workbook of two sheets, in the **Table** view. Stock figures changed on
   both, and one row is new.
-- `bundle.tar.gz` and `bundle.7z`: the same files in two kinds of archive, compared as folders: two
-  files changed and one is new. Changes to them can be saved.
+- `events.jsonl`: a log with one JSON record on each line, compared as text. Two records changed and
+  one is new.
+- `gauge.jpg`, `gauge.gif`, `gauge.bmp`, `gauge.tif`, `gauge.webp`, `gauge.tga`, `gauge.ico` and
+  `gauge.pgm`: one small picture in eight formats. A bar grew and a lamp turned from green to red, so
+  each has two changed regions. JPEG also changes the pixels around them a little: with a **Color
+  distance threshold** of 32 (**Options → Image / Binary**) it shows as few changed pixels as the others.
+- `gauge.svg`: the same picture as SVG, which is XML and opens as text.
+- `bundle.tar.gz`, `bundle.tar`, `bundle.tar.bz2`, `bundle.tar.xz`, `bundle.tar.zst` and `bundle.7z`:
+  the same files in six kinds of archive, compared as folders: two files changed and one is new.
+  Changes to them can be saved.
+- `locked.zip`: the same files again, encrypted. The password is `sample`. On the command line,
+  give it with `OXIDEMERGE_ARCHIVE_PASSWORD=sample`.
 
 [Supported formats](../docs/supported-formats.md#samples-to-try) lists a sample for every family.
 
@@ -246,6 +256,22 @@ Two versions of a small program for a RISC-V board, built from the sources besid
   lengths. Compared with each other, or with `board.elf` of the same side, they are identical: the
   bytes are compared by their address, not by the lines of the file.
 - `board.map`: the map of the GNU linker, which also names the object file each part came from.
+- `board-lld.map`: the map of LLVM's linker, `lld`, from another build of the same sources, with a
+  section `.version` that the linker script fills. It does not list the memory of the board, so give it
+  with `--region` as above: flash grows from 344 to 392 bytes.
+
+## Programs for Windows and macOS: `programs`
+
+    cargo run -- --firmware samples/programs/left/units.exe samples/programs/right/units.exe
+
+Two versions of a small program that prints a table of pressures, built from `units.c` beside it.
+Version 1.1 adds kilopascals: in each pair the function `to_kpa` and the text `kpa_end` are new, and
+what follows them moved. In the window they open as bytes, and **View → Outline** lists the sections
+and symbols that differ.
+
+- `units.exe`: a 64-bit program for Windows, which also lists what it imports from `KERNEL32.dll`.
+- `units.obj`: the object file that `units.exe` was linked from.
+- `units`: the same program for a Mac with Apple silicon.
 
 ## Image rows that moved: `moved-rows`
 

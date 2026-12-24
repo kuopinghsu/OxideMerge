@@ -195,11 +195,27 @@ pub fn source(doc: &super::text::TextDoc) -> String {
     source
 }
 
+/// Why a record is not one when its end is missing: there may be more of it in a file.
+pub(super) const UNCLOSED: &str = "Unclosed quoted field";
+
+/// How long the Excel `sep=;` line is that `source` starts with when it names `delim`. It is not a
+/// record of the table, nor its header row.
+pub(super) fn sep_line(source: &str, delim: char) -> Option<usize> {
+    let sep = format!("sep={delim}");
+    let eol = match source.strip_prefix(sep.as_str())?.as_bytes() {
+        [] => 0,
+        [b'\r', b'\n', ..] => 2,
+        [b'\r' | b'\n', ..] => 1,
+        _ => return None,
+    };
+    Some(sep.len() + eol)
+}
+
 /// Reads the record that starts at byte `at` of `source`, giving `field` the byte span and the
 /// value of each of its fields, and leaves `at` after its terminator. `line` counts the line
 /// breaks inside its quoted fields. Tells whether a field has a quote in it without starting
 /// with one.
-fn read_record(
+pub(super) fn read_record(
     source: &str,
     delim: char,
     at: &mut usize,
@@ -216,7 +232,7 @@ fn read_record(
             let mut value = String::new();
             loop {
                 // What lies between two quotes is copied as one slice, a doubled quote as one.
-                let quote = memchr::memchr(b'"', &bytes[i..]).ok_or("Unclosed quoted field")?;
+                let quote = memchr::memchr(b'"', &bytes[i..]).ok_or(UNCLOSED)?;
                 value.push_str(&source[i..i + quote]);
                 i += quote + 1;
                 if bytes.get(i) != Some(&b'"') {
@@ -266,26 +282,23 @@ impl Table {
         if ![',', '\t', ';', '|'].contains(&delim) {
             return Err("Unsupported delimiter".into());
         }
+        let start = sep_line(&source, delim);
+        Self::of_records(source, delim, start)
+    }
+
+    /// The records of `source`, of which the first `sep` bytes are a line that is none.
+    pub(super) fn of_records(
+        source: String,
+        delim: char,
+        sep: Option<usize>,
+    ) -> Result<Self, String> {
         let bytes = source.as_bytes();
         // One record per line for an ordinary file, so the vector is not copied as it grows.
         let mut records =
             Vec::with_capacity(memchr::memchr_iter(b'\n', bytes).count().saturating_add(1));
-        let (mut i, mut line, mut start_line) = (0, 0, 0);
-        // An Excel `sep=;` line names the delimiter; it is not a record of the table, nor its
-        // header row.
-        let sep = format!("sep={delim}");
-        if let Some(rest) = source.strip_prefix(sep.as_str()) {
-            let eol = match rest.as_bytes() {
-                [] => Some(0),
-                [b'\r', b'\n', ..] => Some(2),
-                [b'\r' | b'\n', ..] => Some(1),
-                _ => None,
-            };
-            if let Some(eol) = eol {
-                i = sep.len() + eol;
-                (line, start_line) = (1, 1);
-            }
-        }
+        let mut i = sep.unwrap_or(0);
+        let mut line = usize::from(sep.is_some());
+        let mut start_line = line;
         let mut width = 0;
         while i < bytes.len() {
             let start = i;
