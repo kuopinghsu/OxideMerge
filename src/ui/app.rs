@@ -67,6 +67,8 @@ pub struct OpenRequest {
     pub pins: [Option<String>; 2],
     /// Compare the single path with how it was in this Git revision.
     pub git_rev: Option<String>,
+    /// With [`Self::git_rev`] and a folder: with all of its files, not only the changed ones.
+    pub whole_revision: bool,
     /// Compare rules file to use instead of the one of the options ("" = none).
     pub rules: Option<String>,
     pub snapshot_options: Option<Box<DiffOptions>>,
@@ -3870,6 +3872,9 @@ struct FromFolder {
     origin: Origin,
     temps: Vec<std::sync::Arc<tempfile::TempDir>>,
     review: crate::core::review_state::Decision,
+    /// Opened with others by *Open all in tabs*: the tab in front stays there when this one
+    /// opens later, on another thread.
+    behind: bool,
 }
 
 /// Whether opening a folder file should force the hunk-review drawer open (already reviewed).
@@ -3947,6 +3952,8 @@ struct RevSettings {
     /// What to call the revision and the working copy, in place of `<path> @ <rev>` and the
     /// path.
     labels: [Option<String>; 2],
+    /// For a folder: with all of its files, not only the changed ones.
+    whole: bool,
 }
 
 /// How long the Git dialog's path must stay unchanged before its commits are read.
@@ -8960,6 +8967,7 @@ impl OxideMergeApp {
                 output: req.output.clone(),
                 work_read_only: req.read_only.first().copied().unwrap_or(false),
                 labels: [0, 1].map(|i| req.descriptions.get(i).cloned().flatten()),
+                whole: req.whole_revision,
             };
             self.read_revision(path, rev, None, settings);
             return Ok(());
@@ -9291,8 +9299,12 @@ impl OxideMergeApp {
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (p, r, stop) = (path.to_path_buf(), rev.clone(), cancel.clone());
+        let scope = match settings.whole {
+            true => crate::core::revisions::Scope::Full,
+            false => crate::core::revisions::Scope::Changed,
+        };
         std::thread::spawn(move || {
-            let _ = tx.send(vcs::copy_of(&p, &r, &stop));
+            let _ = tx.send(vcs::copy_to_compare(&p, &r, scope, &stop));
         });
         self.rev_load = Some(RevLoad {
             path: path.to_path_buf(),
@@ -10732,6 +10744,18 @@ impl OxideMergeApp {
         }
     }
 
+    /// Shows again what was in front before a tab opened behind it: the tab with this id, and
+    /// whether the start page covered it.
+    fn keep_in_front(&mut self, front: Option<(Option<u64>, bool)>) {
+        let Some((Some(id), start)) = front else {
+            return;
+        };
+        if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+            self.activate_tab(i);
+            self.showing_start = start;
+        }
+    }
+
     /// Opens the tabs of the comparisons finished on other threads, and shows the ones still
     /// running, each with how long it has run and a *Cancel* button. The window is not modal:
     /// the other tabs stay usable meanwhile.
@@ -10748,6 +10772,8 @@ impl OxideMergeApp {
         }
         for (k, result) in done.into_iter().rev() {
             let o = self.opening.remove(k);
+            let front = (o.from_folder.as_ref().is_some_and(|f| f.behind))
+                .then(|| (self.tabs.get(self.active).map(|t| t.id), self.showing_start));
             if let Some(req) = o.archives {
                 match result {
                     Some(Ok(Made::Archives(temps))) => {
@@ -10771,6 +10797,7 @@ impl OxideMergeApp {
                         if let Opened::Failed(e) = opened {
                             self.error(e);
                         }
+                        self.keep_in_front(front);
                     }
                     Some(Err(e)) => match e.downcast_ref::<archive::NeedsPassword>() {
                         Some(n) => {
@@ -10821,6 +10848,7 @@ impl OxideMergeApp {
                         self.forget_closed_matching(&r);
                     }
                     self.remember_tab_pins(o.pins);
+                    self.keep_in_front(front);
                 }
                 Some(Err(e)) => self.error(format!("{e:#}")),
                 Some(Ok(Made::Archives(_))) | None => {}
@@ -16481,11 +16509,13 @@ impl OxideMergeApp {
     /// Opens a file of the folder compare `folder` in a tab of its own, as `open` (an
     /// [`FolderAction::OpenFiles`]) asks, unless a tab of that compare shows it already. The new
     /// tab knows where it came from, for stepping on to other files and for review decisions.
+    /// With `behind`, a tab that opens later, on another thread, does not come to the front.
     fn open_folder_file(
         &mut self,
         folder: Option<u64>,
         temps: Option<Vec<std::sync::Arc<tempfile::TempDir>>>,
         open: FolderAction,
+        behind: bool,
     ) -> FolderOpen {
         let FolderAction::OpenFiles {
             paths,
@@ -16505,13 +16535,12 @@ impl OxideMergeApp {
         if let Some(i) = folder.and_then(|id| self.find_folder_file_tab(id, &rel)) {
             return FolderOpen::Found(i);
         }
-        if folder.is_some_and(|id| {
-            self.opening.iter().any(|o| {
-                o.from_folder
-                    .as_ref()
-                    .is_some_and(|f| f.origin.folder == id && f.origin.rel == rel)
-            })
-        }) {
+        let opening = (self.opening.iter_mut())
+            .filter_map(|o| o.from_folder.as_mut())
+            .find(|f| folder == Some(f.origin.folder) && f.origin.rel == rel);
+        if let Some(from) = opening {
+            // Asked for by itself meanwhile, it comes to the front after all.
+            from.behind &= behind;
             return FolderOpen::Opening;
         }
         let (origin_roots, origin_archives) = folder
@@ -16564,6 +16593,7 @@ impl OxideMergeApp {
             },
             temps: temps.unwrap_or_default(),
             review,
+            behind,
         };
         if self.tabs.len() > count || self.opening.len() > opening {
             self.attach_from_folder(from, (count, opening));
@@ -16739,7 +16769,7 @@ impl OxideMergeApp {
                 hit_limit = true;
                 continue;
             }
-            match self.open_folder_file(Some(folder), Some(temps.clone()), file) {
+            match self.open_folder_file(Some(folder), Some(temps.clone()), file, true) {
                 FolderOpen::Found(_) => {
                     open_already += 1;
                     noted.push(rel);
@@ -22870,7 +22900,7 @@ impl eframe::App for OxideMergeApp {
                         _ => t.id,
                     });
                     let temps = self.tabs.get(self.active).map(Tab::shown_temps);
-                    match self.open_folder_file(folder, temps, open) {
+                    match self.open_folder_file(folder, temps, open, false) {
                         FolderOpen::Found(i) => self.activate_tab(i),
                         FolderOpen::Failed(e) => self.error(e),
                         FolderOpen::Opened | FolderOpen::Opening => {}

@@ -204,7 +204,7 @@ fn structured_files_compare_by_structure_in_folders_and_three_ways() {
         [("$[\"mode\"]", "conflict"), ("$[\"port\"]", "left")]
     );
     let same = oxidemerge(d, &["--semantic", "base.yaml", "base.yaml", "base.yaml"]);
-    assert_eq!(same.code, 0, "{}", same.stderr);
+    assert_eq!(same.code, 0, "{}{}", same.stdout, same.stderr);
     let bad = oxidemerge(d, &["--semantic", "l.yaml", "base.yaml", "broken.yaml"]);
     assert_eq!(bad.code, 2, "{}", bad.stdout);
 }
@@ -794,13 +794,63 @@ fn outputs_never_replace_what_copies_were_made_of() {
         }
     }
     // Beside the working tree at a revision, too.
-    #[cfg(unix)]
-    {
-        let more = ["--cli", "-r", "--rev", "HEAD", ".", "--report", "sub/link"];
-        let run = oxidemerge(&repo, &more);
-        assert_eq!(run.code, 2, "{}", run.stderr);
-        assert_eq!(texts(), before);
+    for scope in ["full", "changed"] {
+        let more = ["--cli", "-r", "--rev", "HEAD", ".", "--revision-scope"];
+        for out in &kept {
+            let run = oxidemerge(&repo, &[&more[..], &[scope, "--report", out]].concat());
+            assert_eq!(run.code, 2, "{scope} {out}: {}", run.stderr);
+            assert!(run.stderr.contains("cannot replace"), "{}", run.stderr);
+            assert_eq!(texts(), before);
+        }
+        let run = oxidemerge(
+            &repo,
+            &[&more[..], &[scope, "--report", "report.html"]].concat(),
+        );
+        assert_eq!(run.code, 1, "{scope}: {}", run.stderr);
     }
+}
+
+/// Beside a revision, a folder is compared by what changed since, unless all is asked for.
+#[test]
+fn a_folder_is_compared_with_a_revision_by_its_changed_files() {
+    let d = tmp();
+    let repo = d.path().join("repo");
+    files(
+        &repo,
+        &[("a.txt", "1\n"), ("sub/b.txt", "1\n"), ("c.txt", "1\n")],
+    );
+    if git_in(&repo, &["init", "-q"]).is_none() {
+        eprintln!("Git is not installed; skipped");
+        return;
+    }
+    assert_eq!(git_in(&repo, &["add", "-A"]), Some(true));
+    assert_eq!(git_in(&repo, &["commit", "-q", "-m", "1"]), Some(true));
+    let run = |more: &[&str]| {
+        let args = [&["--cli", "--lang", "en", "-r", "repo"], more].concat();
+        oxidemerge(d.path(), &args)
+    };
+    let note = "3 unchanged files left out";
+    let same = run(&["--rev", "HEAD"]);
+    assert_eq!(same.code, 0, "{}{}", same.stdout, same.stderr);
+    assert!(same.stderr.contains(note), "{}", same.stderr);
+
+    files(&repo, &[("sub/b.txt", "2\n")]);
+    let changed = run(&["--rev", "HEAD"]);
+    assert_eq!(changed.code, 1, "{}", changed.stderr);
+    assert!(changed.stdout.contains("b.txt"), "{}", changed.stdout);
+    assert!(!changed.stdout.contains("a.txt"), "{}", changed.stdout);
+    let note = "2 unchanged files left out";
+    assert!(changed.stderr.contains(note), "{}", changed.stderr);
+    let asked = run(&["--rev", "HEAD", "--revision-scope", "changed"]);
+    assert_eq!((asked.code, asked.stderr), (1, changed.stderr));
+
+    let whole = run(&["--rev", "HEAD", "--revision-scope", "full"]);
+    assert_eq!(whole.code, 1, "{}", whole.stderr);
+    assert!(!whole.stderr.contains("left out"), "{}", whole.stderr);
+    assert!(whole.stdout.contains("b.txt"), "{}", whole.stdout);
+    let alone = run(&["--revision-scope", "full"]);
+    assert_eq!(alone.code, 2, "{}", alone.stderr);
+    assert!(alone.stderr.contains("--revision-scope needs --rev"));
 }
 
 /// A link that leads out of the folder cannot be copied, but that it leads elsewhere now, or that
@@ -843,8 +893,13 @@ fn a_link_that_leads_out_counts_when_it_changed() {
         let note = "not the same on both sides: lnk";
         assert_eq!(run.stderr.contains(note), differs, "{told}");
         // One that did not change can be among those that are only counted.
-        let counted = !differs && sides.contains(&"changed");
-        assert!(counted || run.stderr.contains("lnk"), "{told}");
+        let counted = sides.contains(&"changed") || sides[0] == "--rev" && sides.len() == 2;
+        assert!(counted && !differs || run.stderr.contains("lnk"), "{told}");
+    };
+    let compare_rev = |dir: &Path, rev: &str, differs: bool| {
+        compare(dir, &["--rev", rev], differs, &[]);
+        let whole = ["--rev", rev, "--revision-scope", "full"];
+        compare(dir, &whole, differs, &[]);
     };
     // The names of the four revisions, the last of them the working copy's.
     let all = |dir: &Path, vcs: &str, revs: [&str; 4], env: &[(&str, &str)]| {
@@ -870,10 +925,10 @@ fn a_link_that_leads_out_counts_when_it_changed() {
                 assert_eq!(git_in(&git, &["commit", "-q", "-m", "x"]), Some(true));
             }
             all(&git, "git", ["HEAD~3", "HEAD~2", "HEAD~1", "HEAD"], &[]);
-            compare(&git, &["--rev", "HEAD~1"], true, &[]);
+            compare_rev(&git, "HEAD~1", true);
             state(&git, 3);
-            compare(&git, &["--rev", "HEAD~1"], false, &[]);
-            compare(&git, &["--rev", "HEAD~2"], true, &[]);
+            compare_rev(&git, "HEAD~1", false);
+            compare_rev(&git, "HEAD~2", true);
             let sides = ["--rev-left", "HEAD~1", "--rev-right", "WORKTREE"];
             compare(&git, &sides, false, &[]);
         }
@@ -888,8 +943,8 @@ fn a_link_that_leads_out_counts_when_it_changed() {
             }
             all(&hg, "hg", ["0", "1", "2", "3"], &[]);
             state(&hg, 3);
-            compare(&hg, &["--rev", "2"], false, &[]);
-            compare(&hg, &["--rev", "1"], true, &[]);
+            compare_rev(&hg, "2", false);
+            compare_rev(&hg, "1", true);
         }
     };
     let with_subversion = || {
@@ -965,9 +1020,14 @@ fn a_link_that_leads_out_counts_when_it_changed() {
 }
 
 /// The arguments that compare folder `path`, and what is said when `name`, which was left out, is
-/// not the same.
+/// not the same. With one revision, in both scopes.
 #[cfg(unix)]
 fn left_out(dir: &Path, path: &str, sides: &[&str], name: &str, differs: bool) {
+    let of_changed = matches!(sides, ["--rev", _]);
+    if of_changed {
+        let whole = [sides, &["--revision-scope", "full"]].concat();
+        left_out(dir, path, &whole, name, differs);
+    }
     let args = [&["--cli", "--lang", "en", "-r", path], sides].concat();
     let run = oxidemerge(dir, &args);
     let told = format!("{args:?}: {}{}", run.stdout, run.stderr);
@@ -976,7 +1036,9 @@ fn left_out(dir: &Path, path: &str, sides: &[&str], name: &str, differs: bool) {
     let differing = lines.find_map(|line| line.split_once("not the same on both sides: "));
     let named = differing.is_some_and(|(_, names)| names.split(", ").any(|n| n == name));
     assert_eq!(named, differs, "{told}");
-    assert!(run.stderr.contains(name), "{told}");
+    // One that did not change can be among those that are only counted.
+    let counted = of_changed && !differs && run.stderr.contains("unchanged files left out");
+    assert!(counted || run.stderr.contains(name), "{told}");
 }
 
 /// A link that leads out is asked for in the submodule it is in, and one that is not in Git yet

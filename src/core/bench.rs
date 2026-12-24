@@ -1853,12 +1853,19 @@ fn compare_folders_with(dir: &Path, statistics: bool) -> String {
     let mut progress = Progress::live();
     progress.statistics = statistics;
     let started = Instant::now();
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let items = std::thread::scope(|s| {
+        let progress = &progress;
         // Takes and keeps what there is to show while it runs, as the folder view does.
-        let view = s.spawn(|| {
+        let view = s.spawn(move || {
             let (mut first, mut rows) = (None, Vec::new());
             loop {
-                let last = progress.abort.load(std::sync::atomic::Ordering::Relaxed);
+                // Ends with the scan: a sleep would add up to its whole length to the time.
+                let wait = Duration::from_millis(if first.is_none() { 2 } else { 50 });
+                let last = !matches!(
+                    stopped.recv_timeout(wait),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                );
                 let updates = progress.take_updates();
                 if !updates.is_empty() {
                     first.get_or_insert_with(|| started.elapsed());
@@ -1870,8 +1877,6 @@ fn compare_folders_with(dir: &Path, statistics: bool) -> String {
                 if last {
                     return (first, rows.len());
                 }
-                let wait = if first.is_none() { 2 } else { 50 };
-                std::thread::sleep(Duration::from_millis(wait));
             }
         });
         let items = Scanner {
@@ -1879,12 +1884,10 @@ fn compare_folders_with(dir: &Path, statistics: bool) -> String {
             filter: &FileFilter::parse_mask("*.*"),
             fopts: &FolderOptions::default(),
             dopts: &DiffOptions::default(),
-            progress: &progress,
+            progress,
         }
         .run();
-        progress
-            .abort
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        drop(stop);
         (items, view.join().unwrap())
     });
     let (items, (first, shown)) = items;

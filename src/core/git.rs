@@ -742,6 +742,47 @@ pub fn export_folder(
     rev: &str,
     cancel: &AtomicBool,
 ) -> Result<(tempfile::TempDir, PathBuf)> {
+    export_tree(path, rev, None, cancel)
+}
+
+/// What a copy of a folder that has only the changed files of it is of.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Changed {
+    /// What may not be the same in the copy and in the folder, on either side, relative to the
+    /// folder with `/` separators: files, and folders with all that is in them.
+    pub paths: Vec<String>,
+    /// The files known to be the same, so not in the copy, likewise.
+    pub unchanged: Vec<String>,
+}
+
+/// [`export_folder`] with only the files that the working tree does not have as `rev` does, and
+/// what those lead to when they are links.
+pub(super) fn export_changed_since(
+    path: &Path,
+    rev: &str,
+    cancel: &AtomicBool,
+) -> Result<(tempfile::TempDir, PathBuf, Changed)> {
+    let mut changed = Changed::default();
+    let (dir, copy) = export_tree(path, rev, Some(&mut changed), cancel)?;
+    Ok((dir, copy, changed))
+}
+
+/// `path`, a path of the repository, relative to the folder `rel` of it; nothing for one that is
+/// not in the folder, or is the folder. What ends with `/` still does.
+pub(super) fn within_folder(rel: &str, path: &str) -> Option<String> {
+    let inner = match rel.is_empty() {
+        true => path,
+        false => path.strip_prefix(rel)?.strip_prefix('/')?,
+    };
+    (!inner.is_empty() && inner != "/").then(|| inner.to_owned())
+}
+
+fn export_tree(
+    path: &Path,
+    rev: &str,
+    mut changed: Option<&mut Changed>,
+    cancel: &AtomicBool,
+) -> Result<(tempfile::TempDir, PathBuf)> {
     let rev = check_rev(rev)?;
     let (root, rel) = locate_in(path, Some(rev))?;
     let dir = tempfile::Builder::new()
@@ -759,8 +800,14 @@ pub fn export_folder(
         &tree,
         cancel,
         &mut budget,
-        ("", &mut unexported),
+        ("", &mut unexported, changed.as_deref_mut()),
     )?;
+    if let Some(changed) = changed {
+        for paths in [&mut changed.paths, &mut changed.unchanged] {
+            let within = paths.iter().filter_map(|p| within_folder(&rel, p));
+            *paths = within.collect();
+        }
+    }
     // A tracked symlink (including one from a submodule) is checked out as a real symlink; one
     // crafted to point outside the temporary folder could otherwise be opened and shown as if
     // it were part of the revision, the same risk `archive::remove_links_outside` already
@@ -781,29 +828,8 @@ pub fn export_folder(
     // Relative to the folder compared, as a filter reads paths. Folders and submodules end
     // with `/` so [`Skipped`] leaves them out as directories; files do not. Separated by NUL
     // so a name that holds a newline cannot split into other paths.
-    let within: Vec<String> = unexported
-        .iter()
-        .filter_map(|p| match rel.as_str() {
-            "" => Some(p.clone()),
-            rel => {
-                let folder = p.ends_with('/');
-                let body = p.strip_suffix('/').unwrap_or(p.as_str());
-                body.strip_prefix(&format!("{rel}/"))
-                    .map(|rest| {
-                        if folder {
-                            format!("{rest}/")
-                        } else {
-                            rest.to_string()
-                        }
-                    })
-                    .or_else(|| {
-                        // The exported folder itself was left out.
-                        (body == rel).then(|| if folder { "/".into() } else { String::new() })
-                    })
-            }
-        })
-        .filter(|p| !p.is_empty() && p != "/")
-        .collect();
+    let within = unexported.iter().filter_map(|p| within_folder(&rel, p));
+    let within: Vec<String> = within.collect();
     note_unexported(dir.path(), &within)?;
     Ok((dir, copy))
 }
@@ -832,9 +858,9 @@ pub(super) fn note_links(dir: &Path, links: &[(String, String)]) -> Result<()> {
 /// it, …), separated by NUL, relative to the folder exported. A folder or submodule ends with
 /// `/`. Neither is inside the folder compared.
 const EXPORT_TREE: &str = "oxidemerge-tree";
-const UNEXPORTED_LIST: &str = "oxidemerge-unexported-submodules.txt";
+pub(super) const UNEXPORTED_LIST: &str = "oxidemerge-unexported-submodules.txt";
 /// The links among them, each name followed by what the link held.
-const UNEXPORTED_LINKS: &str = "oxidemerge-unexported-links.txt";
+pub(super) const UNEXPORTED_LINKS: &str = "oxidemerge-unexported-links.txt";
 
 /// Paths that [`export_folder`], or the export of another version control system, could not
 /// materialize for the copy `copy` it returned, relative to `copy` with `/` separators: a folder
@@ -865,8 +891,8 @@ pub fn left_out_has(name: &str, rel: &Path) -> bool {
     name == rel || name.ends_with('/') && format!("{rel}/").starts_with(&name)
 }
 
-/// The fields of the file `list` beside the export that `copy` is of, or is in.
-fn export_notes(copy: &Path, list: &str) -> Vec<String> {
+/// The temporary folder of the export that `copy` is of, or is in, which has the notes of it.
+pub(super) fn export_dir(copy: &Path) -> Option<&Path> {
     // The outermost match: a revision may itself contain an `oxidemerge-tree` folder, and that
     // must not supply the list of paths left out of the compare.
     let export = copy
@@ -885,6 +911,11 @@ fn export_notes(copy: &Path, list: &str) -> Vec<String> {
     export
         .and_then(Path::parent)
         .or_else(|| copy.ancestors().filter(other).last())
+}
+
+/// The fields of the file `list` beside the export that `copy` is of, or is in.
+pub(super) fn export_notes(copy: &Path, list: &str) -> Vec<String> {
+    export_dir(copy)
         .and_then(|dir| std::fs::read(dir.join(list)).ok())
         .map(|list| {
             list.split(|&b| b == 0)
@@ -1018,7 +1049,9 @@ fn export_component_ok(part: &[u8]) -> bool {
 /// separate index so the repository's own index and working copy are left alone. Submodules
 /// are filled in from their checked-out repositories when the recorded commit is there, drawing
 /// on the same `budget` as the folder itself; one that cannot be is left empty and added to
-/// `unexported`, its path after `prefix` (where this repository is in the export).
+/// `unexported`, its path after `prefix` (where this repository is in the export). With
+/// `changed`, only the files that the working tree has otherwise, or not at all, are written, and
+/// those and the new ones are added to it.
 fn checkout_into(
     root: &Path,
     rev: &str,
@@ -1026,7 +1059,7 @@ fn checkout_into(
     dest: &Path,
     cancel: &AtomicBool,
     budget: &mut ExportBudget,
-    (prefix, unexported): (&str, &mut Vec<String>),
+    (prefix, unexported, mut changed): (&str, &mut Vec<String>, Option<&mut Changed>),
 ) -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let index = scratch.path().join("index");
@@ -1047,15 +1080,21 @@ fn checkout_into(
             .args(args);
         cmd
     };
-    run_until(with_index(&["read-tree", rev]), None, cancel)?;
     // One listing with the modes, objects and sizes, instead of `ls-files` and then
     // `cat-file --batch-check` for the sizes: every start of Git costs tens of milliseconds on
-    // Windows. It lists what `read-tree` above put in the scratch index.
+    // Windows. It lists what `read-tree` below puts in the scratch index.
     let mut ls = vec!["ls-tree", "-r", "-z", "-l", "--full-tree", rev];
     if !rel.is_empty() {
         ls.extend(["--", rel]);
     }
-    let listing = run_until(with_index(&ls), None, cancel)?;
+    let (listing, since) = std::thread::scope(|s| {
+        let since = changed.is_some();
+        let since = since.then(|| s.spawn(|| changed_since(root, rev, rel, cancel)));
+        let listing = run_until(with_index(&ls), None, cancel);
+        let since = since.map(|since| since.join().expect("Git is only read"));
+        (listing, since)
+    });
+    let (listing, since) = (listing?, since.transpose()?);
     struct Entry {
         /// As Git listed it, so `checkout-index` finds the same name even when it is not UTF-8.
         path_bytes: Vec<u8>,
@@ -1093,10 +1132,23 @@ fn checkout_into(
             submodule: mode == b"160000",
         });
     }
-    budget.take_files(entries.len())?;
+    // Whether each is to be written, or a submodule to be looked into.
+    let wanted: Vec<bool> = (entries.iter())
+        .map(|e| match &since {
+            Some(since) if !e.submodule => match &e.path {
+                Some(path) => since.contains(path),
+                None => since.contains(&*String::from_utf8_lossy(&e.path_bytes)),
+            },
+            _ => true,
+        })
+        .collect();
+    budget.take_files(wanted.iter().filter(|wanted| **wanted).count())?;
 
     let mut skip = vec![false; entries.len()];
     for (i, e) in entries.iter().enumerate() {
+        if !wanted[i] {
+            continue;
+        }
         // Names this volume cannot store, or that would split the left-out list: skipped.
         // Checked on the bytes git listed, so a non-UTF-8 path is not exempt.
         if export_path_bytes_ok(&e.path_bytes) {
@@ -1119,7 +1171,11 @@ fn checkout_into(
     if fold.folds() {
         // fold key -> distinct spellings and the entries that claim them
         let mut claims: HashMap<String, HashMap<String, HashSet<usize>>> = HashMap::new();
-        for (i, e) in entries.iter().enumerate() {
+        let apart = wanted.contains(&true) && {
+            let paths = entries.iter().filter_map(|e| e.path.as_deref());
+            any_fold_together(fold, paths)
+        };
+        for (i, e) in entries.iter().enumerate().filter(|_| apart) {
             if skip[i] {
                 continue;
             }
@@ -1140,7 +1196,9 @@ fn checkout_into(
         }
         let mut collided = HashSet::new();
         for spellings in claims.values() {
-            if spellings.len() > 1 {
+            // Those that are the same in the working tree are not written, nor compared.
+            let mut here = spellings.values().flatten();
+            if spellings.len() > 1 && here.any(|&i| wanted[i]) {
                 for entries_here in spellings.values() {
                     collided.extend(entries_here.iter().copied());
                 }
@@ -1154,9 +1212,24 @@ fn checkout_into(
         }
     }
 
-    let mut files = Vec::new();
+    if let (Some(changed), Some(since)) = (changed.as_deref_mut(), &since) {
+        let submodules = entries.iter().filter(|e| e.submodule);
+        let submodules: HashSet<&str> = submodules.filter_map(|e| e.path.as_deref()).collect();
+        // A submodule at another commit is looked into below.
+        let paths = since.iter().filter(|p| !submodules.contains(p.as_str()));
+        changed.paths.extend(paths.map(|p| format!("{prefix}{p}")));
+        let same = entries.iter().enumerate();
+        let same = same.filter(|(i, _)| !wanted[*i] && !skip[*i]);
+        let same = same.map(|(_, e)| match &e.path {
+            Some(path) => format!("{prefix}{path}"),
+            None => format!("{prefix}{}", String::from_utf8_lossy(&e.path_bytes)),
+        });
+        changed.unchanged.extend(same);
+    }
+
     let mut blobs = Vec::new();
-    let mut total = 0u64;
+    // Those that did not change.
+    let mut same = Vec::new();
     let mut submodules = Vec::new();
     for (i, e) in entries.into_iter().enumerate() {
         if skip[i] {
@@ -1168,27 +1241,37 @@ fn checkout_into(
                 .unwrap_or_else(|| String::from_utf8_lossy(&e.path_bytes).into_owned());
             submodules.push((path, String::from_utf8_lossy(&e.hash).into_owned()));
         } else {
-            // A size Git did not give is counted as too large, so the export is refused.
-            total = e
-                .size
-                .and_then(|s| total.checked_add(s))
-                .unwrap_or(u64::MAX);
-            files.extend_from_slice(&e.path_bytes);
-            files.push(0);
-            blobs.push(Blob {
+            let blob = Blob {
                 path: e.path_bytes,
                 hash: e.hash,
                 mode: e.mode,
+                // A size Git did not give is counted as too large, so the export is refused.
                 size: e.size.unwrap_or(u64::MAX),
-            });
+            };
+            match wanted[i] {
+                true => blobs.push(blob),
+                false => same.push(blob),
+            }
         }
     }
-    // The sizes are counted before anything is written to `dest`: a mistaken or huge
-    // revision is refused rather than filling the disk.
-    if !blobs.is_empty() {
-        budget.take_bytes(total)?;
-    }
-    if !files.is_empty() {
+    let mut indexed = false;
+    let mut write = |blobs: Vec<Blob>, budget: &mut ExportBudget| -> Result<()> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        if !indexed {
+            run_until(with_index(&["read-tree", rev]), None, cancel)?;
+            indexed = true;
+        }
+        // The sizes are counted before anything is written to `dest`: a mistaken or huge
+        // revision is refused rather than filling the disk.
+        let sizes = blobs.iter().map(|b| b.size);
+        budget.take_bytes(sizes.fold(0, u64::saturating_add))?;
+        let mut files = Vec::new();
+        for b in &blobs {
+            files.extend_from_slice(&b.path);
+            files.push(0);
+        }
         // A file of the Git LFS filter is written whole, larger than the pointer counted
         // above: the export is measured again once written (see `export_folder`). Git says
         // which files the filter is for, from every place it reads rules the checkout below
@@ -1247,6 +1330,23 @@ fn checkout_into(
                 }
             })?;
         }
+        Ok(())
+    };
+    let mut links = link_paths(&blobs);
+    write(blobs, budget)?;
+    // A compare follows a link to what it leads to, which may not have changed itself.
+    while !links.is_empty() && !same.is_empty() {
+        let led = links.iter().filter_map(|link| link_leads_to(dest, link));
+        let led: Vec<String> = led.collect();
+        let on_the_way = |b: &Blob| {
+            let path = String::from_utf8_lossy(&b.path);
+            led.iter().any(|to| leads_through(to, &path))
+        };
+        let (more, rest): (Vec<Blob>, Vec<Blob>) = same.into_iter().partition(on_the_way);
+        same = rest;
+        links = link_paths(&more);
+        budget.take_files(more.len())?;
+        write(more, budget)?;
     }
     // Do not call `remove_links_outside` here: submodules are not filled in yet, so a link
     // into one (or back to the superproject from a nested call) would look like an escape.
@@ -1274,7 +1374,7 @@ fn checkout_into(
                 &target,
                 cancel,
                 budget,
-                (&inner, &mut *unexported),
+                (&inner, &mut *unexported, changed.as_deref_mut()),
             );
             if let Err(e) = filled {
                 if budget.exceeded() || cancel.load(Ordering::Relaxed) {
@@ -1290,6 +1390,73 @@ fn checkout_into(
         bail!("git was stopped");
     }
     Ok(())
+}
+
+/// The paths of the links among `blobs`.
+fn link_paths(blobs: &[Blob]) -> Vec<Vec<u8>> {
+    let links = blobs.iter().filter(|b| b.mode == b"120000");
+    links.map(|b| b.path.clone()).collect()
+}
+
+/// Where the link at `path` in the folder `dest` leads, relative to that folder, when it is in it
+/// and nothing is there. Not for a link that is written as a file with its text.
+fn link_leads_to(dest: &Path, path: &[u8]) -> Option<String> {
+    let link = dest.join(std::str::from_utf8(path).ok()?);
+    missing_target(dest, &link)
+}
+
+/// Where `link` in the folder `dest` leads, relative to that folder with `/` separators, when it is
+/// in it and nothing is there.
+pub(super) fn missing_target(dest: &Path, link: &Path) -> Option<String> {
+    let target = std::fs::read_link(link).ok()?;
+    if target.is_absolute() || std::fs::metadata(link).is_ok() {
+        return None;
+    }
+    let at = resolve_under(dest, link.parent()?, &target)?;
+    Some(with_slashes(at.strip_prefix(dest).ok()?))
+}
+
+/// Whether what a link leads to, `to`, is `path`, or is reached by way of it, or has it inside.
+pub(super) fn leads_through(to: &str, path: &str) -> bool {
+    let inside = |inner: &str, outer: &str| {
+        let rest = inner.strip_prefix(outer);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    to.is_empty() || inside(path, to) || inside(to, path)
+}
+
+/// Whether the file system of folder `dest` takes two of `paths`, or of the folders they are in,
+/// for the same.
+pub(super) fn fold_together<'a>(dest: &Path, paths: impl Iterator<Item = &'a str>) -> bool {
+    let fold = super::folder::NameFold {
+        case: super::fsutil::ignores_case(dest),
+        unicode: super::fsutil::ignores_normalization(dest),
+    };
+    fold.folds() && any_fold_together(fold, paths)
+}
+
+/// Whether two of `paths`, or of the folders they are in, are written differently but are the same
+/// to `fold`. Paths of one folder one after the other are looked at quickest.
+fn any_fold_together<'a>(
+    fold: super::folder::NameFold,
+    paths: impl Iterator<Item = &'a str>,
+) -> bool {
+    let mut seen: HashMap<String, &str> = HashMap::new();
+    let mut last = "";
+    for path in paths {
+        let folder = path.rfind('/').map_or("", |at| &path[..at]);
+        let ends = path.match_indices('/').map(|(at, _)| at);
+        // The folders of the path before are known.
+        let new = ends.filter(|_| folder != last).chain([path.len()]);
+        for end in new {
+            let spelling = &path[..end];
+            if *seen.entry(fold.key(spelling)).or_insert(spelling) != spelling {
+                return true;
+            }
+        }
+        last = folder;
+    }
+    false
 }
 
 /// Whether `name` is safe to put in a `-c filter.<name>.*` override. Dots are allowed: Git
@@ -2896,7 +3063,7 @@ mod tests {
             out.path(),
             &cancel,
             &mut budget,
-            ("", &mut Vec::new()),
+            ("", &mut Vec::new(), None),
         )
         .unwrap_err();
         assert!(err.to_string().contains("0 files"), "{err}");
@@ -2929,7 +3096,7 @@ mod tests {
             out.path(),
             &cancel,
             &mut budget,
-            ("", &mut Vec::new()),
+            ("", &mut Vec::new(), None),
         )
         .unwrap_err();
         assert!(err.to_string().contains("GB"), "{err}");
@@ -2948,7 +3115,7 @@ mod tests {
             out.path(),
             &cancel,
             &mut budget,
-            ("", &mut Vec::new()),
+            ("", &mut Vec::new(), None),
         )
         .unwrap_err();
         assert!(err.to_string().contains("1 files"), "{err}");
@@ -2964,7 +3131,7 @@ mod tests {
             out.path(),
             &cancel,
             &mut budget,
-            ("", &mut Vec::new()),
+            ("", &mut Vec::new(), None),
         )
         .unwrap();
         assert!(out.path().join("a.txt").is_file());
@@ -3032,7 +3199,7 @@ mod tests {
             out.path(),
             &cancel,
             &mut budget,
-            ("", &mut Vec::new()),
+            ("", &mut Vec::new(), None),
         )
         .unwrap_err();
         assert!(
@@ -3289,7 +3456,7 @@ mod tests {
             exported.path(),
             &never,
             &mut budget,
-            ("", &mut Vec::new()),
+            ("", &mut Vec::new(), None),
         )
         .unwrap();
         assert!(!marker.exists(), "smudge ran for checkout-index");
@@ -3335,7 +3502,7 @@ mod tests {
                 out.path(),
                 &never,
                 &mut budget,
-                ("", unexported),
+                ("", unexported, None),
             )
             .unwrap();
             budget.lfs
@@ -4347,18 +4514,8 @@ fn differing_in(
     changed.retain(|name| !same.contains(name.trim_end_matches('/')));
     changed.extend(kept.into_iter().filter(|name| !same.contains(name)));
     if states.contains(&State::Worktree) {
-        // Git does not look at files that it was told not to, unlike a compare.
-        let mut unseen = Vec::new();
-        for entry in listed_files(root, rel, &["--stage", "-v"], cancel)? {
-            // `<tag> <mode> <id> <stage>\t<path>`
-            let sees = !entry
-                .first()
-                .is_some_and(|&b| b == b'S' || b.is_ascii_lowercase());
-            if !sees {
-                unseen.extend(tree_entries(&entry[2..]));
-            }
-        }
-        unseen.retain(|entry| asked(&entry.name) && entry_present(&root.join(&entry.name)));
+        let (mut unseen, _) = unseen(root, rel, cancel)?;
+        unseen.retain(|entry| asked(&entry.name));
         let same = on_disk(root, &unseen, cancel)?;
         let names = unseen.into_iter().map(|entry| entry.name);
         changed.extend(names.filter(|name| !same.contains(name)));
@@ -4376,6 +4533,68 @@ fn differing_in(
             || above.any(|folder| changed.contains(folder))
     };
     Ok(among.iter().filter(differs).cloned().collect())
+}
+
+/// The files in folder `rel` that Git was told not to look at, as unlike it a compare does: those
+/// that are there, and the names of those that are gone. One that a sparse checkout is without is
+/// in neither.
+fn unseen(root: &Path, rel: &str, cancel: &AtomicBool) -> Result<(Vec<GitEntry>, Vec<String>)> {
+    let (mut unseen, mut gone) = (Vec::new(), Vec::new());
+    for entry in listed_files(root, rel, &["--stage", "-v"], cancel)? {
+        // `<tag> <mode> <id> <stage>\t<path>`
+        let sees = !entry
+            .first()
+            .is_some_and(|&b| b == b'S' || b.is_ascii_lowercase());
+        if sees {
+            continue;
+        }
+        let sparse = entry[0].eq_ignore_ascii_case(&b's');
+        for file in tree_entries(&entry[2..]) {
+            if entry_present(&root.join(&file.name)) {
+                unseen.push(file);
+            } else if !sparse {
+                gone.push(file.name);
+            }
+        }
+    }
+    Ok((unseen, gone))
+}
+
+/// The paths from the top folder of the repository at `root` that the working tree has in folder
+/// `rel` (empty: anywhere) and commit `rev` does not, or the other way around, or that are not the
+/// same in them. One that is may be among them, as the compare that follows reads them. What Git
+/// does not count, such as the line endings it changes itself or what a sparse checkout is
+/// without, is not.
+fn changed_since(
+    root: &Path,
+    rev: &str,
+    rel: &str,
+    cancel: &AtomicBool,
+) -> Result<HashSet<String>> {
+    let mut names = Vec::new();
+    if !rel.is_empty() {
+        names.push(rel.to_owned());
+        if cfg!(target_os = "macos") && !rel.is_ascii() {
+            // The index can have the accents in it written in another way.
+            names.push(super::fsutil::compose(rel).into_owned());
+            names.push(super::fsutil::decompose(rel).into_owned());
+        }
+    }
+    let states = [State::Commit(rev), State::Worktree];
+    let (seen, unseen) = std::thread::scope(|s| {
+        let unseen = s.spawn(|| -> Result<Vec<String>> {
+            let (unseen, gone) = unseen(root, rel, cancel)?;
+            let same = on_disk(root, &unseen, cancel)?;
+            let names = unseen.into_iter().map(|entry| entry.name);
+            let names = names.filter(|name| !same.contains(name));
+            Ok(names.chain(gone).collect())
+        });
+        let seen = changed_in(root, rel, states, &names, cancel);
+        (seen, unseen.join().expect("Git is only read"))
+    });
+    let ((changed, new), unseen) = (seen?, unseen?);
+    let all = changed.into_iter().chain(new).chain(unseen);
+    Ok(all.map(|p| p.trim_end_matches('/').to_owned()).collect())
 }
 
 /// What a commit or the index has at `name`, from the top folder of the repository.

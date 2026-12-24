@@ -55,7 +55,9 @@ pub struct Chosen {
     paths: Vec<String>,
     fold: NameFold,
     /// `paths` as `fold` matches them.
-    keys: Vec<String>,
+    keys: HashSet<String>,
+    /// The folders on the way to them, likewise.
+    above: HashSet<String>,
 }
 
 impl Default for Chosen {
@@ -75,8 +77,22 @@ impl Chosen {
     }
 
     fn folded(paths: Vec<String>, fold: NameFold) -> Self {
-        let keys = paths.iter().map(|p| fold.key(p)).collect();
-        Chosen { paths, fold, keys }
+        let keys: HashSet<String> = paths.iter().map(|p| fold.key(p).to_string()).collect();
+        let mut above = HashSet::new();
+        for key in &keys {
+            // The nearest first: with it are those above it.
+            for (at, _) in key.rmatch_indices('/') {
+                if !above.insert(key[..at].to_string()) {
+                    break;
+                }
+            }
+        }
+        Chosen {
+            paths,
+            fold,
+            keys,
+            above,
+        }
     }
 
     /// The same paths, matched as `fold` matches names.
@@ -84,24 +100,19 @@ impl Chosen {
         Self::folded(self.paths.clone(), fold)
     }
 
-    /// Whether `inner` is `outer` or inside it.
-    fn within(inner: &str, outer: &str) -> bool {
-        inner == outer
-            || inner
-                .strip_prefix(outer)
-                .is_some_and(|r| r.starts_with('/'))
+    /// Whether `key` is one of them or inside one.
+    fn within(&self, key: &str) -> bool {
+        let mut folders = key.match_indices('/').map(|(at, _)| &key[..at]);
+        self.keys.contains(key) || folders.any(|folder| self.keys.contains(folder))
     }
 
     fn file(&self, rel: &str) -> bool {
-        let rel = self.fold.key(rel);
-        self.keys.iter().any(|p| Self::within(&rel, p))
+        self.within(&self.fold.key(rel))
     }
 
     fn dir(&self, rel: &str) -> bool {
-        let rel = self.fold.key(rel);
-        self.keys
-            .iter()
-            .any(|p| Self::within(&rel, p) || Self::within(p, &rel))
+        let key = self.fold.key(rel);
+        self.above.contains(&*key) || self.within(&key)
     }
 }
 

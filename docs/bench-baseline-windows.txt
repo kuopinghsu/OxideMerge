@@ -1,38 +1,45 @@
-# OxideMerge compare-engine baseline: 12th Gen Intel Core i9-12900KF, windows x86_64, 24 threads, 32 GB memory, release-size, 2026-12-20.
-# OxideMerge 0.9.13 (commit 38ae08f; rustc 1.100.1; LARGE=0, RUNS=5, WARMUP=1).
+# OxideMerge compare-engine baseline: 12th Gen Intel Core i9-12900KF, windows x86_64, 24 threads, 32 GB memory, release-size, 2026-12-24.
+# OxideMerge 0.9.13 (commit 3227d14; rustc 1.100.1; LARGE=0, RUNS=5, WARMUP=1).
 # Compare: make bench BASELINE=docs/bench-baseline-windows.txt
 # That reads this file and does not rewrite it. To replace it: make bench SAVE=docs/bench-baseline-windows.txt
-text-10mb 0.0610
-text-repeated 0.0243
-text-view-10mb 0.6117
-table-10k 0.0116
-table-10k-position 0.0127
-table-100k 0.1931
-table-100k-position 0.2103
-table-cancel-1m 0.4627
-xml-tree-12k 0.1578
-xml-tree-12k-keyed 0.1705
-xml-tree-view-12k 0.5081
-xml-semantic-12k 0.1064
-merge3-10mb 0.1778
-binary-10mb 0.0102
-binary-moved-unrelated 0.0468
-binary-moved-swap 0.0131
-binary-moved-large 0.2026
-binary-moved-short-shift 0.0081
-binary-moved-wide-shift 0.0027
-binary-moved-firmware 0.0014
-image-4k 0.1261
-folder-small-files 0.3424
-sync-preview-20k 0.6553
-folder-navigation-20k 0.3723
-folder-large-files 0.0252
-folder-mixed 0.0489
-folder-stats-scan-20k 0.3151
-folder-stats-hidden-20k 0.3186
-folder-stats-visible-20k 0.3869
-folder-stats-all-20k 0.3939
-folder-stats-tabs-20k 1.5630
-folder-stats-hidden-large 0.0603
-folder-stats-visible-large 0.0804
-folder-stats-all-large 0.1818
+text-10mb 0.0598 96
+text-repeated 0.0238 66
+text-view-10mb 0.6573 138
+table-10k 0.0075 35
+table-10k-position 0.0108 36
+table-100k 0.0849 96
+table-100k-position 0.1756 102
+table-cancel-1m 0.2970 425
+xml-tree-12k 0.1532 144
+xml-tree-12k-keyed 0.1750 144
+xml-tree-view-12k 0.4901 148
+xml-semantic-12k 0.1402 138
+merge3-10mb 0.1787 151
+merge-verify-10mb 0.4937 186
+merge-verify-json-10mb 0.4959 164
+binary-10mb 0.0069 46
+binary-moved-unrelated 0.0418 47
+binary-moved-swap 0.0129 39
+binary-moved-large 0.1901 159
+binary-moved-short-shift 0.0075 35
+binary-moved-wide-shift 0.0025 30
+binary-moved-firmware 0.0011 27
+image-4k 0.0968 99
+image-view-4k 0.1793 207
+folder-small-files 0.3572 49
+sync-preview-20k 0.6507 111
+folder-navigation-20k 0.3797 59
+folder-large-files 0.0529 166
+folder-mixed 0.0528 70
+folder-merge-small 36.3636 31
+folder-merge-large 5.3486 61
+revision-full-5k 4.5199 76
+revision-changed-5k 0.5561 28
+folder-stats-scan-20k 0.3576 52
+folder-stats-hidden-20k 0.3522 53
+folder-stats-visible-20k 0.4240 66
+folder-stats-all-20k 0.4025 62
+folder-stats-tabs-20k 1.6573 146
+folder-stats-hidden-large 0.0744 268
+folder-stats-visible-large 0.0948 253
+folder-stats-all-large 0.2000 281

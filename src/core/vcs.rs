@@ -16,11 +16,13 @@
 //! its repository URL (ASCII, with the name percent-encoded). Mercurial is left on that code
 //! page, which is as far as its own Windows build can see file names.
 
+use super::revisions::Scope;
 use super::{archive, git};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+mod changed;
 mod svn_place;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,27 +387,52 @@ fn encode_at_in_path(raw: &str) -> String {
 }
 
 /// File or folder `path` as it was in revision `rev` (the default revision when `rev` is
-/// empty), in a temporary folder. Returns the temporary folder (deleted when dropped) and the
-/// copy of `path` inside it. Setting `cancel` stops the command reading it, one waiting on a
-/// server for example, and fails.
+/// empty), in a temporary folder, to compare it with. Returns the temporary folder (deleted when
+/// dropped) and the copy of `path` inside it. Setting `cancel` stops the command reading it, one
+/// waiting on a server for example, and fails.
+///
+/// With [`Scope::Changed`], the copy of a folder has only the files that are not as they are in
+/// the working copy, where the version control system can tell, and [`without_ignored`] leaves
+/// the others out of the compare.
+pub fn copy_to_compare(
+    path: &Path,
+    rev: &str,
+    scope: Scope,
+    cancel: &AtomicBool,
+) -> Result<(tempfile::TempDir, PathBuf)> {
+    let vcs = Vcs::of(path);
+    let folder = captured_as_folder(vcs, path, &[rev], cancel)?;
+    if folder && scope == Scope::Changed && path.is_dir() {
+        match changed::export(vcs, path, rev, cancel) {
+            Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => return Err(e),
+            // The whole of it does not depend on what is in the working copy. What is wrong with
+            // the revision itself is wrong with that as well.
+            Err(_) => {}
+            copied => return copied,
+        }
+    }
+    copy_revision(vcs, path, rev, folder, cancel)
+}
+
+/// [`copy_to_compare`] with every file.
+#[cfg(test)]
 pub fn copy_of(
     path: &Path,
     rev: &str,
     cancel: &AtomicBool,
 ) -> Result<(tempfile::TempDir, PathBuf)> {
-    copy_of_with(Vcs::of(path), path, rev, cancel)
+    copy_to_compare(path, rev, Scope::Full, cancel)
 }
 
-/// [`copy_of`] by the system named, for a path in working copies of more than one (a Git
-/// repository inside a Subversion checkout, say).
-pub fn copy_of_with(
-    vcs: Vcs,
-    path: &Path,
-    rev: &str,
-    cancel: &AtomicBool,
-) -> Result<(tempfile::TempDir, PathBuf)> {
-    let folder = captured_as_folder(vcs, path, &[rev], cancel)?;
-    copy_revision(vcs, path, rev, folder, cancel)
+/// How many files the copy `copy` made by [`copy_to_compare`] is without, as they are the same in
+/// the working copy; nothing for a whole one.
+pub fn unchanged_left_out(copy: &Path) -> Option<usize> {
+    changed::left_out(copy)
+}
+
+/// Whether file `rel` of the folder is one of those.
+pub fn unchanged_has(copy: &Path, rel: &Path) -> bool {
+    changed::left_out_has(copy, rel)
 }
 
 /// Whether `path` is compared as a folder with revision `rev`: the working copy when it is
@@ -982,8 +1009,8 @@ fn hg_subrepo_now(sub: &Path, cancel: &AtomicBool) -> Option<(String, bool)> {
     Some((at, edited))
 }
 
-/// What the copy `copy` of folder `path` in revision `rev` (see [`copy_of`]) is without, and which
-/// of that is known not to be the same in the folder now.
+/// What the copy `copy` of folder `path` in revision `rev` (see [`copy_to_compare`]) is without,
+/// and which of that is known not to be the same in the folder now.
 pub fn left_out(
     path: &Path,
     rev: &str,
@@ -1225,16 +1252,23 @@ fn no_working_copy<T>(path: &Path, result: Result<T>) -> Result<T> {
 /// `filter`, also leaving out what the Git working copy ignores in folder `path`, as a folder
 /// compared with a revision of it does: no revision holds build output or the like, so it
 /// would only be listed as new. The submodules the revision's copy `export` could not be
-/// filled in for (see [`git::unexported`]) are left out too, on both sides. `filter` as it is
-/// when there is nothing to leave out.
+/// filled in for (see [`git::unexported`]) are left out too, on both sides, and so are the files
+/// that it is without as they did not change (see [`copy_to_compare`]). `filter` as it is when
+/// there is nothing to leave out.
 pub fn without_ignored(
     filter: crate::core::filter::FileFilter,
     path: &Path,
     export: &Path,
     cancel: &AtomicBool,
 ) -> crate::core::filter::FileFilter {
-    use crate::core::filter::{FileFilter, Skipped};
-    let mut paths = ignored(path, cancel).unwrap_or_default();
+    use crate::core::filter::{Chosen, FileFilter, Skipped};
+    let (filter, mut paths) = match changed::shown(path, export, cancel) {
+        Some((shown, ignored)) => {
+            let shown = std::sync::Arc::new(Chosen::new(shown));
+            (FileFilter::Only(Box::new(filter), shown), ignored)
+        }
+        None => (filter, ignored(path, cancel)),
+    };
     // `unexported` already marks folders with a trailing `/` and files without, as `Skipped`
     // expects; do not add another `/` or files would be treated as directories and still shown.
     paths.extend(git::unexported(export));
@@ -1244,12 +1278,13 @@ pub fn without_ignored(
     FileFilter::Except(Box::new(filter), std::sync::Arc::new(Skipped::new(paths)))
 }
 
-/// What a Git working copy ignores in folder `path` (see [`git::ignored`]); none for another
-/// version control system, or when Git cannot say.
-pub fn ignored(path: &Path, cancel: &AtomicBool) -> Option<Vec<String>> {
+/// What a Git working copy ignores in folder `path` (see [`git::ignored`]), as far as Git can
+/// say; of another version control system, the folder that it keeps in the working copy.
+fn ignored(path: &Path, cancel: &AtomicBool) -> Vec<String> {
     match Vcs::of(path) {
-        Vcs::Git => git::ignored(path, cancel).ok(),
-        Vcs::Subversion | Vcs::Mercurial => None,
+        Vcs::Git => git::ignored(path, cancel).unwrap_or_default(),
+        Vcs::Subversion => vec![".svn/".into()],
+        Vcs::Mercurial => vec![".hg/".into()],
     }
 }
 

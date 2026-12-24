@@ -293,8 +293,8 @@ struct Cli {
     /// With --rev-left/--rev-right: compare their common ancestor with --rev-right (Git)
     #[arg(long, requires = "rev_left")]
     merge_base: bool,
-    /// With --rev-left/--rev-right or --commit: capture every file, or only the changed ones,
-    /// counting the unchanged files left out
+    /// Capture every file of a folder, or only the changed ones, counting the unchanged files
+    /// left out [default: full with --rev-left/--rev-right or --commit, changed with --rev]
     #[arg(long, value_enum, value_name = "SCOPE")]
     revision_scope: Option<ScopeArg>,
     /// With --rev-left/--rev-right or --commit: the working copy's top folder. The file or
@@ -747,8 +747,12 @@ fn capture_revisions(
     use core::revisions::{Request, Scope};
     if cli.rev_left.is_none() && cli.commit.is_none() {
         anyhow::ensure!(
-            cli.revision_scope.is_none() && cli.repo.is_none() && cli.vcs.is_none(),
-            "--revision-scope, --repo and --vcs need --rev-left/--rev-right or --commit"
+            cli.repo.is_none() && cli.vcs.is_none(),
+            "--repo and --vcs need --rev-left/--rev-right or --commit"
+        );
+        anyhow::ensure!(
+            cli.revision_scope.is_none() || cli.git_rev.is_some(),
+            "--revision-scope needs --rev, --rev-left/--rev-right or --commit"
         );
         return Ok(None);
     }
@@ -856,8 +860,21 @@ fn with_left_out(code: u8, revisions: &Option<core::revisions::Capture>) -> u8 {
 
 /// `path` as it was in revision `rev` of its Git repository, Subversion working copy or
 /// Mercurial repository, in a temporary folder that lives as long as the returned guard.
-fn git_copy(path: &std::path::Path, rev: &str) -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
-    core::vcs::copy_of(path, rev, &AtomicBool::new(false))
+/// Of a folder it is with the changed files alone, unless `scope` says otherwise.
+fn git_copy(
+    path: &std::path::Path,
+    rev: &str,
+    scope: core::revisions::Scope,
+) -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
+    core::vcs::copy_to_compare(path, rev, scope, &AtomicBool::new(false))
+}
+
+/// What of a folder `--rev` compares: what changed, unless `--revision-scope full` is given.
+fn rev_scope(cli: &Cli) -> core::revisions::Scope {
+    match cli.revision_scope {
+        Some(ScopeArg::Full) => core::revisions::Scope::Full,
+        _ => core::revisions::Scope::Changed,
+    }
 }
 
 /// Tells about the patterns of the rules that are not valid regular expressions: the compare
@@ -1008,6 +1025,7 @@ fn check_outputs(cli: &Cli, paths: &[PathBuf]) -> anyhow::Result<()> {
                     || core::git::unexported(other)
                         .iter()
                         .any(|name| core::git::left_out_has(name, rel))
+                    || core::vcs::unchanged_has(other, rel)
             };
             Ok(others.iter().any(file))
         })?;
@@ -1092,7 +1110,7 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
     let mut _git_work_temp = None;
     let mut git_desc = None;
     if let (Some(rev), [path]) = (&cli.git_rev, &cli.paths[..]) {
-        let (temp, copy) = git_copy(path, rev)?;
+        let (temp, copy) = git_copy(path, rev, rev_scope(cli))?;
         let rev = core::vcs::rev_or_default(path, rev);
         git_desc = Some(format!("{} @ {rev}", path.display()));
         let (work_temp, work) = core::vcs::working_side_of_revision(path)?;
@@ -1212,6 +1230,10 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
         let filter = match (&cli.git_rev, &cli.paths[..]) {
             (Some(rev), [work]) => {
                 let never = std::sync::atomic::AtomicBool::new(false);
+                if let Some(n) = core::vcs::unchanged_left_out(&paths[0]) {
+                    let note = i18n::trf("revisions.unchanged_omitted", &[("n", n.to_string())]);
+                    eprintln!("note: {note}");
+                }
                 let (left_out, differ) = core::vcs::left_out(work, rev, &paths[0], &never)?;
                 if !left_out.is_empty() {
                     eprintln!(
@@ -3042,6 +3064,7 @@ fn main() -> ExitCode {
         Some(OpenRequest {
             paths,
             git_rev: Some(rev.clone()),
+            whole_revision: rev_scope(&cli) == core::revisions::Scope::Full,
             rules: cli_rules.clone(),
             descriptions: vec![cli_desc(&cli, 0), cli_desc(&cli, 1)],
             read_only: vec![cli.wr],

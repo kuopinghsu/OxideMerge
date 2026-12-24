@@ -2081,6 +2081,16 @@ The revision you can enter depends on the version control system:
 
 The older version is shown read-only on the left, and the current file or folder on the right.
 
+Of a folder, only the files that changed since that revision are read from the repository and listed,
+with the files that are new or gone. The status bar says how many unchanged files were left out.
+*Refresh* looks again for what changed. Which files those are is what the version control system says
+of the working copy, so a difference that it does not count is not listed, such as line endings that Git
+converts itself, or files that a sparse checkout is without. To list every file, use
+`--revision-scope full` on the command line, or, with Git, compare two revisions with `WORKTREE` as the
+right one and *Changed files only* turned off (see <<two-revisions>>). When Subversion cannot say what
+changed, as in a folder with externals, or when more than 200 files changed, it writes the whole
+revision to the temporary folder; with externals, every file is then listed.
+
 Git, Subversion or Mercurial must be installed and on your `PATH`. Git and Mercurial read their
 revisions from the local repository. Subversion reads `BASE` of an ASCII path from the working copy.
 On Windows, that build of `svn` keeps only ASCII arguments, so for a path that is not ASCII
@@ -2103,9 +2113,8 @@ and the dialog returns. Clicking *Compare* lets Mercurial read the repository's 
 your own and the system Git configuration; the filters a repository defines in its own
 configuration are cleared, and Git LFS files come from the local LFS store, never downloaded (see
 {repo-url}/blob/main/SECURITY.md[SECURITY]). The list of recent revisions, which is read while you type, skips that
-file; skipping it needs Mercurial 5.4 or later. When you compare the top folder of a working copy,
-the `.git`, `.svn` or `.hg` folder is listed on the right only; the *Exclude Source Control* filter
-hides it. Exporting a revision's folder is refused if it would exceed 8 GiB or 500,000 files, the
+file; skipping it needs Mercurial 5.4 or later. The `.git`, `.svn` or `.hg` folder of a working copy is
+not listed. Exporting a revision's folder is refused if it would exceed 8 GiB or 500,000 files, the
 same limit that <<archives,archive extraction>> already has, so that a mistaken or very large
 revision cannot fill the disk. Git stops as soon as the copy reaches the limit; Subversion and
 Mercurial write the whole copy first, and it is then deleted.
@@ -2117,6 +2126,7 @@ On the command line, use `--rev` (or `--git-rev`, which is the same option):
 oxidemerge --rev HEAD~1 src/main.rs
 oxidemerge --rev PREV src/main.c
 oxidemerge --rev .^ docs
+oxidemerge --rev HEAD --revision-scope full .
 ----
 
 [[two-revisions]]
@@ -6332,8 +6342,8 @@ other options to the end of this table.
 |With `--rev-left`/`--rev-right`: compares their common ancestor with `--rev-right` (Git).
 
 |`--revision-scope <SCOPE>`
-|With `--rev-left`/`--rev-right` or `--commit`: keeps every file (`full`, the default) or only the
-files that differ (`changed`).
+|Of a folder, keeps every file (`full`) or only the files that differ (`changed`). The default is
+`full` with `--rev-left`/`--rev-right` or `--commit`, and `changed` with `--rev`.
 
 |`--repo <DIR>`
 |With `--rev-left`/`--rev-right` or `--commit`: the working copy's top folder; a relative path is

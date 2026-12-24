@@ -1,80 +1,116 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="700" height="680" viewBox="0 0 700 680" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="1000" viewBox="0 0 700 1000" role="img">
 <title>Median benchmark time on Windows, Linux, and macOS</title>
 <desc>Grouped bars of median seconds for each default workload that took at least 0.1 seconds on one machine. Windows is blue, Linux is vermilion, macOS is green. Exact seconds are in the table in docs/benchmarks.md.</desc>
 <rect width="100%" height="100%" fill="#ffffff"/>
-<text x="20" y="26" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600">Median time, workloads of 0.1 s or more</text>
+<text x="20" y="26" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600">Median time, workloads of 0.1 to 2 s</text>
 <rect x="20" y="40" width="14" height="12" rx="2" fill="#0072B2"/>
 <text x="40" y="51" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">Windows</text>
 <rect x="140" y="40" width="14" height="12" rx="2" fill="#D55E00"/>
 <text x="160" y="51" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">Linux</text>
 <rect x="240" y="40" width="14" height="12" rx="2" fill="#009E73"/>
 <text x="260" y="51" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">macOS</text>
-<line x1="208.0" y1="72" x2="208.0" y2="632" stroke="#ececec"/>
-<text x="208.0" y="652" text-anchor="start" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">0.0</text>
-<line x1="323.0" y1="72" x2="323.0" y2="632" stroke="#ececec"/>
-<text x="323.0" y="652" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">0.2</text>
-<line x1="438.0" y1="72" x2="438.0" y2="632" stroke="#ececec"/>
-<text x="438.0" y="652" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">0.4</text>
-<line x1="553.0" y1="72" x2="553.0" y2="632" stroke="#ececec"/>
-<text x="553.0" y="652" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">0.6</text>
-<line x1="668.0" y1="72" x2="668.0" y2="632" stroke="#ececec"/>
-<text x="668.0" y="652" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">0.8</text>
-<line x1="208" y1="632" x2="668.0" y2="632" stroke="#bdbdbd"/>
-<text x="438.0" y="670" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">seconds</text>
-<text x="20" y="96" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">sync-preview-20k</text>
-<rect x="208" y="77.0" width="376.8" height="8" rx="1" fill="#0072B2"><title>Windows sync-preview-20k: 0.6553 s</title></rect>
-<rect x="208" y="88.0" width="133.3" height="8" rx="1" fill="#D55E00"><title>Linux sync-preview-20k: 0.2318 s</title></rect>
-<rect x="208" y="99.0" width="301.8" height="8" rx="1" fill="#009E73"><title>macOS sync-preview-20k: 0.5248 s</title></rect>
+<line x1="208.0" y1="72" x2="208.0" y2="952" stroke="#ececec"/>
+<text x="208.0" y="972" text-anchor="start" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">0.0</text>
+<line x1="284.7" y1="72" x2="284.7" y2="952" stroke="#ececec"/>
+<text x="284.7" y="972" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">0.3</text>
+<line x1="361.3" y1="72" x2="361.3" y2="952" stroke="#ececec"/>
+<text x="361.3" y="972" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">0.6</text>
+<line x1="438.0" y1="72" x2="438.0" y2="952" stroke="#ececec"/>
+<text x="438.0" y="972" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">0.9</text>
+<line x1="514.7" y1="72" x2="514.7" y2="952" stroke="#ececec"/>
+<text x="514.7" y="972" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">1.2</text>
+<line x1="591.3" y1="72" x2="591.3" y2="952" stroke="#ececec"/>
+<text x="591.3" y="972" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">1.5</text>
+<line x1="668.0" y1="72" x2="668.0" y2="952" stroke="#ececec"/>
+<text x="668.0" y="972" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">1.8</text>
+<line x1="208" y1="952" x2="668.0" y2="952" stroke="#bdbdbd"/>
+<text x="438.0" y="990" text-anchor="middle" fill="#555" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">seconds</text>
+<text x="20" y="96" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">folder-stats-tabs-20k</text>
+<rect x="208" y="77.0" width="423.5" height="8" rx="1" fill="#0072B2"><title>Windows folder-stats-tabs-20k: 1.6573 s</title></rect>
+<rect x="208" y="88.0" width="78.5" height="8" rx="1" fill="#D55E00"><title>Linux folder-stats-tabs-20k: 0.3073 s</title></rect>
+<rect x="208" y="99.0" width="413.3" height="8" rx="1" fill="#009E73"><title>macOS folder-stats-tabs-20k: 1.6174 s</title></rect>
 <text x="20" y="136" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">text-view-10mb</text>
-<rect x="208" y="117.0" width="351.7" height="8" rx="1" fill="#0072B2"><title>Windows text-view-10mb: 0.6117 s</title></rect>
-<rect x="208" y="128.0" width="316.1" height="8" rx="1" fill="#D55E00"><title>Linux text-view-10mb: 0.5498 s</title></rect>
-<rect x="208" y="139.0" width="271.2" height="8" rx="1" fill="#009E73"><title>macOS text-view-10mb: 0.4716 s</title></rect>
-<text x="20" y="176" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">xml-tree-view-12k</text>
-<rect x="208" y="157.0" width="292.2" height="8" rx="1" fill="#0072B2"><title>Windows xml-tree-view-12k: 0.5081 s</title></rect>
-<rect x="208" y="168.0" width="185.7" height="8" rx="1" fill="#D55E00"><title>Linux xml-tree-view-12k: 0.3229 s</title></rect>
-<rect x="208" y="179.0" width="191.2" height="8" rx="1" fill="#009E73"><title>macOS xml-tree-view-12k: 0.3325 s</title></rect>
-<text x="20" y="216" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">table-cancel-1m</text>
-<rect x="208" y="197.0" width="266.1" height="8" rx="1" fill="#0072B2"><title>Windows table-cancel-1m: 0.4627 s</title></rect>
-<rect x="208" y="208.0" width="132.1" height="8" rx="1" fill="#D55E00"><title>Linux table-cancel-1m: 0.2298 s</title></rect>
-<rect x="208" y="219.0" width="191.3" height="8" rx="1" fill="#009E73"><title>macOS table-cancel-1m: 0.3327 s</title></rect>
-<text x="20" y="256" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">folder-navigation-20k</text>
-<rect x="208" y="237.0" width="214.1" height="8" rx="1" fill="#0072B2"><title>Windows folder-navigation-20k: 0.3723 s</title></rect>
-<rect x="208" y="248.0" width="105.8" height="8" rx="1" fill="#D55E00"><title>Linux folder-navigation-20k: 0.1840 s</title></rect>
-<rect x="208" y="259.0" width="236.6" height="8" rx="1" fill="#009E73"><title>macOS folder-navigation-20k: 0.4114 s</title></rect>
-<text x="20" y="296" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">folder-small-files</text>
-<rect x="208" y="277.0" width="196.9" height="8" rx="1" fill="#0072B2"><title>Windows folder-small-files: 0.3424 s</title></rect>
-<rect x="208" y="288.0" width="78.4" height="8" rx="1" fill="#D55E00"><title>Linux folder-small-files: 0.1363 s</title></rect>
-<rect x="208" y="299.0" width="216.7" height="8" rx="1" fill="#009E73"><title>macOS folder-small-files: 0.3768 s</title></rect>
-<text x="20" y="336" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">table-100k-position</text>
-<rect x="208" y="317.0" width="120.9" height="8" rx="1" fill="#0072B2"><title>Windows table-100k-position: 0.2103 s</title></rect>
-<rect x="208" y="328.0" width="65.7" height="8" rx="1" fill="#D55E00"><title>Linux table-100k-position: 0.1143 s</title></rect>
-<rect x="208" y="339.0" width="69.9" height="8" rx="1" fill="#009E73"><title>macOS table-100k-position: 0.1215 s</title></rect>
-<text x="20" y="376" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">binary-moved-large</text>
-<rect x="208" y="357.0" width="116.5" height="8" rx="1" fill="#0072B2"><title>Windows binary-moved-large: 0.2026 s</title></rect>
-<rect x="208" y="368.0" width="78.7" height="8" rx="1" fill="#D55E00"><title>Linux binary-moved-large: 0.1369 s</title></rect>
-<rect x="208" y="379.0" width="72.2" height="8" rx="1" fill="#009E73"><title>macOS binary-moved-large: 0.1256 s</title></rect>
-<text x="20" y="416" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">table-100k</text>
-<rect x="208" y="397.0" width="111.0" height="8" rx="1" fill="#0072B2"><title>Windows table-100k: 0.1931 s</title></rect>
-<rect x="208" y="408.0" width="56.5" height="8" rx="1" fill="#D55E00"><title>Linux table-100k: 0.0983 s</title></rect>
-<rect x="208" y="419.0" width="62.0" height="8" rx="1" fill="#009E73"><title>macOS table-100k: 0.1079 s</title></rect>
-<text x="20" y="456" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">merge3-10mb</text>
-<rect x="208" y="437.0" width="102.2" height="8" rx="1" fill="#0072B2"><title>Windows merge3-10mb: 0.1778 s</title></rect>
-<rect x="208" y="448.0" width="73.9" height="8" rx="1" fill="#D55E00"><title>Linux merge3-10mb: 0.1286 s</title></rect>
-<rect x="208" y="459.0" width="84.4" height="8" rx="1" fill="#009E73"><title>macOS merge3-10mb: 0.1467 s</title></rect>
-<text x="20" y="496" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">xml-tree-12k-keyed</text>
-<rect x="208" y="477.0" width="98.0" height="8" rx="1" fill="#0072B2"><title>Windows xml-tree-12k-keyed: 0.1705 s</title></rect>
-<rect x="208" y="488.0" width="59.0" height="8" rx="1" fill="#D55E00"><title>Linux xml-tree-12k-keyed: 0.1026 s</title></rect>
-<rect x="208" y="499.0" width="67.7" height="8" rx="1" fill="#009E73"><title>macOS xml-tree-12k-keyed: 0.1178 s</title></rect>
-<text x="20" y="536" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">xml-tree-12k</text>
-<rect x="208" y="517.0" width="90.7" height="8" rx="1" fill="#0072B2"><title>Windows xml-tree-12k: 0.1578 s</title></rect>
-<rect x="208" y="528.0" width="50.9" height="8" rx="1" fill="#D55E00"><title>Linux xml-tree-12k: 0.0885 s</title></rect>
-<rect x="208" y="539.0" width="58.0" height="8" rx="1" fill="#009E73"><title>macOS xml-tree-12k: 0.1008 s</title></rect>
-<text x="20" y="576" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">image-4k</text>
-<rect x="208" y="557.0" width="72.5" height="8" rx="1" fill="#0072B2"><title>Windows image-4k: 0.1261 s</title></rect>
-<rect x="208" y="568.0" width="47.4" height="8" rx="1" fill="#D55E00"><title>Linux image-4k: 0.0825 s</title></rect>
-<rect x="208" y="579.0" width="45.3" height="8" rx="1" fill="#009E73"><title>macOS image-4k: 0.0787 s</title></rect>
-<text x="20" y="616" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">xml-semantic-12k</text>
-<rect x="208" y="597.0" width="61.2" height="8" rx="1" fill="#0072B2"><title>Windows xml-semantic-12k: 0.1064 s</title></rect>
-<rect x="208" y="608.0" width="51.9" height="8" rx="1" fill="#D55E00"><title>Linux xml-semantic-12k: 0.0902 s</title></rect>
-<rect x="208" y="619.0" width="60.4" height="8" rx="1" fill="#009E73"><title>macOS xml-semantic-12k: 0.1051 s</title></rect>
+<rect x="208" y="117.0" width="168.0" height="8" rx="1" fill="#0072B2"><title>Windows text-view-10mb: 0.6573 s</title></rect>
+<rect x="208" y="128.0" width="134.0" height="8" rx="1" fill="#D55E00"><title>Linux text-view-10mb: 0.5243 s</title></rect>
+<rect x="208" y="139.0" width="130.5" height="8" rx="1" fill="#009E73"><title>macOS text-view-10mb: 0.5105 s</title></rect>
+<text x="20" y="176" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">sync-preview-20k</text>
+<rect x="208" y="157.0" width="166.3" height="8" rx="1" fill="#0072B2"><title>Windows sync-preview-20k: 0.6507 s</title></rect>
+<rect x="208" y="168.0" width="42.3" height="8" rx="1" fill="#D55E00"><title>Linux sync-preview-20k: 0.1654 s</title></rect>
+<rect x="208" y="179.0" width="126.8" height="8" rx="1" fill="#009E73"><title>macOS sync-preview-20k: 0.4961 s</title></rect>
+<text x="20" y="216" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">revision-changed-5k</text>
+<rect x="208" y="197.0" width="142.1" height="8" rx="1" fill="#0072B2"><title>Windows revision-changed-5k: 0.5561 s</title></rect>
+<rect x="208" y="208.0" width="10.4" height="8" rx="1" fill="#D55E00"><title>Linux revision-changed-5k: 0.0408 s</title></rect>
+<rect x="208" y="219.0" width="50.2" height="8" rx="1" fill="#009E73"><title>macOS revision-changed-5k: 0.1964 s</title></rect>
+<text x="20" y="256" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">merge-verify-json-10mb</text>
+<rect x="208" y="237.0" width="126.7" height="8" rx="1" fill="#0072B2"><title>Windows merge-verify-json-10mb: 0.4959 s</title></rect>
+<rect x="208" y="248.0" width="33.3" height="8" rx="1" fill="#D55E00"><title>Linux merge-verify-json-10mb: 0.1304 s</title></rect>
+<rect x="208" y="259.0" width="30.2" height="8" rx="1" fill="#009E73"><title>macOS merge-verify-json-10mb: 0.1183 s</title></rect>
+<text x="20" y="296" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">merge-verify-10mb</text>
+<rect x="208" y="277.0" width="126.2" height="8" rx="1" fill="#0072B2"><title>Windows merge-verify-10mb: 0.4937 s</title></rect>
+<rect x="208" y="288.0" width="44.8" height="8" rx="1" fill="#D55E00"><title>Linux merge-verify-10mb: 0.1752 s</title></rect>
+<rect x="208" y="299.0" width="44.2" height="8" rx="1" fill="#009E73"><title>macOS merge-verify-10mb: 0.1731 s</title></rect>
+<text x="20" y="336" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">xml-tree-view-12k</text>
+<rect x="208" y="317.0" width="125.2" height="8" rx="1" fill="#0072B2"><title>Windows xml-tree-view-12k: 0.4901 s</title></rect>
+<rect x="208" y="328.0" width="85.7" height="8" rx="1" fill="#D55E00"><title>Linux xml-tree-view-12k: 0.3355 s</title></rect>
+<rect x="208" y="339.0" width="89.7" height="8" rx="1" fill="#009E73"><title>macOS xml-tree-view-12k: 0.3509 s</title></rect>
+<text x="20" y="376" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">folder-stats-visible-20k</text>
+<rect x="208" y="357.0" width="108.4" height="8" rx="1" fill="#0072B2"><title>Windows folder-stats-visible-20k: 0.4240 s</title></rect>
+<rect x="208" y="368.0" width="33.9" height="8" rx="1" fill="#D55E00"><title>Linux folder-stats-visible-20k: 0.1325 s</title></rect>
+<rect x="208" y="379.0" width="100.9" height="8" rx="1" fill="#009E73"><title>macOS folder-stats-visible-20k: 0.3950 s</title></rect>
+<text x="20" y="416" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">folder-stats-all-20k</text>
+<rect x="208" y="397.0" width="102.9" height="8" rx="1" fill="#0072B2"><title>Windows folder-stats-all-20k: 0.4025 s</title></rect>
+<rect x="208" y="408.0" width="32.6" height="8" rx="1" fill="#D55E00"><title>Linux folder-stats-all-20k: 0.1275 s</title></rect>
+<rect x="208" y="419.0" width="99.3" height="8" rx="1" fill="#009E73"><title>macOS folder-stats-all-20k: 0.3886 s</title></rect>
+<text x="20" y="456" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">folder-navigation-20k</text>
+<rect x="208" y="437.0" width="97.0" height="8" rx="1" fill="#0072B2"><title>Windows folder-navigation-20k: 0.3797 s</title></rect>
+<rect x="208" y="448.0" width="32.8" height="8" rx="1" fill="#D55E00"><title>Linux folder-navigation-20k: 0.1284 s</title></rect>
+<rect x="208" y="459.0" width="99.1" height="8" rx="1" fill="#009E73"><title>macOS folder-navigation-20k: 0.3877 s</title></rect>
+<text x="20" y="496" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">folder-stats-hidden-20k</text>
+<rect x="208" y="477.0" width="90.0" height="8" rx="1" fill="#0072B2"><title>Windows folder-stats-hidden-20k: 0.3522 s</title></rect>
+<rect x="208" y="488.0" width="26.8" height="8" rx="1" fill="#D55E00"><title>Linux folder-stats-hidden-20k: 0.1048 s</title></rect>
+<rect x="208" y="499.0" width="94.6" height="8" rx="1" fill="#009E73"><title>macOS folder-stats-hidden-20k: 0.3701 s</title></rect>
+<text x="20" y="536" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">folder-small-files</text>
+<rect x="208" y="517.0" width="91.3" height="8" rx="1" fill="#0072B2"><title>Windows folder-small-files: 0.3572 s</title></rect>
+<rect x="208" y="528.0" width="25.5" height="8" rx="1" fill="#D55E00"><title>Linux folder-small-files: 0.0997 s</title></rect>
+<rect x="208" y="539.0" width="92.2" height="8" rx="1" fill="#009E73"><title>macOS folder-small-files: 0.3609 s</title></rect>
+<text x="20" y="576" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">folder-stats-scan-20k</text>
+<rect x="208" y="557.0" width="91.4" height="8" rx="1" fill="#0072B2"><title>Windows folder-stats-scan-20k: 0.3576 s</title></rect>
+<rect x="208" y="568.0" width="25.6" height="8" rx="1" fill="#D55E00"><title>Linux folder-stats-scan-20k: 0.1001 s</title></rect>
+<rect x="208" y="579.0" width="91.9" height="8" rx="1" fill="#009E73"><title>macOS folder-stats-scan-20k: 0.3595 s</title></rect>
+<text x="20" y="616" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">table-cancel-1m</text>
+<rect x="208" y="597.0" width="75.9" height="8" rx="1" fill="#0072B2"><title>Windows table-cancel-1m: 0.2970 s</title></rect>
+<rect x="208" y="608.0" width="49.2" height="8" rx="1" fill="#D55E00"><title>Linux table-cancel-1m: 0.1926 s</title></rect>
+<rect x="208" y="619.0" width="79.0" height="8" rx="1" fill="#009E73"><title>macOS table-cancel-1m: 0.3093 s</title></rect>
+<text x="20" y="656" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">folder-stats-all-large</text>
+<rect x="208" y="637.0" width="51.1" height="8" rx="1" fill="#0072B2"><title>Windows folder-stats-all-large: 0.2000 s</title></rect>
+<rect x="208" y="648.0" width="21.9" height="8" rx="1" fill="#D55E00"><title>Linux folder-stats-all-large: 0.0858 s</title></rect>
+<rect x="208" y="659.0" width="23.2" height="8" rx="1" fill="#009E73"><title>macOS folder-stats-all-large: 0.0906 s</title></rect>
+<text x="20" y="696" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">binary-moved-large</text>
+<rect x="208" y="677.0" width="48.6" height="8" rx="1" fill="#0072B2"><title>Windows binary-moved-large: 0.1901 s</title></rect>
+<rect x="208" y="688.0" width="32.4" height="8" rx="1" fill="#D55E00"><title>Linux binary-moved-large: 0.1267 s</title></rect>
+<rect x="208" y="699.0" width="32.9" height="8" rx="1" fill="#009E73"><title>macOS binary-moved-large: 0.1289 s</title></rect>
+<text x="20" y="736" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">image-view-4k</text>
+<rect x="208" y="717.0" width="45.8" height="8" rx="1" fill="#0072B2"><title>Windows image-view-4k: 0.1793 s</title></rect>
+<rect x="208" y="728.0" width="36.6" height="8" rx="1" fill="#D55E00"><title>Linux image-view-4k: 0.1434 s</title></rect>
+<rect x="208" y="739.0" width="29.8" height="8" rx="1" fill="#009E73"><title>macOS image-view-4k: 0.1167 s</title></rect>
+<text x="20" y="776" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">merge3-10mb</text>
+<rect x="208" y="757.0" width="45.7" height="8" rx="1" fill="#0072B2"><title>Windows merge3-10mb: 0.1787 s</title></rect>
+<rect x="208" y="768.0" width="30.9" height="8" rx="1" fill="#D55E00"><title>Linux merge3-10mb: 0.1209 s</title></rect>
+<rect x="208" y="779.0" width="37.8" height="8" rx="1" fill="#009E73"><title>macOS merge3-10mb: 0.1479 s</title></rect>
+<text x="20" y="816" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">table-100k-position</text>
+<rect x="208" y="797.0" width="44.9" height="8" rx="1" fill="#0072B2"><title>Windows table-100k-position: 0.1756 s</title></rect>
+<rect x="208" y="808.0" width="29.3" height="8" rx="1" fill="#D55E00"><title>Linux table-100k-position: 0.1146 s</title></rect>
+<rect x="208" y="819.0" width="30.6" height="8" rx="1" fill="#009E73"><title>macOS table-100k-position: 0.1196 s</title></rect>
+<text x="20" y="856" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">xml-tree-12k-keyed</text>
+<rect x="208" y="837.0" width="44.7" height="8" rx="1" fill="#0072B2"><title>Windows xml-tree-12k-keyed: 0.1750 s</title></rect>
+<rect x="208" y="848.0" width="31.4" height="8" rx="1" fill="#D55E00"><title>Linux xml-tree-12k-keyed: 0.1228 s</title></rect>
+<rect x="208" y="859.0" width="34.0" height="8" rx="1" fill="#009E73"><title>macOS xml-tree-12k-keyed: 0.1330 s</title></rect>
+<text x="20" y="896" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">xml-tree-12k</text>
+<rect x="208" y="877.0" width="39.2" height="8" rx="1" fill="#0072B2"><title>Windows xml-tree-12k: 0.1532 s</title></rect>
+<rect x="208" y="888.0" width="27.6" height="8" rx="1" fill="#D55E00"><title>Linux xml-tree-12k: 0.1080 s</title></rect>
+<rect x="208" y="899.0" width="28.5" height="8" rx="1" fill="#009E73"><title>macOS xml-tree-12k: 0.1114 s</title></rect>
+<text x="20" y="936" fill="#1a1a1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">xml-semantic-12k</text>
+<rect x="208" y="917.0" width="35.8" height="8" rx="1" fill="#0072B2"><title>Windows xml-semantic-12k: 0.1402 s</title></rect>
+<rect x="208" y="928.0" width="21.3" height="8" rx="1" fill="#D55E00"><title>Linux xml-semantic-12k: 0.0835 s</title></rect>
+<rect x="208" y="939.0" width="26.2" height="8" rx="1" fill="#009E73"><title>macOS xml-semantic-12k: 0.1027 s</title></rect>
 </svg>

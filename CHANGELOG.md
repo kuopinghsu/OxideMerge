@@ -97,7 +97,7 @@ release on GitHub uses its section of this file as the release notes.
   merge commit, an empty side for a root commit), `--merge-base` compares the common ancestor of
   two branches with one of them, and `--revision-scope changed` keeps only the files that differ
   and counts the rest (Git copies only those files when both sides are commits). With Git both sides are resolved to commits first and labeled with them; both
-  are read-only. `--rev` is unchanged. Recent comparisons remember such a compare as the path and
+  are read-only. Recent comparisons remember such a compare as the path and
   its two revisions, shown as `repo  v1 ↔ v2`, and capture them again when opened, rather than
   listing the temporary copies; choosing one whose tab is still open goes to that tab. With Git a
   side may be `INDEX` (what is staged) or `WORKTREE` (the working tree, untracked files counted),
@@ -196,6 +196,14 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Changed
 
+- **A folder is compared with a revision by its changed files.** `--rev` and *Compare with revision* read
+  only the files from Git, Subversion or Mercurial that changed since that revision, list those with the
+  new and the deleted ones, and say how many unchanged files were left out. The whole revision was written
+  to a temporary folder and compared, however little had changed. With 20,000 files and one of them
+  changed, that takes 0.14 s instead of 1.6 s with Git, 0.64 s instead of 4.5 s with Mercurial and
+  0.29 s instead of 4.8 s with Subversion. `--revision-scope full` lists every file as before. What the
+  version control system does not count as a change, such as line endings that Git converts, is no longer
+  listed. The `.svn` or `.hg` folder of the working copy is not listed as new either, as `.git` was not.
 - **A merge no longer replaces its base by default.** The first save of a three-way merge opened in the
   window asks for a file for the result and leaves the base as it is. It saved over the base file, after
   asking. *Options → General → Save three-way merges over the base file* brings that back. Merges started
@@ -443,6 +451,8 @@ release on GitHub uses its section of this file as the release notes.
 - An image that is taller or wider than the graphics card can take, such as a picture of a whole web page,
   no longer ends OxideMerge when it is opened. It is drawn from smaller pieces, as are all images with a
   side of more than 4,096 pixels.
+- *Open all in tabs* leaves the folder comparison in front also when an archive or a large file opens a moment
+  later. Its tab came to the front, so a click meant for the folder comparison could go to the archive's.
 - `--report` and `--patch` never replace a compared file, a file that both compared folders have, or each
   other's file. A mistyped name wrote the report over one of the compared files.
 - A Git release baseline (`git:REV:PATH`) whose folder is not in the revision is refused. It was read as

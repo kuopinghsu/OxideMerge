@@ -3609,6 +3609,14 @@ impl FolderView {
                             &[("names", left_out.join(", "))],
                         );
                     }
+                    if let Some(n) = crate::core::vcs::unchanged_left_out(&self.roots[0]) {
+                        if !self.status.is_empty() {
+                            self.status.push_str("  ");
+                        }
+                        let n = ("n", n.to_string());
+                        self.status
+                            .push_str(&trf("revisions.unchanged_omitted", &[n]));
+                    }
                 }
                 if let Some(skipped) = self.archive_entries_skipped() {
                     if !self.status.is_empty() {
@@ -10256,6 +10264,26 @@ mod tests {
         }
     }
 
+    /// Requests `rows` and waits until their first batch runs, which its abort flag is given of:
+    /// the tests running beside this one share the workers, and may hold every one of them.
+    fn start_request(
+        v: &mut FolderView,
+        rows: impl IntoIterator<Item = usize>,
+        ctx: &egui::Context,
+    ) -> Arc<AtomicBool> {
+        v.request_statistics(rows, ctx);
+        let started = Instant::now();
+        while v.statistics_job.is_none() {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "no worker came free"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            v.pump_statistics(ctx);
+        }
+        v.statistics_job.as_ref().unwrap().abort.clone()
+    }
+
     #[test]
     fn folder_statistics_explicit_requests_queue_rather_than_refuse() {
         let ctx = egui::Context::default();
@@ -10263,7 +10291,7 @@ mod tests {
         let rows = v.statistics_candidates();
         assert_eq!(rows.len(), 40);
         assert!(v.items.iter().all(|it| it.change_stats.is_none()));
-        v.request_statistics(rows[..10].to_vec(), &ctx);
+        start_request(&mut v, rows[..10].to_vec(), &ctx);
         assert!(v.statistics_job.as_ref().is_some_and(|job| job.manual));
         // Asked again while the first batch runs: queued once, never refused or doubled.
         v.request_statistics(rows.clone(), &ctx);
@@ -10284,7 +10312,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (_dir, mut v) = statistics_view(40, StatisticsPolicy::Visible);
         let rows = v.statistics_candidates();
-        v.request_statistics(rows, &ctx);
+        start_request(&mut v, rows, &ctx);
         v.cancel_statistics_request();
         assert!(v.statistics_paused);
         assert!(v.statistics_request_progress().is_none());
@@ -10309,9 +10337,17 @@ mod tests {
         );
         v.resume_statistics();
         assert!(v.statistics_state().is_none());
-        assert!(v
+        let started = Instant::now();
+        while v
             .start_statistics(v.statistics_candidates(), false, &ctx)
-            .is_some());
+            .is_none()
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "automatic work resumed"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
         finish_statistics(&mut v, &ctx);
     }
 
@@ -10320,7 +10356,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (_dir, mut v) = statistics_view(40, StatisticsPolicy::Manual);
         let rows = v.statistics_candidates();
-        v.request_statistics(rows.clone(), &ctx);
+        start_request(&mut v, rows.clone(), &ctx);
         v.cancel_statistics_request();
         // Asked again before the canceled batch is collected: its rows are not taken as
         // already measured, and its late completion does not count toward this request.
@@ -10428,7 +10464,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (_dir, mut v) = statistics_view(4, StatisticsPolicy::Manual);
         let rows = v.statistics_candidates();
-        v.request_statistics(rows, &ctx);
+        start_request(&mut v, rows, &ctx);
         // As a new comparison or file operation does, before the batch is collected.
         v.invalidate_statistics();
         while v
@@ -10550,8 +10586,8 @@ mod tests {
         let ctx = egui::Context::default();
         // Closing the tab mid-request stops its worker at the next file.
         let (_dir, mut v) = statistics_view(40, StatisticsPolicy::Manual);
-        v.request_statistics(v.statistics_candidates(), &ctx);
-        let abort = v.statistics_job.as_ref().unwrap().abort.clone();
+        let rows = v.statistics_candidates();
+        let abort = start_request(&mut v, rows, &ctx);
         drop(v);
         assert!(abort.load(Ordering::Relaxed));
 
@@ -10562,9 +10598,9 @@ mod tests {
             ..Config::default()
         };
         cfg.folder_columns.statistics_policy = StatisticsPolicy::Manual;
-        v.request_statistics(v.statistics_candidates(), &ctx);
+        let rows = v.statistics_candidates();
+        let abort = start_request(&mut v, rows, &ctx);
         let generation = v.statistics_generation;
-        let abort = v.statistics_job.as_ref().unwrap().abort.clone();
         let first = v.items.iter().position(|it| it.name == "000.txt").unwrap();
         v.selected = BTreeSet::from([first]);
         v.request_op_copy(0, 1, &cfg);
@@ -10587,9 +10623,9 @@ mod tests {
         // A refresh while a batch runs: the batch is dropped, the new listing starts unmeasured
         // and the request can be made again.
         let (_dir, mut v) = statistics_view(40, StatisticsPolicy::Manual);
-        v.request_statistics(v.statistics_candidates(), &ctx);
+        let rows = v.statistics_candidates();
+        let abort = start_request(&mut v, rows, &ctx);
         let generation = v.statistics_generation;
-        let abort = v.statistics_job.as_ref().unwrap().abort.clone();
         v.start_compare();
         assert!(abort.load(Ordering::Relaxed));
         assert_ne!(v.statistics_generation, generation);

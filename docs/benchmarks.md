@@ -7,8 +7,8 @@ OxideMerge with another program.
 
 | Section | What it has | Measured |
 | --- | --- | --- |
-| [Comparison](#comparison) | Time of the default workloads on three machines | Windows 2026-12-20, Linux and macOS 2026-12-13 |
-| [Time and memory on one machine](#time-and-memory-on-one-machine) | The same workloads with processor time and peak memory | macOS 2026-12-21 |
+| [Comparison](#comparison) | Time of the default workloads on three machines | 2026-12-24 |
+| [Time and memory on one machine](#time-and-memory-on-one-machine) | The same workloads with processor time and peak memory | macOS 2026-12-24 |
 | [Large text files](#large-text-files) | 100 MB to 1 GB: load, compare, first frame, scrolling, cancelling, memory | macOS 2026-12-21 |
 | [Files compared in parts](#files-compared-in-parts) | Text of 1 GB and binary files of 4 GB without loading them; large tables, images and folders | macOS, another machine, 2026-12-22 and 23, and two virtual machines on it |
 | [Merges, revisions and verification](#merges-revisions-and-verification) | The merge journal, revision captures, the checks of a merge result; what they keep on disk | macOS 2026-12-21 |
@@ -44,56 +44,79 @@ start nor the graphics card, the display or a file dialog. The start is measured
 
 ## Machines
 
-The three saved files are the default compare-engine runs (`LARGE=0`), and record times only:
+The three saved files are the default compare-engine runs (`LARGE=0`):
 [Windows](bench-baseline-windows.txt), [Linux](bench-baseline-linux.txt) and
-[macOS](bench-baseline-macos.txt). They stay as they were saved; the sections after the comparison
-say where a newer run differs.
+[macOS](bench-baseline-macos.txt). They also hold the peak memory of each workload, in MB. They stay
+as they were saved; the sections after the comparison say where another run differs.
 
 | | Windows | Linux | macOS |
 | --- | --- | --- | --- |
-| Machine | 12th Gen Intel Core i9-12900KF, 24 threads, 32 GB | aarch64, CPU model unrecorded, 12 threads, 11 GB | Apple M5 Max, 18 threads, 64 GB |
-| When | 2026-12-20 | 2026-12-13 | 2026-12-13 |
-| Build | OxideMerge 0.9.13 at `38ae08f`; rustc 1.100.1 | OxideMerge 0.9.13 at `7b12d7d`; rustc 1.100.1 | OxideMerge 0.9.13 at `033779b` with uncommitted changes; rustc 1.100.1 |
-| Drive and system version | Not recorded | Not recorded | Not recorded |
+| Machine | 12th Gen Intel Core i9-12900KF, 24 threads, 32 GB | VMPal virtual machine on the macOS machine, aarch64, 12 threads, 15 GB | Apple M5 Max, 18 threads, 64 GB |
+| When | 2026-12-24 | 2026-12-24 | 2026-12-24 |
+| Build | OxideMerge 0.9.13 at `3227d14`; rustc 1.100.1 | OxideMerge 0.9.13 at `7343b29` with a change to the benchmark; rustc 1.100.1 | As on Linux |
+| Drive and system version | Not recorded | ext4 on a virtual drive; Ubuntu 26.04.1 LTS, kernel 7.0.0-48 | APFS on the internal solid-state drive; macOS 27.3.1 |
 
-These are three different machines at three different commits, a week apart, so a difference
-between two columns is not one between operating systems. Compare a later run with the file from
-the same machine. On the Windows machine, runs of unchanged code vary from one saved run to the
-next: text-10mb was 0.0586 s on 2026-12-13, then 0.0781 s at `69f8ba9` and 0.0610 s at `38ae08f`,
-both on 2026-12-20. The chart and table below put the three saved runs next to each other.
+Linux and macOS ran the same code on the same processor, one after the other: the virtual machine
+was off while macOS was measured. macOS was on mains power with desktop programs open; nobody was
+signed in to the Linux desktop. The change to the benchmark is described under
+[Comparison](#comparison); the Windows run is from before it. `3227d14` differs from `7343b29` only in
+the code that draws SVG images, which no workload uses. Windows is another machine, so a difference
+between its column and the others is not one between operating systems. Compare a later run with the
+file from the same machine. On the Windows machine, runs of unchanged code vary from one saved run to
+the next: text-10mb was 0.0586 s on 2026-12-13, then 0.0781 s at `69f8ba9` and 0.0610 s at `38ae08f`,
+both on 2026-12-20, and 0.0598 s now. The chart and table below put the three saved runs next to each
+other.
+
+The Linux and macOS files of 2026-12-13 are [in the repository at `7343b29`](https://github.com/kuopinghsu/OxideMerge/tree/7343b29/docs).
+That Linux file is from a machine whose processor was not recorded, so it cannot be set against the
+new one.
 
 ## Comparison
 
-![Grouped bars of median seconds for workloads of 0.1 s or more, Windows in blue, Linux in vermilion, macOS in green](images/bench-baseline-comparison.svg)
+![Grouped bars of median seconds for workloads of 0.1 to 2 s, Windows in blue, Linux in vermilion, macOS in green](images/bench-baseline-comparison.svg)
 
-The chart is every workload of all three files that took at least 0.1 s on one machine, longest
-first. Shorter workloads are in the table, on the same scale they would be a sliver. The table is
-every line in the three files, in file order. The eight folder-stats workloads are newer than the
-Linux and macOS files, so only Windows has them. *Slowest / fastest* divides the slower median by
-the faster one. The time gate below ignores a workload that was under 50 ms in the baseline, so a
-large ratio on a few-millisecond row is outside that check.
+The chart is every workload that took from 0.1 s to 2 s on the slowest machine, longest first. Shorter
+workloads are in the table, on the same scale they would be a sliver; so are the three that took
+longer, folder-merge-small, folder-merge-large and revision-full-5k, beside which the others would be.
+The table is every line in the three files, in file order. *Slowest / fastest* divides the slowest
+median by the fastest one. The time gate below ignores a workload that was under 50 ms in the baseline,
+so a large ratio on a few-millisecond row is outside that check.
 
-On binary and image workloads, the M5 Max run is fastest, tied with Linux on binary-moved-firmware,
-and the i9-12900KF run is the slowest. On the text, table, XML, and merge workloads Linux is
-fastest, except text-repeated, text-view-10mb, and table-10k-position, where macOS is fastest.
-Windows is the slowest on every one of those workloads. Among workloads of 0.1 s or more, the widest
-gaps are sync-preview-20k (0.2318 s on Linux, 0.6553 s on Windows) and folder-small-files (0.1363 s
-on Linux, 0.3768 s on macOS).
+**Four Windows rows include a wait of up to 50 ms that is not the comparison's:** folder-small-files,
+folder-large-files, folder-mixed and folder-stats-scan-20k. The thread that takes the results, as the
+folder view does, looked every 50 ms, and the time measured went on until it noticed the end. The
+benchmark no longer waits for that, and the Linux and macOS files are from after the change. With the
+wait, a run earlier the same day took 0.057 s for folder-large-files on macOS and 0.060 s on Linux;
+without it, 0.008 s and 0.006 s, with the same processor time. Do not set these four Windows rows
+against the others, nor against a later run.
 
-sync-preview-20k, folder-small-files, and folder-navigation-20k are fastest on Linux.
-sync-preview-20k is 0.2318 s there, 0.5248 s on macOS, and 0.6553 s on Windows.
-folder-small-files and folder-navigation-20k are slowest on macOS (0.3768 s and 0.4114 s).
-folder-large-files, twenty 8 MB files, is fastest on macOS (0.0077 s). folder-mixed is fastest
-on Windows (0.0489 s).
+On the text, table and XML workloads and merge3-10mb Linux is fastest, except text-view-10mb, where macOS
+is, and table-10k (a tie). macOS is fastest on both image workloads, on the two merge-verify ones, and on
+the binary ones except binary-moved-large (Linux) and binary-10mb (a tie). Windows is the slowest on all
+of these but table-cancel-1m, where macOS is.
 
-Those folder workloads are mostly file system calls, about 400,000 for the two trees of 20,000
-files, and Linux makes them far more cheaply. On the macOS machine on 2026-12-20, a Linux
-virtual machine given 4 of its cores scanned folder-small-files in 0.07 s, with 0.14 s of kernel
+table-100k was not steady in the Linux run: its five runs went from 0.103 s down to 0.061 s, one after the
+other. Repeated on its own afterwards, it took 0.057 s (0.057–0.058). The file and the table keep the full
+run's 0.0704 s.
+
+Every folder workload that only reads is fastest on Linux. For those of 20,000 files the slowest system
+takes 3.0 to 5.4 times as long. sync-preview-20k is 0.1654 s on Linux, 0.4961 s on macOS, and 0.6507 s on
+Windows; folder-stats-tabs-20k is 0.3073 s, 1.6174 s and 1.6573 s.
+
+The two workloads that write and flush files, folder-merge-small and folder-merge-large, took longer in
+the virtual machine than on macOS: 8.0175 s against 4.3244 s, and 1.0263 s against 0.8618 s. On Linux the
+five runs of folder-merge-small took 6.912 s to 8.297 s. The Windows machine took far longer for them,
+36.3636 s and 5.3486 s, and for the revision captures, which start Git and write the files of both revisions:
+revision-full-5k is 4.5199 s there, against 0.2814 s on Linux and 1.2879 s on macOS.
+
+The workloads of 20,000 files are mostly file system calls, about 400,000 for the two trees of 20,000
+files, and Linux makes them far more cheaply. On the macOS machine on 2026-12-20, the Linux
+virtual machine, then given 4 cores, scanned folder-small-files in 0.07 s, with 0.14 s of kernel
 time. macOS itself took 0.42–0.46 s and 2.9 s of kernel time, spread over nearly eight cores.
 sync-preview-20k is that scan, then a plan that reads the metadata of all 40,000 paths again,
 so it follows the scan.
 
-Since those files were saved, the plan itself has become faster. It keeps what it read by each
+All three files were saved after the plan itself became faster, at `38ae08f`. It keeps what it read by each
 path's bytes, where `Path` hashes and compares one component at a time, and on Linux it lists
 the names of every folder ahead, in parallel, instead of one folder at a time while it checks
 spellings. Alternating eight rounds with `69f8ba9` on the same inputs, `--release` builds, the
@@ -105,9 +128,8 @@ same day:
 | macOS, Apple M5 Max | 150–158 ms | 124–130 ms |
 
 The whole workload went from about 0.158 s to 0.120 s in the Linux machine, and from 0.53 s to
-0.505 s on macOS. The Windows file above was saved at `38ae08f`, after the change: its
-sync-preview-20k is 0.6553 s, against 0.6296 s at `69f8ba9`. In those two runs
-folder-small-files, a scan the change does not touch, went from 0.2888 s to 0.3424 s, so one
+0.505 s on macOS. On Windows, sync-preview-20k was 0.6553 s at `38ae08f`, against 0.6296 s at `69f8ba9`.
+In those two runs folder-small-files, a scan the change does not touch, went from 0.2888 s to 0.3424 s, so one
 saved run on each side does not separate the plan from the machine's variation.
 
 text-view-10mb sleeps 250 ms after the frames to sample idle CPU, on every machine. That sleep
@@ -115,94 +137,115 @@ is part of the median.
 
 | Workload | Windows (s) | Linux (s) | macOS (s) | Fastest | Slowest / fastest |
 | --- | ---: | ---: | ---: | --- | ---: |
-| text-10mb | 0.0610 | 0.0414 | 0.0475 | Linux | 1.47 |
-| text-repeated | 0.0243 | 0.0167 | 0.0162 | macOS | 1.50 |
-| text-view-10mb | 0.6117 | 0.5498 | 0.4716 | macOS | 1.30 |
-| table-10k | 0.0116 | 0.0072 | 0.0075 | Linux | 1.61 |
-| table-10k-position | 0.0127 | 0.0081 | 0.0079 | macOS | 1.61 |
-| table-100k | 0.1931 | 0.0983 | 0.1079 | Linux | 1.96 |
-| table-100k-position | 0.2103 | 0.1143 | 0.1215 | Linux | 1.84 |
-| table-cancel-1m | 0.4627 | 0.2298 | 0.3327 | Linux | 2.01 |
-| xml-tree-12k | 0.1578 | 0.0885 | 0.1008 | Linux | 1.78 |
-| xml-tree-12k-keyed | 0.1705 | 0.1026 | 0.1178 | Linux | 1.66 |
-| xml-tree-view-12k | 0.5081 | 0.3229 | 0.3325 | Linux | 1.57 |
-| xml-semantic-12k | 0.1064 | 0.0902 | 0.1051 | Linux | 1.18 |
-| merge3-10mb | 0.1778 | 0.1286 | 0.1467 | Linux | 1.38 |
-| binary-10mb | 0.0102 | 0.0026 | 0.0021 | macOS | 4.86 |
-| binary-moved-unrelated | 0.0468 | 0.0336 | 0.0289 | macOS | 1.62 |
-| binary-moved-swap | 0.0131 | 0.0102 | 0.0085 | macOS | 1.54 |
-| binary-moved-large | 0.2026 | 0.1369 | 0.1256 | macOS | 1.61 |
-| binary-moved-short-shift | 0.0081 | 0.0055 | 0.0047 | macOS | 1.72 |
-| binary-moved-wide-shift | 0.0027 | 0.0017 | 0.0016 | macOS | 1.69 |
-| binary-moved-firmware | 0.0014 | 0.0008 | 0.0008 | Linux, macOS | 1.75 |
-| image-4k | 0.1261 | 0.0825 | 0.0787 | macOS | 1.60 |
-| folder-small-files | 0.3424 | 0.1363 | 0.3768 | Linux | 2.76 |
-| sync-preview-20k | 0.6553 | 0.2318 | 0.5248 | Linux | 2.83 |
-| folder-navigation-20k | 0.3723 | 0.1840 | 0.4114 | Linux | 2.24 |
-| folder-large-files | 0.0252 | 0.0095 | 0.0077 | macOS | 3.27 |
-| folder-mixed | 0.0489 | 0.0594 | 0.0683 | Windows | 1.40 |
-| folder-stats-scan-20k | 0.3151 | — | — | — | — |
-| folder-stats-hidden-20k | 0.3186 | — | — | — | — |
-| folder-stats-visible-20k | 0.3869 | — | — | — | — |
-| folder-stats-all-20k | 0.3939 | — | — | — | — |
-| folder-stats-tabs-20k | 1.5630 | — | — | — | — |
-| folder-stats-hidden-large | 0.0603 | — | — | — | — |
-| folder-stats-visible-large | 0.0804 | — | — | — | — |
-| folder-stats-all-large | 0.1818 | — | — | — | — |
+| text-10mb | 0.0598 | 0.0393 | 0.0492 | Linux | 1.52 |
+| text-repeated | 0.0238 | 0.0155 | 0.0179 | Linux | 1.54 |
+| text-view-10mb | 0.6573 | 0.5243 | 0.5105 | macOS | 1.29 |
+| table-10k | 0.0075 | 0.0057 | 0.0057 | Linux, macOS | 1.32 |
+| table-10k-position | 0.0108 | 0.0071 | 0.0075 | Linux | 1.52 |
+| table-100k | 0.0849 | 0.0704 | 0.0715 | Linux | 1.21 |
+| table-100k-position | 0.1756 | 0.1146 | 0.1196 | Linux | 1.53 |
+| table-cancel-1m | 0.2970 | 0.1926 | 0.3093 | Linux | 1.61 |
+| xml-tree-12k | 0.1532 | 0.1080 | 0.1114 | Linux | 1.42 |
+| xml-tree-12k-keyed | 0.1750 | 0.1228 | 0.1330 | Linux | 1.43 |
+| xml-tree-view-12k | 0.4901 | 0.3355 | 0.3509 | Linux | 1.46 |
+| xml-semantic-12k | 0.1402 | 0.0835 | 0.1027 | Linux | 1.68 |
+| merge3-10mb | 0.1787 | 0.1209 | 0.1479 | Linux | 1.48 |
+| merge-verify-10mb | 0.4937 | 0.1752 | 0.1731 | macOS | 2.85 |
+| merge-verify-json-10mb | 0.4959 | 0.1304 | 0.1183 | macOS | 4.19 |
+| binary-10mb | 0.0069 | 0.0019 | 0.0019 | Linux, macOS | 3.63 |
+| binary-moved-unrelated | 0.0418 | 0.0320 | 0.0303 | macOS | 1.38 |
+| binary-moved-swap | 0.0129 | 0.0092 | 0.0089 | macOS | 1.45 |
+| binary-moved-large | 0.1901 | 0.1267 | 0.1289 | Linux | 1.50 |
+| binary-moved-short-shift | 0.0075 | 0.0050 | 0.0046 | macOS | 1.63 |
+| binary-moved-wide-shift | 0.0025 | 0.0016 | 0.0015 | macOS | 1.67 |
+| binary-moved-firmware | 0.0011 | 0.0008 | 0.0007 | macOS | 1.57 |
+| image-4k | 0.0968 | 0.0759 | 0.0734 | macOS | 1.32 |
+| image-view-4k | 0.1793 | 0.1434 | 0.1167 | macOS | 1.54 |
+| folder-small-files | 0.3572 | 0.0997 | 0.3609 | Linux | 3.62 |
+| sync-preview-20k | 0.6507 | 0.1654 | 0.4961 | Linux | 3.93 |
+| folder-navigation-20k | 0.3797 | 0.1284 | 0.3877 | Linux | 3.02 |
+| folder-large-files | 0.0529 | 0.0058 | 0.0083 | Linux | 9.12 |
+| folder-mixed | 0.0528 | 0.0204 | 0.0417 | Linux | 2.59 |
+| folder-merge-small | 36.3636 | 8.0175 | 4.3244 | macOS | 8.41 |
+| folder-merge-large | 5.3486 | 1.0263 | 0.8618 | macOS | 6.21 |
+| revision-full-5k | 4.5199 | 0.2814 | 1.2879 | Linux | 16.06 |
+| revision-changed-5k | 0.5561 | 0.0408 | 0.1964 | Linux | 13.63 |
+| folder-stats-scan-20k | 0.3576 | 0.1001 | 0.3595 | Linux | 3.59 |
+| folder-stats-hidden-20k | 0.3522 | 0.1048 | 0.3701 | Linux | 3.53 |
+| folder-stats-visible-20k | 0.4240 | 0.1325 | 0.3950 | Linux | 3.20 |
+| folder-stats-all-20k | 0.4025 | 0.1275 | 0.3886 | Linux | 3.16 |
+| folder-stats-tabs-20k | 1.6573 | 0.3073 | 1.6174 | Linux | 5.39 |
+| folder-stats-hidden-large | 0.0744 | 0.0288 | 0.0320 | Linux | 2.58 |
+| folder-stats-visible-large | 0.0948 | 0.0436 | 0.0518 | Linux | 2.17 |
+| folder-stats-all-large | 0.2000 | 0.0858 | 0.0906 | Linux | 2.33 |
 
 ## Time and memory on one machine
 
-Measured on 2026-12-21 on the macOS machine above: Apple M5 Max, 18 threads, 64 GB, macOS 27.3, an
-internal solid-state drive with APFS and FileVault; `release-size`, rustc 1.100.1, OxideMerge 0.9.13
-at `402234a` with uncommitted changes. Desktop programs stayed open, and one of them kept a core
-busy all along. Five measured runs after one uncounted; this run is not saved as a baseline file.
+The run that the macOS file above was saved from, on 2026-12-24: Apple M5 Max, 18 threads, 64 GB,
+macOS 27.3.1, an internal solid-state drive with APFS; `release-size`, rustc 1.100.1, OxideMerge
+0.9.13 at `7343b29` with the change to the benchmark. Desktop programs stayed open. Five measured runs after one uncounted.
 
 ```sh
-make bench
+make bench SAVE=docs/bench-baseline-macos.txt
 ```
 
-| Workload | Time (fastest–slowest) | December 13 | Processor time (cores) | Peak memory |
-| --- | ---: | ---: | ---: | ---: |
-| text-10mb | 0.051 s (0.051–0.052) | 0.048 s | 0.076 s (1.5×) | 88 MB |
-| text-repeated | 0.018 s (0.017–0.020) | 0.016 s | 0.024 s (1.3×) | 39 MB |
-| text-view-10mb | 0.461 s (0.459–0.464) | 0.472 s | 0.337 s (0.7×) | 121 MB |
-| table-10k | 0.007 s (0.007–0.008) | 0.007 s | 0.007 s (1.0×) | 22 MB |
-| table-10k-position | 0.009 s (0.009–0.009) | 0.008 s | 0.009 s (1.0×) | 20 MB |
-| table-100k | 0.124 s (0.119–0.126) | 0.108 s | 0.124 s (1.0×) | 135 MB |
-| table-100k-position | 0.137 s (0.133–0.137) | 0.121 s | 0.137 s (1.0×) | 106 MB |
-| table-cancel-1m | 0.377 s (0.374–0.397) | 0.333 s | 0.378 s (1.0×) | 745 MB |
-| xml-tree-12k | 0.119 s (0.114–0.126) | 0.101 s | 0.119 s (1.0×) | 115 MB |
-| xml-tree-12k-keyed | 0.134 s (0.132–0.136) | 0.118 s | 0.134 s (1.0×) | 119 MB |
-| xml-tree-view-12k | 0.365 s (0.359–0.366) | 0.333 s | 0.365 s (1.0×) | 138 MB |
-| xml-semantic-12k | 0.102 s (0.102–0.102) | 0.105 s | 0.102 s (1.0×) | 126 MB |
-| merge3-10mb | 0.155 s (0.154–0.159) | 0.147 s | 0.236 s (1.5×) | 138 MB |
-| binary-10mb | 0.002 s (0.002–0.003) | 0.002 s | 0.002 s (1.0×) | 28 MB |
-| binary-moved-unrelated | 0.031 s (0.031–0.032) | 0.029 s | 0.031 s (1.0×) | 28 MB |
-| binary-moved-swap | 0.009 s (0.008–0.010) | 0.009 s | 0.009 s (1.0×) | 21 MB |
-| binary-moved-large | 0.130 s (0.126–0.136) | 0.126 s | 0.129 s (1.0×) | 141 MB |
-| binary-moved-short-shift | 0.004 s (0.004–0.005) | 0.005 s | 0.004 s (1.0×) | 16 MB |
-| binary-moved-wide-shift | 0.002 s (0.002–0.002) | 0.002 s | 0.002 s (1.0×) | 13 MB |
-| binary-moved-firmware | 0.001 s (0.001–0.001) | 0.001 s | 0.001 s (1.0×) | 9 MB |
-| image-4k | 0.084 s (0.081–0.087) | 0.079 s | 0.084 s (1.0×) | 112 MB |
-| folder-small-files | 0.373 s (0.370–0.380) | 0.377 s | 2.927 s (7.8×) | 48 MB |
-| sync-preview-20k | 0.510 s (0.506–0.517) | 0.525 s | 3.395 s (6.7×) | 96 MB |
-| folder-navigation-20k | 0.415 s (0.408–0.423) | 0.411 s | 2.998 s (7.2×) | 58 MB |
-| folder-large-files | 0.009 s (0.008–0.009) | 0.008 s | 0.058 s (6.8×) | 139 MB |
-| folder-mixed | 0.041 s (0.041–0.042) | 0.068 s | 0.275 s (6.7×) | 38 MB |
-| folder-stats-scan-20k | 0.447 s (0.373–0.471) | — | 3.441 s (7.7×) | 53 MB |
-| folder-stats-hidden-20k | 0.453 s (0.446–0.463) | — | 3.410 s (7.5×) | 57 MB |
-| folder-stats-visible-20k | 0.484 s (0.482–0.493) | — | 3.471 s (7.2×) | 64 MB |
-| folder-stats-all-20k | 0.482 s (0.479–0.487) | — | 3.400 s (7.0×) | 61 MB |
-| folder-stats-tabs-20k | 1.869 s (1.843–1.873) | — | 29.467 s (15.8×) | 234 MB |
-| folder-stats-hidden-large | 0.035 s (0.034–0.035) | — | 0.086 s (2.5×) | 268 MB |
-| folder-stats-visible-large | 0.057 s (0.056–0.058) | — | 0.109 s (1.9×) | 276 MB |
-| folder-stats-all-large | 0.097 s (0.096–0.100) | — | 0.157 s (1.6×) | 280 MB |
+| Workload | Time (fastest–slowest) | December 21 | Processor time (cores) | Peak memory | December 21 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| text-10mb | 0.049 s (0.048–0.049) | 0.051 s | 0.074 s (1.5×) | 90 MB | 88 MB |
+| text-repeated | 0.018 s (0.017–0.019) | 0.018 s | 0.024 s (1.3×) | 42 MB | 39 MB |
+| text-view-10mb | 0.510 s (0.504–0.511) | 0.461 s | 0.383 s (0.7×) | 126 MB | 121 MB |
+| table-10k | 0.006 s (0.005–0.007) | 0.007 s | 0.006 s (1.0×) | 19 MB | 22 MB |
+| table-10k-position | 0.007 s (0.007–0.008) | 0.009 s | 0.007 s (1.0×) | 20 MB | 20 MB |
+| table-100k | 0.071 s (0.066–0.075) | 0.124 s | 0.071 s (1.0×) | 73 MB | 135 MB |
+| table-100k-position | 0.120 s (0.118–0.124) | 0.137 s | 0.119 s (1.0×) | 90 MB | 106 MB |
+| table-cancel-1m | 0.309 s (0.307–0.316) | 0.377 s | 0.310 s (1.0×) | 470 MB | 745 MB |
+| xml-tree-12k | 0.111 s (0.108–0.114) | 0.119 s | 0.111 s (1.0×) | 119 MB | 115 MB |
+| xml-tree-12k-keyed | 0.133 s (0.126–0.135) | 0.134 s | 0.133 s (1.0×) | 122 MB | 119 MB |
+| xml-tree-view-12k | 0.351 s (0.347–0.353) | 0.365 s | 0.351 s (1.0×) | 142 MB | 138 MB |
+| xml-semantic-12k | 0.103 s (0.100–0.108) | 0.102 s | 0.103 s (1.0×) | 130 MB | 126 MB |
+| merge3-10mb | 0.148 s (0.147–0.151) | 0.155 s | 0.224 s (1.5×) | 141 MB | 138 MB |
+| merge-verify-10mb | 0.173 s (0.170–0.175) | — | 0.252 s (1.5×) | 139 MB | — |
+| merge-verify-json-10mb | 0.118 s (0.118–0.119) | — | 0.143 s (1.2×) | 119 MB | — |
+| binary-10mb | 0.002 s (0.002–0.002) | 0.002 s | 0.002 s (1.0×) | 30 MB | 28 MB |
+| binary-moved-unrelated | 0.030 s (0.030–0.031) | 0.031 s | 0.030 s (1.0×) | 30 MB | 28 MB |
+| binary-moved-swap | 0.009 s (0.008–0.009) | 0.009 s | 0.009 s (1.0×) | 24 MB | 21 MB |
+| binary-moved-large | 0.129 s (0.125–0.137) | 0.130 s | 0.129 s (1.0×) | 144 MB | 141 MB |
+| binary-moved-short-shift | 0.005 s (0.004–0.005) | 0.004 s | 0.005 s (1.0×) | 19 MB | 16 MB |
+| binary-moved-wide-shift | 0.002 s (0.001–0.002) | 0.002 s | 0.002 s (1.0×) | 15 MB | 13 MB |
+| binary-moved-firmware | 0.001 s (0.001–0.001) | 0.001 s | 0.001 s (1.0×) | 11 MB | 9 MB |
+| image-4k | 0.073 s (0.071–0.074) | 0.084 s | 0.073 s (1.0×) | 83 MB | 112 MB |
+| image-view-4k | 0.117 s (0.115–0.119) | — | 0.280 s (2.4×) | 164 MB | — |
+| folder-small-files | 0.361 s (0.360–0.363) | 0.373 s | 2.921 s (8.1×) | 29 MB | 48 MB |
+| sync-preview-20k | 0.496 s (0.494–0.499) | 0.510 s | 3.368 s (6.8×) | 98 MB | 96 MB |
+| folder-navigation-20k | 0.388 s (0.386–0.389) | 0.415 s | 2.943 s (7.6×) | 38 MB | 58 MB |
+| folder-large-files | 0.008 s (0.008–0.009) | 0.009 s | 0.057 s (6.9×) | 141 MB | 139 MB |
+| folder-mixed | 0.042 s (0.041–0.042) | 0.041 s | 0.283 s (6.8×) | 32 MB | 38 MB |
+| folder-merge-small | 4.324 s (4.295–4.359) | — | 1.004 s (0.2×) | 16 MB | — |
+| folder-merge-large | 0.862 s (0.856–0.869) | — | 0.830 s (1.0×) | 60 MB | — |
+| revision-full-5k | 1.288 s (1.263–1.328) | — | 1.663 s (1.3×) | 66 MB | — |
+| revision-changed-5k | 0.196 s (0.187–0.202) | — | 0.016 s (0.1×) | 13 MB | — |
+| folder-stats-scan-20k | 0.359 s (0.359–0.365) | 0.447 s | 2.894 s (8.1×) | 33 MB | 53 MB |
+| folder-stats-hidden-20k | 0.370 s (0.368–0.371) | 0.453 s | 2.940 s (7.9×) | 35 MB | 57 MB |
+| folder-stats-visible-20k | 0.395 s (0.394–0.399) | 0.484 s | 2.943 s (7.5×) | 44 MB | 64 MB |
+| folder-stats-all-20k | 0.389 s (0.387–0.390) | 0.482 s | 2.916 s (7.5×) | 42 MB | 61 MB |
+| folder-stats-tabs-20k | 1.617 s (1.611–1.619) | 1.869 s | 27.304 s (16.9×) | 115 MB | 234 MB |
+| folder-stats-hidden-large | 0.032 s (0.031–0.032) | 0.035 s | 0.082 s (2.6×) | 272 MB | 268 MB |
+| folder-stats-visible-large | 0.052 s (0.051–0.052) | 0.057 s | 0.103 s (2.0×) | 279 MB | 276 MB |
+| folder-stats-all-large | 0.091 s (0.090–0.091) | 0.097 s | 0.148 s (1.6×) | 277 MB | 280 MB |
 
-*December 13* is the macOS file above. folder-mixed and xml-semantic-12k are faster since then because
-[hashing is](#hashing-before-and-after). The other folder workloads took as long as then, and the
-table, XML and text ones up to 20% longer. That is this machine on another day, not the program: with
-the commit of that file, `033779b`, built the same way from a clean extract, and the program from
-before the hashing changed, the two took turns on the same inputs, ten runs each:
+*December 21* is a run on the same machine at `402234a` with uncommitted changes, made the same way. A dash is a
+workload that its table did not have. Since then:
+
+- **Tables take less time and memory.** table-100k went from 0.124 s and 135 MB to 0.071 s and 73 MB, and
+  table-cancel-1m from 745 MB to 470 MB: a table now keeps where its cells are, not a copy of each.
+- **Folder scans take less memory,** 29 MB in place of 48 MB for folder-small-files, and 115 MB in place of
+  234 MB for six tabs. The folder-stats workloads of 20,000 files also take 13 to 20% less time.
+- **text-view-10mb has one more stage,** the zoomed frames, since `fac2599`.
+
+The others are within about 10% of December 21, or faster. Runs of unchanged code on this machine differ by
+about as much: on December 21, table, XML and text workloads took up to 20% longer than in the file
+of December 13, but with the commit of that file, `033779b`, built the same way from a clean extract, the two
+programs took turns on the same inputs, ten runs each, and were equally fast:
 
 | Workload | `033779b` | `402234a` with changes |
 | --- | ---: | ---: |
@@ -214,14 +257,13 @@ before the hashing changed, the two took turns on the same inputs, ten runs each
 | xml-semantic-12k | 0.115 s | 0.116 s |
 | merge3-10mb | 0.157 s | 0.157 s |
 
-The folder-stats times above are about 15% longer than in other runs of the same program that day. So
-a later run on the same machine can differ from a saved file by about as much as the
+So a later run on the same machine can differ from a saved file by about as much as the
 [time gate](#time-gate) allows. When a workload comes near it, build both commits and run them in
 turn, as here.
 
 ## Large text files
 
-The same machine and day, with the program from just before its hashing changed, which these
+The same machine on 2026-12-21, with the program from just before its hashing changed, which these
 workloads do not use. One uncounted run, then five measured runs at 100 MB and three above. The
 inputs are source-like lines of about 35 bytes, one line in 200 changed (one in 20 at 10 MB).
 
@@ -446,7 +488,8 @@ folder takes longer than this. Slower drives and network folders were not measur
 
 ## Merges, revisions and verification
 
-The same machine, build and day; five measured runs after one uncounted.
+The M5 Max on 2026-12-21, OxideMerge at `402234a` with uncommitted changes, `release-size`; five measured
+runs after one uncounted.
 
 ```sh
 make bench ONLY=folder-merge,revision,merge-verify
@@ -621,8 +664,8 @@ file and leaves it unchanged.
 
 A baseline saved since 2026-12-22 also holds the peak memory of each workload. A workload that took at
 least 100 MB there fails the comparison when it takes more than 1.25 times that, whatever the tolerance
-for the time is. The three files above are older and have no memory in them. Whether a baseline is given or not, a run fails when one of these
-takes more memory than its limit, on any machine:
+for the time is. The three files above have it. Whether a baseline is given or not, a run fails when one
+of these takes more memory than its limit, on any machine:
 
 | Workload | Limit |
 | --- | ---: |
@@ -727,7 +770,7 @@ The names in the table, as the harness builds them:
 - **text-10mb**: two text files of 10 MB, one line in 20 changed.
 - **text-repeated**: 300,000 equal lines with 300 inserted.
 - **text-view-10mb**: those 10 MB files opened in the text view, off screen: load, compare,
-  first frame, a scrolled frame, a step, then a 250 ms idle-CPU sample. The baseline stores
+  first frame, a scrolled frame, a zoomed frame, a step, then a 250 ms idle-CPU sample. The baseline stores
   the whole of that.
 - **table-10k**, **table-100k**: CSV tables of 10,000 or 100,000 records, matched by key, 1%
   changed. The **-position** workloads compare the same tables row by row.
@@ -856,8 +899,8 @@ The same day, on top of `69f8ba9` with the processor-time column and the workloa
 and six tabs added, `make bench-quick` on the macOS machine above and on the Linux virtual machine
 described under [Windows and Linux](#windows-and-linux) below. Each figure is the median of five
 runs after one warmup. Peak memory on Linux is about twice the macOS figure for the same workload,
-so compare it within one system. The Windows file above has the same new workloads, by `make bench`
-on the i9-12900KF at `38ae08f`, times only: folder-stats-tabs-20k 1.563 s, and the very large files
+so compare it within one system. A run of `make bench` on the i9-12900KF at `38ae08f` had the same new
+workloads, times only: folder-stats-tabs-20k 1.563 s, and the very large files
 0.060 s with the column hidden, 0.080 s with the Visible policy and 0.182 s with every changed file.
 
 ```sh

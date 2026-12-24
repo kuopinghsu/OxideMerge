@@ -153,6 +153,11 @@ impl Place {
         format!("{}@{}", self.url, self.rev)
     }
 
+    /// Its URL, without a peg, and its revision.
+    pub(super) fn parts(self) -> (String, String) {
+        (self.url, self.rev)
+    }
+
     /// `dir`, `file`, or nothing when it is not there.
     pub(super) fn kind(&self, cancel: &AtomicBool) -> Result<Option<String>> {
         svn_url_info_kind(&self.cwd, &self.target(), &self.rev, cancel)
@@ -312,6 +317,18 @@ mod tests {
         assert_eq!(read(&trunk, "^/tags/2 é").unwrap(), "two\n");
         assert_eq!(read(&trunk, &format!("{url}/tags/1.0")).unwrap(), "one\n");
         assert_eq!(read(&trunk, "^/trunk@1").unwrap(), "one\n");
+        // Only what is not as it is there.
+        for (spec, copied) in [
+            ("^/tags/1.0", true),
+            ("^/tags/2 é", false),
+            ("^/trunk@1", true),
+        ] {
+            let scope = super::super::Scope::Changed;
+            let (_temp, copy) = copy_to_compare(&trunk, spec, scope, &never).unwrap();
+            assert_eq!(copy.join("src/a.txt").exists(), copied, "{spec}");
+            let same = usize::from(!copied);
+            assert_eq!(unchanged_left_out(&copy), Some(same), "{spec}");
+        }
         let file = trunk.join("src/a.txt");
         assert_eq!(read(&file, "^/tags/1.0/src/a.txt").unwrap(), "one\n");
         // A name that moves is read at the number it stands for.

@@ -16782,6 +16782,70 @@ fn a_compare_with_a_revision_keeps_the_options_it_was_opened_with() {
     assert_eq!(v.display_roots, ["Release", "Mine"]);
 }
 
+/// A folder beside a revision lists what changed, says how many files did not, and finds what
+/// changed since when it is compared again.
+#[test]
+fn a_folder_beside_a_revision_lists_what_changed() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .current_dir(root)
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=T"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !git(&["init", "-q"]) {
+        return; // git is not installed
+    }
+    let names = ["a.txt", "b.txt", "c.txt"];
+    for name in names {
+        std::fs::write(root.join(name), "old\n").unwrap();
+    }
+    assert!(git(&["add", "."]) && git(&["commit", "-q", "-m", "first"]));
+    std::fs::write(root.join("b.txt"), "new\n").unwrap();
+
+    fn folder(gui: &mut Gui) -> &mut FolderView {
+        let Content::Folder(v) = gui.app.tabs[0].content.view_mut() else {
+            panic!("not a folder compare");
+        };
+        v
+    }
+    let listed = |gui: &mut Gui| {
+        let mut names: Vec<_> = folder(gui).items.iter().map(|i| i.rel_path()).collect();
+        names.sort();
+        names
+    };
+    let left_out = |n: usize| trf("revisions.unchanged_omitted", &[("n", n.to_string())]);
+    let mut gui = Gui::start("rev_changed", None);
+    gui.app.open_git_revision(root, "HEAD", None);
+    gui.wait_until("the revision", |g| g.app.rev_load.is_none());
+    gui.settle();
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+    assert_eq!(listed(&mut gui), ["b.txt"]);
+    assert_eq!(folder(&mut gui).status, left_out(2));
+
+    std::fs::write(root.join("a.txt"), "new\n").unwrap();
+    folder(&mut gui).start_compare();
+    gui.settle();
+    assert_eq!(listed(&mut gui), ["a.txt", "b.txt"]);
+    assert_eq!(folder(&mut gui).status, left_out(1));
+
+    // With every file, when that is asked for.
+    let mut gui = Gui::start("rev_whole", None);
+    gui.app.open(OpenRequest {
+        paths: vec![root.to_path_buf()],
+        git_rev: Some("HEAD".into()),
+        whole_revision: true,
+        ..Default::default()
+    });
+    gui.wait_until("the revision", |g| g.app.rev_load.is_none());
+    gui.settle();
+    assert_eq!(listed(&mut gui), names);
+}
+
 /// Opening two captured revisions the way the command line does must remember the revisions,
 /// not the temporary copies, which are gone by the next start.
 #[test]
@@ -19752,14 +19816,64 @@ fn open_all_in_tabs_finds_tabs_that_opened_in_the_background() {
         opened, 64,
         "a tab for each of the 63 files, and the folders"
     );
-    // and once open, back at the folder compare, it opens nothing more.
-    gui.app.activate_tab(0);
-    gui.frames(3);
+    // The folder compare stays in front, also when an archive opens later: a click meant for its
+    // toolbar would go to the archive's own.
+    assert_eq!(gui.app.active, 0, "a tab opened behind came to the front");
+    // Once they are open, it opens nothing more.
     click(&mut gui);
     gui.wait_until("every tab", |gui| gui.app.opening.is_empty());
     gui.frames(3);
     let names: Vec<String> = gui.app.tabs.iter().map(|t| t.title()).collect();
     assert_eq!(gui.app.tabs.len(), opened, "{names:#?}");
+}
+
+#[test]
+fn tabs_opened_behind_stay_there_unless_one_is_asked_for_by_itself() {
+    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    let dir = tempfile::tempdir().unwrap();
+    let roots = ["left", "right"].map(|side| {
+        let root = dir.path().join(side);
+        std::fs::create_dir(&root).unwrap();
+        for name in ["bundle.tar", "bundle.tar.gz"] {
+            std::fs::copy(
+                samples.join(side).join("formats").join(name),
+                root.join(name),
+            )
+            .unwrap();
+        }
+        root
+    });
+    let mut gui = Gui::with_config("opened_behind", config(), compare_folders(&roots));
+    gui.settle();
+    let folder = gui.app.tabs[0].id;
+    let open = |gui: &mut Gui, name: &str, behind: bool| {
+        let file = FolderAction::OpenFiles {
+            paths: roots.iter().map(|root| root.join(name)).collect(),
+            missing: vec![false; 2],
+            read_only: vec![false; 2],
+            descriptions: vec![None; 2],
+            kind: None,
+            rel: name.into(),
+            rules: String::new(),
+            snapshot_options: None,
+        };
+        gui.app.open_folder_file(Some(folder), None, file, behind);
+    };
+    let front = |gui: &Gui| gui.app.tabs[gui.app.active].folder_item.clone();
+    open(&mut gui, "bundle.tar", true);
+    open(&mut gui, "bundle.tar.gz", true);
+    assert_eq!(gui.app.opening.len(), 2, "unpacked on other threads");
+    gui.settle();
+    assert_eq!((gui.app.tabs.len(), front(&gui)), (3, None));
+    // The same again, one of them opened by itself while it is still unpacked.
+    gui.app.tabs.truncate(1);
+    open(&mut gui, "bundle.tar", true);
+    open(&mut gui, "bundle.tar.gz", true);
+    open(&mut gui, "bundle.tar", false);
+    assert_eq!(gui.app.opening.len(), 2, "not unpacked twice");
+    gui.settle();
+    assert_eq!(gui.app.tabs.len(), 3);
+    assert_eq!(front(&gui), Some((folder, "bundle.tar".into())));
 }
 
 #[test]
