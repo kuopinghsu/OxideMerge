@@ -71,6 +71,8 @@ ttf-parser = "0.25"
 # Finds the file of a font family in the system and user font folders, and lists the families
 # installed, for the interface and code fonts.
 fontdb = "0.24"
+# Draws SVG files for the image comparison, without fetching anything.
+resvg = { version = "0.50", default-features = false, features = ["text", "raster-images"] }
 krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
 ureq = "3"
 url = "2.5.9"
@@ -114,7 +116,7 @@ objc2-foundation = { version = "0.2", default-features = false, features = ["std
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # The title bar library with one change: a character the title font lacks, such as a Chinese one, is
 # drawn with another font instead of an empty box. Its `crossfont` feature does the same but links

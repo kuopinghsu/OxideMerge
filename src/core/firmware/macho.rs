@@ -176,6 +176,8 @@ fn thin(file: &mut File, start: u64, end: u64) -> Result<Program> {
     let (mut text_at, mut entry, mut table) = (None, None, None);
     let mut signed = false;
     let mut paths = Vec::new();
+    // Where each section is in `out.sections`, by the number that symbols call it.
+    let mut numbered = Vec::new();
     for n in 0..count {
         let (command, length) = (order.number(rest, 0, 4), order.number(rest, 4, 4) as usize);
         if length < 8 || length > rest.len() {
@@ -196,7 +198,7 @@ fn thin(file: &mut File, start: u64, end: u64) -> Result<Program> {
                 if c.len() < if wide { 72 } else { 56 } {
                     continue;
                 }
-                segment(&mut out, order, c, wide, start, &mut text_at);
+                segment(&mut out, &mut numbered, order, c, wide, start, &mut text_at);
             }
             0x2 => {
                 table = Some([8, 12, 16, 20].map(|at| order.number(c, at, 4)));
@@ -267,8 +269,11 @@ fn thin(file: &mut File, start: u64, end: u64) -> Result<Program> {
                 2 => "ABS".to_string(),
                 _ => (s[5] as usize)
                     .checked_sub(1)
-                    .and_then(|i| out.sections.get(i))
-                    .map_or_else(|| format!("[{}]", s[5]), |s| s.name.clone()),
+                    .and_then(|i| *numbered.get(i)?)
+                    .map_or_else(
+                        || format!("[{}]", s[5]),
+                        |i: usize| out.sections[i].name.clone(),
+                    ),
             };
             let binding = match (kind & 1 != 0, order.number(s, 6, 2) & 0xc0 != 0) {
                 (true, true) => "WEAK",
@@ -291,9 +296,12 @@ fn thin(file: &mut File, start: u64, end: u64) -> Result<Program> {
     Ok(out)
 }
 
-/// Adds a segment's sections, or the segment where it has none.
+/// Adds a segment's sections, or the segment where it has none. Only sections have a number, so
+/// `__PAGEZERO` and the like take none; one that cannot be read keeps its own.
+#[allow(clippy::too_many_arguments)]
 fn segment(
     out: &mut Program,
+    numbered: &mut Vec<Option<usize>>,
     order: Order,
     c: &[u8],
     wide: bool,
@@ -331,6 +339,10 @@ fn segment(
             "only {read} of {count} sections of {name} could be read"
         ));
     }
+    let listed = out.sections.len();
+    numbered.extend((listed..listed + read).map(Some));
+    // A symbol has one byte for the number.
+    numbered.extend(std::iter::repeat_n(None, (count - read).min(255)));
     if read == 0 {
         out.sections.push(Section {
             name,

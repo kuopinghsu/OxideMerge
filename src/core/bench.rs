@@ -5,7 +5,7 @@
 //! ```
 //!
 //! Each workload runs several times, each time in a test process of its own, so that its peak
-//! memory can be measured (with `/usr/bin/time` where there is one). The median is reported,
+//! memory can be measured, which it reports itself. The median is reported,
 //! with the fastest and slowest run beside it, and the median processor time the workload used
 //! on all its threads, with how many cores that kept busy on average. Inputs are generated once
 //! into `target/bench-data.noindex`; results are printed and written to `target/bench/results.md`.
@@ -56,8 +56,12 @@ const BUDGETS: &[(&str, f64)] = &[
     ("binary-parts-4gb", 512.0),
     ("binary-parts-view-4gb", 512.0),
     ("table-1m", 1024.0),
+    ("table-parts-1m", 512.0),
+    ("table-parts-5m", 1024.0),
     ("folder-100k", 512.0),
     ("image-50mp", 1024.0),
+    ("image-view-50mp", 1024.0),
+    ("image-100mp", 1024.0),
 ];
 
 /// Times of frames or steps: the median, and what 95 of 100 stay below.
@@ -229,6 +233,20 @@ const WORKLOADS: &[Workload] = &[
         level: 3,
         make: |d| table_pair(d, 5_000_000),
         run: table_by_position,
+    },
+    Workload {
+        name: "table-parts-1m",
+        what: "the tables of table-1m matched by key in parts, from their files to the report",
+        level: 1,
+        make: |d| table_pair(d, 1_000_000),
+        run: join_tables,
+    },
+    Workload {
+        name: "table-parts-5m",
+        what: "2 CSV tables of 5,000,000 records in another order, matched by key in parts, from their files to the report",
+        level: 3,
+        make: |d| table_pair(d, 5_000_000),
+        run: join_tables,
     },
     Workload {
         name: "table-cancel-1m",
@@ -411,6 +429,20 @@ const WORKLOADS: &[Workload] = &[
         level: 1,
         make: |d| image_pair(d, 8660, 5774),
         run: diff_images,
+    },
+    Workload {
+        name: "image-100mp",
+        what: "2 PNG images of 11547 x 8660, 1% of the pixels changed",
+        level: 3,
+        make: |d| image_pair(d, 11_547, 8_660),
+        run: diff_images,
+    },
+    Workload {
+        name: "image-view-50mp",
+        what: "the images of image-50mp opened in the image view: load and compare, first frame, zooming",
+        level: 1,
+        make: |d| image_pair(d, 8660, 5774),
+        run: crate::ui::image_view::render_bench,
     },
     Workload {
         name: "image-view-4k",
@@ -1110,11 +1142,10 @@ fn revision_repo(dir: &Path) {
 
 // ---------- measured work ----------
 
-/// The resident memory of this process in MiB, as `ps` reports it; `None` where there is no
-/// `ps` (Windows).
-#[cfg(not(unix))]
+/// The resident memory of this process in MiB, as `ps` or Windows reports it.
+#[cfg(windows)]
 pub fn rss_mib() -> Option<f64> {
-    None
+    memory_counters().map(|m| m.WorkingSetSize as f64 / MB as f64)
 }
 
 #[cfg(unix)]
@@ -1125,6 +1156,53 @@ pub fn rss_mib() -> Option<f64> {
         .ok()?;
     let kib: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
     Some(kib / 1024.0)
+}
+
+/// The most memory this process has had resident at once, in MB, where the system says.
+fn peak_mb() -> Option<f64> {
+    #[cfg(target_os = "linux")]
+    {
+        // What `getrusage` says here also counts the process that started this one.
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?;
+        let kib: f64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kib / 1024.0)
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        // SAFETY: usage points to writable storage for a rusage.
+        let ok = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+        // SAFETY: getrusage initializes the output on success.
+        let most = (ok == 0).then(|| unsafe { usage.assume_init() }.ru_maxrss)?;
+        // Bytes on macOS, KiB elsewhere.
+        let unit = if cfg!(target_os = "macos") {
+            1.0
+        } else {
+            1024.0
+        };
+        Some(most as f64 * unit / MB as f64)
+    }
+    #[cfg(windows)]
+    {
+        memory_counters().map(|m| m.PeakWorkingSetSize as f64 / MB as f64)
+    }
+}
+
+/// What Windows says of the memory of this process.
+#[cfg(windows)]
+fn memory_counters() -> Option<windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: a structure of numbers, for which zeros are values.
+    let mut out: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    out.cb = size;
+    // SAFETY: the pseudo handle of this process, and a structure of the size given to write to.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut out, size) };
+    (ok != 0).then_some(out)
 }
 
 /// User + system CPU time of this process in milliseconds, all its threads (`getrusage`,
@@ -1268,6 +1346,22 @@ fn match_tables(dir: &Path) -> String {
     )
 }
 
+fn join_tables(dir: &Path) -> String {
+    use super::table_match::{KeyColumn, TableMatch};
+    let settings = TableMatch {
+        header: true,
+        keys: vec![KeyColumn::Name("id".into())],
+        ..Default::default()
+    };
+    let (a, b) = (dir.join("a.csv"), dir.join("b.csv"));
+    let found = super::table_join::compare([&a, &b], &settings, &DiffOptions::default());
+    let (n, _) = found.unwrap().unwrap();
+    format!(
+        "{} modified, {} added, {} removed, {} reordered",
+        n.modified, n.added, n.removed, n.moved
+    )
+}
+
 fn table_by_position(dir: &Path) -> String {
     let (a, b) = load_tables(dir);
     let opts = DiffOptions::default();
@@ -1385,7 +1479,7 @@ fn cancel_parts(dir: &Path, names: [&'static str; 2]) -> String {
 }
 
 fn diff_images(dir: &Path) -> String {
-    let load = |n| image::open(dir.join(n)).unwrap().to_rgba8();
+    let load = |n| super::image_open::open(&dir.join(n)).unwrap();
     let (a, b) = (load("a.png"), load("b.png"));
     let d = super::image_cmp::compare(&[&a, &b], 0, 8);
     format!("{} pixels differ", d.diff_pixels)
@@ -1760,15 +1854,25 @@ fn compare_folders_with(dir: &Path, statistics: bool) -> String {
     progress.statistics = statistics;
     let started = Instant::now();
     let items = std::thread::scope(|s| {
-        let first = s.spawn(|| loop {
-            let u = progress.take_updates();
-            if !u.items.is_empty() || !u.results.is_empty() {
-                return Some(started.elapsed());
+        // Takes and keeps what there is to show while it runs, as the folder view does.
+        let view = s.spawn(|| {
+            let (mut first, mut rows) = (None, Vec::new());
+            loop {
+                let last = progress.abort.load(std::sync::atomic::Ordering::Relaxed);
+                let updates = progress.take_updates();
+                if !updates.is_empty() {
+                    first.get_or_insert_with(|| started.elapsed());
+                }
+                rows.extend(updates.items);
+                for result in updates.results {
+                    result.apply(&mut rows);
+                }
+                if last {
+                    return (first, rows.len());
+                }
+                let wait = if first.is_none() { 2 } else { 50 };
+                std::thread::sleep(Duration::from_millis(wait));
             }
-            if progress.abort.load(std::sync::atomic::Ordering::Relaxed) {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(2));
         });
         let items = Scanner {
             roots: &roots,
@@ -1781,9 +1885,10 @@ fn compare_folders_with(dir: &Path, statistics: bool) -> String {
         progress
             .abort
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        (items, first.join().unwrap())
+        (items, view.join().unwrap())
     });
-    let (items, first) = items;
+    let (items, (first, shown)) = items;
+    assert_eq!(items.len(), shown);
     let (_, diff, unique, err) = super::folder::status_counts(&items);
     let first = first.map_or("-".into(), |t| format!("{} ms", t.as_millis()));
     let mut detail =
@@ -1852,7 +1957,8 @@ fn workload() {
         (Some(before), Some(after)) => format!("{:.4}", (after - before) / 1000.0),
         _ => "-".into(),
     };
-    println!("BENCH {secs:.4} {cpu} {temporary:.1} {detail}");
+    let peak = peak_mb().map_or("-".into(), |mb| format!("{mb:.1}"));
+    println!("BENCH {secs:.4} {cpu} {temporary:.1} {peak} {detail}");
 }
 
 struct Measured {
@@ -1874,18 +1980,6 @@ struct Measured {
     each: Vec<(f64, String)>,
 }
 
-/// Peak resident memory in MB from the output of `/usr/bin/time -l` (macOS) or `-v` (GNU).
-fn peak_mb(stderr: &str) -> Option<f64> {
-    stderr.lines().find_map(|l| {
-        let l = l.trim();
-        if let Some(n) = l.strip_suffix("maximum resident set size") {
-            return n.trim().parse::<f64>().ok().map(|b| b / MB as f64);
-        }
-        let n = l.strip_prefix("Maximum resident set size (kbytes):")?;
-        n.trim().parse::<f64>().ok().map(|kb| kb / 1024.0)
-    })
-}
-
 /// What one process measured and reported.
 struct Run {
     secs: f64,
@@ -1905,19 +1999,7 @@ fn run_once(w: &Workload, counted: bool) -> Run {
         "--ignored",
         "--nocapture",
     ];
-    let time = Path::new("/usr/bin/time");
-    let flag = if cfg!(target_os = "macos") {
-        "-l"
-    } else {
-        "-v"
-    };
-    let mut cmd = if time.is_file() {
-        let mut c = Command::new(time);
-        c.arg(flag).arg(&exe);
-        c
-    } else {
-        Command::new(&exe)
-    };
+    let mut cmd = Command::new(&exe);
     cmd.args(args).env("OXIDEMERGE_BENCH_RUN", w.name);
     let temp = tempfile::tempdir_in(data_dir(w)).unwrap();
     if !counted {
@@ -1935,10 +2017,11 @@ fn run_once(w: &Workload, counted: bool) -> Run {
     let (secs, rest) = line.split_once(' ').unwrap();
     let (cpu, rest) = rest.split_once(' ').unwrap_or((rest, ""));
     let (temporary, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (peak, rest) = rest.split_once(' ').unwrap_or((rest, ""));
     Run {
         secs: secs.parse().unwrap(),
         cpu: cpu.parse().ok(),
-        peak_mb: peak_mb(&stderr),
+        peak_mb: peak.parse().ok(),
         temporary_mb: temporary.parse().unwrap(),
         detail: rest.to_string(),
     }

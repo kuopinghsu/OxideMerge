@@ -76,14 +76,9 @@ impl FolderVerification {
         let ui = ui?;
         let mut navigate = None;
         {
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled_ui(!busy, |ui| {
-                        widgets::bar_secondary_button(ui, tr("analysis.preview_merge"))
-                    })
-                    .inner
-                    .clicked()
-                {
+            ui.horizontal_wrapped(|ui| {
+                let button = widgets::bar_secondary_button_enabled;
+                if button(ui, !busy, tr("analysis.preview_merge")).clicked() {
                     self.plan = None;
                     self.report = None;
                     self.error.clear();
@@ -98,13 +93,8 @@ impl FolderVerification {
                         Ok(plan)
                     }));
                 }
-                if ui
-                    .add_enabled_ui(!busy && self.plan.is_some(), |ui| {
-                        widgets::bar_secondary_button(ui, tr("analysis.validate_result"))
-                    })
-                    .inner
-                    .clicked()
-                {
+                let planned = self.plan.is_some();
+                if button(ui, !busy && planned, tr("analysis.validate_result")).clicked() {
                     let plan = self.plan.as_ref().unwrap().clone();
                     let root = roots[1].clone();
                     self.report = None;
@@ -116,13 +106,7 @@ impl FolderVerification {
                         Ok(report)
                     }));
                 }
-                if ui
-                    .add_enabled_ui(self.plan.is_some(), |ui| {
-                        widgets::bar_secondary_button(ui, tr("analysis.export"))
-                    })
-                    .inner
-                    .clicked()
-                {
+                if button(ui, self.plan.is_some(), tr("analysis.export")).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .set_file_name("folder-merge-plan.json")
                         .ask_save()

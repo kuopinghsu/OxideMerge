@@ -196,7 +196,7 @@ pub fn options_digest(structured: bool, dopts: &super::diff::DiffOptions) -> u64
 /// The sides of `item` as listed, with the content hashes `sha`: each side's presence,
 /// size, modification and change times and SHA-256. Only compared within a run: the hash
 /// may differ between builds.
-pub fn source_digest(item: &super::folder::DirItem, sha: &[Option<String>; 3]) -> u64 {
+pub fn source_digest(item: &super::folder::DirItem, sha: &super::folder::Digests) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (item.exists, item.size, item.mtime, item.ctime, sha).hash(&mut hasher);
@@ -263,7 +263,7 @@ pub(crate) fn verified_plain_docs(
         || !item.size[..2]
             .iter()
             .all(|size| size.is_some_and(|size| size <= LIMIT))
-        || !item.byte_sha256[..2].iter().all(Option::is_some)
+        || !(0..2).all(|side| item.byte_sha256.get(side).is_some())
     {
         return None;
     }
@@ -282,8 +282,7 @@ pub(crate) fn verified_plain_docs(
         file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
         if item.size[i] != Some(bytes.len() as u64)
             || bytes.len() as u64 > LIMIT
-            || item.byte_sha256[i].as_deref()
-                != Some(super::fsutil::hex(&Sha256::digest(&bytes)).as_str())
+            || item.byte_sha256.get(i) != Some(Sha256::digest(&bytes).into())
             || super::text::looks_binary(&bytes)
         {
             return None;
@@ -761,7 +760,7 @@ mod tests {
             assert_eq!(measured.provenance.origin, Origin::Scan, "{name}");
             assert_eq!(measured.provenance.method, CompareMethod::FullContents);
             // From the sides the row lists, with the content hashes it keeps.
-            assert!(item(name).byte_sha256[..2].iter().all(Option::is_some));
+            assert!((0..2).all(|side| item(name).byte_sha256.get(side).is_some()));
             assert!(measured.holds_for(item(name), basis), "{name}");
         }
         let a = item("a.txt");
@@ -779,7 +778,8 @@ mod tests {
         grown.size[1] = grown.size[1].map(|n| n + 1);
         assert!(!measured.holds_for(&grown, basis));
         let mut rehashed = a.clone();
-        rehashed.byte_sha256[0] = Some("0".repeat(64));
+        rehashed.byte_sha256 =
+            crate::core::folder::Digests::new([Some([0; 32]), a.byte_sha256.get(1), None]);
         assert!(!measured.holds_for(&rehashed, basis));
         // The digest follows every option that decides what is counted, and nothing else.
         let digest = |structured, dopts: &DiffOptions| options_digest(structured, dopts);
@@ -1270,6 +1270,55 @@ mod tests {
         );
     }
 
+    /// Every kind of picture that opens as one has a figure in pixels, also a TGA, whose first
+    /// bytes do not say what it is.
+    #[test]
+    fn image_statistics_are_there_for_every_picture_format() {
+        use crate::core::filter::FileFilter;
+        use crate::core::folder::{calculate_statistics, CmpStatus, FolderOptions, Progress};
+        use crate::core::folder::{DirItem, Scanner};
+        use crate::core::text::{extension, is_image_path, IMAGE_EXTS};
+        use std::sync::atomic::AtomicBool;
+        let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+        let roots = ["left", "right"].map(|side| samples.join(side));
+        let fopts = FolderOptions::default();
+        let dopts = DiffOptions::default();
+        let items = Scanner {
+            roots: &roots,
+            filter: &FileFilter::default(),
+            fopts: &fopts,
+            dopts: &dopts,
+            progress: &Progress::default(),
+        }
+        .run();
+        let stop = AtomicBool::new(false);
+        let measure = |it: &DirItem| {
+            let m = calculate_statistics(&roots, it, &fopts, &dopts, false, &stop)
+                .unwrap_or_else(|e| panic!("{}: {e:?}", it.rel_path()));
+            let m = m.two_way().unwrap();
+            assert_eq!(m.unit, Unit::Pixels, "{}", it.rel_path());
+            (m.changed, m.total)
+        };
+        let mut seen = std::collections::BTreeMap::new();
+        for it in &items {
+            let path = std::path::Path::new(&it.name);
+            if it.status == CmpStatus::Different && !it.is_dir && is_image_path(path) {
+                seen.insert(it.name.clone(), measure(it));
+            }
+        }
+        for ext in IMAGE_EXTS {
+            // Other spellings of `jpg` and `tif`, and the common name of the other three.
+            if !["jpeg", "tiff", "pnm"].contains(ext) {
+                let found = seen.keys().any(|n| extension(n.as_ref()) == *ext);
+                assert!(found, "no sample with a figure for .{ext}: {seen:?}");
+            }
+        }
+        // One picture, kept without loss in each of these.
+        for name in ["gauge.tga", "gauge.tif", "gauge.webp"] {
+            assert_eq!(seen[name], seen["gauge.bmp"], "{name}");
+        }
+    }
+
     #[test]
     fn image_statistics_count_what_only_one_image_has_on_the_shared_canvas() {
         use crate::core::filter::FileFilter;
@@ -1488,7 +1537,8 @@ mod tests {
             "slideshow index reuses the alignment"
         );
         let mut missing_hash = item.clone();
-        missing_hash.byte_sha256[0] = None;
+        missing_hash.byte_sha256 =
+            crate::core::folder::Digests::new([None, item.byte_sha256.get(1), None]);
         assert!(verified_plain_docs(&missing_hash, &roots, &opts).is_none());
         let mut pretty = opts.clone();
         pretty.prettify = true;

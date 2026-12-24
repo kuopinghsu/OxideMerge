@@ -84,6 +84,12 @@ fn the_samples_of_the_formats_page_open_as_it_says() {
         );
         for paths in [vec![left, right], vec![left, left, right]] {
             let paths: Vec<PathBuf> = paths.into_iter().cloned().collect();
+            // The first cell names the password of an encrypted one.
+            for password in code(&row[0]) {
+                for path in [left, right] {
+                    crate::core::archive::give_password(path, password.clone().into());
+                }
+            }
             let gui = Gui::start("formats_page", compare(&paths));
             let found = opened_as(&gui);
             if found != row[2] {

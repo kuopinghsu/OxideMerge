@@ -269,7 +269,9 @@ existing comparison reports. Standard comparisons remain unchanged.
   record moved, as a spreadsheet does when it fills cells down. `formula_only` has the same stored
   result, `value_only` the same formula. `uncertain` says why a stored result may not be right:
   `no_result`, `volatile` (such as `NOW()`) or `external` (it refers to another file).
-- **Limits.** A text table can have up to 1 GiB and 2,000,000 records. A workbook is read up to the
+- **Limits.** Text tables matched by a key can be of any size, but no record can be over 64 MiB in files that
+  are over 64 MiB together, and no more than 2,000,000 records can share a key or have none. Without a key, a
+  text table can have up to 1 GiB and 2,000,000 records. A workbook is read up to the
   limits of [document extraction](user-guide.adoc#documents); one that holds more is refused. Each list in
   the report holds at most 10,000 entries, and the rest are counted.
 - **Not done.** Formulas are not calculated and macros are not run. Fonts, colours, charts and

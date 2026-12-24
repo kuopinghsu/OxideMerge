@@ -109,7 +109,7 @@ pub fn status_text(it: &DirItem, panes: usize) -> String {
         CmpStatus::Error => format!(
             "{}: {}",
             tr("status.error"),
-            it.error.clone().unwrap_or_default()
+            it.error.as_deref().unwrap_or_default()
         ),
         CmpStatus::NotCompared if it.is_dir => tr("status.not_compared").into(),
         CmpStatus::NotCompared => tr("status.file_not_compared").into(),
@@ -449,7 +449,7 @@ pub fn generate_with_statistics(
         .map(|it| {
             let mut r = vec![
                 it.name.clone(),
-                it.rel_dir.clone(),
+                it.rel_dir.to_string(),
                 redact.apply(&status_text(it, panes)),
             ];
             r.extend(it.mtime.iter().take(panes).map(|&t| fmt_time(t)));
@@ -581,22 +581,18 @@ mod tests {
             PathBuf::from("/Users/ann/other"),
         ];
         let item = DirItem {
-            rel_dir: "src".into(),
-            name: "x.rs".into(),
-            is_dir: false,
-            exists: [true, true, false],
-            size: [Some(1), Some(1), None],
-            mtime: [None; 3],
-            ctime: [None; 3],
-            status: CmpStatus::Error,
-            diff_side: None,
-            binary: false,
             error: Some("cannot read /Users/ann/secret-project/src/x.rs".into()),
-            depth: 1,
-            parent: None,
-            children: Vec::new(),
-            byte_sha256: [None, None, None],
-            change_stats: None,
+            ..DirItem::new(
+                crate::core::folder::ListedRow {
+                    rel_dir: "src".into(),
+                    name: "x.rs".into(),
+                    exists: [true, true, false],
+                    size: [Some(1), Some(1), None],
+                    depth: 1,
+                    ..Default::default()
+                },
+                CmpStatus::Error,
+            )
         };
         let named = shown_roots(&roots, true);
         let redact = super::super::html_report::Redact::new(true, &roots, &roots);

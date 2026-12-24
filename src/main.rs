@@ -540,6 +540,84 @@ fn winmerge_args() -> Vec<OsString> {
     normalize_launch_args(std::env::args_os())
 }
 
+/// `C:/folder/file` for `/c/folder/file`, as the shell that comes with Git for Windows writes it.
+/// It mostly gives a program the first form itself, but not when the name has a `;` or a `=`, say.
+fn drive_of_git_bash(arg: &str) -> Option<String> {
+    let rest = arg.strip_prefix('/')?;
+    let (drive, rest) = rest.split_once('/')?;
+    let letter = drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic());
+    letter.then(|| format!("{}:/{rest}", drive.to_ascii_uppercase()))
+}
+
+/// The files and folders given as Git Bash writes them, by their drives, unless `there` tells that
+/// the current drive has a folder of that name. Other options are left alone: `/a/` can be a part
+/// of a path to look for.
+fn name_drives(cli: &mut Cli, there: impl Fn(&str) -> bool) {
+    let drive = |arg: &str| drive_of_git_bash(arg).filter(|_| !there(&arg[..2]));
+    let options = [
+        &mut cli.ssh_key,
+        &mut cli.client_cert,
+        &mut cli.client_key,
+        &mut cli.output,
+        &mut cli.report,
+        &mut cli.repo,
+        &mut cli.patch,
+        &mut cli.validate_merge,
+        &mut cli.sync_apply,
+        &mut cli.job,
+        &mut cli.semantic_profile,
+        &mut cli.schema,
+        &mut cli.json_patch,
+        &mut cli.merge_patch,
+        &mut cli.table_profile,
+        &mut cli.check_policy,
+        &mut cli.review,
+        &mut cli.review_summary,
+        &mut cli.release_report,
+        &mut cli.select_left,
+        &mut cli.select_middle,
+        &mut cli.compare_to,
+        &mut cli.shell_compare,
+        &mut cli.screenshot,
+    ];
+    let screenshots = cli.diff_screenshots.iter_mut().flatten();
+    let options = options.into_iter().flatten().chain(screenshots);
+    for path in cli.paths.iter_mut().chain(options) {
+        if let Some(named) = path.to_str().and_then(drive) {
+            *path = named.into();
+        }
+    }
+    // The name of a set of rules has no `/`, and a baseline that is no folder starts otherwise.
+    let either = [
+        &mut cli.rules,
+        &mut cli.baseline_left,
+        &mut cli.baseline_right,
+    ];
+    for text in either.into_iter().flatten() {
+        if let Some(named) = drive(text) {
+            *text = named;
+        }
+    }
+}
+
+/// The files and folders given in a form that the system takes, however long they are.
+fn reach(cli: &mut Cli) {
+    complete(cli, core::fsutil::reachable);
+}
+
+/// Has `full` complete the files and folders given that are in the current folder: not addresses,
+/// nor what is in the folder of `--repo`.
+fn complete(cli: &mut Cli, full: impl Fn(PathBuf) -> PathBuf) {
+    let address = |text: &str| core::web::is_url(text) || core::remote_url::is_remote_url(text);
+    let others = [&mut cli.output, &mut cli.report, &mut cli.patch];
+    let compared = cli.paths.iter_mut().filter(|_| cli.repo.is_none());
+    for path in compared.chain(others.into_iter().flatten()) {
+        if !path.to_str().is_some_and(address) {
+            *path = full(std::mem::take(path));
+        }
+    }
+}
+
 fn normalize_launch_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     let mut out: Vec<OsString> = Vec::new();
     for a in args {
@@ -848,7 +926,7 @@ fn place_of(path: &std::path::Path) -> Option<PathBuf> {
         path.parent().map(std::path::Path::canonicalize),
         path.file_name(),
     ) {
-        (Some(Ok(folder)), Some(name)) => Some(folder.join(name)),
+        (Some(Ok(folder)), Some(name)) => Some(core::fsutil::without_own_share(folder).join(name)),
         _ => Some(path),
     }
 }
@@ -873,7 +951,7 @@ fn same_output(a: &std::path::Path, b: &std::path::Path) -> bool {
             false => Some(place),
         }
     };
-    same_file::is_same_file(a, b).unwrap_or(false) || (place(a).is_some() && place(a) == place(b))
+    core::fsutil::same_file(a, b) || (place(a).is_some() && place(a) == place(b))
 }
 
 fn replaces_compared(out: &std::path::Path) -> String {
@@ -1343,7 +1421,19 @@ fn run_batch(cli: &Cli, cfg: &Config) -> anyhow::Result<u8> {
             let lines = if same_bytes {
                 Ok(Vec::new())
             } else {
-                ui::image_view::ImageView::load(paths.clone(), cfg).map(|v| v.differences(100))
+                ui::image_view::ImageView::load(paths.clone(), cfg).map(|v| {
+                    if let Some(scale) = v.drawn_scale() {
+                        eprintln!(
+                            "note: SVG files are drawn {} times their own size to be compared: \
+                             the pixels and places given are those of the drawings",
+                            (f64::from(scale) * 1000.0).round() / 1000.0
+                        );
+                    }
+                    for name in v.left_out() {
+                        eprintln!("note: a picture that an SVG file links to is not drawn: {name}");
+                    }
+                    v.differences(100)
+                })
             };
             match lines {
                 Ok(lines) => {
@@ -2451,6 +2541,7 @@ pub(crate) fn job_summary(
                 let text = e.to_string();
                 anyhow::anyhow!("{}", text.lines().next().unwrap_or_default())
             })?;
+            reach(&mut cli);
             let mut cfg = base.clone();
             apply_cli_options(&cli, &mut cfg);
             let (spec, rules) = resolve_rules(&cli, dir).map_err(anyhow::Error::msg)?;
@@ -2609,6 +2700,10 @@ fn main() -> ExitCode {
     let matches = <Cli as clap::CommandFactory>::command().get_matches_from(winmerge_args());
     let mut cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    if cfg!(windows) {
+        name_drives(&mut cli, |folder| std::path::Path::new(folder).exists());
+    }
+    reach(&mut cli);
     // Join the Explorer batch before loading configuration and comparison rules. A slower
     // startup in one of Explorer's processes can otherwise turn one selection into two windows.
     let mut paths = if let Some(path) = &cli.shell_compare {
@@ -3133,6 +3228,121 @@ mod tests {
                 "{name}: {help}"
             );
         }
+    }
+
+    #[test]
+    fn paths_as_git_bash_writes_them_name_a_drive() {
+        let drive = |arg: &str| drive_of_git_bash(arg);
+        assert_eq!(
+            drive("/c/a b/x;y=1.txt").as_deref(),
+            Some("C:/a b/x;y=1.txt")
+        );
+        assert_eq!(drive("/D/").as_deref(), Some("D:/"));
+        for other in ["/c", "/cc/x", "c/x", "//c/x", "/1/x", "/é/x", "", "/", "-r"] {
+            assert_eq!(drive(other), None, "{other}");
+        }
+    }
+
+    /// Only what takes a file or folder is a path of Git Bash: `/a/` is also a part of one that is
+    /// looked for, or the title of a side.
+    #[test]
+    fn only_options_that_take_a_path_are_read_as_git_bash_writes_them() {
+        let text = [
+            "--important-path",
+            "/a/",
+            "--key",
+            "/b/c",
+            "--dl",
+            "/d/e",
+            "-f",
+            "/f/*",
+        ];
+        let given = [
+            "--report",
+            "/c/a;b.html",
+            "--rules",
+            "/c/x=1.oxrules",
+            "/c/l",
+            "/t/r",
+        ];
+        let args = ["oxidemerge", "--table"].iter().chain(&text).chain(&given);
+        let mut cli = Cli::try_parse_from(args).unwrap();
+        name_drives(&mut cli, |folder| folder == "/t");
+        assert_eq!(cli.important_path, ["/a/"]);
+        assert_eq!(cli.key, ["/b/c"]);
+        assert_eq!(cli.dl.as_deref(), Some("/d/e"));
+        assert_eq!(cli.filter.as_deref(), Some("/f/*"));
+        assert_eq!(cli.report, Some("C:/a;b.html".into()));
+        assert_eq!(cli.rules.as_deref(), Some("C:/x=1.oxrules"));
+        // There is a folder `t` on the current drive.
+        assert_eq!(cli.paths, [PathBuf::from("C:/l"), "/t/r".into()]);
+
+        let baselines = [
+            "--baseline-left",
+            "/c/a;1",
+            "--baseline-right",
+            "git:v1:/c/a;2",
+        ];
+        let args = ["oxidemerge"].iter().chain(&baselines);
+        let mut cli = Cli::try_parse_from(args).unwrap();
+        name_drives(&mut cli, |_| false);
+        assert_eq!(cli.baseline_left.as_deref(), Some("C:/a;1"));
+        assert_eq!(cli.baseline_right.as_deref(), Some("git:v1:/c/a;2"));
+
+        // Every option that takes a path is among them. What else an option needs is left out.
+        let command = <Cli as clap::CommandFactory>::command().ignore_errors(true);
+        let path = clap::builder::ValueParser::path_buf().type_id();
+        let takes_path = |arg: &&clap::Arg| arg.get_value_parser().type_id() == path;
+        let mut options = 0;
+        for arg in command.get_arguments().filter(takes_path) {
+            let values = if arg.get_id() == "diff_screenshots" {
+                2
+            } else {
+                1
+            };
+            let option = arg.get_long().map(|name| format!("--{name}"));
+            let values_given = vec!["/c/x;y".to_owned(); values];
+            let args = ["oxidemerge".to_owned()].into_iter().chain(option);
+            let matches = command
+                .clone()
+                .try_get_matches_from(args.chain(values_given));
+            let mut cli =
+                <Cli as clap::FromArgMatches>::from_arg_matches(&matches.unwrap()).unwrap();
+            let asked = std::cell::Cell::new(0);
+            name_drives(&mut cli, |_| {
+                asked.set(asked.get() + 1);
+                false
+            });
+            assert_eq!(asked.get(), values, "{}", arg.get_id());
+            options += 1;
+        }
+        assert!(options > 20);
+    }
+
+    /// An address is no path in the current folder, however long it is, and with `--repo` what is
+    /// compared is in that folder.
+    #[test]
+    fn addresses_and_paths_in_a_repository_are_not_completed() {
+        let full = |path: PathBuf| PathBuf::from("full").join(path);
+        let of = |args: &[&str]| {
+            let args = ["oxidemerge"].iter().chain(args);
+            let mut cli = Cli::try_parse_from(args).unwrap();
+            complete(&mut cli, full);
+            cli
+        };
+        let url = format!("https://bucket.example/a.txt?signature={}", "x".repeat(300));
+        let cli = of(&["--report", "r.html", &url, "sftp://host/a.txt", "b.txt"]);
+        assert_eq!(cli.report, Some("full/r.html".into()));
+        let want = [&url, "sftp://host/a.txt", "full/b.txt"].map(PathBuf::from);
+        assert_eq!(cli.paths, want);
+        let revisions = ["--rev-left", "a", "--rev-right", "b"];
+        let cli = of(&[&revisions[..], &["--repo", "repo", "--patch", "p", "f.c"]].concat());
+        assert_eq!(cli.paths, [PathBuf::from("f.c")]);
+        assert_eq!(cli.patch, Some("full/p".into()));
+        assert_eq!(
+            of(&[&revisions[..], &["f.c"]].concat()).paths,
+            [PathBuf::from("full/f.c")]
+        );
     }
 
     #[test]

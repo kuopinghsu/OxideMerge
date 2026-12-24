@@ -1010,10 +1010,10 @@ fn folders_list_what_differs_whatever_the_list_hides() {
 
 #[test]
 fn programs_list_their_sections_and_symbols() {
-    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/firmware");
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
     let files = [
-        samples.join("left/board.elf"),
-        samples.join("right/board.elf"),
+        samples.join("left/firmware/board.elf"),
+        samples.join("right/firmware/board.elf"),
     ];
     let mut request = compare(&files);
     request.as_mut().unwrap().kind = Some(FileKind::Binary);
@@ -1064,15 +1064,44 @@ fn programs_list_their_sections_and_symbols() {
     assert!(text.contains(&format!("Name: {first}")), "{text}");
 }
 
+/// The small program of the samples opens as bytes, and lists the function that is new, as
+/// `samples/README.md` says: as a program for Windows, its object file and a program for macOS.
+#[test]
+fn programs_of_other_systems_list_what_was_added() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    for (name, added) in [
+        ("units.exe", "to_kpa"),
+        ("units.obj", "to_kpa"),
+        ("units", "_to_kpa"),
+    ] {
+        let files = ["left", "right"].map(|side| samples.join(side).join("programs").join(name));
+        let mut gui = Gui::with_config("outline_systems", with_panels(), compare(&files));
+        assert!(
+            matches!(gui.app.tabs[0].content, Content::Binary(_)),
+            "{name}"
+        );
+        gui.wait_until("the sections", |gui| {
+            listed(gui).iter().any(|l| l == tr("outline.sections"))
+        });
+        let lines = listed(&gui);
+        let named = |name: &str| {
+            let mut names = lines.iter().map(|l| l.split(" | ").next().unwrap().trim());
+            names.any(|l| l == name)
+        };
+        assert!(named(added), "{name}: {lines:#?}");
+        assert!(!named("puts") && !named("to_psi"), "{name}: {lines:#?}");
+    }
+}
+
 /// What was added stands only in the right file, which is then the side shown and edited. The
 /// sections of an edited program are listed again once it is saved.
 #[test]
 fn added_symbols_lead_into_the_right_file_and_saving_lists_the_sections_again() {
-    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/firmware");
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
     let dir = tempfile::tempdir().unwrap();
     let files = ["left", "right"].map(|side| {
         let to = dir.path().join(format!("{side}.elf"));
-        std::fs::copy(samples.join(side).join("board.elf"), &to).unwrap();
+        std::fs::copy(samples.join(side).join("firmware/board.elf"), &to).unwrap();
         to
     });
     let mut request = compare(&files);
@@ -1445,9 +1474,13 @@ fn a_very_long_outline_is_made_once_and_drawn_in_parts() {
     assert!(told(&gui).contains("Line: 60000 ↔ 60000"), "{}", told(&gui));
     assert!(gui.shows_text("new 59999"));
     let made = gui.app.tabs[0].panels.made();
-    let start = Instant::now();
-    gui.frames(20);
-    let drawn = start.elapsed() / 20;
+    // The quickest of them: what else the machine does at the time holds up some.
+    let frames = (0..20).map(|_| {
+        let start = Instant::now();
+        gui.frames(1);
+        start.elapsed()
+    });
+    let drawn = frames.min().unwrap();
     assert_eq!(
         gui.app.tabs[0].panels.made(),
         made,

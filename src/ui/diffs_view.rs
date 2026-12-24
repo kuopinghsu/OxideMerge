@@ -3068,24 +3068,14 @@ mod tests {
     }
 
     fn item(name: &str, exists: [bool; 3], status: CmpStatus) -> DirItem {
-        DirItem {
-            rel_dir: String::new(),
-            name: name.into(),
-            is_dir: false,
-            exists,
-            size: [None; 3],
-            mtime: [None; 3],
-            ctime: [None; 3],
+        DirItem::new(
+            crate::core::folder::ListedRow {
+                name: name.into(),
+                exists,
+                ..Default::default()
+            },
             status,
-            diff_side: None,
-            binary: false,
-            error: None,
-            depth: 0,
-            parent: None,
-            children: Vec::new(),
-            byte_sha256: [None, None, None],
-            change_stats: None,
-        }
+        )
     }
 
     /// A view of `files` (name, then the text of each side, `None` = missing) under `n` roots.

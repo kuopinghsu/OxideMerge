@@ -812,7 +812,170 @@ fn pe_programs_give_sections_imports_and_exports() {
     }
 }
 
-/// A 64-bit Mach-O program with one section, for a processor.
+/// An x86-64 COFF object file: code, cleared memory and a section with a long name. A symbol is a
+/// name, the number of its section, its place there and its storage class.
+fn object(code: &[u8], symbols: &[(&str, i16, u32, u8)], stamp: u32) -> Vec<u8> {
+    const NOTES: &[u8] = b"notes";
+    let mut strings = vec![0u8; 4];
+    let mut long = |name: &str| {
+        let at = strings.len() as u32;
+        strings.extend(name.as_bytes());
+        strings.push(0);
+        at
+    };
+    let short = |name: &str| {
+        let mut bytes = name.as_bytes().to_vec();
+        bytes.resize(8, 0);
+        bytes
+    };
+    let notes = format!("/{}", long(".rdata$notes"));
+    // The source file and a section, as compilers write them: each with one more record.
+    let mut table = Vec::new();
+    for (name, section, class) in [(".file", -2i16, 103u8), (".text", 1, 3)] {
+        table.extend(short(name));
+        table.extend([0; 4]);
+        table.extend(section.to_le_bytes());
+        table.extend([0, 0, class, 1]);
+        table.extend([b'x'; 18]);
+    }
+    for &(name, section, at, class) in symbols {
+        if name.len() > 8 {
+            table.extend([0; 4]);
+            table.extend(long(name).to_le_bytes());
+        } else {
+            table.extend(short(name));
+        }
+        table.extend(at.to_le_bytes());
+        table.extend(section.to_le_bytes());
+        table.extend([0x20, 0, class, 0]);
+    }
+    let size = strings.len() as u32;
+    strings[..4].copy_from_slice(&size.to_le_bytes());
+
+    let code_at = 20 + 3 * 40;
+    let notes_at = code_at + code.len() as u32;
+    let mut out = Vec::new();
+    out.extend(0x8664u16.to_le_bytes());
+    out.extend(3u16.to_le_bytes());
+    for n in [
+        stamp,
+        notes_at + NOTES.len() as u32,
+        table.len() as u32 / 18,
+        0,
+    ] {
+        out.extend(n.to_le_bytes());
+    }
+    for (name, size, at, traits) in [
+        (".text", code.len() as u32, code_at, 0x6050_0020u32),
+        (".bss", 64, 0, 0xc030_0080),
+        (&notes, NOTES.len() as u32, notes_at, 0x4010_0040),
+    ] {
+        out.extend(short(name));
+        for n in [0, 0, size, at, 0, 0, 0, traits] {
+            out.extend(n.to_le_bytes());
+        }
+    }
+    out.extend(code);
+    out.extend(NOTES);
+    out.extend(table);
+    out.extend(strings);
+    out
+}
+
+#[test]
+fn coff_object_files_are_compared_by_section_and_symbol() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = [
+        ("main", 1, 0, 2),
+        ("a_function_with_a_long_name", 1, 4, 2),
+        ("state", 2, 0, 3),
+        ("puts", 0, 0, 2),
+    ];
+    let a = write(dir.path(), "a.obj", &object(&CODE, &old, 1));
+    let read = pe::read(&a).unwrap();
+    let sections: Vec<_> = read
+        .sections
+        .iter()
+        .map(|s| {
+            let kind = (s.kind.as_str(), s.access.as_str());
+            (s.name.as_str(), kind, s.size, s.file_size, s.align)
+        })
+        .collect();
+    assert_eq!(
+        sections,
+        [
+            (".text", ("code", "rx"), 8, 8, 16),
+            (".bss", ("cleared", "rw"), 64, 0, 4),
+            (".rdata$notes", ("data", "r"), 5, 5, 1),
+        ]
+    );
+    // Neither the source file nor the section itself is a symbol of the program.
+    let symbols: Vec<_> = read
+        .symbols
+        .iter()
+        .map(|s| {
+            let place = (s.section.as_str(), s.address);
+            (s.name.as_str(), place, s.kind.as_str(), s.binding.as_str())
+        })
+        .collect();
+    assert_eq!(
+        symbols,
+        [
+            ("main", (".text", 0), "FUNC", "GLOBAL"),
+            (
+                "a_function_with_a_long_name",
+                (".text", 4),
+                "FUNC",
+                "GLOBAL"
+            ),
+            ("state", (".bss", 0), "FUNC", "LOCAL"),
+            ("puts", ("UND", 0), "FUNC", "GLOBAL"),
+        ]
+    );
+    let value = |name: &str| {
+        let found = read.properties.iter().find(|p| p.0 == name);
+        found.map(|p| p.1.as_str())
+    };
+    assert_eq!(value("machine"), Some("x86-64"));
+    assert_eq!(value("type"), Some("object file"));
+    // Nothing in it has an address yet, so it loads nothing.
+    assert!(read.loads.is_empty() && read.warnings.is_empty());
+
+    let same = run(&a, &a);
+    assert_eq!(same.outcome, Outcome::Identical);
+    assert_eq!(same.sides.map(|s| s.format), [Kind::Coff; 2]);
+
+    // Longer code with one more function, which moves the one after it.
+    let new = [
+        ("main", 1, 0, 2),
+        ("added", 1, 4, 2),
+        ("a_function_with_a_long_name", 1, 8, 2),
+        ("state", 2, 0, 3),
+    ];
+    let code = [&CODE[..], &[9, 9, 9, 9]].concat();
+    let b = write(dir.path(), "b.obj", &object(&code, &new, 1));
+    let r = run(&a, &b);
+    assert_eq!(r.outcome, Outcome::Different);
+    let p = r.program.unwrap();
+    let found: Vec<_> = p.sections.iter().map(|s| (&s.name[..], s.status)).collect();
+    assert_eq!(found, [(".text", Status::Changed)]);
+    assert_eq!(p.sections[0].size_delta, 4);
+    let status = |name: &str| p.symbols.iter().find(|s| s.name == name).map(|s| s.status);
+    assert_eq!(status("added"), Some(Status::Added));
+    assert_eq!(status("puts"), Some(Status::Removed));
+    assert_eq!(status("a_function_with_a_long_name"), Some(Status::Moved));
+    assert_eq!((status("main"), status("state")), (None, None));
+
+    // Compiled again without a change: the time in the header is none of the parts compared, and
+    // is not passed over.
+    let c = write(dir.path(), "c.obj", &object(&CODE, &old, 2));
+    let r = run(&a, &c);
+    assert_eq!(r.outcome, Outcome::Different);
+    assert!(r.notes[0].contains("outside"), "{:?}", r.notes);
+}
+
+/// A 64-bit Mach-O program with one section, for a processor. The segment before it has none, as
+/// that of every program does.
 fn macho(cpu: u32, code: &[u8], symbols: &[(&str, u8, u64)]) -> Vec<u8> {
     let name = |n: &str| {
         let mut b = n.as_bytes().to_vec();
@@ -829,13 +992,17 @@ fn macho(cpu: u32, code: &[u8], symbols: &[(&str, u8, u64)]) -> Vec<u8> {
         strings.push(0);
     }
     let library = b"/usr/lib/libSystem.B.dylib\0\0\0\0\0\0";
-    let size = 72 + 80 + 24 + 24 + library.len() + 24;
+    let size = 72 + 72 + 80 + 24 + 24 + library.len() + 24;
     let start = 32 + size;
     let (symbols_at, strings_at) = (start + code.len(), start + code.len() + table.len());
     let mut out = Vec::new();
-    for n in [0xfeed_facfu32, cpu, 0, 2, 4, size as u32, 0x85, 0] {
+    for n in [0xfeed_facfu32, cpu, 0, 2, 5, size as u32, 0x85, 0] {
         out.extend(n.to_le_bytes());
     }
+    out.extend([0x19u32, 72].iter().flat_map(|n| n.to_le_bytes()));
+    out.extend(name("__PAGEZERO"));
+    out.extend([0, 0x1_0000_0000u64, 0, 0].map(u64::to_le_bytes).concat());
+    out.extend([0; 16]);
     out.extend([0x19u32, 152].iter().flat_map(|n| n.to_le_bytes()));
     out.extend(name("__TEXT"));
     for n in [0x1_0000_0000u64, 0x4000, 0, (start + code.len()) as u64] {
@@ -1049,6 +1216,7 @@ fn damaged_programs_never_panic_or_hang() {
         board(true, true, &CODE, 8, false),
         pe(false, &CODE, "Sleep", 1),
         pe(true, &CODE, "Sleep", 1),
+        object(&CODE, &[("a_function_with_a_long_name", 1, 0, 2)], 1),
         macho(ARM64, &CODE, &symbols),
         universal(&[(X86_64, macho(X86_64, &CODE, &symbols))]),
     ];

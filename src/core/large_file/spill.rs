@@ -1,6 +1,6 @@
-//! A long list of numbers, written one after the other and read in stretches: in memory while it
-//! is short, else in a temporary file that has no name and is gone with the program, however that
-//! ends.
+//! A long list of numbers, written one after the other and read in stretches, and bytes sorted into
+//! shelves: in memory while there are few, else in a temporary file that has no name and is gone
+//! with the program, however that ends.
 use anyhow::{ensure, Context, Result};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -107,9 +107,113 @@ impl Drop for Spill {
     }
 }
 
+/// Bytes put on a number of shelves in any order, and read a shelf at a time.
+pub struct Shelves {
+    /// What was put on each shelf after its blocks.
+    held: Vec<Vec<u8>>,
+    /// Where the blocks of each shelf are in the file.
+    blocks: Vec<Vec<Range<u64>>>,
+    /// The bytes of a shelf held before they are written.
+    block: usize,
+    file: Option<File>,
+    in_file: u64,
+}
+
+impl Shelves {
+    pub fn new(count: usize, block: usize) -> Shelves {
+        Shelves {
+            held: vec![Vec::new(); count],
+            blocks: vec![Vec::new(); count],
+            block,
+            file: None,
+            in_file: 0,
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Puts `pieces`, one after the other, behind what is on `shelf`.
+    pub fn put(&mut self, shelf: usize, pieces: &[&[u8]]) -> Result<()> {
+        let held = &mut self.held[shelf];
+        for piece in pieces {
+            held.extend_from_slice(piece);
+        }
+        if held.len() < self.block {
+            return Ok(());
+        }
+        let bytes = held.len() as u64;
+        let used = USED.fetch_add(bytes, Ordering::Relaxed);
+        #[cfg(test)]
+        MOST.fetch_max(used + bytes, Ordering::Relaxed);
+        let start = self.in_file;
+        self.in_file += bytes;
+        ensure!(
+            used + bytes <= ON_DISK,
+            "the files have more records than there is room for"
+        );
+        let file = match &mut self.file {
+            Some(file) => file,
+            None => self
+                .file
+                .insert(tempfile::tempfile().context("temporary file")?),
+        };
+        file.seek(SeekFrom::Start(start))?;
+        file.write_all(held).context("temporary file")?;
+        held.clear();
+        self.blocks[shelf].push(start..self.in_file);
+        Ok(())
+    }
+
+    /// All that is on `shelf`.
+    pub fn read(&self, shelf: usize) -> Result<Vec<u8>> {
+        let (blocks, held) = (&self.blocks[shelf], &self.held[shelf]);
+        let long: u64 = blocks.iter().map(|b| b.end - b.start).sum();
+        let mut out = Vec::with_capacity(long as usize + held.len());
+        for block in blocks {
+            super::cancel::check();
+            let mut file = self.file.as_ref().context("temporary file")?;
+            file.seek(SeekFrom::Start(block.start))?;
+            let read = file.take(block.end - block.start).read_to_end(&mut out);
+            let read = read.context("temporary file")? as u64;
+            ensure!(read == block.end - block.start, "temporary file");
+        }
+        out.extend_from_slice(held);
+        Ok(out)
+    }
+}
+
+impl Drop for Shelves {
+    fn drop(&mut self) {
+        USED.fetch_sub(self.in_file, Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shelves_keep_what_is_put_on_them_apart_and_in_order() {
+        for block in [1, 5, 64, 1 << 20] {
+            let mut shelves = Shelves::new(3, block);
+            let mut want = vec![Vec::new(); 3];
+            for n in 0..400u16 {
+                let shelf = usize::from(n * 7 % 11 % 3);
+                let bytes = vec![n as u8; usize::from(n % 5)];
+                shelves.put(shelf, &[&bytes, b"|"]).unwrap();
+                want[shelf].extend([&bytes[..], b"|"].concat());
+                // What is there can be read while more follows.
+                assert_eq!(shelves.read(shelf).unwrap(), want[shelf]);
+            }
+            assert_eq!(shelves.file.is_some(), block < 1 << 20);
+            for (shelf, want) in want.iter().enumerate() {
+                assert_eq!(shelves.read(shelf).unwrap(), *want);
+            }
+        }
+        assert_eq!(Shelves::new(2, 8).read(1).unwrap(), b"");
+    }
 
     #[test]
     fn lists_read_the_same_from_memory_and_from_a_file() {

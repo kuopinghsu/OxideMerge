@@ -3235,6 +3235,8 @@ pub struct TextView {
     /// Whether the view around this one chooses how the files are shown, as a web page compare
     /// does: no Text / Semantic / Tree switch of this view's own then.
     pub modes_elsewhere: bool,
+    /// Asks the app to compare the same files as images: SVG files can be.
+    pub as_images: bool,
     /// The pane that shows a "paste the text here" placeholder while it is blank, for a
     /// compare that waits for its second text (File → Compare clipboard).
     pub paste_hint: Option<usize>,
@@ -3387,6 +3389,7 @@ impl TextView {
             preview: false,
             preview_notice: None,
             modes_elsewhere: false,
+            as_images: false,
             paste_hint: None,
             edit_markers: cfg.show_edit_markers,
             tab_size: cfg.tab_size,
@@ -9192,15 +9195,26 @@ impl TextView {
             return;
         }
         let modes = self.view_modes(kinds);
-        if !modes.is_empty() {
+        let drawings = self.shows_drawings();
+        if !modes.is_empty() || drawings {
             widgets::toolbar(ui, |ui| {
                 let mut mode = self.view_mode();
-                if widgets::segmented_tips(ui, &mut mode, &modes) {
+                if !modes.is_empty() && widgets::segmented_tips(ui, &mut mode, &modes) {
                     self.set_view_mode(mode);
+                }
+                if drawings {
+                    let label = super::app::compare_as_label(text::FileKind::Image);
+                    self.as_images |= widgets::ghost_icon_button(ui, Icon::Image, &label).clicked();
                 }
             });
         }
         widgets::toolbar(ui, |ui| self.toolbar_items(ui));
+    }
+
+    /// Whether every pane shows an SVG file, which can be compared as an image too.
+    fn shows_drawings(&self) -> bool {
+        let drawing = |p: &Pane| p.doc.path.as_deref().is_some_and(crate::core::svg::is_svg);
+        !self.modes_elsewhere && self.n() > 1 && self.panes.iter().all(drawing)
     }
 
     /// The ways these files can be shown: Text and Table for a table, Formatted for a
@@ -10845,7 +10859,11 @@ impl TextView {
                 })
                 .inner;
             // Whether typing goes into this side, and whether it has changes not saved.
-            widgets::pane_state(ui, access_key, modified, None);
+            if widgets::pane_state_fits(ui) {
+                widgets::pane_state(ui, access_key, modified, None);
+            } else if modified {
+                widgets::modified_dot(ui);
+            }
         });
         if unlocked {
             self.set_lock(p, ro);
@@ -10880,6 +10898,13 @@ impl TextView {
             // Chips like the folder toolbar's choices, in the footer's small text. A preview,
             // never saved, only says which the file has.
             const EOLS: [Eol; 3] = [Eol::CrLf, Eol::Lf, Eol::Cr];
+            // One beside another in a narrow pane too: the encoding, which its tip tells, is cut
+            // for that, down to its arrow.
+            let (eol_width, enc_width) = match ui.available_width() < 58.0 + 6.0 + 96.0 {
+                true => (0.0, 0.0),
+                false => (58.0, 96.0),
+            };
+            let room = |ui: &Ui, least: f32| least..=ui.available_width().max(least.max(28.0));
             if self.preview {
                 ui.label(
                     RichText::new(&eol_label)
@@ -10889,7 +10914,7 @@ impl TextView {
                 .on_hover_text(tr("tip.eol_file"));
             } else {
                 let chip = ui.push_id((self.id, "eol", p), |ui| {
-                    widgets::chip_select(ui, tr("tip.eol"), &eol_label, 58.0)
+                    widgets::chip_select(ui, tr("tip.eol"), &eol_label, room(ui, eol_width))
                         .on_hover_text(tr("tip.eol"))
                 });
                 let labels = EOLS.map(Eol::label);
@@ -10900,8 +10925,9 @@ impl TextView {
                 }
             }
             let chip = ui.push_id((self.id, "enc", p), |ui| {
-                widgets::chip_select(ui, tr("tip.encoding"), &format!("{enc_name}{bom}"), 96.0)
-                    .on_hover_text(tr("tip.encoding"))
+                let value = format!("{enc_name}{bom}");
+                widgets::chip_select(ui, tr("tip.encoding"), &value, room(ui, enc_width))
+                    .on_hover_text(format!("{value}: {}", tr("tip.encoding")))
             });
             if let Some(i) = widgets::chip_popup(
                 ui,
@@ -10918,6 +10944,9 @@ impl TextView {
                 .and_then(|r| self.diff.rows.get(r))
                 .and_then(|r| r.line(p))
                 .map_or(0, |l| l + 1);
+            if ui.available_width() < 20.0 {
+                return;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add(
                     egui::Label::new(
@@ -15182,8 +15211,9 @@ impl TextView {
                 && self.merge_freshness.is_some_and(|(_, current)| current);
             let Some(ui) = ui else { return };
             {
-                ui.horizontal(|ui| {
-                    if widgets::bar_secondary_button(ui, tr("analysis.preview_merge")).clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    let button = widgets::bar_secondary_button_enabled;
+                    if button(ui, true, tr("analysis.preview_merge")).clicked() {
                         self.merge_preview = None;
                         self.merge_validation = None;
                         let docs: Vec<_> = self.panes.iter().map(|p| p.doc.clone()).collect();
@@ -15209,13 +15239,7 @@ impl TextView {
                             }),
                         ));
                     }
-                    if ui
-                        .add_enabled_ui(plan_current, |ui| {
-                            widgets::bar_secondary_button(ui, tr("analysis.validate_result"))
-                        })
-                        .inner
-                        .clicked()
-                    {
+                    if button(ui, plan_current, tr("analysis.validate_result")).clicked() {
                         let plan = self.merge_preview.as_ref().unwrap();
                         if let Some(path) = &self.panes[1].doc.path {
                             match mv::validate_file(plan, path) {
@@ -15229,13 +15253,7 @@ impl TextView {
                             self.status = tr("analysis.save_result_first").into();
                         }
                     }
-                    if ui
-                        .add_enabled_ui(self.merge_preview.is_some(), |ui| {
-                            widgets::bar_secondary_button(ui, tr("analysis.export"))
-                        })
-                        .inner
-                        .clicked()
-                    {
+                    if button(ui, self.merge_preview.is_some(), tr("analysis.export")).clicked() {
                         if let Some(path) = rfd::FileDialog::new()
                             .set_file_name("merge-plan.json")
                             .ask_save()
@@ -15256,12 +15274,8 @@ impl TextView {
                             }
                         }
                     }
-                    if ui
-                        .add_enabled_ui(self.merge_base().is_some(), |ui| {
-                            widgets::bar_secondary_button(ui, tr("policy.choose"))
-                                .on_hover_text(tr("policy.choose_merge_tip"))
-                        })
-                        .inner
+                    if button(ui, self.merge_base().is_some(), tr("policy.choose"))
+                        .on_hover_text(tr("policy.choose_merge_tip"))
                         .clicked()
                     {
                         self.merge_policy.1.choose();

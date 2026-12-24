@@ -535,6 +535,88 @@ fn load_database() -> fontdb::Database {
     db
 }
 
+/// The fonts the text of a drawing can be in: those installed, and one of the interface's own for
+/// a computer without any.
+pub fn for_drawings() -> fontdb::Database {
+    let mut db = database().clone();
+    // The strokes of this font are put in their places by its instructions for small sizes on
+    // the screen, which are not run for a drawing: characters come out in pieces.
+    let of_pieces = |f: &&fontdb::FaceInfo| f.families.iter().any(|(n, _)| n.starts_with("DFKai"));
+    let unfit: Vec<_> = db.faces().filter(of_pieces).map(|f| f.id).collect();
+    unfit.into_iter().for_each(|id| db.remove_face(id));
+    let bundled = egui::FontDefinitions::default();
+    if let Some(name) = bundled.families[&egui::FontFamily::Proportional].first() {
+        db.load_font_source(fontdb::Source::Binary(bundled.font_data[name].font.clone()));
+    }
+    db
+}
+
+/// The names that drawings use most, and the fonts for them where they are not installed, as on
+/// Linux: first those whose letters have the same widths.
+const STAND_INS: [(&[&str], &[&str]); 3] = [
+    (
+        &["Arial", "Helvetica", "Helvetica Neue", "Sans"],
+        &[
+            "Arial",
+            "Helvetica",
+            "Liberation Sans",
+            "Arimo",
+            "Nimbus Sans",
+            "DejaVu Sans",
+            "Noto Sans",
+        ],
+    ),
+    (
+        &["Times New Roman", "Times", "Serif"],
+        &[
+            "Times New Roman",
+            "Times",
+            "Liberation Serif",
+            "Tinos",
+            "Nimbus Roman",
+            "DejaVu Serif",
+            "Noto Serif",
+        ],
+    ),
+    (
+        &["Courier New", "Courier", "Monospace"],
+        &[
+            "Courier New",
+            "Courier",
+            "Liberation Mono",
+            "Cousine",
+            "Nimbus Mono PS",
+            "DejaVu Sans Mono",
+            "Noto Sans Mono",
+        ],
+    ),
+];
+
+/// The family in `db` for text in a drawing that names the font `name`, in letters of any case:
+/// that font, or for a usual one what stands in for it, which is found on every computer when
+/// `db` is that of [`for_drawings`].
+pub fn drawing_family(db: &fontdb::Database, name: &str) -> Option<String> {
+    let installed = |name: &str| {
+        let mut names = db.faces().flat_map(|f| &f.families);
+        let found = names.find(|(n, _)| n.eq_ignore_ascii_case(name));
+        found.map(|(n, _)| n.clone())
+    };
+    installed(name).or_else(|| {
+        let usual = |(names, _): &&(&[&str], _)| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+        let (names, stand_ins) = STAND_INS.iter().find(usual)?;
+        let desktops = if names.contains(&"Courier") {
+            code()
+        } else {
+            ui()
+        };
+        let found = stand_ins.iter().find_map(|n| installed(n));
+        found.or_else(|| installed(&desktops.family)).or_else(|| {
+            let built_in = |f: &&fontdb::FaceInfo| matches!(f.source, fontdb::Source::Binary(_));
+            Some(db.faces().find(built_in)?.families.first()?.0.clone())
+        })
+    })
+}
+
 /// Starts reading the installed fonts on another thread, for the first font lookup not to wait;
 /// only once, however often called.
 pub fn warm() {
@@ -648,6 +730,38 @@ pub fn face(family: &str, weight: u16) -> Option<Face> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawings_get_a_stand_in_for_a_usual_font() {
+        let mut db = for_drawings();
+        let others = db
+            .faces()
+            .filter(|f| !matches!(f.source, fontdb::Source::Binary(_)));
+        let others: Vec<_> = others.map(|f| f.id).collect();
+        others.into_iter().for_each(|id| db.remove_face(id));
+        let own = db.faces().next().unwrap().clone();
+        let own_name = own.families[0].0.clone();
+        // Without any font, the one of the program; none for a name that is not a usual one.
+        for name in ["Arial", "times", "Courier"] {
+            assert_eq!(drawing_family(&db, name).as_ref(), Some(&own_name));
+        }
+        assert_eq!(drawing_family(&db, "No Such Font"), None);
+        for name in ["Noto Sans", "Liberation Sans", "Liberation Mono"] {
+            db.push_face_info(fontdb::FaceInfo {
+                families: vec![(name.to_string(), fontdb::Language::English_UnitedStates)],
+                source: fontdb::Source::File("installed.ttf".into()),
+                ..own.clone()
+            });
+        }
+        let family = |name| drawing_family(&db, name).unwrap();
+        assert_eq!(family("helvetica"), "Liberation Sans");
+        assert_eq!(family("Courier New"), "Liberation Mono");
+        assert_eq!(family("noto sans"), "Noto Sans");
+        assert_eq!(family("Times"), own_name);
+        // The font whose characters would come out in pieces is never used.
+        let db = for_drawings();
+        assert_eq!(drawing_family(&db, "DFKai-SB"), None);
+    }
 
     #[test]
     fn plasma_fonts_are_read_from_kdeglobals() {

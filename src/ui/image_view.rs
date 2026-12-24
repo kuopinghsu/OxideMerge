@@ -1,10 +1,12 @@
 //! Image compare view.
 
 mod outline;
+mod tiles;
 
 use crate::config::{Config, ImageBackground, ImageViewPrefs};
 use crate::core::image_cmp::{self, ImageDiff};
-use crate::core::image_save;
+use crate::core::image_open::{self, Drawn};
+use crate::core::{image_save, svg, text::FileKind};
 use crate::i18n::{tr, trf};
 use crate::ui::commands::Cmd;
 use crate::ui::theme::Colors;
@@ -17,6 +19,7 @@ use image::RgbaImage;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tiles::{Mask, Picture, Pixels};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ImgMode {
@@ -99,6 +102,26 @@ impl RegionInfo {
     }
 }
 
+/// The picture of how far the images are apart.
+struct Difference<'a> {
+    diff: &'a ImageDiff,
+    images: &'a [&'a RgbaImage],
+}
+
+impl Pixels for Difference<'_> {
+    fn size(&self) -> [usize; 2] {
+        [self.diff.width as usize, self.diff.height as usize]
+    }
+
+    fn row(&self, y: usize, columns: std::ops::Range<usize>, out: &mut Vec<Color32>) {
+        let columns = columns.start as u32..columns.end as u32;
+        self.diff
+            .colors(self.images, y as u32, columns, |[r, g, b, _]| {
+                out.push(Color32::from_rgb(r, g, b));
+            });
+    }
+}
+
 /// What a copy of a region changes: the images shown, their original pixels, and which of them
 /// are modified.
 type Edited = (Vec<Arc<RgbaImage>>, Vec<Arc<RgbaImage>>, Vec<bool>);
@@ -114,13 +137,15 @@ pub struct ImageView {
     originals: Vec<Arc<RgbaImage>>,
     /// What else saving keeps of the file each image was read from.
     forms: Vec<image_save::Form>,
-    textures: Vec<Option<TextureHandle>>,
-    diff_tex: Option<TextureHandle>,
+    /// Of the images that are SVG files, how they were drawn.
+    drawn: Vec<Option<Drawn>>,
+    pictures: Vec<Picture>,
+    diff_picture: Picture,
     /// The pixels that differ, white on nothing, tinted over the images where frames would
     /// not show them (see [`Self::uses_diff_mask`]): one for every image, or one for each
     /// when their rows are lined up and a pixel is in another place in each. Empty when
     /// nothing is tinted.
-    mask_tex: Vec<TextureHandle>,
+    mask_pictures: Vec<Picture>,
     /// The rows of the images are lined up before their pixels are compared (see
     /// [`image_cmp::compare_aligned`]): the setting.
     align: bool,
@@ -152,6 +177,8 @@ pub struct ImageView {
     prefs_seen: ImageViewPrefs,
     /// Settings changed here, for the app to keep in the configuration.
     pub prefs_choice: Option<ImageViewPrefs>,
+    /// Asks the app to compare the same files as text: SVG files are.
+    pub as_text: bool,
     /// The pane a drag began in.
     drag_pane: usize,
     checker_tex: Option<(TextureHandle, [Color32; 2])>,
@@ -204,14 +231,13 @@ pub struct ImageView {
 
 impl ImageView {
     pub fn load(paths: Vec<PathBuf>, cfg: &Config) -> anyhow::Result<Self> {
-        let mut images = Vec::new();
-        let mut forms = Vec::new();
-        for p in &paths {
-            let error = |e| anyhow::anyhow!("{}: {e}", p.display());
-            images.push(Arc::new(image::open(p).map_err(error)?.into_rgba8()));
-            // The image is shown even where only this could not be read.
-            forms.push(image_save::Form::of(p).unwrap_or_default());
-        }
+        let (images, drawn): (Vec<_>, Vec<_>) = image_open::open_all(&paths)?
+            .into_iter()
+            .map(|o| (Arc::new(o.image), o.drawn))
+            .unzip();
+        // The image is shown even where only this could not be read.
+        let form = |p: &PathBuf| image_save::Form::of(p).unwrap_or_default();
+        let forms = paths.iter().map(form).collect();
         let sizes_differed = images
             .windows(2)
             .any(|w| w[0].dimensions() != w[1].dimensions());
@@ -220,20 +246,24 @@ impl ImageView {
         // side stays sharper than upscaling the smaller one. Region frames for "changed"
         // pixels are skipped when sizes differed — layout reflow makes those boxes wrong.
         let originals = images.clone();
-        images = scale_shared_aspect(images);
+        let images = scale_shared_aspect(images);
         let block = cfg.image_block;
         let (diff, region_info, pane_masks) =
             diff_images(&images, cfg.image_threshold, block, cfg.image_align_rows);
         let n = paths.len();
+        let id = egui::Id::unique(("imgview", std::time::Instant::now()));
         Ok(ImageView {
             paths,
             descriptions: vec![None; n],
             images,
             originals,
             forms,
-            textures: vec![None; n],
-            diff_tex: None,
-            mask_tex: Vec::new(),
+            drawn,
+            pictures: (0..n)
+                .map(|i| Picture::new(format!("{id:?}img{i}")))
+                .collect(),
+            diff_picture: Picture::new(format!("{id:?}diff")),
+            mask_pictures: Vec::new(),
             align: cfg.image_align_rows,
             pane_masks,
             textures_dirty: true,
@@ -251,6 +281,7 @@ impl ImageView {
             prefs: cfg.image_view,
             prefs_seen: cfg.image_view,
             prefs_choice: None,
+            as_text: false,
             drag_pane: 0,
             checker_tex: None,
             region_info,
@@ -273,7 +304,7 @@ impl ImageView {
             preview: false,
             undo: Vec::new(),
             status: String::new(),
-            id: egui::Id::unique(("imgview", std::time::Instant::now())),
+            id,
             step_file: None,
             probe: None,
             sizes_differed,
@@ -476,6 +507,46 @@ impl ImageView {
         self.fitted = false;
     }
 
+    /// Why the image of a pane can't be changed, when it can't.
+    fn locked(&self, pane: usize) -> Option<String> {
+        if self.preview {
+            Some(tr("msg.preview_read_only").into())
+        } else if self.read_only[pane] {
+            Some(tr("msg.readonly").into())
+        } else if svg::is_svg(&self.paths[pane]) {
+            // Pixels are no drawing: the file is changed as the text it is.
+            let command = ["menu.compare", "cmd.compare_as", "kind.text"];
+            let command = command.map(|k| crate::ui::app::plain(tr(k))).join(" → ");
+            Some(trf("msg.svg_not_edited", &[("command", command)]))
+        } else {
+            None
+        }
+    }
+
+    /// Of a comparison with SVG files drawn at another size than their own, how many times
+    /// that size they are.
+    pub fn drawn_scale(&self) -> Option<f32> {
+        let scale = self.drawn.iter().flatten().next()?.scale;
+        (scale != 1.0).then_some(scale)
+    }
+
+    /// The pictures that SVG files link to and that are not drawn.
+    pub fn left_out(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = (self.drawn.iter().flatten())
+            .flat_map(|d| d.left_out.iter().map(String::as_str))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// The width and height that an SVG file gives itself.
+    fn own_size(&self, pane: usize) -> Option<String> {
+        let [w, h] = self.drawn[pane].as_ref()?.size;
+        let short = |n: f32| (f64::from(n) * 100.0).round() / 100.0;
+        Some(format!("{}×{}", short(w), short(h)))
+    }
+
     pub fn copy_current(&mut self, to_right: bool) {
         let Some(i) = self.cur else { return };
         let n = self.n();
@@ -485,12 +556,8 @@ impl ImageView {
             (_, true) => (0, 1),
             (_, false) => (2, 1),
         };
-        if self.read_only[to] {
-            self.status = if self.preview {
-                tr("msg.preview_read_only").into()
-            } else {
-                tr("msg.readonly").into()
-            };
+        if let Some(why) = self.locked(to) {
+            self.status = why;
             return;
         }
         // The pixels framed, not the whole blocks: those past them, too little apart to count
@@ -539,11 +606,9 @@ impl ImageView {
     /// Drops GPU textures and thumbnails rebuilt when the tab is drawn again. Keeps the
     /// decoded images, diff regions, zoom, offsets and undo.
     pub(crate) fn release_recomputable_caches(&mut self) {
-        for t in &mut self.textures {
-            *t = None;
-        }
-        self.diff_tex = None;
-        self.mask_tex.clear();
+        self.pictures.iter_mut().for_each(Picture::clear);
+        self.diff_picture.clear();
+        self.mask_pictures.clear();
         self.thumbs.clear();
         self.checker_tex = None;
         self.textures_dirty = true;
@@ -581,7 +646,9 @@ impl ImageView {
             if !self.modified[i] && !(self.output_pending && i == result) {
                 continue;
             }
-            anyhow::ensure!(!self.read_only[i], "{}", tr("msg.readonly"));
+            if let Some(why) = self.locked(i) {
+                anyhow::bail!(why);
+            }
             let path = &self.paths[i];
             let bytes = image_save::encode(&self.originals[i], path, &self.forms[i])?;
             let warning = crate::core::fsutil::write_atomic(path, &bytes)?;
@@ -661,8 +728,11 @@ impl ImageView {
     pub fn differences(&self, regions: usize) -> Vec<String> {
         let mut lines = Vec::new();
         if self.sizes_differed {
-            let size = |i: &Arc<RgbaImage>| format!("{}×{}", i.width(), i.height());
-            let sizes: Vec<_> = self.originals.iter().map(size).collect();
+            let size = |(pane, i): (usize, &Arc<RgbaImage>)| {
+                let own = self.own_size(pane);
+                own.unwrap_or_else(|| format!("{}×{}", i.width(), i.height()))
+            };
+            let sizes: Vec<_> = self.originals.iter().enumerate().map(size).collect();
             lines.push(sizes.join(" ↔ "));
         }
         if self.diff.diff_pixels > 0 {
@@ -799,58 +869,38 @@ impl ImageView {
             .collect()
     }
 
-    fn ensure_textures(&mut self, ctx: &egui::Context) {
-        if self.textures_dirty {
-            self.textures_dirty = false;
-            for (i, img) in self.images.iter().enumerate() {
-                let ci = ColorImage::from_rgba_unmultiplied(
-                    [img.width() as usize, img.height() as usize],
-                    img.as_raw(),
-                );
-                self.textures[i] =
-                    Some(ctx.load_texture(format!("{:?}img{i}", self.id), ci, IMAGE_TEXTURE));
-            }
+    /// Forgets the textures of pictures that changed; those in view are made as they are drawn.
+    fn refresh_pictures(&mut self) {
+        if std::mem::take(&mut self.textures_dirty) {
+            self.pictures.iter_mut().for_each(Picture::clear);
             self.thumbs.clear();
         }
-        if !self.diff_dirty {
+        if !std::mem::take(&mut self.diff_dirty) {
             return;
         }
-        self.diff_dirty = false;
-        let d = &self.diff.diff_image;
-        let ci = ColorImage::from_rgba_unmultiplied(
-            [d.width() as usize, d.height() as usize],
-            d.as_raw(),
-        );
-        self.diff_tex = Some(ctx.load_texture(format!("{:?}diff", self.id), ci, IMAGE_TEXTURE));
+        self.diff_picture.clear();
         self.thumbs.clear();
-        self.mask_tex.clear();
-        if !self.uses_diff_mask() {
-            return;
-        }
-        let masks: Vec<(&[bool], [usize; 2])> = if self.aligned() {
-            (self.pane_masks.iter().zip(&self.images))
-                .map(|(m, img)| (m.as_slice(), [img.width() as usize, img.height() as usize]))
-                .collect()
-        } else {
-            let size = [self.diff.width as usize, self.diff.height as usize];
-            vec![(self.diff.mask.as_slice(), size)]
+        let masks = match (self.uses_diff_mask(), self.aligned()) {
+            (false, _) => 0,
+            (true, true) => self.pane_masks.len(),
+            (true, false) => 1,
         };
-        for (i, (mask, size)) in masks.into_iter().enumerate() {
-            let pixels = mask
-                .iter()
-                .map(|&d| {
-                    if d {
-                        Color32::WHITE
-                    } else {
-                        Color32::TRANSPARENT
-                    }
-                })
-                .collect();
-            self.mask_tex.push(ctx.load_texture(
-                format!("{:?}mask{i}", self.id),
-                ColorImage::new(size, pixels),
-                IMAGE_TEXTURE,
-            ));
+        self.mask_pictures = (0..masks)
+            .map(|i| Picture::new(format!("{:?}mask{i}", self.id)))
+            .collect();
+    }
+
+    /// The pixels that differ, as mask `i` of [`Self::mask_pictures`] shows them.
+    fn mask(&self, i: usize) -> Mask<'_> {
+        match (self.pane_masks.get(i), self.images.get(i)) {
+            (Some(marked), Some(image)) => Mask {
+                marked,
+                size: [image.width() as usize, image.height() as usize],
+            },
+            _ => Mask {
+                marked: &self.diff.mask,
+                size: [self.diff.width as usize, self.diff.height as usize],
+            },
         }
     }
 
@@ -873,7 +923,7 @@ impl ImageView {
             self.prefs_seen = cfg.image_view;
             self.set_prefs(cfg.image_view);
         }
-        self.ensure_textures(ui.ctx());
+        self.refresh_pictures();
         let mut recompute = false;
         // A folder docked preview uses the strip above for path / count / prev / next.
         if !self.preview {
@@ -895,6 +945,10 @@ impl ImageView {
                         (ImgMode::Difference, tr("img.difference")),
                     ],
                 );
+                if self.paths.iter().all(|p| svg::is_svg(p)) {
+                    let label = crate::ui::app::compare_as_label(FileKind::Text);
+                    self.as_text |= widgets::icon_button(ui, Icon::Text, &label).clicked();
+                }
                 widgets::tool_group(ui, group_caption("menu.view"), |ui| {
                     if widgets::icon_button(ui, Icon::ZoomOut, tr("cmd.zoom_out")).clicked() {
                         self.zoom_to = Some(self.zoom / 1.25);
@@ -1003,6 +1057,16 @@ impl ImageView {
                     }
                 });
             });
+        }
+        let left_out = self.left_out();
+        if !left_out.is_empty() {
+            let mut names = left_out[..left_out.len().min(5)].join(", ");
+            if left_out.len() > 5 {
+                names.push_str(", …");
+            }
+            let color = widgets::pal(ui).warning;
+            let text = trf("img.left_out", &[("names", names)]);
+            widgets::info_bar(ui, Icon::Warning, &text, color);
         }
         if self.outcome() == Outcome::Identical {
             let color = widgets::pal(ui).success;
@@ -1163,7 +1227,14 @@ impl ImageView {
         let dims: Vec<String> = self
             .images
             .iter()
-            .map(|i| format!("{}×{}", i.width(), i.height()))
+            .enumerate()
+            .map(|(pane, i)| {
+                let shown = format!("{}×{}", i.width(), i.height());
+                match self.own_size(pane).filter(|own| *own != shown) {
+                    Some(own) => format!("{own} → {shown}"),
+                    None => shown,
+                }
+            })
             .collect();
         let pal = widgets::pal(ui);
         let header_rect =
@@ -1266,35 +1337,19 @@ impl ImageView {
                 }
             }
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            let draw = |tex: &Option<TextureHandle>, img_w: u32, img_h: u32, tint: Color32| {
-                if let Some(t) = tex {
-                    let r =
-                        Rect::from_min_size(origin, vec2(img_w as f32, img_h as f32) * self.zoom);
-                    painter.image(t.id(), r, uv, tint);
-                }
+            let draw = |painter: &egui::Painter, i: usize, tint: Color32| {
+                let image = &*self.images[i];
+                let size = vec2(image.width() as f32, image.height() as f32);
+                let area = Rect::from_min_size(origin, size * self.zoom);
+                self.pictures[i].draw(painter, area, uv, tint, image);
             };
             match self.mode {
-                ImgMode::SideBySide => draw(
-                    &self.textures[p],
-                    self.images[p].width(),
-                    self.images[p].height(),
-                    Color32::WHITE,
-                ),
+                ImgMode::SideBySide => draw(&painter, p, Color32::WHITE),
                 ImgMode::Overlay => {
-                    draw(
-                        &self.textures[0],
-                        self.images[0].width(),
-                        self.images[0].height(),
-                        Color32::WHITE,
-                    );
+                    draw(&painter, 0, Color32::WHITE);
                     let last = self.n() - 1;
                     let a = (self.overlay_alpha * 255.0) as u8;
-                    draw(
-                        &self.textures[last],
-                        self.images[last].width(),
-                        self.images[last].height(),
-                        Color32::from_white_alpha(a),
-                    );
+                    draw(&painter, last, Color32::from_white_alpha(a));
                 }
                 ImgMode::Swipe => {
                     let last = self.n() - 1;
@@ -1314,16 +1369,7 @@ impl ImageView {
                         (0, Rect::from_min_max(view.min, pos2(split, view.bottom()))),
                         (last, Rect::from_min_max(pos2(split, view.top()), view.max)),
                     ] {
-                        if let Some(t) = &self.textures[i] {
-                            let size = vec2(
-                                self.images[i].width() as f32,
-                                self.images[i].height() as f32,
-                            );
-                            let r = Rect::from_min_size(origin, size * self.zoom);
-                            painter
-                                .with_clip_rect(clip)
-                                .image(t.id(), r, uv, Color32::WHITE);
-                        }
+                        draw(&painter.with_clip_rect(clip), i, Color32::WHITE);
                     }
                     let stroke = if h.hovered() || h.dragged() {
                         Stroke::new(3.0_f32, c.ui.accent)
@@ -1345,23 +1391,23 @@ impl ImageView {
                 }
                 ImgMode::Blink => {
                     let i = self.blink_side(ui);
-                    draw(
-                        &self.textures[i],
-                        self.images[i].width(),
-                        self.images[i].height(),
-                        Color32::WHITE,
-                    );
+                    draw(&painter, i, Color32::WHITE);
                     let t = ui.input(|i| i.time);
                     let left = BLINK_SECS - t % BLINK_SECS;
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_secs_f64(left));
                 }
-                ImgMode::Difference => draw(
-                    &self.diff_tex,
-                    self.diff.diff_image.width(),
-                    self.diff.diff_image.height(),
-                    Color32::WHITE,
-                ),
+                ImgMode::Difference => {
+                    let images: Vec<&RgbaImage> = self.images.iter().map(|i| &**i).collect();
+                    let pixels = Difference {
+                        diff: &self.diff,
+                        images: &images,
+                    };
+                    let size = vec2(self.diff.width as f32, self.diff.height as f32);
+                    let area = Rect::from_min_size(origin, size * self.zoom);
+                    self.diff_picture
+                        .draw(&painter, area, uv, Color32::WHITE, &pixels);
+                }
             }
             // A dashed frame a little way round the pixels of each region that differ, in the
             // theme's change color, while differences are highlighted, and a bolder one in its
@@ -1398,12 +1444,15 @@ impl ImageView {
             if self.show_blocks {
                 // This pane's own mask where the rows are lined up: it is the pane's size.
                 let pane_mask = map_frames && self.aligned();
-                let mask = if map_frames {
-                    self.mask_tex.get(p).or(self.mask_tex.first())
+                let mask = if map_frames && p < self.mask_pictures.len() {
+                    p
                 } else {
-                    self.mask_tex.first()
+                    0
                 };
-                let paint_mask = |painter: &egui::Painter, t: &TextureHandle| {
+                let paint_mask = |painter: &egui::Painter| {
+                    let Some(picture) = self.mask_pictures.get(mask) else {
+                        return;
+                    };
                     let tint = c.change_marker.gamma_multiply(MASK_TINT);
                     // Same mapping as frames: cover this pane's image only.
                     let dest = if map_frames {
@@ -1426,15 +1475,13 @@ impl ImageView {
                         // stretches over the pane's image.
                         uv
                     };
-                    painter.image(t.id(), dest, mask_uv, tint);
+                    picture.draw(painter, dest, mask_uv, tint, &self.mask(mask));
                 };
                 // Pixels that frames would not show are tinted: see `tints_pixels`. The
                 // regions that frame still do, on top.
                 let tinted = self.tints_pixels();
                 if tinted {
-                    if let Some(t) = mask {
-                        paint_mask(&painter, t);
-                    }
+                    paint_mask(&painter);
                 }
                 let others = (0..self.diff.regions.len())
                     .filter(|&i| self.cur != Some(i))
@@ -1452,11 +1499,7 @@ impl ImageView {
                     }
                     // Too many to frame: the pixels that differ are tinted instead, in one
                     // picture drawn over the image.
-                    None if !tinted => {
-                        if let Some(t) = mask {
-                            paint_mask(&painter, t);
-                        }
-                    }
+                    None if !tinted => paint_mask(&painter),
                     None => {}
                 }
             }
@@ -1776,6 +1819,24 @@ impl ImageView {
             });
             ui.add_space(f32::from(crate::ui::theme::space::XS));
             let card_w = if thumbs { 220.0 } else { 180.0 } * card_scale();
+            // Wider for a large image, whose figures would not fit. The one with the most digits
+            // stands for all of them.
+            let digits = |i: &&RegionInfo| {
+                let figures = i.bounds.map(u64::from).into_iter();
+                let figures = figures.chain([i.pixels]);
+                figures.map(|n| n.max(1).ilog10() + 1).sum::<u32>()
+            };
+            let longest = self.region_info.iter().max_by_key(digits);
+            let detail_w = longest.map_or(0.0, |i| {
+                let font = FontId::proportional(crate::ui::theme::size::small());
+                let painter = ui.painter();
+                painter
+                    .layout_no_wrap(i.detail(), font, pal.text_dim)
+                    .size()
+                    .x
+            });
+            // Another one with as many digits may be a little wider.
+            let card_w = card_w.max((detail_w * 1.05).ceil() + 20.0);
             let card_h = region_card_height(thumbs);
             let step = card_w + 8.0;
             let count = self.diff.regions.len();
@@ -2796,10 +2857,9 @@ mod tests {
         assert!(v.sizes_differed);
         assert!(v.uses_diff_mask());
         assert!(v.diff.diff_pixels > 0);
-        let ctx = egui::Context::default();
-        v.ensure_textures(&ctx);
+        v.refresh_pictures();
         assert!(
-            !v.mask_tex.is_empty(),
+            !v.mask_pictures.is_empty(),
             "size mismatch must build the pixel mask"
         );
         assert!(
@@ -3033,14 +3093,72 @@ mod tests {
             };
             ImageView::load(paths, &cfg).unwrap()
         };
-        let ctx = egui::Context::default();
         let mut few = load(3);
-        few.ensure_textures(&ctx);
-        assert!(few.mask_tex.is_empty());
+        few.refresh_pictures();
+        assert!(few.mask_pictures.is_empty());
         let mut many = load(MAX_REGION_FRAMES as u32 + 1);
         assert_eq!(many.diff.regions.len(), MAX_REGION_FRAMES + 1);
-        many.ensure_textures(&ctx);
-        assert!(!many.mask_tex.is_empty());
+        many.refresh_pictures();
+        assert!(!many.mask_pictures.is_empty());
+    }
+
+    /// The graphics layer ends the program for a texture with a side over the card's limit, so an
+    /// image longer than that, such as a picture of a whole page, is drawn from smaller ones.
+    #[test]
+    fn an_image_longer_than_the_graphics_card_takes_is_drawn_in_every_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [dir.path().join("a.png"), dir.path().join("b.png")];
+        for (path, height) in paths.iter().zip([20_000, 20_010]) {
+            let shade = |x, y| image::Rgba([(x * 3) as u8, (y / 9) as u8, height as u8, 255]);
+            let image = RgbaImage::from_fn(40, height, shade);
+            image.save(path).unwrap();
+        }
+        let (cfg, colors) = (Config::default(), crate::ui::theme::colors(false));
+        let mut v = ImageView::load(paths.to_vec(), &cfg).unwrap();
+        assert!(v.uses_diff_mask());
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        for mode in [
+            ImgMode::SideBySide,
+            ImgMode::Overlay,
+            ImgMode::Swipe,
+            ImgMode::Blink,
+            ImgMode::Difference,
+        ] {
+            v.mode = mode;
+            for zoom in [None, Some(0.3), Some(1.0), Some(4.0)] {
+                v.zoom_to = zoom;
+                let mut drawn = 0;
+                for _ in 0..2 {
+                    time += 0.1;
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(1280.0, 820.0),
+                        )),
+                        max_texture_side: Some(2048),
+                        time: Some(time),
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| v.ui(ui, &cfg, &colors));
+                    });
+                    for deltas in out.textures_delta.set.values() {
+                        for delta in deltas {
+                            let size = delta.image.size();
+                            assert!(size[0].max(size[1]) <= 2048, "{size:?}");
+                        }
+                    }
+                    out.textures_delta.clear();
+                    let mesh = |s: &&egui::epaint::ClippedShape| {
+                        matches!(&s.shape, egui::Shape::Mesh(m)
+                            if m.texture_id != egui::TextureId::default())
+                    };
+                    drawn = out.shapes.iter().filter(mesh).count();
+                }
+                assert!(drawn > 0, "nothing drawn at {zoom:?}");
+            }
+        }
     }
 
     /// With the setting on, two images whose rows moved are lined up: images of different
@@ -3136,8 +3254,8 @@ mod tests {
             assert!(!v.tints_pixels());
         }
         v.mode = ImgMode::SideBySide;
-        v.ensure_textures(&egui::Context::default());
-        assert!(!v.mask_tex.is_empty(), "the moved half is tinted");
+        v.refresh_pictures();
+        assert!(!v.mask_pictures.is_empty(), "the moved half is tinted");
     }
 
     /// Frames are drawn only in view, dashed only where large enough, and not at all when
@@ -3173,6 +3291,73 @@ mod tests {
         let dashed = frames.iter().filter(|(_, d)| *d).count();
         assert!(dashed > 0 && dashed < 30, "{dashed}");
         assert!(dashed as f32 * 2.0 * (whole.width() + whole.height()) <= DASHED_FRAMES_LENGTH);
+    }
+
+    /// Two drawings are compared at one scale, by their pixels, and say their own size. They are
+    /// changed as text only, so no copy and no save writes pixels to them.
+    #[test]
+    fn svg_files_are_compared_as_drawings_and_not_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, size: &str, body: &str| {
+            let path = dir.path().join(name);
+            let head = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16""#;
+            std::fs::write(&path, format!("{head} {size}>{body}</svg>")).unwrap();
+            path
+        };
+        let own = r#"width="32" height="16""#;
+        let square = r##"<rect x="4" y="4" width="8" height="8" fill="#c83c32"/>"##;
+        let a = file("a.svg", own, "");
+        let b = file("b.svg", own, square);
+        let load = |paths: &[&PathBuf]| {
+            let paths = paths.iter().map(|p| p.to_path_buf()).collect();
+            ImageView::load(paths, &Config::default()).unwrap()
+        };
+        let mut v = load(&[&a, &b]);
+        assert_eq!(v.drawn_scale(), Some(64.0));
+        assert_eq!(v.images[0].dimensions(), (2048, 1024));
+        assert_eq!(v.own_size(0).as_deref(), Some("32×16"));
+        assert_eq!(v.diff.diff_pixels, 512 * 512);
+        assert_eq!(
+            (v.region_info.len(), v.bounds(0)),
+            (1, [256, 256, 512, 512])
+        );
+        v.first_diff();
+        for to_right in [true, false] {
+            v.copy_current(to_right);
+            assert!(!v.is_modified() && v.undo.is_empty());
+            assert!(v.status.contains(tr("cmd.compare_as")), "{}", v.status);
+        }
+        v.preview = true;
+        v.copy_current(true);
+        assert_eq!(v.status, tr("msg.preview_read_only"));
+        // As the result of a merge, an SVG file is not written either, but a picture is.
+        for (name, written) in [("out.svg", false), ("out.png", true)] {
+            let out = dir.path().join(name);
+            let mut v = load(&[&a, &b]);
+            v.redirect_output(&out);
+            assert_eq!(v.save().is_ok(), written);
+            assert_eq!(out.exists(), written);
+        }
+
+        // The same drawing at twice the size is another image, which says so in its own terms.
+        let twice = file("twice.svg", r#"width="64" height="32""#, square);
+        let v = load(&[&b, &twice]);
+        assert_eq!(v.differences(9)[0], "32×16 ↔ 64×32");
+        // Next to a picture, a drawing has the size it gives itself.
+        let picture = dir.path().join("c.png");
+        RgbaImage::new(32, 16).save(&picture).unwrap();
+        let v = load(&[&b, &picture]);
+        assert_eq!((v.drawn_scale(), v.diff.diff_pixels), (None, 64));
+
+        let linked = file(
+            "linked.svg",
+            own,
+            r#"<image href="../x.png" width="9" height="9"/>"#,
+        );
+        assert_eq!(load(&[&a, &linked]).left_out(), ["../x.png"]);
+        std::fs::write(&linked, "<svg").unwrap();
+        let error = ImageView::load(vec![a, linked], &Config::default()).err();
+        assert!(error.unwrap().to_string().contains("linked.svg: "));
     }
 
     #[test]

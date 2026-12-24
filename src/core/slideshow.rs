@@ -816,23 +816,16 @@ mod tests {
         std::fs::write(roots[1].join("a.txt"), side("right")).unwrap();
         std::fs::write(roots[0].join("b.txt"), "b\n").unwrap();
         std::fs::write(roots[1].join("b.txt"), "B\n").unwrap();
-        let item = |name: &str| DirItem {
-            rel_dir: String::new(),
-            name: name.into(),
-            is_dir: false,
-            exists: [true, true, false],
-            size: [Some(1), Some(1), None],
-            mtime: [None; 3],
-            ctime: [None; 3],
-            status: CmpStatus::Different,
-            diff_side: None,
-            binary: false,
-            error: None,
-            depth: 0,
-            parent: None,
-            children: Vec::new(),
-            byte_sha256: [None, None, None],
-            change_stats: None,
+        let item = |name: &str| {
+            DirItem::new(
+                crate::core::folder::ListedRow {
+                    name: name.into(),
+                    exists: [true, true, false],
+                    size: [Some(1), Some(1), None],
+                    ..Default::default()
+                },
+                CmpStatus::Different,
+            )
         };
         let (a, b) = (item("a.txt"), item("b.txt"));
         let html = folder_slideshow(

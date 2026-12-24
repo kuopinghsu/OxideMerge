@@ -455,6 +455,71 @@ fn finds_respelt(dir: &Path, respell: impl Fn(&str) -> Option<String>) -> Option
     None
 }
 
+/// The longest path that Windows takes as it is, with room for a file name of the old kind: the
+/// standard library gives longer ones in the form that has no limit, but only full ones.
+const WINDOWS_PATH: usize = 247;
+
+/// `path`, or its full form where Windows would not take it. A relative path is short enough by
+/// itself and still too long together with the current folder. Elsewhere it is `path`.
+pub fn reachable(path: PathBuf) -> PathBuf {
+    if cfg!(windows) && path.is_relative() {
+        let full = std::path::absolute(&path).ok();
+        if let Some(full) = full.filter(|full| full.as_os_str().len() > WINDOWS_PATH) {
+            return full;
+        }
+    }
+    path
+}
+
+/// Whether two paths lead to the same file or folder, which is there: also through links, and on
+/// Windows through this computer's own share of a drive. Neither is opened where that is not
+/// needed: a pipe would wait for a program to write to it.
+#[cfg(unix)]
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let place = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    place(a).is_some_and(|a| Some(a) == place(b))
+}
+
+#[cfg(not(unix))]
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    if same_file::is_same_file(a, b).unwrap_or(false) {
+        return true;
+    }
+    // Windows numbers a file otherwise when it is asked for over the network.
+    let place = |p: &Path| p.canonicalize().ok().map(without_own_share);
+    place(a).is_some_and(|a| Some(a) == place(b))
+}
+
+/// A full path on Windows, with this computer's own share of a drive as the drive.
+pub fn without_own_share(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+    match path.to_str().and_then(|p| own_share(p, &computer)) {
+        Some(path) => path.into(),
+        None => path,
+    }
+}
+
+/// The drive that `path`, such as `\\?\UNC\localhost\C$\notes.txt`, leads to when it is a share
+/// that Windows makes of each drive of this computer, whose name is `computer`.
+fn own_share(path: &str, computer: &str) -> Option<String> {
+    let rest = path
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| path.strip_prefix(r"\\"))?;
+    let (host, rest) = rest.split_once('\\')?;
+    let own = [computer, "localhost", "127.0.0.1"];
+    if !own.iter().any(|own| host.eq_ignore_ascii_case(own)) {
+        return None;
+    }
+    let (share, rest) = rest.split_once('\\').unwrap_or((rest, ""));
+    let drive = share.strip_suffix('$').filter(|d| d.len() == 1)?;
+    let letter = drive.starts_with(|c: char| c.is_ascii_alphabetic());
+    letter.then(|| format!(r"\\?\{}:\{rest}", drive.to_ascii_uppercase()))
+}
+
 /// Whether the file system holding `dir` ignores case. On macOS the volume says so itself.
 /// Elsewhere, and where it cannot tell, a case-sensitive folder on Windows and a case-folding
 /// one on Linux are told by whether an entry of `dir` is found under its name in other case as
@@ -1731,6 +1796,47 @@ pub(crate) mod tests {
 
     /// The published digests of the standard, of data read in pieces and past the size of the
     /// buffer, with a read that a signal interrupts.
+    #[test]
+    fn this_computers_own_share_of_a_drive_is_the_drive() {
+        let own = |path: &str| own_share(path, "DESK-1");
+        for path in [
+            r"\\?\UNC\localhost\C$\a\b.txt",
+            r"\\localhost\c$\a\b.txt",
+            r"\\desk-1\C$\a\b.txt",
+            r"\\?\UNC\127.0.0.1\c$\a\b.txt",
+        ] {
+            assert_eq!(own(path).as_deref(), Some(r"\\?\C:\a\b.txt"), "{path}");
+        }
+        assert_eq!(own(r"\\localhost\D$").as_deref(), Some(r"\\?\D:\"));
+        for other in [
+            r"\\desk-2\C$\a.txt",
+            r"\\localhost\files\a.txt",
+            r"\\localhost\ADMIN$\a.txt",
+            r"\\localhost\$\a.txt",
+            r"\\localhost",
+            r"\\?\C:\a.txt",
+            r"C:\a.txt",
+            "/a",
+        ] {
+            assert_eq!(own(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_path_stays_as_it_is_unless_windows_would_not_take_it() {
+        let short = PathBuf::from("left/file.txt");
+        assert_eq!(reachable(short.clone()), short);
+        // Just short enough by itself, so too long in any folder.
+        let long = PathBuf::from("left").join("x".repeat(WINDOWS_PATH - "left/".len()));
+        let full = std::path::absolute(&long).unwrap();
+        assert!(full.as_os_str().len() > WINDOWS_PATH);
+        assert_eq!(
+            reachable(long.clone()),
+            if cfg!(windows) { &full } else { &long }.clone()
+        );
+        assert_eq!(reachable(full.clone()), full);
+    }
+
     #[test]
     fn sha256_of_a_reader_gives_the_published_digests() {
         struct Pieces<'a>(&'a [u8], usize);

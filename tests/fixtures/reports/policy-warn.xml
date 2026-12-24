@@ -4,8 +4,8 @@
     <properties>
       <property name="tool" value="OxideMerge VERSION"/>
       <property name="comparison" value="The files differ. 1 added, 4 modified"/>
-      <property name="left.fingerprint" value="af83b853a71fb427ba0ea96c17f79c2180d15f8b655ced8bb92e3d22db494993"/>
-      <property name="right.fingerprint" value="056f3adb2f17341764a10493046537ce4fbc1edf9b38cc8979b3989c759aeecb"/>
+      <property name="left.fingerprint" value="bb45b0c5063f232fc55f5509144a53d981682325d1020bc7c9aafe1663beb7d1"/>
+      <property name="right.fingerprint" value="d637dd2b6c0a3d8849dd79a51d0f3409798bdd22d4fbc150481608dc5e608ed7"/>
       <property name="sha256.policy" value="4f489849411c0146aa62b50aece96005bebde86aa7b8fe38c2d8c2da98cd82c6"/>
     </properties>
     <testcase classname="policy.no_conflicts" name="No open conflicts"/>

@@ -289,7 +289,8 @@ job runs. They take seconds once the tests are built, and need no network:
 - each row of the [feature evidence register](feature-evidence.md) has a known status, names
   source files and tests that exist, and links to its description; a row without a test is marked
   *unverified*; and every row of the feature comparison has its evidence in the register. A row
-  marked ᴺ (added in a version not released yet) rests on something unreleased;
+  marked ᴺ (added in a version not released yet) rests on something unreleased, and every other row
+  on something released;
 - both feature comparisons rate the same rows alike, for the same versions, with the same notes;
 - the README's job example runs as a job.
 
@@ -807,9 +808,10 @@ In the same change as the code:
    guide and the limitations in both user guides, and check that the README still agrees.
 5. If a rating could change, add a dated revision note to the feature comparison. Change another
    product's cell only after checking its current documentation, and record the version checked.
-   A rating describes the published release. Mark what is only on `main` with ᴺ after that rating
-   and call it unreleased in the notes. Make the same change to the Chinese page; the revision
-   notes and the sources are in English only.
+   A rating describes the version in the table of products: the one on `main`, which the page's
+   header calls unreleased until it is published. Mark with ᴺ what the last release lacks, in whole
+   or in part, and give its rating in the revision note. Make the same change to the Chinese page;
+   the full revision notes and the sources are in English only.
 6. If a capability the README or the feature comparison names was added, changed or removed, update its row in the
    [feature evidence register](feature-evidence.md): status, code, tests and where it is described.
 7. Update the pictures the change makes wrong (see [Window tests](#window-tests) for
@@ -906,8 +908,8 @@ These steps use version `0.9.13` as an example. Use the version that you want to
    check the documents (see [Documentation](#documentation)):
    - Remove the notes that call 0.9.13 unreleased from both READMEs (with the *(0.9.13)* marks beside
      features), both user guides (with the 0.9.13 row of their revision history), the supported formats pages and the header of the
-     feature comparisons (with the ᴺ marks: rate those rows again, and take ᴺ out of the legend).
-     Put the new version and its date in the comparisons' table of products.
+     feature comparisons (with the ᴺ marks, in the tables and the legend: the ratings stay as they are).
+     Put the release date beside the version in the comparisons' table of products.
      `make release-check` lists what is left.
    - Look at the pictures of what changed since the last release, and take again with
      `make update-snapshots` those that no longer show the program as it is.

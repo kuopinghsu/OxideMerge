@@ -1,7 +1,53 @@
 //! Reading an image file as RGBA pixels. No decoder used here but the one for BMP can read a part
 //! of an image, so all of it is decoded, into the memory that it is kept in.
+use super::svg::{self, Drawing};
 use image::{ColorType, DynamicImage, ImageDecoder, ImageReader, ImageResult, Limits, RgbaImage};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// An image of a comparison.
+pub struct Opened {
+    pub image: RgbaImage,
+    /// Of an SVG file, which `image` is a drawing of.
+    pub drawn: Option<Drawn>,
+}
+
+/// How an SVG file was drawn.
+#[derive(Clone)]
+pub struct Drawn {
+    /// The width and height the file gives itself.
+    pub size: [f32; 2],
+    /// How many times that size it was drawn.
+    pub scale: f32,
+    /// The pictures it links to that are not in the drawing.
+    pub left_out: Vec<String>,
+}
+
+/// The images in `paths`, which are to be compared: SVG files are drawn, all at one scale (see
+/// [`svg::scale`]).
+pub fn open_all(paths: &[PathBuf]) -> anyhow::Result<Vec<Opened>> {
+    let named = |p: &Path, e: anyhow::Error| anyhow::anyhow!("{}: {e}", p.display());
+    let read = |p: &PathBuf| match svg::is_svg(p) {
+        true => Drawing::open(p).map(Some).map_err(|e| named(p, e)),
+        false => Ok(None),
+    };
+    let drawings = paths.iter().map(read).collect::<anyhow::Result<Vec<_>>>()?;
+    let all: Vec<&Drawing> = drawings.iter().flatten().collect();
+    let scale = svg::scale(&all, all.len() == paths.len());
+    let image = |(p, drawing): (&PathBuf, Option<Drawing>)| {
+        let Some(drawing) = drawing else {
+            let image = open(p).map_err(|e| named(p, e.into()))?;
+            return Ok(Opened { image, drawn: None });
+        };
+        let image = drawing.draw(scale).map_err(|e| named(p, e))?;
+        let drawn = Some(Drawn {
+            size: drawing.size(),
+            scale,
+            left_out: drawing.left_out,
+        });
+        Ok(Opened { image, drawn })
+    };
+    paths.iter().zip(drawings).map(image).collect()
+}
 
 /// The image in `path`, whose format is told by the name. A file whose image takes more than
 /// 512 MB is refused.

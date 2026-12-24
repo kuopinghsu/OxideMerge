@@ -285,6 +285,17 @@ fn is_utf8(source: &Source) -> Result<bool> {
     }
 }
 
+/// Reads a file in `encoding` from after its byte order mark on, a piece at a time.
+pub fn decoder(encoding: TextEncoding) -> encoding_rs::Decoder {
+    let encoding = match encoding {
+        TextEncoding::Utf8 => encoding_rs::UTF_8,
+        TextEncoding::Utf16Le => encoding_rs::UTF_16LE,
+        TextEncoding::Utf16Be => encoding_rs::UTF_16BE,
+        TextEncoding::Other(encoding) => encoding,
+    };
+    encoding.new_decoder_without_bom_handling()
+}
+
 impl Index {
     /// One without lines, to decode with.
     pub fn empty((encoding, mark): (TextEncoding, u64)) -> Index {

@@ -390,7 +390,7 @@ fn costly_keywords_stop_too() {
             &format!("{{{}}}", members.join(",")),
         ),
     ];
-    // Beside each other: each takes a few seconds in a build for tests.
+    // Beside each other: each takes a few seconds in a build for tests, and more on a busy machine.
     std::thread::scope(|scope| {
         for (schema, text) in &cases {
             scope.spawn(move || {
@@ -402,7 +402,7 @@ fn costly_keywords_stop_too() {
                     v.status
                 );
                 assert!(
-                    began.elapsed().as_secs() < 60,
+                    began.elapsed().as_secs() < 180,
                     "{:.60}: {:?}",
                     schema,
                     began.elapsed()

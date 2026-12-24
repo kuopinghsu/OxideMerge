@@ -156,7 +156,8 @@ release on GitHub uses its section of this file as the release notes.
   formats, and says which stored results are missing or may be out of date.
 - **Tables on the command line.** `--table` compares two CSV or TSV files or two workbooks by
   record, with `--key` or a `--table-profile`, and writes JSON, Markdown or HTML with the decision on each
-  changed value and figures for each column.
+  changed value and figures for each column. With a key, CSV and TSV files can be of any size: large ones
+  are compared in parts that are kept in temporary files.
 - **Outline and Change inspector.** *View → Outline* (Alt+O) lists what differs in a comparison of text,
   tables, structured files, documents, binary files, images or folders, and in *All differences*, below
   the headings, sheets, keys or folders it is in, with a search and filters for conflicts, ambiguous,
@@ -166,6 +167,11 @@ release on GitHub uses its section of this file as the release notes.
   rows and elements were paired, numeric steps, and the rules and schema messages of a semantic
   profile. *Explain why different* in the context menus opens it. The open panels and their sizes are
   kept for each kind of comparison and in workspaces; *View → Reset panel layout* starts afresh.
+- **SVG files as images.** *Compare as → Image*, also a button above the text, and `-t image` draw SVG
+  files and compare the drawings, in every view mode of an image comparison. A small drawing is enlarged,
+  so that changes to an icon show, by the same factor on both sides. The drawings are read-only: SVG
+  files still open, and are edited and merged, as text. Nothing is fetched, and linked pictures that are
+  not drawn are named.
 - **Very large files.** Two text or binary files that would take more than about 2 GiB of memory are
   compared in parts: two logs of 1 GB in about 550 MB of memory instead of 5.6 GB, two disk
   images of 4 GB in about 120 MB. The read-only view shows its progress, steps through the differences,
@@ -198,7 +204,9 @@ release on GitHub uses its section of this file as the release notes.
   revision number or a changeset ID before a compare reads anything; projects and workspaces keep those,
   as they did commits of Git.
 - **Large tables and images take less memory.** Comparing two tables of 1,000,000 records takes about half
-  as much memory as before, and two images of 50 megapixels about a third less.
+  as much memory as before, and so do two images of 50 megapixels.
+- **Large folders take less than half the memory.** Comparing two folders of 1,000,000 files takes about
+  510 MB instead of 1.1 GB.
 
 - **The list of changes is in the Outline.** The *Changes* tab of a text comparison's side panel is gone; the
   Outline lists the same differences and more. The side panel is offered while a file is reviewed and in
@@ -358,9 +366,12 @@ release on GitHub uses its section of this file as the release notes.
   finalized, so that a draft is lost there. Corrected: *Moved blocks* of a binary comparison is on by
   default, and the changelog link at the top of the Traditional Chinese guide works.
 - **Supported formats.** The page now gives, for each file type, what is compared, whether it can be
-  edited, merged and saved, and which reports it has, with a sample of each to try; `samples/formats` adds
-  OpenDocument, Rich Text, TAR and 7z ones. Tests hold it to the program. Corrected there and in the user
-  guides: the larger of two images of one shape is scaled down rather than the smaller one up, `.odt`
+  edited, merged and saved, and which reports it has, with a sample of each to try. New
+  samples in the `formats` folders of `samples/left` and `samples/right`: OpenDocument, Rich Text, JSON
+  Lines, SVG, every kind of TAR, 7z, a ZIP with a password, and one picture as JPEG, GIF, BMP, ICO,
+  TIFF, WebP, TGA and PGM. Their `programs` folders have a small program built for Windows and macOS,
+  and their `firmware` folders one for a board, with the maps of GNU `ld` and LLVM `lld`. Tests hold
+  the page to the program. Corrected there and in the user guides: the larger of two images of one shape is scaled down rather than the smaller one up, `.odt`
   and `.rtf` files keep footnotes in the comparison, and a merge with `-o` compares
   documents as bytes and writes no result for archives.
 - **README.** Both READMEs are now an overview of about half the length: what OxideMerge is for, the
@@ -381,9 +392,9 @@ release on GitHub uses its section of this file as the release notes.
   the zh-TW guide's labels match the interface.
 - **Feature comparison.** Every competitor rating was checked again against the vendors' current
   documentation, and no cell is left unchecked. 18 ratings changed, 11 of them in favor of
-  another product, each with its reason and most with a link. 20 rows are new, among them settings export, recovery
-  after a crash, two-way synchronization and reading the revisions of each version control system; six
-  name something that 0.9.12 does not have. What only 0.9.13 has is marked in the tables. The
+  another product, each with its reason and most with a link. 35 rows are new, among them settings export, recovery
+  after a crash, two-way synchronization, reading the revisions of each version control system, very large
+  files and policy checks. OxideMerge is rated for 0.9.13, and what 0.9.12 does not have is marked. The
   notes are shorter, and there is a Traditional Chinese version, which a test keeps equal.
 - **Pictures in the user guides.** All pictures of OxideMerge are new, and three are added: vertical
   tabs, the command palette and *Comparison diagnostics*. The picture of a conflict opened by
@@ -429,6 +440,9 @@ release on GitHub uses its section of this file as the release notes.
 
 ### Fixed
 
+- An image that is taller or wider than the graphics card can take, such as a picture of a whole web page,
+  no longer ends OxideMerge when it is opened. It is drawn from smaller pieces, as are all images with a
+  side of more than 4,096 pixels.
 - `--report` and `--patch` never replace a compared file, a file that both compared folders have, or each
   other's file. A mistyped name wrote the report over one of the compared files.
 - A Git release baseline (`git:REV:PATH`) whose folder is not in the revision is refused. It was read as
@@ -474,6 +488,10 @@ release on GitHub uses its section of this file as the release notes.
   assessed and why. It only exited with code 2.
 - Marking one conflict of a three-way merge as resolved also marked every other conflict with the same
   text on all sides, so a merge could be finalized with conflicts nobody had looked at.
+- The side panel leaves the comparison its room. The buttons of *Merge verification* and long paths in the
+  baselines made it so wide that in a window of 960 points the file names in the panes ran into the names
+  of the sides, and the folder list showed two letters of each name. They take more lines now. Where the
+  panel lies over the comparison for want of room, the toolbar with the button that closes it stays in view.
 - In a narrow window the side panel lay over the comparison at its first width, not the width it had been
   dragged to.
 - On GNOME with Wayland, the window has a title bar in GNOME's style: its title, the buttons set in
@@ -486,6 +504,10 @@ release on GitHub uses its section of this file as the release notes.
 - On Windows, `Ctrl+C` at the prompt that OxideMerge was started from, or closing that terminal, no
   longer ends OxideMerge while its window is open. It ended at once, without asking about changes that
   were not saved.
+- On Windows, a folder given by a relative path is compared whole when the full path of a file in it is
+  longer than 260 characters. Such a file could not be read.
+- In the shell of Git for Windows, a path such as `/c/data/a;b.txt` names the file on that drive. The shell
+  does not translate one that has a `;` or a `=` in it, and OxideMerge did not find the file.
 - On Windows, a new file is written where its path is longer than the old 260-character limit: a
   report, a patch, a merged result saved under a new name, and a deleted file that undoing a folder
   merge brings back. Writing it failed, while comparing and synchronizing such folders worked.
@@ -644,6 +666,8 @@ release on GitHub uses its section of this file as the release notes.
   button did not go to the next line, and the dialog was wider than the window.
 - Updated `rustix` to 1.1.7 to address RUSTSEC-2026-0486. OxideMerge does not call the affected
   functions.
+- **Region cards of large images.** The list below an image comparison cut off the end of the figures of a
+  region when they were long. Its cards are now as wide as they need to be.
 
 ## [0.9.12] - 2026-12-12
 

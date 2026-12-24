@@ -323,7 +323,7 @@ impl BaselinePanel {
                 self.clear_investigate_miss();
             }
             let (mut compare, mut check) = (false, false);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 compare = widgets::primary_button(ui, tr("baseline.compare")).clicked();
                 check = widgets::secondary_button(ui, tr("policy.choose"))
                     .on_hover_text(tr("policy.choose_tip"))
@@ -463,7 +463,7 @@ impl BaselinePanel {
                         }
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     widgets::checkbox(ui, &mut self.changes_only, tr("baseline.changes_only"));
                     if widgets::bar_secondary_button(ui, tr("analysis.export")).clicked() {
                         if let Some(path) = rfd::FileDialog::new()
@@ -560,7 +560,7 @@ impl BaselinePanel {
                                     ""
                                 },
                             );
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 let focused =
                                     self.focus_change_id.as_deref() == Some(change.id.as_str());
                                 if ui.selectable_label(focused, label).clicked() {
@@ -582,7 +582,7 @@ impl BaselinePanel {
                                 }
                             });
                             if let Some(old) = &change.old_path {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.add_space(f32::from(theme::space::LG));
                                     match change.similarity {
                                         Some(n) => {
@@ -637,7 +637,7 @@ impl BaselinePanel {
                     }
                     let focus_path = self.focus_label(result);
                     if let Some(path) = &focus_path {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(trf("impact.focus", &[("path", path.clone())]));
                             if widgets::compact_button(ui, tr("impact.clear_focus")).clicked() {
                                 clear_focus = true;
@@ -658,7 +658,7 @@ impl BaselinePanel {
                                 ui.small(tr("impact.none_for_focus"));
                             }
                             for finding in &focused {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     if ui
                                         .selectable_label(
                                             false,

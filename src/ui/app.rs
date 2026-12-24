@@ -737,6 +737,15 @@ pub(crate) fn plain(label: &str) -> String {
     label.trim_end_matches(['.', '…', ':', '：']).to_string()
 }
 
+/// What a button that compares the same files as `kind` says, as the command palette does.
+pub(crate) fn compare_as_label(kind: FileKind) -> String {
+    format!(
+        "{}: {}",
+        plain(tr("cmd.compare_as")),
+        kind_label(Some(kind))
+    )
+}
+
 struct OpenDialog {
     paths: [String; 3],
     /// Whether this stands for the start page's own fields, submitted there, rather than
@@ -12307,7 +12316,6 @@ impl OxideMergeApp {
                 entry(c.icon(), label, alias, c.shown_key(), PaletteAction::Cmd(c))
             })
             .collect();
-        let compare_as = plain(tr("cmd.compare_as"));
         let compare_as_en = plain(tr_en("cmd.compare_as"));
         for (k, key) in [
             (FileKind::Text, "kind.text"),
@@ -12319,7 +12327,7 @@ impl OxideMergeApp {
             if !menus.enabled(c) {
                 continue;
             }
-            let label = format!("{compare_as}: {}", kind_label(Some(k)));
+            let label = compare_as_label(k);
             let alias = format!("{compare_as_en}: {}", tr_en(key));
             out.push(entry(
                 c.icon(),
@@ -13020,6 +13028,19 @@ impl OxideMergeApp {
                 }
                 self.take_step_file();
             }
+        }
+    }
+
+    /// Compares the files of the active tab as images or as text, when its view asks for that.
+    fn take_compare_as(&mut self, ctx: &egui::Context) {
+        let view = self.tabs.get_mut(self.active).map(|t| t.content.view_mut());
+        let (asked, kind) = match view {
+            Some(Content::Text(v)) => (std::mem::take(&mut v.as_images), FileKind::Image),
+            Some(Content::Image(v)) => (std::mem::take(&mut v.as_text), FileKind::Text),
+            _ => return,
+        };
+        if asked {
+            self.run(Cmd::CompareAs(kind), ctx);
         }
     }
 
@@ -22829,6 +22850,7 @@ impl eframe::App for OxideMergeApp {
         self.sync_text_layout();
         crate::core::fsutil::set_backup(self.cfg.backup_on_save);
         self.announce_finished(ctx);
+        self.take_compare_as(ctx);
         self.take_step_file();
         self.sync_diffs_selection();
         self.refresh_saved_folders();

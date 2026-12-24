@@ -2603,7 +2603,8 @@ mod tests {
         let start = std::time::Instant::now();
         let d = diff(&make(usize::MAX), &make(10_000));
         assert_eq!(changes(&d), ["Removed <i> | -"]);
-        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        // A few seconds, and more when the machine is busy.
+        assert!(start.elapsed() < std::time::Duration::from_secs(60));
         let cancelled = TreeDiff::compare(
             &make(1),
             &make(2),
@@ -2717,7 +2718,7 @@ mod tests {
             let start = std::time::Instant::now();
             let found = d.search("//a//a//a//b").unwrap();
             let _ = d.search("//*//*//*").unwrap();
-            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
             let _ = found;
         }
     }

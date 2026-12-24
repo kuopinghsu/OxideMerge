@@ -490,13 +490,13 @@ pub fn check_report(path: &Path, captures: [&Capture; 2]) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
-    let at = path.canonicalize()?;
+    let at = fsutil::without_own_share(path.canonicalize()?);
     for capture in captures {
         let spec = &capture.metadata.spec;
         if spec.input().is_some() {
             continue;
         }
-        let Ok(top) = spec.path().canonicalize() else {
+        let Ok(top) = spec.path().canonicalize().map(fsutil::without_own_share) else {
             continue;
         };
         let known = match at.strip_prefix(&top) {

@@ -522,6 +522,8 @@ fn lld(text: &str) -> Result<Program> {
                     s.align = align;
                 }
             }
+            // Bytes that the linker script itself puts in: `LONG(0x1234)`.
+            8..=15 if written(name) => r.contribute(name, "", address, size),
             8..=15 => {
                 let object = name.rsplit_once(":(").filter(|(object, section)| {
                     // Not `size = DEFINED(x) ? 1 :(2)`: a linker script has a `:` only after a `?`.
@@ -536,15 +538,32 @@ fn lld(text: &str) -> Result<Program> {
                     r.unknown(number, line);
                 }
             }
-            _ => {
-                r.symbol(name, address, Some(size));
-            }
+            // Unlike the map of GNU ld, this one lists the labels of the assembler too.
+            _ if assembler_label(name) => {}
+            _ => r.symbol(name, address, Some(size)),
         }
     }
     if r.out.sections.is_empty() {
         bail!("the linker map lists no sections");
     }
     Ok(r.finish())
+}
+
+/// Whether a line of a linker script writes bytes: `BYTE ( 0x11 )`, `QUAD(_start)`.
+fn written(line: &str) -> bool {
+    line.split_once('(').is_some_and(|(command, _)| {
+        ["BYTE", "SHORT", "LONG", "QUAD", "SQUAD"].contains(&command.trim_end())
+    })
+}
+
+/// Whether a symbol is only a mark of the assembler: where code or data starts (`$x`, `$d.3`,
+/// `$xrv32i2p1…`), or a label of its own such as `.L4`. A map does not say that they are local.
+fn assembler_label(name: &str) -> bool {
+    let mark = name.strip_prefix('$').and_then(|rest| {
+        let rest = rest.strip_prefix(['a', 't', 'd', 'x'])?;
+        Some(rest.is_empty() || rest.starts_with(['.', 'r']))
+    });
+    mark == Some(true) || name.starts_with(".L")
 }
 
 #[cfg(test)]
@@ -770,6 +789,74 @@ OUTPUT(app.elf elf32-littlearm)
         let object = LLD.replace("main.o:(.bss)", "arch=arm/a.o:(.bss)");
         let object = read(&object).unwrap();
         assert!(object.objects.iter().any(|o| o.object == "arch=arm/a.o"));
+    }
+
+    /// Maps that LLD 23 wrote for the firmware samples, with a section that the linker
+    /// script fills by itself. What they say is what the programs beside them had.
+    #[test]
+    fn maps_written_by_lld_give_the_flash_and_memory_the_program_takes() {
+        let left = include_str!("../../../samples/left/firmware/board-lld.map");
+        let right = include_str!("../../../samples/right/firmware/board-lld.map");
+        for (text, code, bss) in [(left, 300, 72), (right, 348, 136)] {
+            let p = read(text).unwrap();
+            let size = |name: &str| p.sections.iter().find(|s| s.name == name).unwrap().size;
+            assert_eq!([".text", ".bss"].map(size), [code, bss]);
+            assert_eq!([".rodata", ".data", ".version"].map(size), [20, 8, 16]);
+            let data = p.loads.iter().find(|l| l.address == 0x2000_0000).unwrap();
+            assert_eq!(data.load_address, 0x0800_0000 + code + 20);
+            let end = p.sections.iter().find(|s| s.name == ".version").unwrap();
+            assert_eq!(end.address + end.size, 0x0800_0000 + code + 20 + 8 + 16);
+
+            // What each part of the script and each object file brought.
+            let brought = |object: &str, section: &str| {
+                let part = |c: &&Contribution| c.object == object && c.section == section;
+                p.objects.iter().find(part).map(|c| c.size)
+            };
+            assert_eq!(brought("SHORT(0x2233)", ".version"), Some(2));
+            let long = "LONG(DEFINED(main) ? 1 : 2)";
+            assert_eq!(brought(long, ".version"), Some(4));
+            assert_eq!(brought("libsensor.a(sensor.o)", ".bss"), Some(bss - 4));
+            assert_eq!(brought("start.o", ".text"), Some(82));
+
+            // The two symbols that are set to an expression are told, and nothing else.
+            let told = |w: &String| w.starts_with("2 lines were not understood");
+            assert!(p.warnings.iter().any(told), "{:?}", p.warnings);
+            let names: Vec<_> = p.symbols.iter().map(|s| s.name.as_str()).collect();
+            assert!(
+                !names.iter().any(|n| n.starts_with(['.', '$'])),
+                "{names:?}"
+            );
+            assert_eq!(names.contains(&"sensor_peak"), code == 348);
+            for name in ["_start", "main", "banner", "limit", "samples", "__bss_end"] {
+                assert_eq!(names.iter().filter(|n| **n == name).count(), 1, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn labels_of_the_assembler_are_told_from_symbols() {
+        for name in [
+            "$x",
+            "$d.12",
+            "$a",
+            "$t.0",
+            "$xrv32i2p1_m2p0",
+            ".L0",
+            ".LC1",
+        ] {
+            assert!(assembler_label(name), "{name}");
+        }
+        for name in [
+            "$", "$start", "$data", "$total", "L0", "main", "_start", "$y",
+        ] {
+            assert!(!assembler_label(name), "{name}");
+        }
+        for line in ["BYTE ( 0x11 )", "QUAD(_start)", "LONG(DEFINED(x) ? 1 :(2))"] {
+            assert!(written(line), "{line}");
+        }
+        for line in ["BYTES(1)", "main.o:(.text)", "LONG", ". = ALIGN(4)"] {
+            assert!(!written(line), "{line}");
+        }
     }
 
     #[test]

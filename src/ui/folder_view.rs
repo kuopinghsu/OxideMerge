@@ -4183,7 +4183,7 @@ impl FolderView {
         let item = self
             .items
             .iter()
-            .position(|it| it.name == name && it.rel_dir == dir);
+            .position(|it| it.name == name && *it.rel_dir == *dir);
         self.stop_label(cfg, item)
     }
 
@@ -6293,12 +6293,16 @@ impl FolderView {
         let basis = self.statistics_basis();
         let mut by_path: HashMap<_, _> = items
             .iter()
-            .map(|it| ((it.rel_dir.as_str(), it.name.as_str()), it))
+            .map(|it| ((&*it.rel_dir, it.name.as_str()), it))
             .collect();
         let mut updated = false;
-        for (i, item) in self.items.iter_mut().enumerate() {
-            let Some(snapshot) = by_path.remove(&(item.rel_dir.as_str(), item.name.as_str()))
-            else {
+        let snapshots: Vec<_> = self
+            .items
+            .iter()
+            .map(|it| by_path.remove(&(&*it.rel_dir, it.name.as_str())))
+            .collect();
+        for (i, (item, snapshot)) in self.items.iter_mut().zip(snapshots).enumerate() {
+            let Some(snapshot) = snapshot else {
                 continue;
             };
             if item.change_stats.is_some() {
@@ -6319,9 +6323,6 @@ impl FolderView {
                     *failure = None;
                 }
                 updated = true;
-            }
-            if by_path.is_empty() {
-                break;
             }
         }
         if updated {
@@ -8608,7 +8609,7 @@ impl FolderView {
                                     paint_bg(ui);
                                     ui.add(
                                         egui::Label::new(
-                                            txt(it.rel_dir.clone()).color(pal.text_dim),
+                                            txt(it.rel_dir.to_string()).color(pal.text_dim),
                                         )
                                         .selectable(false)
                                         .truncate(),
@@ -9701,24 +9702,15 @@ mod tests {
     }
 
     fn item(name: &str, is_dir: bool, exists: [bool; 3], status: CmpStatus) -> DirItem {
-        DirItem {
-            rel_dir: String::new(),
-            name: name.into(),
-            is_dir,
-            exists,
-            size: [None; 3],
-            mtime: [None; 3],
-            ctime: [None; 3],
+        DirItem::new(
+            folder::ListedRow {
+                name: name.into(),
+                is_dir,
+                exists,
+                ..Default::default()
+            },
             status,
-            diff_side: None,
-            binary: false,
-            error: None,
-            depth: 0,
-            parent: None,
-            children: Vec::new(),
-            byte_sha256: [None, None, None],
-            change_stats: None,
-        }
+        )
     }
 
     #[test]
@@ -12225,8 +12217,10 @@ mod tests {
             .iter()
             .map(|&i| v.items[i].name.as_str())
             .collect();
-        assert_eq!(names.len(), 2, "{names:?}");
-        assert!(names.contains(&"data.csv") && names.contains(&"same.txt"));
+        assert_eq!(names.len(), 3, "{names:?}");
+        for name in ["data.csv", "offsets.csv", "same.txt"] {
+            assert!(names.contains(&name), "{names:?}");
+        }
 
         let find = |name: &str| v.items.iter().position(|it| it.name == name).unwrap();
         let DockView::Text(docked) = v.dock_view(find("data.csv"), &cfg).expect("a text compare")

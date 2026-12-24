@@ -107,28 +107,9 @@ impl Sources {
     }
 }
 
-/// Whether `a` and `b` name the same existing file.
+/// Whether `a` and `b` name the same existing file, also as two hard links do.
 pub fn same_file(a: &Path, b: &Path) -> bool {
-    let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) else {
-        return false;
-    };
-    ca == cb || same_inode(&ca, &cb)
-}
-
-/// Whether `a` and `b` are one file under two names, as hard links are.
-#[cfg(unix)]
-fn same_inode(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
-        _ => false,
-    }
-}
-
-/// Canonical paths that differ name different files here.
-#[cfg(not(unix))]
-fn same_inode(_: &Path, _: &Path) -> bool {
-    false
+    super::fsutil::same_file(a, b)
 }
 
 /// What the merge session is, for the merge bar and the evidence report.
@@ -775,6 +756,42 @@ mod tests {
         assert!(!has_markers(&lines(">>>>>>> theirs\n<<<<<<< ours\n")));
         assert!(!has_markers(&lines("a\n======= heading underline\nb\n")));
         assert!(!has_markers(&lines("<<<<<<< only the start\n")));
+    }
+
+    #[test]
+    fn hard_links_and_other_spellings_are_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let [one, two, other] = ["one.txt", "two.txt", "other.txt"].map(|n| dir.path().join(n));
+        std::fs::write(&one, "a\n").unwrap();
+        std::fs::write(&other, "a\n").unwrap();
+        std::fs::hard_link(&one, &two).unwrap();
+        assert!(same_file(&one, &two));
+        assert!(same_file(&one, &dir.path().join(".").join("one.txt")));
+        assert!(!same_file(&one, &other));
+        assert!(!same_file(&one, &dir.path().join("gone.txt")));
+    }
+
+    /// A result can go to a pipe, and opening one to look at it would wait for a writer.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_as_the_result_is_told_from_the_inputs_without_waiting() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (input, pipe) = (dir.path().join("in.txt"), dir.path().join("pipe"));
+        std::fs::write(&input, "a\n").unwrap();
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is NUL-terminated.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (done, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let sources = Sources::capture([input.as_path()]);
+            let _ = done.send((
+                sources.overwritten_by(&pipe).is_some(),
+                same_file(&pipe, &pipe),
+            ));
+        });
+        let told = told.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(told, Ok((false, true)));
     }
 
     #[test]

@@ -456,9 +456,11 @@ pub(super) fn locate_with(
     Ok((root, rel))
 }
 
-/// Canonical path without the `\\?\` prefix Windows adds, which git does not print.
+/// Canonical path without the `\\?\` prefix Windows adds, which git does not print, and with
+/// this computer's own share of a drive as the drive.
 pub(crate) fn dunce_canonical(path: &Path) -> Result<PathBuf> {
     let p = std::fs::canonicalize(path).with_context(|| path.display().to_string())?;
+    let p = super::fsutil::without_own_share(p);
     #[cfg(windows)]
     if let Some(s) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
         if !s.starts_with("UNC\\") {

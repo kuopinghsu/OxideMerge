@@ -326,7 +326,7 @@ fn two_tags_are_compared_with_only_the_files_that_differ() {
     gui.settle();
     assert_eq!(gui.app.tabs.len(), 1, "{}", gui.describe());
     assert!(
-        gui.shows_text("3 unchanged files left out"),
+        gui.shows_text("4 unchanged files left out"),
         "{}",
         gui.describe()
     );
@@ -339,7 +339,7 @@ fn two_tags_are_compared_with_only_the_files_that_differ() {
         .collect();
     // Git lists these two as changed: only their encoding and line endings differ.
     assert_eq!(same, ["text/encoding.txt", "text/line-endings.txt"]);
-    assert!(gui.shows("Different  (29)"), "{}", gui.describe());
+    assert!(gui.shows("Different  (63)"), "{}", gui.describe());
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn the_sample_folders_differ_in_as_many_files_as_the_guide_says() {
     let (_dir, sides) = samples(["left", "right"]);
     let mut gui = Gui::start("guide_folders", compare(&sides));
     gui.wait_until("the comparison", |g| !g.busy());
-    for shown in ["Different  (29)", "Only in Left  (2)", "Only in Right  (4)"] {
+    for shown in ["Different  (63)", "Only in Left  (2)", "Only in Right  (4)"] {
         assert!(gui.shows(shown), "no {shown:?}: {}", gui.describe());
     }
 }

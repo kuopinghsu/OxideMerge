@@ -1799,7 +1799,7 @@ fn held_hash(
     trust: &TrustCtx<'_>,
     clock: usize,
 ) -> Option<Precondition> {
-    let sha256 = it.byte_sha256.get(side)?.clone()?;
+    let sha256 = super::fsutil::hex(&it.byte_sha256.get(side)?);
     let now = trust.meta.get(path)?;
     if now.kind != Kind::File
         || !snapshot_holds(
@@ -1941,7 +1941,7 @@ pub fn plan(
     }
     // Two source names one destination may take for the same one.
     // Source names that fold to one name. Each directory is folded once: many files share it.
-    let mut dir_id: HashMap<String, usize> = HashMap::new();
+    let mut dir_id: HashMap<std::sync::Arc<str>, usize> = HashMap::new();
     let mut folded_dir: HashMap<String, usize> = HashMap::new();
     let mut groups: Vec<HashMap<String, Vec<usize>>> = Vec::new();
     for (i, it) in items.iter().enumerate().filter(|(_, it)| it.exists[s]) {
@@ -1973,7 +1973,7 @@ pub fn plan(
     let mut cut: HashSet<usize> = HashSet::new();
     let mut operations = Vec::new();
     // Renames only in case or Unicode form planned so far, by folder and folded name.
-    let mut respelt: HashSet<(String, String)> = HashSet::new();
+    let mut respelt: HashSet<(std::sync::Arc<str>, String)> = HashSet::new();
     for (rel, i) in order {
         if stop.load(Ordering::Relaxed) {
             return Err(tr("folder_sync.err_stopped").to_string());
@@ -2238,7 +2238,7 @@ pub fn plan(
         let (dir, name) = o.path.rsplit_once('/').unwrap_or(("", &o.path));
         o.renamed.is_some()
             || o.action != Action::Delete
-            || !respelt.contains(&(dir.to_string(), fold(name)))
+            || !respelt.contains(&(dir.into(), fold(name)))
     });
     Ok(finish_plan(
         items, roots, policy, scope, operations, copy_links,
@@ -8507,12 +8507,12 @@ mod tests {
         std::fs::write(f.roots[1].join("big.bin"), &big).unwrap();
         let items = scan(&f.roots);
         use sha2::Digest;
-        let want = crate::core::fsutil::hex(&sha2::Sha256::digest(text));
+        let want = sha2::Sha256::digest(text).into();
         let small = items.iter().find(|it| it.name == "a.txt").unwrap();
-        assert_eq!(small.byte_sha256[0].as_deref(), Some(want.as_str()));
-        assert_eq!(small.byte_sha256[0], small.byte_sha256[1]);
+        assert_eq!(small.byte_sha256.get(0), Some(want));
+        assert_eq!(small.byte_sha256.get(1), Some(want));
         let large = items.iter().find(|it| it.name == "big.bin").unwrap();
-        assert_eq!(large.byte_sha256, [None, None, None]);
+        assert_eq!(large.byte_sha256, Default::default());
     }
 
     /// Mode 0 makes a fresh read fail. A settled file still plans from the compare's digest.

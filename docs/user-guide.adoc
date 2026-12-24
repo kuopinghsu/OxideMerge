@@ -2,7 +2,7 @@ ifdef::backend-pdf[= OxideMerge User Guide: Compare, review and merge files and 
 ifndef::backend-pdf[= OxideMerge User Guide]
 :description: How to compare, review and merge files and folders with OxideMerge.
 :revnumber: 0.9.13
-:revdate: 2026-12-12
+:revdate: 2026-12-23
 :doctype: book
 :toc: left
 :toclevels: 2
@@ -142,7 +142,10 @@ of each system and the equivalent version control commands), settings transfer, 
 dry runs, the `--merge-recover` result, and a tested script for continuous integration. Corrected
 the command-line reference, saving, links, synchronization renames, the crash recovery prompt,
 folder merge verification, the files the Formatted view reads, pictures of web pages and the tabs a
-workspace keeps against the program.
+workspace keeps against the program. Added step-by-step workflows and sections on the *Changes*
+column, the Outline and the Change inspector, very large files, table profiles, semantic profiles
+and schema checks, firmware and programs, tables and workbooks on the command line, SVG files as
+images, and policies.
 
 |0.9.12
 |2026-12-12
@@ -798,7 +801,7 @@ you save.
 
 //-
 
-. Enter the two folders on the start page and click *Compare*. In the example, 29 files differ and
+. Enter the two folders on the start page and click *Compare*. In the example, 63 files differ and
   6 are on one side only. <<folder-comparison>> explains the list.
 . Click the *Identical* chip above the list to hide the files that are the same. To leave out whole
   kinds of files, such as build output, choose *Tools → Filters...* (see <<filters>>).
@@ -1254,7 +1257,7 @@ To see all differences in a list, and why each one counts, open the Outline and 
 The button is there while a file is being reviewed and in a three-way merge. Opening
 a reviewed file from a folder review opens the hunk review panel. In a narrow window the drawer
 overlays the comparison instead of shrinking the panes, so left and right keep a readable width;
-click the dimmed area to close it.
+click the dimmed area or *Side panel* to close it.
 
 If you choose a different encoding in the footer, OxideMerge reads the file again using that
 encoding. After you change the encoding, check the text, especially before you edit or save the
@@ -2758,7 +2761,7 @@ Commands run left to right on the toolbar:
   the drawer open or closed, and as wide, as it was last left, as does the file compare pane below
   the list with its height; text comparisons remember their own drawer the same way. In a narrow
   window the drawer overlays the comparison so the list and panes keep their reading width; click
-  the dimmed area to close it.
+  the dimmed area or *Side panel* to close it.
 
 In a narrow window, *All differences* and *Export HTML* are shown as icons, and the chips show only
 their numbers.
@@ -3521,6 +3524,33 @@ To zoom and move:
   centered in it.
 
 The status bar shows how many pixels are different, and in how many regions.
+
+[[svg-images]]
+=== SVG files as images
+
+NOTE: This is new in 0.9.13, which is not released yet.
+
+An SVG file is a drawing written as XML, so it opens as text. To see what the change looks like:
+
+. Compare the two SVG files, for example `samples/left/formats/gauge.svg` and
+  `samples/right/formats/gauge.svg`.
+. Click *Compare as: Image* above the text, or choose *Compare → Compare as → Image*. The drawings open
+  in a tab of their own, with every view mode of an image comparison.
+. To go back to the text, click *Compare as: Text* next to the view modes.
+
+* The drawings are read-only. Edit and merge an SVG file as text, save it, then compare it as an image
+  again.
+* A small drawing is enlarged, so that changes to an icon can be seen. The header of each side shows the
+  size the file gives itself and the size drawn, such as `96×64 → 2112×1408`. The places and sizes
+  of regions are those of the enlarged drawing.
+* Text is drawn with the fonts of your computer. Where the font that the drawing names is not
+  installed, a similar one takes its place, such as Liberation Sans for Arial on Linux. The Windows font
+  DFKai-SB (標楷體) cannot be drawn, and another Chinese font takes its place too. A change from one
+  missing font to another may therefore not show: compare the files as text to see it.
+* Scripts, animations and HTML inside the drawing are left out.
+* A picture that the file links to is drawn when it is in the same folder or below. A message
+  names the pictures that are not drawn: a change to one of them does not show.
+* On the command line, `-t image` compares the drawings: `oxidemerge --cli -t image old.svg new.svg`.
 
 [[documents]]
 == Comparing documents, spreadsheets and programs
@@ -5921,6 +5951,7 @@ An address without a byte is not the same as a byte `00` or `FF`, unless `--eras
 
 |Two ELF, two PE or COFF, or two Mach-O files
 |The header facts, sections, symbols and libraries that were added, removed, changed or moved.
+Labels that the assembler makes by itself, such as `.L4` and `$x`, are left out, here and in linker maps.
 For a universal Mach-O file, `--arch` chooses the processor.
 
 |Two linker maps, of GNU `ld` or LLVM `lld`
@@ -5978,6 +6009,8 @@ oxidemerge --table --table-profile lab.profile.json old.xlsx new.xlsx --report l
 * A formula or a merged range that only moved with its row or column is the same one. The report tells apart another
   formula with the same result, another result of the same formula, and results that are missing or
   may be out of date.
+* CSV and TSV files can be of any size when you give a key. Files over 64 MB together are read in parts
+  that are kept in temporary files, which are gone when the comparison ends. The result is the same.
 * The report lists up to 10,000 records of each sheet and counts all. For each column it gives the
   number of pairs equal, within and outside the tolerance, and the smallest, median, mean and largest difference.
 

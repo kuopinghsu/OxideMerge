@@ -81,7 +81,7 @@ OpenDocument 簡報（`.odp`）不會擷取；請參閱[需要外掛程式的格
 - **偵測：** `.csv`（自動偵測分隔字元）、`.tsv` 與 `.tab`（定位字元）。`.csv` 第一行若是 Excel 的
   `sep=`，即以它為準；否則會在前 20 個非空白行中評估逗號、分號、定位字元與 `|`，同分時採用逗號。
 - **檢視：** 預設開啟「表格」檢視。兩個或三個檔案會逐列比較；「鍵欄」會依鍵比對兩個檔案的列，超過
-  2,000,000 筆記錄時改依位置比較。
+  2,000,000 筆記錄時改依位置比較。命令列的 `--table` 可依鍵比對更大的檔案。
 - **各欄規則：** [表格設定檔](user-guide.zh-TW.adoc#table-profiles)可設定容許誤差、單位、日期格式與不同的欄名。
   命令列的 `--table` 可依記錄比較。
 - **編輯：** CSV 或 TSV 檔案的儲存格可以編輯並儲存；編輯欄位以外的引號與換行字元維持原狀。以表格顯示的
@@ -184,7 +184,16 @@ OpenDocument 簡報（`.odp`）不會擷取；請參閱[需要外掛程式的格
 ## 影像
 
 - **偵測：** `.png`、`.jpg`、`.jpeg`、`.gif`、`.bmp`、`.ico`、`.tif`、`.tiff`、`.webp`、`.tga`、`.pnm`、
-  `.ppm`、`.pgm`、`.pbm`，只依副檔名判斷，而且每一側都要有這類副檔名。SVG 是 XML，會以文字開啟。
+  `.ppm`、`.pgm`、`.pbm`，只依副檔名判斷，而且每一側都要有這類副檔名。SVG 是 XML，會以文字開啟，
+  請參閱下一項。
+- **以影像比較 SVG 檔案：** 選擇「比較方式 → 影像」（文字上方也有按鈕）或使用 `-t image`，即可畫出 SVG 檔案並比較
+  畫出的影像。這些影像為唯讀：SVG 檔案要以文字編輯與合併。
+  - 大小：最長邊不到 2,048 像素的圖會放大整數倍，最多 128 倍；超過 4,096 像素的圖會縮小。每一側的倍率相同。
+    標題會顯示兩種大小，例如 `96×64 → 2112×1408`。與其他格式的影像比較時，不會放大較小的圖。
+  - 文字：使用這台電腦安裝的字型繪製，因此在另一台電腦上，像素可能不同。
+  - 其中的圖片：內嵌在檔案中的圖片，以及連結到同一資料夾或其子資料夾中檔案的圖片都會畫出。不會讀取其他位置的
+    連結，也不會從網路下載。未畫出的圖片會列在訊息中。
+  - 不會畫出：指令碼、動畫，以及圖中的 HTML。
 - **檢視：** 兩張或三張影像可並排、疊合、滑動分隔線、閃爍與差異檢視。「對齊移動的列」會對齊兩張寬度相同
   影像中的列。
 - **命令列：** `--cli` 會依「選項 → 影像 / 二進位」中的門檻與其他設定，列出不同的像素數，以及每個區域的大小與
@@ -192,6 +201,9 @@ OpenDocument 簡報（`.odp`）不會擷取；請參閱[需要外掛程式的格
   並顯示附註，因為只比較下一項所述的內容。若要比較位元組，請使用 `-t binary`。
 - **比較的內容：** 以每個色版 8 位元比較像素，因此 16 位元影像中更細微的差異不會顯示。只讀取動畫的第一個影格、
   TIFF 檔案的第一頁與圖示中最大的圖片。不讀取檔案的中繼資料，也不套用 EXIF 的旋轉方向。
+- **大小：** 不論格式，影像都會整張讀取，每個像素占用 4 位元組的記憶體。以檔案本身的像素格式計算超過
+  512 MB 的影像會被拒絕，例如每個色版 8 位元、1.78 億像素的彩色影像。兩張 1 億像素的影像約需 900 MB（0.9.13）。
+  邊長超過 4,096 像素的影像會分成小塊繪製，因此長度可以超過顯示卡的上限。
 - **編輯：** 將目前的差異或某個區域複製到另一側，然後儲存。儲存時會依副檔名所指的格式重新編碼整張影像，每個色版
   8 位元，且只保留讀取到的那個影格、頁面或圖片。只有 JPEG 檔案會保留部分中繼資料：
 
@@ -272,7 +284,7 @@ OpenDocument 簡報（`.odp`）不會擷取；請參閱[需要外掛程式的格
 ## 可試用的範例
 
 [`samples`](../samples/README.md)（英文）中每一類格式都有一組小檔案。請在視窗中開啟兩個檔案，或在命令列上
-指定兩個路徑。
+指定兩個路徑。Windows 與 macOS 程式會以位元組開啟，連結對應檔會以文字開啟；`--firmware` 會依區段與符號比較它們。
 
 | 檔案 | 左側與右側範例 | 開啟方式 |
 |---|---|---|
@@ -280,24 +292,44 @@ OpenDocument 簡報（`.odp`）不會擷取；請參閱[需要外掛程式的格
 | CSV | `tables/orders-left.csv`、`tables/orders-right.csv` | 表格 |
 | TSV | `left/data/measurements.tsv`、`right/data/measurements.tsv` | 表格 |
 | JSON | `left/config/app.json`、`right/config/app.json` | 文字 |
+| JSON Lines | `left/formats/events.jsonl`、`right/formats/events.jsonl` | 文字 |
 | XML | `xml/catalog-left.xml`、`xml/catalog-right.xml` | 文字 |
+| SVG | `left/formats/gauge.svg`、`right/formats/gauge.svg` | 文字 |
 | TOML | `left/config/service.toml`、`right/config/service.toml` | 文字 |
 | YAML | `left/config/deploy.yaml`、`right/config/deploy.yaml` | 文字 |
 | Word | `left/docs/report.docx`、`right/docs/report.docx` | 格式化 |
 | PDF | `left/docs/report.pdf`、`right/docs/report.pdf` | 格式化 |
-| OpenDocument 文件 | `formats/left/notes.odt`、`formats/right/notes.odt` | 文字 |
-| RTF | `formats/left/letter.rtf`、`formats/right/letter.rtf` | 文字 |
+| OpenDocument 文件 | `left/formats/notes.odt`、`right/formats/notes.odt` | 文字 |
+| RTF | `left/formats/letter.rtf`、`right/formats/letter.rtf` | 文字 |
 | Excel | `left/docs/budget.xlsx`、`right/docs/budget.xlsx` | 表格 |
-| OpenDocument 試算表 | `formats/left/stock.ods`、`formats/right/stock.ods` | 表格 |
+| OpenDocument 試算表 | `left/formats/stock.ods`、`right/formats/stock.ods` | 表格 |
 | PowerPoint | `left/docs/slides.pptx`、`right/docs/slides.pptx` | 格式化 |
 | Jupyter 筆記本 | `left/docs/report.ipynb`、`right/docs/report.ipynb` | 文字 |
 | ELF 程式 | `left/prog/prog.elf`、`right/prog/prog.elf` | 文字 |
+| Windows 程式（PE） | `left/programs/units.exe`、`right/programs/units.exe` | 十六進位 |
+| Windows 目的檔（COFF） | `left/programs/units.obj`、`right/programs/units.obj` | 十六進位 |
+| macOS 程式（Mach-O） | `left/programs/units`、`right/programs/units` | 十六進位 |
+| GNU ld 的連結對應檔 | `left/firmware/board.map`、`right/firmware/board.map` | 文字 |
+| LLVM lld 的連結對應檔 | `left/firmware/board-lld.map`、`right/firmware/board-lld.map` | 文字 |
 | 二進位檔 | `left/bin/firmware.bin`、`right/bin/firmware.bin` | 十六進位 |
 | PNG | `left/images/chart.png`、`right/images/chart.png` | 影像 |
-| Netpbm | `left/images/gradient.ppm`、`right/images/gradient.ppm` | 影像 |
+| JPEG | `left/formats/gauge.jpg`、`right/formats/gauge.jpg` | 影像 |
+| GIF | `left/formats/gauge.gif`、`right/formats/gauge.gif` | 影像 |
+| BMP | `left/formats/gauge.bmp`、`right/formats/gauge.bmp` | 影像 |
+| ICO | `left/formats/gauge.ico`、`right/formats/gauge.ico` | 影像 |
+| TIFF | `left/formats/gauge.tif`、`right/formats/gauge.tif` | 影像 |
+| WebP | `left/formats/gauge.webp`、`right/formats/gauge.webp` | 影像 |
+| TGA | `left/formats/gauge.tga`、`right/formats/gauge.tga` | 影像 |
+| Netpbm，彩色 | `left/images/gradient.ppm`、`right/images/gradient.ppm` | 影像 |
+| Netpbm，灰階 | `left/formats/gauge.pgm`、`right/formats/gauge.pgm` | 影像 |
 | ZIP | `left/archives/bundle.zip`、`right/archives/bundle.zip` | 資料夾 |
-| 以 gzip 壓縮的 TAR | `formats/left/bundle.tar.gz`、`formats/right/bundle.tar.gz` | 資料夾 |
-| 7z | `formats/left/bundle.7z`、`formats/right/bundle.7z` | 資料夾 |
+| 密碼為 `sample` 的 ZIP | `left/formats/locked.zip`、`right/formats/locked.zip` | 資料夾 |
+| TAR | `left/formats/bundle.tar`、`right/formats/bundle.tar` | 資料夾 |
+| 以 gzip 壓縮的 TAR | `left/formats/bundle.tar.gz`、`right/formats/bundle.tar.gz` | 資料夾 |
+| 以 bzip2 壓縮的 TAR | `left/formats/bundle.tar.bz2`、`right/formats/bundle.tar.bz2` | 資料夾 |
+| 以 xz 壓縮的 TAR | `left/formats/bundle.tar.xz`、`right/formats/bundle.tar.xz` | 資料夾 |
+| 以 Zstandard 壓縮的 TAR | `left/formats/bundle.tar.zst`、`right/formats/bundle.tar.zst` | 資料夾 |
+| 7z | `left/formats/bundle.7z`、`right/formats/bundle.7z` | 資料夾 |
 | RAR | `left/archives/bundle.rar`、`right/archives/bundle.rar` | 資料夾 |
 | 網頁 | `web/left.html`、`web/right.html` | 網頁 |
 

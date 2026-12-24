@@ -15796,34 +15796,7 @@ fn controls_fit_narrow_windows_in_every_language() {
                 gui.frames(4);
                 let view = format!("{lang} {name} {}x{}", size.x, size.y);
                 crowded_controls(&gui, &view, &mut found);
-                // Accessibility bounds include portions of a scrolled label that are clipped.
-                // Use the clip of the painted text when checking for visible overlaps.
-                let labels: Vec<_> = gui
-                    .widgets
-                    .iter()
-                    .filter(|w| w.role == accesskit::Role::Label)
-                    .filter_map(|w| {
-                        let visible = gui.shapes.iter().find_map(|shape| {
-                            let egui::Shape::Text(text) = &shape.shape else {
-                                return None;
-                            };
-                            (text.galley.text() == w.label && w.rect.expand(1.0).contains(text.pos))
-                                .then(|| w.rect.intersect(shape.clip_rect))
-                        })?;
-                        visible.is_positive().then_some((&w.label, visible))
-                    })
-                    .collect();
-                for (i, (a, ra)) in labels.iter().enumerate() {
-                    for (b, rb) in &labels[i + 1..] {
-                        let both = ra.intersect(*rb);
-                        let nested = ra.contains_rect(*rb) || rb.contains_rect(*ra);
-                        if !nested && both.width() > 2.0 && both.height() > 2.0 {
-                            found.push(format!(
-                                "{view}: label {a:?} at {ra:?} lies over {b:?} at {rb:?}"
-                            ));
-                        }
-                    }
-                }
+                crowded_labels(&gui, &view, &mut found);
                 widgets::WRAPPED_TOOLBARS.with_borrow_mut(|w| w.clear());
                 gui.frames(1);
                 widgets::WRAPPED_TOOLBARS.with_borrow(|w| {
@@ -15836,6 +15809,153 @@ fn controls_fit_narrow_windows_in_every_language() {
         }
     }
     assert!(found.is_empty(), "crowded controls: {found:#?}");
+}
+
+/// The labels that lie over each other.
+fn crowded_labels(gui: &Gui, view: &str, found: &mut Vec<String>) {
+    // Accessibility bounds include portions of a scrolled label that are clipped. Use the clip
+    // of the painted text when checking for visible overlaps.
+    let labels: Vec<_> = gui
+        .widgets
+        .iter()
+        .filter(|w| w.role == accesskit::Role::Label)
+        .filter_map(|w| {
+            let visible = gui.shapes.iter().find_map(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else {
+                    return None;
+                };
+                (text.galley.text() == w.label && w.rect.expand(1.0).contains(text.pos))
+                    .then(|| w.rect.intersect(shape.clip_rect))
+            })?;
+            visible.is_positive().then_some((&w.label, visible))
+        })
+        .collect();
+    for (i, (a, ra)) in labels.iter().enumerate() {
+        for (b, rb) in &labels[i + 1..] {
+            let both = ra.intersect(*rb);
+            let nested = ra.contains_rect(*rb) || rb.contains_rect(*ra);
+            if !nested && both.width() > 2.0 && both.height() > 2.0 {
+                found.push(format!(
+                    "{view}: label {a:?} at {ra:?} lies over {b:?} at {rb:?}"
+                ));
+            }
+        }
+    }
+}
+
+/// The side panel is no wider than leaves the comparison its room, what stands in the narrower
+/// panes beside it does not run into each other, and the panel's own rows, long as their paths
+/// are, stay within it. In every language, for the panel `tab` of the comparison of `paths`,
+/// where a click on `button` ends in `ready`.
+fn side_panel_leaves_room(
+    name: &'static str,
+    paths: &[&str],
+    tab: &'static str,
+    button: &'static str,
+    ready: &'static str,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let long = "a folder of notes/that is nested/deeper-than-a-panel-is-wide/chapter_and_verse";
+    let moved: String = (0..10).map(|i| format!("key{i} = {i}\n")).collect();
+    let used = |n: i32| format!("export const x = {n};\n");
+    for (side, line, n) in [("left", "x\n", 1), ("base", "y\n", 2), ("right", "z\n", 2)] {
+        let name = |rest: &str| format!("{side}/{long}{rest}");
+        let old = name(if n == 1 { "_old.cfg" } else { "_new.cfg" });
+        write(
+            d,
+            &[
+                (name(".txt").as_str(), line),
+                (old.as_str(), moved.as_str()),
+                (name("_util.ts").as_str(), used(n).as_str()),
+                (
+                    name("_app.ts").as_str(),
+                    "import { x } from \"./chapter_and_verse_util\";\n",
+                ),
+            ],
+        );
+    }
+    write(
+        d,
+        &[
+            ("left.txt", "one\ntwo\nthree\nfour\n"),
+            ("base.txt", "one\n2\nthree\nfour\n"),
+            ("right.txt", "one\n2\nthree\n4\n"),
+        ],
+    );
+    let paths: Vec<_> = paths.iter().map(|path| d.join(path)).collect();
+    let mut found = Vec::new();
+    for lang in i18n::languages().iter().map(|l| l.code.clone()) {
+        let mut gui = Gui::with_config(name, largest_default_config(&lang), compare(&paths));
+        gui.settle();
+        gui.click(tr("drawer.toggle"));
+        gui.click(tr(tab));
+        gui.click(tr(button));
+        gui.wait_until(ready, |gui| gui.shows_text(tr(ready)));
+        for width in [1280.0, 1067.0, 960.0, 800.0] {
+            gui.screen = egui::vec2(width, 1400.0);
+            gui.frames(4);
+            let view = format!("{lang} {name} {width}");
+            let ready = gui.widget(tr(button)).rect;
+            let edge = ready.left() - f32::from(theme::space::LG);
+            // What is typed in a field scrolls within it.
+            let shown = |w: &&Widget| w.rect.left() >= edge && w.role != accesskit::Role::TextRun;
+            for w in gui.widgets.iter().filter(shown) {
+                if w.rect.is_finite() && w.rect.right() > width + 1.0 {
+                    found.push(format!("{view}: {:?} is cut off at {:?}", w.label, w.rect));
+                }
+            }
+            if edge >= crate::ui::tabs::MIN_COMPARE_WIDTH {
+                crowded_controls(&gui, &view, &mut found);
+                crowded_labels(&gui, &view, &mut found);
+                continue;
+            }
+            // Without that room it lies over the comparison, but not over the button that closes
+            // it; what the comparison has below it is told too.
+            let title = gui.widget(tr(tab)).rect;
+            let toggle = gui.widget(tr("drawer.toggle")).rect;
+            if title.top() < toggle.bottom() || width == 1280.0 {
+                found.push(format!("{view}: the panel lies at {title:?}"));
+            }
+            let inside = |w: &&Widget| w.rect.left() >= edge && w.rect.top() >= ready.top();
+            crowded_among(gui.controls.iter().filter(inside), width, &view, &mut found);
+        }
+    }
+    i18n::set_language("en");
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn the_verification_panel_leaves_a_text_merge_its_room_in_every_language() {
+    side_panel_leaves_room(
+        "room_merge",
+        &["left.txt", "base.txt", "right.txt"],
+        "analysis.merge_verification",
+        "analysis.preview_merge",
+        "analysis.planned_changes",
+    );
+}
+
+#[test]
+fn the_verification_panel_leaves_a_folder_merge_its_room_in_every_language() {
+    side_panel_leaves_room(
+        "room_folder_merge",
+        &["left", "base", "right"],
+        "analysis.merge_verification",
+        "analysis.preview_merge",
+        "analysis.not_run",
+    );
+}
+
+#[test]
+fn the_baselines_panel_leaves_the_folder_list_its_room_in_every_language() {
+    side_panel_leaves_room(
+        "room_folders",
+        &["left", "right"],
+        "baseline.title",
+        "baseline.compare",
+        "baseline.captured",
+    );
 }
 
 /// What a screen reader is told without being asked: the status bar is a polite live region,
@@ -19596,7 +19716,17 @@ fn open_all_in_tabs_finds_tabs_that_opened_in_the_background() {
     // The samples have archives, which are unpacked on another thread before their tab opens.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
     let roots = [root.join("left"), root.join("right")];
-    let mut gui = Gui::with_config("open_all_background", config(), compare_folders(&roots));
+    for side in &roots {
+        crate::core::archive::give_password(
+            &side.join("formats/locked.zip"),
+            "sample".to_string().into(),
+        );
+    }
+    let cfg = Config {
+        open_diff_tabs_limit: 0,
+        ..config()
+    };
+    let mut gui = Gui::with_config("open_all_background", cfg, compare_folders(&roots));
     gui.settle();
     let click = |gui: &mut Gui| {
         let at = gui.widget(tr("folder.open_diff_tabs")).rect.center();
@@ -19618,7 +19748,10 @@ fn open_all_in_tabs_finds_tabs_that_opened_in_the_background() {
     gui.wait_until("every tab", |gui| gui.app.opening.is_empty());
     gui.frames(3);
     let opened = gui.app.tabs.len();
-    assert!(opened > 20, "{opened} tabs");
+    assert_eq!(
+        opened, 64,
+        "a tab for each of the 63 files, and the folders"
+    );
     // and once open, back at the folder compare, it opens nothing more.
     gui.app.activate_tab(0);
     gui.frames(3);
@@ -21034,6 +21167,40 @@ fn files_compared_as_another_kind_can_be_edited_and_saved_where_they_are() {
     gui.settle();
     assert_eq!(read(&d.join("b/a.txt")), "new\n");
     assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+}
+
+/// SVG files open as text, with a button that compares what they look like; there, another one
+/// leads back. Other files have neither.
+#[test]
+fn svg_files_are_compared_as_images_and_back_with_a_button() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    let files = |name: &str| ["left", "right"].map(|s| samples.join(s).join(name));
+    let mut gui = Gui::start("svg_as_image", compare(&files("formats/gauge.svg")));
+    let as_kind = |kind| format!("{}: {}", tr("cmd.compare_as"), tr(kind));
+    let (as_image, as_text) = (as_kind("kind.image"), as_kind("kind.text"));
+    assert!(!gui.text_view().diff.blocks.is_empty());
+    gui.click(&as_image);
+    gui.wait_until("the drawings", |gui| gui.app.tabs.len() == 2);
+    gui.frames(2);
+    {
+        let Content::Image(v) = &gui.app.tabs[1].content else {
+            panic!("the drawings are not compared as images");
+        };
+        // A bar grew and a lamp changed its color.
+        assert_eq!(v.diff_position(), (None, 2));
+        assert!(!v.is_modified());
+    }
+    assert!(gui.shows_text("96×64 → 2112×1408"));
+    gui.click(&as_text);
+    gui.wait_until("the text", |gui| gui.app.tabs.len() == 3);
+    gui.frames(2);
+    assert!(matches!(gui.app.tabs[2].content, Content::Text(_)));
+    assert!(gui.errors().is_empty(), "{:?}", gui.errors());
+
+    for other in ["formats/gauge.bmp", "config/deploy.yaml"] {
+        let gui = Gui::start("no_svg", compare(&files(other)));
+        assert!(!gui.shows_text(&as_image) && !gui.shows_text(&as_text));
+    }
 }
 
 /// A project keeps what is special to a comparison in parts: its rules, and the sides that are

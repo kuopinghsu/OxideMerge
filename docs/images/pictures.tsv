@@ -1,19 +1,19 @@
 picture	program	system	taken	compared
-alldiffs	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	-r samples/left samples/right
-baseline	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left samples/right
+alldiffs	oxidemerge 0.9.13 (build fac2599-dirty)	macOS 27.3.1	2026-12-23	-r samples/left samples/right
+baseline	oxidemerge 0.9.13 (build fac2599-dirty)	macOS 27.3.1	2026-12-23	samples/left samples/right
 binary-aligned	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left/bin/firmware.bin samples/right/bin/firmware.bin
 binary-compact	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left/bin/firmware.bin samples/right/bin/firmware.bin
-changes-options	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left samples/right
-changes-tooltip	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left samples/right
+changes-options	oxidemerge 0.9.13 (build fac2599-dirty)	macOS 27.3.1	2026-12-23	samples/left samples/right
+changes-tooltip	oxidemerge 0.9.13 (build fac2599-dirty)	macOS 27.3.1	2026-12-23	samples/left samples/right
 command-palette	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left/src/main.rs samples/right/src/main.rs
 conflict	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/three/conflict.txt
 csv	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/tables/orders.oxmproj
 diagnostics	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left/logs/build.log samples/right/logs/build.log
 dialog	oxidemerge 0.9.13 (build 402234a-dirty)	macOS 27.3	2026-12-21	
-docked	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left samples/right
+docked	oxidemerge 0.9.13 (build fac2599-dirty)	macOS 27.3.1	2026-12-23	samples/left samples/right
 document	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left/docs/report.docx samples/right/docs/report.docx
-folder	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left samples/right
-folder-narrow	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left samples/right
+folder	oxidemerge 0.9.13 (build fac2599-dirty)	macOS 27.3.1	2026-12-23	samples/left samples/right
+folder-narrow	oxidemerge 0.9.13 (build fac2599-dirty)	macOS 27.3.1	2026-12-23	samples/left samples/right
 folder-three	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/three/folders/left samples/three/folders/base samples/three/folders/right
 image	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left/picture.png samples/right/picture.png
 image-rows-off	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/moved-rows/left.png samples/moved-rows/right.png
@@ -30,7 +30,7 @@ p4-merge	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	p4demo/
 p4v-diff-prefs	Perforce P4V, version not recorded	macOS	2026-11-08	taken by hand
 p4v-merge-prefs	Perforce P4V, version not recorded	macOS	2026-11-08	taken by hand
 p4v-resolve	Perforce P4V, version not recorded	macOS	2026-11-08	taken by hand
-review	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left samples/right
+review	oxidemerge 0.9.13 (build fac2599-dirty)	macOS 27.3.1	2026-12-23	samples/left samples/right
 rules	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left/logs/build.log samples/right/logs/build.log
 rules-editor	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left/logs/build.log samples/right/logs/build.log
 rules-off	oxidemerge 0.9.13 (build 59db29b-dirty)	macOS 27.3.1	2026-12-22	samples/left/logs/build.log samples/right/logs/build.log

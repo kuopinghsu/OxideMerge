@@ -123,9 +123,7 @@ fn write_patch(
         let inputs = sources.map(|s| s.path().to_path_buf());
         // As the patch is written while they are read, it cannot go over one of them.
         anyhow::ensure!(
-            !inputs
-                .iter()
-                .any(|p| same_file::is_same_file(p, to).unwrap_or(false)),
+            !inputs.iter().any(|p| crate::core::fsutil::same_file(p, to)),
             "{}: a patch cannot replace a compared file",
             to.display()
         );

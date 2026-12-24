@@ -14,6 +14,10 @@ only (`only_left/`, `docs/README.md`). Select files by name with patterns such a
 `*.log; *.py`, open the **All differences** view, or write a report or slideshow from the
 **File** menu.
 
+Four of the folders in them have sections of their own below: [`firmware`](#firmware-by-address-section-and-symbol-firmware),
+[`formats`](#other-documents-and-archives-formats), [`policy`](#a-policy-for-releases-policy) and
+[`programs`](#programs-for-windows-and-macos-programs).
+
 Each pair below can also be opened on its own, for example
 `cargo run -- samples/left/src/inventory.py samples/right/src/inventory.py`.
 
@@ -179,9 +183,10 @@ If recovery is incomplete, the recovery journal is kept and the message lists th
 
 ## Other documents and archives: `formats`
 
-    cargo run -- samples/formats/left/notes.odt samples/formats/right/notes.odt
+    cargo run -- samples/left/formats/notes.odt samples/right/formats/notes.odt
 
-One small pair for each format that OxideMerge reads itself and the folders above do not have:
+One small pair, in `left/formats` and `right/formats`, for each format that OxideMerge reads itself and
+the samples above do not have:
 
 - `notes.odt` and `letter.rtf`: an OpenDocument and a Rich Text document, compared as text. A time,
   a number and a few lines changed.
@@ -193,7 +198,8 @@ One small pair for each format that OxideMerge reads itself and the folders abov
   `gauge.pgm`: one small picture in eight formats. A bar grew and a lamp turned from green to red, so
   each has two changed regions. JPEG also changes the pixels around them a little: with a **Color
   distance threshold** of 32 (**Options → Image / Binary**) it shows as few changed pixels as the others.
-- `gauge.svg`: the same picture as SVG, which is XML and opens as text.
+- `gauge.svg`: the same picture as SVG, which is XML and opens as text. **Compare as: Image**, above the
+  text, compares the two drawings and finds the same two regions.
 - `bundle.tar.gz`, `bundle.tar`, `bundle.tar.bz2`, `bundle.tar.xz`, `bundle.tar.zst` and `bundle.7z`:
   the same files in six kinds of archive, compared as folders: two files changed and one is new.
   Changes to them can be saved.
@@ -224,14 +230,15 @@ The left file is valid; in the right one, line 8 has a text where a number is ex
 ## A policy for releases: `policy`
 
     cargo run -- --check-policy samples/policy/release.policy.json \
-        samples/policy/left samples/policy/right
+        samples/left/policy samples/right/policy
 
-Two versions of the files of a pump controller, and what a release of them has to meet, in
-`release.policy.json`: nothing is left out or in conflict, the notice in `legal` stays, the limits in
-`config/limits.json` move in small steps and meet `limits.schema.json`, and the offsets in
-`calibration/offsets.csv` stay within the tolerance of `calibration.profile.json`. Version 2 breaks one
-of them, the speed limit raised by 25 %, so the command exits with `1` and its report says so. The
-changed line in `src/pump.c` and the reordered table are allowed.
+Two versions of the files of a pump controller, in `left/policy` and `right/policy`, and what a
+release of them has to meet, in `samples/policy/release.policy.json`: nothing is left out or in
+conflict, the notice in `legal` stays, the limits in `config/limits.json` move in small steps and
+meet `limits.schema.json`, and the offsets in `calibration/offsets.csv` stay within the tolerance of
+`calibration.profile.json`. Version 2 breaks one of them, the speed limit raised by 25 %, so the
+command exits with `1` and its report says so. The changed line in `src/pump.c` and the reordered
+table are allowed.
 
 - `policy.schema.json` and `report.schema.json`: the JSON Schemas of a policy and of the report. Name the
   first in your editor's settings and it completes and checks the policy as you write it.
@@ -243,11 +250,12 @@ changed line in `src/pump.c` and the reordered table are allowed.
 
 ## Firmware by address, section and symbol: `firmware`
 
-    cargo run -- --firmware samples/firmware/left/board.elf samples/firmware/right/board.elf \
+    cargo run -- --firmware samples/left/firmware/board.elf samples/right/firmware/board.elf \
         --region FLASH:0x08000000:64K --region RAM:0x20000000:16K
 
-Two versions of a small program for a RISC-V board, built from the sources beside them,
-`main.c` and `sensor.c`, with `start.S` and `board.ld`. Version 1.1 keeps 64 samples in place of 32 and has a new function,
+Two versions of a small program for a RISC-V board, in `left/firmware` and `right/firmware`, built
+from the sources beside them, `main.c` and `sensor.c`, with `start.S` and `board.ld` of
+`samples/firmware`. Version 1.1 keeps 64 samples in place of 32 and has a new function,
 `sensor_peak`. The same program is there as:
 
 - `board.elf`: the report lists the sections and symbols that were added, changed or moved, and
@@ -260,14 +268,17 @@ Two versions of a small program for a RISC-V board, built from the sources besid
   section `.version` that the linker script fills. It does not list the memory of the board, so give it
   with `--region` as above: flash grows from 344 to 392 bytes.
 
+In the window all of them open as text, line by line. What is special about them is in the report of
+`--firmware`.
+
 ## Programs for Windows and macOS: `programs`
 
-    cargo run -- --firmware samples/programs/left/units.exe samples/programs/right/units.exe
+    cargo run -- --firmware samples/left/programs/units.exe samples/right/programs/units.exe
 
-Two versions of a small program that prints a table of pressures, built from `units.c` beside it.
-Version 1.1 adds kilopascals: in each pair the function `to_kpa` and the text `kpa_end` are new, and
-what follows them moved. In the window they open as bytes, and **View → Outline** lists the sections
-and symbols that differ.
+Two versions of a small program that prints a table of pressures, in `left/programs` and
+`right/programs`, built from `units.c` beside it. Version 1.1 adds kilopascals: in each pair the
+function `to_kpa` and the text `kpa_end` are new, and what follows them moved. In the window they
+open as bytes, and **View → Outline** lists the sections and symbols that differ.
 
 - `units.exe`: a 64-bit program for Windows, which also lists what it imports from `KERNEL32.dll`.
 - `units.obj`: the object file that `units.exe` was linked from.

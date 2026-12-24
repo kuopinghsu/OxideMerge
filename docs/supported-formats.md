@@ -97,7 +97,8 @@ or three files.
   `sep=` first line decides; otherwise comma, semicolon, tab and `|` are scored over the first 20
   non-blank lines, and a comma wins a tie.
 - **View:** the Table view opens by default. Two or three files are compared row by row; *key
-  columns* match rows of two files by key, positionally above 2,000,000 records.
+  columns* match rows of two files by key, positionally above 2,000,000 records. `--table` on the
+  command line matches larger ones by key too.
 - **Rules for columns:** a [table profile](user-guide.adoc#table-profiles) sets tolerances, units,
   date formats and other column names. `--table` compares by record on the command line.
 - **Edit:** cells of a CSV or TSV file can be edited and saved; the quotes and line endings outside
@@ -218,7 +219,17 @@ compare-only: the original file is never written.
 
 - **Detection:** `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.ico`, `.tif`, `.tiff`, `.webp`, `.tga`,
   `.pnm`, `.ppm`, `.pgm`, `.pbm`, by extension only, and only when every side has one. SVG is XML
-  and opens as text.
+  and opens as text; see the next point.
+- **SVG files as images:** *Compare as → Image*, also a button above the text, or `-t image` draws
+  them and compares the drawings, which are read-only: an SVG file is edited and merged as text.
+  - *Size:* a drawing whose longest side is under 2,048 pixels is enlarged by a whole number, at most
+    128 times, and one over 4,096 pixels is made smaller, by the same factor on every side. The header
+    shows both sizes, such as `96×64 → 2112×1408`. Compared with a picture of another format, a small
+    drawing is not enlarged.
+  - *Text* is drawn with the fonts installed on this computer, so another computer may show other pixels.
+  - *Pictures in it* are drawn when they are inside the file, or are linked files in its folder or below.
+    A link to anywhere else is not followed, and nothing is fetched. A message names what is not drawn.
+  - *Left out:* scripts, animations and HTML inside the drawing.
 - **Views:** side by side, overlay, swipe, blink and difference, for two or three images.
   *Line up moved rows* lines up rows of two images of the same width.
 - **Command line:** `--cli` prints how many pixels differ and each region's size and place, with the
@@ -228,6 +239,9 @@ compare-only: the original file is never written.
 - **What is compared:** pixels at 8 bits per channel, so smaller differences in a 16-bit image do
   not show. Only the first frame of an animation, the first page of a TIFF file and the largest picture
   of an icon are read. The file's metadata is not: an EXIF rotation is not applied.
+- **Size:** an image is read whole, whatever its format, and takes 4 bytes of memory for each pixel. One that takes more than 512 MB as its file holds it, such as 178 megapixels of colors at
+  8 bits, is refused. Two images of 100 megapixels take about 900 MB (0.9.13). An image with a side of
+  more than 4,096 pixels is drawn from tiles, so it may be longer than the graphics card can take.
 - **Edit:** copy the current difference or a region to the other side, then save. Saving encodes
   the whole image again in the format its extension names, at 8 bits per channel and with only the
   frame, page or picture that was read. Of its metadata only a JPEG file keeps any:
@@ -315,7 +329,8 @@ opens as a [binary file](#binary-files).
 ## Samples to try
 
 A pair of small files for each family, in [`samples`](../samples/README.md). Open both in the
-window, or give both paths on the command line.
+window, or give both paths on the command line. Windows and macOS programs open as bytes, and
+linker maps as text; `--firmware` compares them by section and symbol.
 
 | Files | Left and right sample | Opens as |
 |---|---|---|
@@ -323,24 +338,44 @@ window, or give both paths on the command line.
 | CSV | `tables/orders-left.csv`, `tables/orders-right.csv` | Table |
 | TSV | `left/data/measurements.tsv`, `right/data/measurements.tsv` | Table |
 | JSON | `left/config/app.json`, `right/config/app.json` | Text |
+| JSON Lines | `left/formats/events.jsonl`, `right/formats/events.jsonl` | Text |
 | XML | `xml/catalog-left.xml`, `xml/catalog-right.xml` | Text |
+| SVG | `left/formats/gauge.svg`, `right/formats/gauge.svg` | Text |
 | TOML | `left/config/service.toml`, `right/config/service.toml` | Text |
 | YAML | `left/config/deploy.yaml`, `right/config/deploy.yaml` | Text |
 | Word | `left/docs/report.docx`, `right/docs/report.docx` | Formatted |
 | PDF | `left/docs/report.pdf`, `right/docs/report.pdf` | Formatted |
-| OpenDocument text | `formats/left/notes.odt`, `formats/right/notes.odt` | Text |
-| Rich Text | `formats/left/letter.rtf`, `formats/right/letter.rtf` | Text |
+| OpenDocument text | `left/formats/notes.odt`, `right/formats/notes.odt` | Text |
+| Rich Text | `left/formats/letter.rtf`, `right/formats/letter.rtf` | Text |
 | Excel | `left/docs/budget.xlsx`, `right/docs/budget.xlsx` | Table |
-| OpenDocument spreadsheet | `formats/left/stock.ods`, `formats/right/stock.ods` | Table |
+| OpenDocument spreadsheet | `left/formats/stock.ods`, `right/formats/stock.ods` | Table |
 | PowerPoint | `left/docs/slides.pptx`, `right/docs/slides.pptx` | Formatted |
 | Jupyter notebook | `left/docs/report.ipynb`, `right/docs/report.ipynb` | Text |
 | ELF program | `left/prog/prog.elf`, `right/prog/prog.elf` | Text |
+| Windows program (PE) | `left/programs/units.exe`, `right/programs/units.exe` | Hexadecimal |
+| Windows object file (COFF) | `left/programs/units.obj`, `right/programs/units.obj` | Hexadecimal |
+| macOS program (Mach-O) | `left/programs/units`, `right/programs/units` | Hexadecimal |
+| Linker map of GNU ld | `left/firmware/board.map`, `right/firmware/board.map` | Text |
+| Linker map of LLVM lld | `left/firmware/board-lld.map`, `right/firmware/board-lld.map` | Text |
 | Binary | `left/bin/firmware.bin`, `right/bin/firmware.bin` | Hexadecimal |
 | PNG | `left/images/chart.png`, `right/images/chart.png` | Image |
-| Netpbm | `left/images/gradient.ppm`, `right/images/gradient.ppm` | Image |
+| JPEG | `left/formats/gauge.jpg`, `right/formats/gauge.jpg` | Image |
+| GIF | `left/formats/gauge.gif`, `right/formats/gauge.gif` | Image |
+| BMP | `left/formats/gauge.bmp`, `right/formats/gauge.bmp` | Image |
+| ICO | `left/formats/gauge.ico`, `right/formats/gauge.ico` | Image |
+| TIFF | `left/formats/gauge.tif`, `right/formats/gauge.tif` | Image |
+| WebP | `left/formats/gauge.webp`, `right/formats/gauge.webp` | Image |
+| TGA | `left/formats/gauge.tga`, `right/formats/gauge.tga` | Image |
+| Netpbm, colored | `left/images/gradient.ppm`, `right/images/gradient.ppm` | Image |
+| Netpbm, gray | `left/formats/gauge.pgm`, `right/formats/gauge.pgm` | Image |
 | ZIP | `left/archives/bundle.zip`, `right/archives/bundle.zip` | Folder |
-| TAR with gzip | `formats/left/bundle.tar.gz`, `formats/right/bundle.tar.gz` | Folder |
-| 7z | `formats/left/bundle.7z`, `formats/right/bundle.7z` | Folder |
+| ZIP with the password `sample` | `left/formats/locked.zip`, `right/formats/locked.zip` | Folder |
+| TAR | `left/formats/bundle.tar`, `right/formats/bundle.tar` | Folder |
+| TAR with gzip | `left/formats/bundle.tar.gz`, `right/formats/bundle.tar.gz` | Folder |
+| TAR with bzip2 | `left/formats/bundle.tar.bz2`, `right/formats/bundle.tar.bz2` | Folder |
+| TAR with xz | `left/formats/bundle.tar.xz`, `right/formats/bundle.tar.xz` | Folder |
+| TAR with Zstandard | `left/formats/bundle.tar.zst`, `right/formats/bundle.tar.zst` | Folder |
+| 7z | `left/formats/bundle.7z`, `right/formats/bundle.7z` | Folder |
 | RAR | `left/archives/bundle.rar`, `right/archives/bundle.rar` | Folder |
 | Web page | `web/left.html`, `web/right.html` | Web page |
 

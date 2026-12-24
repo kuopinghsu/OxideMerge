@@ -327,6 +327,10 @@ pub fn elf(path: &Path) -> Result<Program> {
         }
         out.symbols_omitted += table.unlisted;
         for s in &table.symbols {
+            // Labels that the assembler makes by itself, which RISC-V programs keep.
+            if s.info == 0 && s.name.starts_with(".L") {
+                continue;
+            }
             out.symbol(Symbol {
                 name: s.name.clone(),
                 kind: elf::symbol_type(s.info & 0xf),

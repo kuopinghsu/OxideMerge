@@ -11,8 +11,44 @@ pub struct ImageDiff {
     pub diff_pixels: u64,
     /// Bounding rectangles (x, y, w, h) of connected differing regions, in pixels.
     pub regions: Vec<[u32; 4]>,
-    /// Visualisation of the absolute difference between the first image and the others.
-    pub diff_image: RgbaImage,
+    threshold: u8,
+    /// The row of the second image that goes with each row of the first, where they were lined up.
+    partner: Option<Vec<Option<u32>>>,
+}
+
+impl ImageDiff {
+    /// Gives `each` the pixels `columns` of row `y` of a picture of how far the images that were
+    /// compared are apart: gray where they are the same, red where they differ, magenta where one
+    /// has no pixel.
+    pub fn colors(
+        &self,
+        images: &[&RgbaImage],
+        y: u32,
+        columns: std::ops::Range<u32>,
+        mut each: impl FnMut([u8; 4]),
+    ) {
+        for x in columns {
+            each(match (&self.partner, images) {
+                (Some(partner), [a, b]) => {
+                    let row = partner.get(y as usize).copied().flatten();
+                    let other = row.and_then(|row| pixel(b, x, row));
+                    match (pixel(a, x, y), other) {
+                        (Some(a), Some(b)) => diff_color(a, b, self.threshold),
+                        _ => [255, 0, 255, 255],
+                    }
+                }
+                _ => {
+                    let at = |i: usize| images.get(i).and_then(|img| pixel(img, x, y));
+                    let first = at(0);
+                    let (d, v) = apart_from_first(images, first, x, y, self.threshold);
+                    match (first, at(images.len().max(1) - 1)) {
+                        (Some(a), Some(_)) => shade(a, d, v),
+                        _ => [255, 0, 255, 255],
+                    }
+                }
+            });
+        }
+    }
 }
 
 fn pixel(img: &RgbaImage, x: u32, y: u32) -> Option<[u8; 4]> {
@@ -73,45 +109,12 @@ pub fn compare(images: &[&RgbaImage], threshold: u8, block_size: u32) -> ImageDi
     let height = images.iter().map(|i| i.height()).max().unwrap_or(0);
     let mut mask = Vec::with_capacity(width as usize * height as usize);
     let mut diff_pixels = 0u64;
-    let first = images[0];
-    let last = images[images.len() - 1];
-    let mut diff_image = RgbaImage::new(width.max(1), height.max(1));
     // Marked as the pixels are compared: going over the mask again for them takes as long as
     // a sixth of the comparison of two large images.
     let mut blocks = Blocks::new(width, height, finest_block(block_size));
     for y in 0..height {
         for x in 0..width {
-            let p0 = pixel(first, x, y);
-            // Whether any image differs from the first here, and by how much at most: of three
-            // images the middle one may be the only one that does. Most pixels are the same in
-            // every image, and those are passed over at once.
-            let (mut d, mut v) = (false, 0u8);
-            for img in &images[1..] {
-                let p = pixel(img, x, y);
-                if p != p0 {
-                    d |= differs(p0, p, threshold);
-                    v = v.max(apart(p0, p));
-                }
-            }
-            let pl = pixel(last, x, y);
-            let out = match (p0, pl) {
-                (Some(a), Some(_)) => {
-                    if d {
-                        // From a clear red for the least difference to a full one for the
-                        // most: one shade off is as much a difference as any, and in
-                        // proportion alone it would be lost in the white.
-                        let rest =
-                            255 - FAINTEST - (v as u32 * (255 - FAINTEST as u32) / 255) as u8;
-                        [255, rest, rest, 255]
-                    } else {
-                        let g = ((a[0] as u32 + a[1] as u32 + a[2] as u32) / 3) as u8;
-                        let g = 128 + g / 2;
-                        [g, g, g, 255]
-                    }
-                }
-                _ => [255, 0, 255, 255],
-            };
-            diff_image.put_pixel(x, y, image::Rgba(out));
+            let (d, _) = apart_from_first(images, pixel(images[0], x, y), x, y, threshold);
             mask.push(d);
             if d {
                 diff_pixels += 1;
@@ -126,8 +129,30 @@ pub fn compare(images: &[&RgbaImage], threshold: u8, block_size: u32) -> ImageDi
         mask,
         diff_pixels,
         regions,
-        diff_image,
+        threshold,
+        partner: None,
     }
+}
+
+/// Whether any image differs from the first at a place, and by how much at most: of three images
+/// the middle one may be the only one that does. Most pixels are the same in every image, and
+/// those are passed over at once.
+fn apart_from_first(
+    images: &[&RgbaImage],
+    first: Option<[u8; 4]>,
+    x: u32,
+    y: u32,
+    threshold: u8,
+) -> (bool, u8) {
+    let (mut d, mut v) = (false, 0u8);
+    for img in images.iter().skip(1) {
+        let p = pixel(img, x, y);
+        if p != first {
+            d |= differs(first, p, threshold);
+            v = v.max(apart(first, p));
+        }
+    }
+    (d, v)
 }
 
 /// The comparison of two images whose rows were lined up first: see [`compare_aligned`].
@@ -256,17 +281,6 @@ pub fn compare_aligned(
             partner[ya as usize] = yb;
         }
     }
-    let mut diff_image = RgbaImage::new(w.max(1), a.height().max(1));
-    for y in 0..a.height() {
-        for x in 0..w {
-            let p0 = a.get_pixel(x, y).0;
-            let out = match partner[y as usize] {
-                Some(yb) => diff_color(p0, b.get_pixel(x, yb).0, threshold),
-                None => [255, 0, 255, 255],
-            };
-            diff_image.put_pixel(x, y, image::Rgba(out));
-        }
-    }
     let diff_pixels = aligned.iter().filter(|d| **d).count() as u64;
     Some(AlignedDiff {
         diff: ImageDiff {
@@ -275,7 +289,8 @@ pub fn compare_aligned(
             mask: masks[0].clone(),
             diff_pixels,
             regions: boxes,
-            diff_image,
+            threshold,
+            partner: Some(partner),
         },
         masks,
         panes,
@@ -301,10 +316,17 @@ fn one_sided(img: &RgbaImage, y: u32, threshold: u8, line: &mut [bool]) {
     }
 }
 
-/// The color of the difference image where the first image is `a` and another is `b`.
+/// The color of the picture of the difference where the first image is `a` and another is `b`.
 fn diff_color(a: [u8; 4], b: [u8; 4], threshold: u8) -> [u8; 4] {
-    if differs(Some(a), Some(b), threshold) {
-        let v = apart(Some(a), Some(b));
+    let (a, b) = (Some(a), Some(b));
+    shade(a.unwrap_or_default(), differs(a, b, threshold), apart(a, b))
+}
+
+/// The color for a pixel `a` that differs or not, by `v` at most.
+fn shade(a: [u8; 4], differs: bool, v: u8) -> [u8; 4] {
+    if differs {
+        // From a clear red for the least difference to a full one for the most: one shade off is
+        // as much a difference as any, and in proportion alone it would be lost in the white.
         let rest = 255 - FAINTEST - (v as u32 * (255 - FAINTEST as u32) / 255) as u8;
         [255, rest, rest, 255]
     } else {
@@ -576,6 +598,12 @@ fn line_up_rows(
 mod tests {
     use super::*;
 
+    fn first_color(d: &ImageDiff, images: &[&RgbaImage]) -> [u8; 4] {
+        let mut out = Vec::new();
+        d.colors(images, 0, 0..1, |color| out.push(color));
+        out[0]
+    }
+
     /// The difference image shows one shade of difference in a red that can be seen, and
     /// the difference of the middle of three images as well as that of the last.
     #[test]
@@ -583,11 +611,11 @@ mod tests {
         let px = |v: u8| RgbaImage::from_pixel(8, 8, image::Rgba([v, v, v, 255]));
         let (a, shade, far) = (px(100), px(101), px(255));
         let d = compare(&[&a, &shade], 0, 8);
-        assert_eq!(d.diff_image.get_pixel(0, 0).0, [255, 159, 159, 255]);
+        assert_eq!(first_color(&d, &[&a, &shade]), [255, 159, 159, 255]);
         // The middle image alone differs, and much: a full red.
         let d = compare(&[&a, &far, &a], 0, 8);
         assert_eq!(d.diff_pixels, 64);
-        assert_eq!(d.diff_image.get_pixel(0, 0).0, [255, 63, 63, 255]);
+        assert_eq!(first_color(&d, &[&a, &far, &a]), [255, 63, 63, 255]);
         // One pixel that differs is the only one marked, though its whole block is the area.
         let mut one = a.clone();
         one.put_pixel(3, 2, image::Rgba([0, 0, 0, 255]));

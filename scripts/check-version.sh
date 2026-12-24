@@ -50,8 +50,8 @@ notes=$(cd "$root" && perl -0777 -ne '
 [ -z "$notes" ] ||
   fail "These lines still call $version unreleased: ${notes//$'\n'/ }"
 
-# The feature comparisons rate the published release, which this version becomes; a pre-release
-# does not. Other products are checked again with it ("Keep the documents true" in
+# The feature comparisons rate the version on main, which this version is; a pre-release is not
+# named there. Other products are checked again with it ("Keep the documents true" in
 # docs/development.md): a review older than the previous release is worth a look, but does not
 # stop a release that only fixes errors.
 case $version in *-*) exit 0 ;; esac

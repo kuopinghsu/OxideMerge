@@ -784,7 +784,7 @@ fn resolved(path: &Path) -> PathBuf {
     let mut at = path.as_path();
     loop {
         if let Ok(real) = at.canonicalize() {
-            let mut out = real;
+            let mut out = super::fsutil::without_own_share(real);
             for part in rest.into_iter().rev() {
                 match part {
                     std::path::Component::ParentDir => {

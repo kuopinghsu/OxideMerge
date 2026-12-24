@@ -211,7 +211,8 @@ DOC_TESTS := i18n::tests::english_and_chinese_documents_keep_the_same_structure 
 # Run with the built program: the user guides' script for continuous integration, and the samples
 # as their page says.
 DOC_CLI_TESTS := the_user_guides_ci_script_tells_identical_different_and_failed_apart \
-                 samples_compare_as_their_readme_says
+                 samples_compare_as_their_readme_says \
+                 samples_of_each_format_show_the_same_change
 
 docs-check:
 	$(CARGO) test --locked --bin $(BIN) -- --exact $(DOC_TESTS)

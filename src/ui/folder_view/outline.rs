@@ -115,7 +115,7 @@ impl Navigable for FolderView {
         }
         out.why.push(crate::core::report::status_text(item, n));
         if let Some(error) = &item.error {
-            out.why.push(error.clone());
+            out.why.push(error.to_string());
         }
         if !item.is_dir && item.status == CmpStatus::Different {
             let name = tr(self.fopts.method.key()).to_owned();

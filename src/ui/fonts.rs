@@ -533,6 +533,12 @@ fn fallbacks(lang: &str) -> Vec<LoadedFont> {
     ordered.into_iter().flatten().collect()
 }
 
+/// The files of the fonts of [`fallbacks`] for the language of the interface, and the face in each.
+pub fn fallback_faces() -> Vec<(String, u32)> {
+    let fonts = fallbacks(crate::i18n::current_language()).into_iter();
+    fonts.map(|f| (f.path, f.index)).collect()
+}
+
 /// The first of `paths` with a face of `prefs` (or face 0) that is at least semibold.
 fn first_bold_face(paths: impl IntoIterator<Item = String>, prefs: &[&str]) -> Option<LoadedFont> {
     paths.into_iter().find_map(|path| {

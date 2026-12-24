@@ -1863,7 +1863,8 @@ fn submodules_are_left_out_of_both_sides_and_count_when_they_moved() {
     let missing = "0123456789012345678901234567890123456789";
     let gitlink = format!("160000,{missing},d/sub");
     ok(&repo, &["update-index", "--cacheinfo", &gitlink]);
-    ok(&repo, &["commit", "-q", "-m", "third"]);
+    // An older Git takes what it is told to ignore for no change at all.
+    ok(&repo, &["commit", "-q", "--allow-empty", "-m", "third"]);
     for scope in ["full", "changed"] {
         for sides in [["HEAD~2", "HEAD~1"], ["HEAD~1", "HEAD"]] {
             let run = run(sides, &["repo", "--revision-scope", scope]);
@@ -2067,6 +2068,68 @@ fn images_are_compared_by_their_pixels() {
     let summary: serde_json::Value = serde_json::from_str(&job.stdout).unwrap();
     assert_eq!(summary["jobs"][0]["exit_code"], 0, "{summary}");
     assert_eq!(summary["jobs"][1]["exit_code"], 1, "{summary}");
+}
+
+/// SVG files are compared as text unless they are asked for as images: then what they look like
+/// counts, at a scale that is told.
+#[test]
+fn svg_files_are_compared_as_text_or_as_drawings() {
+    let d = tmp();
+    let d = d.path();
+    let svg = |body: &str| {
+        let head = r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">"#;
+        format!("{head}\n{body}\n</svg>\n")
+    };
+    let square = r#"<rect x="4" y="4" width="8" height="8"/>"#;
+    files(
+        d,
+        &[
+            ("a.svg", &svg("")),
+            ("b.svg", &svg(square)),
+            (
+                "same.svg",
+                &svg(&format!("<!-- no change --><g>{square}</g>")),
+            ),
+            (
+                "linked.svg",
+                &svg(r#"<image href="/x.png" width="9" height="9"/>"#),
+            ),
+            ("bad.svg", "<svg"),
+        ],
+    );
+    let compare = |args: &[&str]| oxidemerge(d, &[&["--lang", "en", "--cli"], args].concat());
+    let run = compare(&["b.svg", "same.svg"]);
+    assert_eq!(run.code, 1);
+    assert!(run.stdout.contains("+<!-- no change -->"), "{}", run.stdout);
+
+    let run = compare(&["-t", "image", "a.svg", "b.svg"]);
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "262144 different pixels (12.500%), 1 regions\nAdded: 512×512 @ 256, 256 · 262144 px\n"
+    );
+    assert!(
+        run.stderr.contains("64 times their own size"),
+        "{}",
+        run.stderr
+    );
+    let run = compare(&["-t", "image", "b.svg", "same.svg"]);
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (0, "The images are identical\n")
+    );
+    assert!(run.stderr.contains("the files are not"), "{}", run.stderr);
+
+    let run = compare(&["-t", "image", "a.svg", "linked.svg"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stderr.contains("is not drawn: /x.png"),
+        "{}",
+        run.stderr
+    );
+    let run = compare(&["-t", "image", "a.svg", "bad.svg"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stderr.contains("bad.svg: "), "{}", run.stderr);
 }
 
 /// A plugin set up to read images as text goes before the comparison of their pixels.
@@ -4889,21 +4952,20 @@ fn merge_recovery_with_nothing_to_undo_succeeds() {
 
 /// What starts version control tools with settings of their own, and a merge tool that writes
 /// what it is told and exits with the code it is told.
-#[cfg(unix)]
 struct MergeTools {
     dir: tempfile::TempDir,
     /// `$1` is the file to write, `$2` what to write, `$3` the exit code.
     tool: String,
 }
 
-#[cfg(unix)]
 impl MergeTools {
     fn new() -> MergeTools {
         let dir = tempfile::tempdir().unwrap();
         let tool = dir.path().join("tool.sh");
         script(&tool, "printf '%s\\n' \"$2\" > \"$1\"\nexit \"$3\"\n");
         MergeTools {
-            tool: tool.display().to_string(),
+            // The shell of Git for Windows takes it with `/`.
+            tool: tool.display().to_string().replace('\\', "/"),
             dir,
         }
     }
@@ -4932,19 +4994,20 @@ impl MergeTools {
     }
 }
 
-/// Writes a shell script that can be run.
-#[cfg(unix)]
+/// Writes a shell script that can be run, on Windows by the shell that Git brings.
 fn script(path: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, format!("#!/bin/sh\n{text}")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 /// With the settings the user guide gives, each version-control tool takes a merge tool's exit
 /// code 1 (a draft, or closed without finishing) as unresolved, even when the merged file was
 /// written to; 0 resolves it. A stand-in for OxideMerge writes a draft or a finished result and
 /// exits as OxideMerge would.
-#[cfg(unix)]
 #[test]
 fn git_keeps_a_draft_unresolved_and_takes_a_finished_merge() {
     let tools = MergeTools::new();
@@ -5457,15 +5520,133 @@ fn samples_compare_as_their_readme_says() {
     assert!(run.stdout.contains("4-4"), "{}", run.stdout);
 }
 
-/// Runs `--firmware` on two files of `samples/firmware` and gives the exit code and the report.
+/// The samples in the `formats` and `programs` folders of each side compare as
+/// `samples/README.md` says: whatever the format, the change is the same.
+#[test]
+fn samples_of_each_format_show_the_same_change() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    let page = read(samples.join("README.md"))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let says = |sentence: &str| {
+        assert!(
+            page.contains(sentence),
+            "samples/README.md no longer says: {sentence}"
+        );
+    };
+    let d = tmp();
+    let d = d.path();
+    let sides = |folder: &str, name: &str| {
+        ["left", "right"].map(|s| {
+            let path = samples.join(s).join(folder).join(name);
+            path.display().to_string()
+        })
+    };
+    let settings = |threshold: u8| {
+        let text = format!(r#"{{"language": "en", "image_threshold": {threshold}}}"#);
+        files(d, &[(".config/config.json", &text)]);
+    };
+    let compare = |name: &str, env: &[(&str, &str)]| {
+        let [a, b] = sides("formats", name);
+        oxidemerge_with_env(d, &["--cli", &a, &b], env)
+    };
+
+    says("Two records changed and one is new.");
+    settings(0);
+    let run = compare("events.jsonl", &[]);
+    let marked = |mark: &str| {
+        let lines = run.stdout.lines();
+        lines
+            .filter(|l| l.starts_with(&format!("{mark}{{")))
+            .count()
+    };
+    assert_eq!((run.code, marked("-"), marked("+")), (1, 2, 3));
+
+    says("so each has two changed regions");
+    let picture = |kind: &str| {
+        let run = compare(&format!("gauge.{kind}"), &[]);
+        assert_eq!(run.code, 1, "{kind}: {}", run.stderr);
+        let first = run.stdout.lines().next().unwrap().to_string();
+        assert!(first.ends_with(", 2 regions"), "{kind}: {first}");
+        first
+    };
+    let kinds = ["gif", "bmp", "tif", "webp", "tga", "pgm"];
+    let pictures = kinds.map(picture);
+    assert!(pictures.iter().all(|p| *p == pictures[0]), "{pictures:?}");
+    picture("ico");
+    assert_ne!(picture("jpg"), pictures[0]);
+    says("with a **Color distance threshold** of 32");
+    settings(32);
+    assert_eq!(picture("jpg"), pictures[0]);
+
+    says("two files changed and one is new");
+    says("The password is `sample`.");
+    let password = [("OXIDEMERGE_ARCHIVE_PASSWORD", "sample")];
+    for kind in [
+        "bundle.tar.gz",
+        "bundle.tar",
+        "bundle.tar.bz2",
+        "bundle.tar.xz",
+        "bundle.tar.zst",
+        "bundle.7z",
+        "locked.zip",
+    ] {
+        let run = compare(kind, &password);
+        assert_eq!(run.code, 1, "{kind}: {}", run.stderr);
+        let row = |file: &str| run.stdout.lines().find(|l| l.starts_with(file));
+        for (file, result) in [
+            ("changes.md", "different"),
+            ("version.txt", "different"),
+            ("upgrade.md", "Right only"),
+        ] {
+            let found = row(file).unwrap_or_else(|| panic!("{kind}: {}", run.stdout));
+            assert!(found.contains(result), "{kind}: {found}");
+        }
+        assert_eq!(row("install.md"), None, "{kind}");
+    }
+    let locked = compare("locked.zip", &[]);
+    assert_eq!(locked.code, 2, "{}", locked.stdout);
+
+    says("in each pair the function `to_kpa` and the text `kpa_end` are new");
+    for (name, format, mark, code) in [
+        ("units.exe", "pe", "", ".text"),
+        ("units.obj", "coff", "", ".text"),
+        ("units", "mach_o", "_", "__TEXT,__text"),
+    ] {
+        let [a, b] = sides("programs", name);
+        let run = oxidemerge(d, &["--firmware", &a, &b]);
+        assert_eq!(run.code, 1, "{name}: {}", run.stderr);
+        let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+        assert_eq!(report["sides"][0]["format"], format);
+        let mut added = Vec::new();
+        for symbol in report["program"]["symbols"].as_array().unwrap() {
+            match symbol["status"].as_str().unwrap() {
+                "added" => added.push(symbol["name"].as_str().unwrap().to_string()),
+                other => assert_eq!(other, "moved", "{name}: {symbol}"),
+            }
+            if symbol["name"].as_str().unwrap().ends_with("to_kpa") {
+                assert_eq!(symbol["after"]["section"], code, "{name}");
+            }
+        }
+        added.sort();
+        assert_eq!(added, ["kpa_end", "to_kpa"].map(|s| format!("{mark}{s}")));
+    }
+}
+
+/// Runs `--firmware` on two files of the samples, `left/board.elf` for the one in
+/// `samples/left/firmware`, and gives the exit code and the report.
 fn firmware(args: &[&str]) -> (i32, serde_json::Value) {
-    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/firmware");
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
     let d = tmp();
     let args: Vec<String> = ["--firmware"]
         .iter()
         .chain(args)
         .map(|a| match a.split_once('/') {
-            Some(("left" | "right", _)) => samples.join(a).display().to_string(),
+            Some((side @ ("left" | "right"), name)) => {
+                let path = samples.join(side).join("firmware").join(name);
+                path.display().to_string()
+            }
             _ => (*a).to_string(),
         })
         .collect();
@@ -5531,6 +5712,11 @@ fn firmware_files_are_compared_by_address_section_and_symbol() {
     assert!(objects
         .iter()
         .any(|o| o["object"] == "sensor.o" && o["size_delta"] == 64));
+
+    // The map of another linker has no memory regions, so they are given.
+    let maps = ["left/board-lld.map", "right/board-lld.map"];
+    let (code, map) = firmware(&[&regions[..], &maps].concat());
+    assert_eq!((code, used(&map)), (1, vec![(344, 392), (80, 144)]));
 }
 
 #[test]
@@ -5768,23 +5954,16 @@ const POLICY_FILES: [(&str, &str); 9] = [
         "new/limits.json",
         "{\n  \"speed\": 150,\n  \"db_password\": 9\n}\n",
     ),
-    ("old/設定 `x`|y.json", "{\"speed\": 1}\n"),
-    ("new/設定 `x`|y.json", "{\"speed\": 90}\n"),
+    ("old/設定 `x`!y.json", "{\"speed\": 1}\n"),
+    ("new/設定 `x`!y.json", "{\"speed\": 90}\n"),
     ("old/broken.json", "{}\n"),
     ("new/broken.json", "{\n"),
     ("new/notes.txt", "new\n"),
 ];
 
-/// Writes [`POLICY_FILES`] below `dir`. A name has no `|` on Windows.
+/// Writes [`POLICY_FILES`] below `dir`.
 fn policy_files(dir: &Path) {
-    for (name, text) in POLICY_FILES {
-        let name = if cfg!(windows) {
-            name.replace('|', "!")
-        } else {
-            name.to_owned()
-        };
-        files(dir, &[(&name, text)]);
-    }
+    files(dir, &POLICY_FILES);
 }
 
 /// Policies with every outcome: a name, the checks, and the exit code.
@@ -5851,10 +6030,9 @@ fn policy_reports_match_the_saved_reference_reports() {
             }
             assert!(!text.contains(&d.display().to_string()), "{report}");
             let text = text.replace(version, "OxideMerge VERSION");
-            // On Windows a file has another name, see `policy_files`: nothing is saved for it.
             if update {
                 std::fs::write(saved.join(&report), &text).unwrap();
-            } else if !cfg!(windows) && text != read(saved.join(&report)) {
+            } else if text != read(saved.join(&report)) {
                 differing.push(report);
             }
         }
@@ -5864,6 +6042,368 @@ fn policy_reports_match_the_saved_reference_reports() {
         "{differing:?} differ from tests/fixtures/reports; after an intended change, rerun with \
          OXIDEMERGE_UPDATE_REPORTS=1 and review the diff"
     );
+}
+
+/// How a shell takes an argument whole, whatever is in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Quotes {
+    Posix,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Cmd,
+    PowerShell,
+}
+
+/// A shell that is installed here: its program, how it is asked to run a line, and its quotes.
+struct Shell {
+    program: std::path::PathBuf,
+    options: &'static [&'static str],
+    quotes: Quotes,
+}
+
+impl Shell {
+    fn found() -> Vec<Shell> {
+        let posix = |program: &Path| Shell {
+            program: program.to_path_buf(),
+            options: &["-c"],
+            quotes: Quotes::Posix,
+        };
+        let power_shell = |program: &str| Shell {
+            program: program.into(),
+            options: &["-NoProfile", "-NonInteractive", "-Command"],
+            quotes: Quotes::PowerShell,
+        };
+        let mut shells = vec![power_shell("pwsh")];
+        if cfg!(windows) {
+            shells.push(power_shell("powershell"));
+            shells.push(Shell {
+                program: "cmd".into(),
+                options: &["/D", "/V:OFF", "/S", "/C"],
+                quotes: Quotes::Cmd,
+            });
+            shells.extend(git_bash().as_deref().map(posix));
+        } else {
+            shells.extend(["sh", "bash", "zsh", "dash"].map(|name| posix(Path::new(name))));
+        }
+        shells.retain(|shell| {
+            let mut run = Command::new(&shell.program);
+            let run = run.args(shell.options).arg("exit 0");
+            run.output().is_ok_and(|out| out.status.success())
+        });
+        shells
+    }
+
+    fn quoted(&self, arg: &str) -> String {
+        match self.quotes {
+            Quotes::Posix => format!("'{}'", arg.replace('\'', r"'\''")),
+            Quotes::Cmd => format!("\"{arg}\""),
+            Quotes::PowerShell => format!("'{}'", arg.replace('\'', "''")),
+        }
+    }
+
+    /// Runs OxideMerge in `dir` with `args`, which the shell reads as they would be typed.
+    fn run(&self, dir: &Path, args: &[&str]) -> Run {
+        let words: Vec<String> = std::iter::once(env!("CARGO_BIN_EXE_oxidemerge"))
+            .chain(args.iter().copied())
+            .map(|word| self.quoted(word))
+            .collect();
+        let mut line = words.join(" ");
+        if self.quotes == Quotes::PowerShell {
+            line = format!("& {line} | Out-Host; exit $LASTEXITCODE");
+        }
+        let mut run = Command::new(&self.program);
+        run.args(self.options);
+        #[cfg(windows)]
+        if self.quotes == Quotes::Cmd {
+            use std::os::windows::process::CommandExt;
+            // `cmd` takes the line as it is, without the outer quotes.
+            run.raw_arg(format!("\"{line}\""));
+            line.clear();
+        }
+        if !line.is_empty() {
+            run.arg(line);
+        }
+        let out = run
+            .current_dir(dir)
+            .env("OXIDEMERGE_CONFIG_DIR", dir.join(".config"))
+            .output()
+            .unwrap();
+        Run {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+}
+
+/// The Bash that Git for Windows brings. A `bash` in the `PATH` can be the one of WSL.
+fn git_bash() -> Option<std::path::PathBuf> {
+    let out = Command::new("git").arg("--exec-path").output().ok()?;
+    let at = String::from_utf8(out.stdout).ok()?;
+    let mut above = Path::new(at.trim()).ancestors();
+    above.find_map(|dir| Some(dir.join("bin/bash.exe")).filter(|bash| bash.is_file()))
+}
+
+/// Paths and revisions arrive as they were typed, in quotes, in each shell that is installed: on
+/// Windows PowerShell, `cmd` and Git Bash.
+#[test]
+fn odd_names_arrive_whole_from_every_shell() {
+    let d = tmp();
+    let d = &std::fs::canonicalize(d.path()).unwrap();
+    let d = &std::path::PathBuf::from(d.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let (old, new) = (
+        "old & (1) %x% !y! ^z $HOME ~/'q' `w`;#,=[a] é",
+        "new @(1) %PATHX% {b} $(c) 100% 設定 +1",
+    );
+    let repo = d.join("a repo's & co");
+    let (old, new) = (old.replace('/', "-"), new.to_owned());
+    let (left, right) = (format!("{old}.txt"), format!("sub dir/{new}.txt"));
+    files(
+        &repo,
+        &[(&left, "one\n"), (&right, "two\n"), ("-l a.txt", "one\n")],
+    );
+    let branch = "b&c%d$e'f!g`h,i;j(k)=l+m";
+    let git = git_in(&repo, &["init", "-q"]).is_some();
+    if git {
+        let ok = |args: &[&str]| assert_eq!(git_in(&repo, args), Some(true), "{args:?}");
+        files(&repo, &[("t.txt", "one\n")]);
+        ok(&["add", "-A"]);
+        ok(&["commit", "-q", "-m", "1"]);
+        ok(&["branch", branch]);
+        ok(&["tag", "-a", "-m", "v", "v1"]);
+        files(&repo, &[("t.txt", "two\n")]);
+        ok(&["commit", "-q", "-a", "-m", "2"]);
+    }
+    let shells = Shell::found();
+    assert!(!shells.is_empty());
+    let try_one = |n: usize, shell: &Shell| {
+        let name = shell.program.display();
+        let check = |args: &[&str], code: i32| {
+            let run = shell.run(&repo, args);
+            let told = format!("{name} {args:?}: {}{}", run.stdout, run.stderr);
+            assert_eq!(run.code, code, "{told}");
+        };
+        check(&["--cli", &left, &right], 1);
+        check(&["--cli", &left, "./-l a.txt"], 0);
+        check(&["--cli", "--", &left, "-l a.txt"], 0);
+        // A report with such a name, and paths from the root.
+        let report = format!("{n} {old}.html");
+        let full = |name: &str| repo.join(name).display().to_string();
+        let (from, to) = (full(&left), full(&right));
+        check(&["--cli", "--report", &full(&report), &from, &to], 1);
+        let text = read(repo.join(&report));
+        let text = text.replace("&#39;", "'").replace("&amp;", "&");
+        assert!(text.contains(&old) && text.contains(&new), "{name}");
+        std::fs::remove_file(repo.join(&report)).unwrap();
+        // Git Bash makes a path of Windows from one of its own.
+        if cfg!(windows) && shell.quotes == Quotes::Posix {
+            let own = |path: &str| {
+                let (drive, rest) = path.split_once(':').unwrap();
+                format!("/{}{}", drive.to_lowercase(), rest.replace('\\', "/"))
+            };
+            check(&["--cli", &own(&from), &own(&to)], 1);
+        }
+        if git {
+            for (rev, code) in [
+                (branch, 1),
+                ("HEAD^", 1),
+                ("HEAD~1", 1),
+                ("v1^{}", 1),
+                ("v1^{commit}", 1),
+                ("HEAD^0", 0),
+                ("@{0}", 0),
+            ] {
+                let sides = ["--rev-left", rev, "--rev-right", "HEAD"];
+                check(&[&["--cli"], &sides[..], &["t.txt"]].concat(), code);
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        let try_one = &try_one;
+        for (n, shell) in shells.iter().enumerate() {
+            s.spawn(move || try_one(n, shell));
+        }
+    });
+    println!("{} shells", shells.len());
+}
+
+/// However a path is spelled on Windows it is compared, and what it names is not replaced: with
+/// other capitals, slashes, without a drive or a folder, in its extended form, as the stream that a
+/// file's contents are, by its short name, through a link or junction, and on a network share.
+/// `OXIDEMERGE_TEST_SHARE` names a folder on a share that can be written to.
+#[cfg(windows)]
+#[test]
+fn every_spelling_of_a_windows_path_is_compared_and_kept() {
+    let mut bases = vec![tmp()];
+    match std::env::var_os("OXIDEMERGE_TEST_SHARE") {
+        Some(share) => bases.push(tempfile::tempdir_in(share).unwrap()),
+        None => println!("OXIDEMERGE_TEST_SHARE is not set: no network share was used"),
+    }
+    for base in &bases {
+        let extended = std::fs::canonicalize(base.path()).unwrap();
+        let extended = extended.to_str().unwrap().to_owned();
+        let on_share = extended.starts_with(r"\\?\UNC\");
+        let d = match extended.strip_prefix(r"\\?\UNC\") {
+            Some(rest) => format!(r"\\{rest}"),
+            None => extended.strip_prefix(r"\\?\").unwrap().to_owned(),
+        };
+        let folder = Path::new(&d);
+        files(
+            folder,
+            &[
+                ("Left Folder/A long name.txt", "one\n"),
+                ("Right Folder/A long name.txt", "two\n"),
+            ],
+        );
+        let rest = r"Left Folder\A long name.txt";
+        let full = format!(r"{d}\{rest}");
+        let mut spellings = vec![
+            rest.to_owned(),
+            full.clone(),
+            full.to_lowercase(),
+            full.to_uppercase(),
+            full.replace('\\', "/"),
+            format!(r"{extended}\{rest}"),
+            format!(r"{d}\Right Folder\..\.\{rest}"),
+            format!("{full}."),
+            format!("{full} "),
+            format!("{full}::$DATA"),
+        ];
+        if !on_share {
+            spellings.push(d.split_once(':').unwrap().1.to_owned() + r"\" + rest);
+            spellings.push(format!("{}:{rest}", &d[..1]));
+            // The share of the drive, which only an administrator may use.
+            let share = format!(r"\\localhost\{}${}", &d[..1], &full[2..]);
+            if Path::new(&share).is_file() {
+                spellings.push(share.clone());
+                spellings.push(share.replacen(r"\\", r"\\?\UNC\", 1));
+            } else {
+                println!("{share} cannot be opened: left out");
+            }
+        }
+        spellings.extend(short_name(&full).filter(|short| *short != full));
+        let make = |options: &[&str], link: &str, to: &str| {
+            let mut run = Command::new("cmd");
+            run.args(["/D", "/C", "mklink"]).args(options);
+            let run = run.arg(link).arg(to).current_dir(std::env::temp_dir());
+            run.output().is_ok_and(|out| out.status.success())
+        };
+        let (link, junction) = (format!(r"{d}\link.txt"), format!(r"{d}\junction"));
+        for (options, link, to, spelling) in [
+            (&[][..], &link, full.clone(), link.clone()),
+            (
+                &["/J"],
+                &junction,
+                format!(r"{d}\Left Folder"),
+                format!(r"{junction}\A long name.txt"),
+            ),
+        ] {
+            if make(options, link, &to) {
+                spellings.push(spelling);
+            } else {
+                println!("{link} cannot be made: left out");
+            }
+        }
+        let right = r"Right Folder\A long name.txt";
+        for path in &spellings {
+            let run = oxidemerge(folder, &["--cli", path, right]);
+            assert_eq!(run.code, 1, "{path}: {}{}", run.stdout, run.stderr);
+            let run = oxidemerge(folder, &["--cli", path, &full]);
+            assert_eq!(run.code, 0, "{path}: {}{}", run.stdout, run.stderr);
+            for option in ["--report", "--patch"] {
+                // As one of two files, and as one that both folders have.
+                for sides in [[rest, right], ["Left Folder", "Right Folder"]] {
+                    let args = [&["--cli", option, path], &sides[..]].concat();
+                    let run = oxidemerge(folder, &args);
+                    assert_eq!(run.code, 2, "{args:?}: {}{}", run.stdout, run.stderr);
+                    assert!(run.stderr.contains("cannot replace"), "{}", run.stderr);
+                    assert_eq!(read(&full), "one\n", "{args:?}");
+                }
+            }
+        }
+        // Folders are the same ones however they are spelled.
+        let mut left = vec![
+            format!(r"{extended}\Left Folder"),
+            format!("{}/left folder/", d.replace('\\', "/")),
+            format!(r"{d}\Left Folder\."),
+        ];
+        let share = spellings
+            .iter()
+            .find(|path| path.starts_with(r"\\localhost\"));
+        left.extend(share.map(|path| path.replace(r"\A long name.txt", "")));
+        for path in left {
+            let run = oxidemerge(folder, &["--cli", "-r", &path, "Right Folder"]);
+            assert_eq!(run.code, 1, "{path}: {}{}", run.stdout, run.stderr);
+            let run = oxidemerge(folder, &["--cli", "-r", &path, "Left Folder"]);
+            assert_eq!(run.code, 0, "{path}: {}{}", run.stdout, run.stderr);
+        }
+    }
+}
+
+/// The short name of a file, where the volume makes them.
+#[cfg(windows)]
+fn short_name(path: &str) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let mut short = [0u16; 1024];
+    // SAFETY: `wide` is NUL-terminated, and `short` has room for the length given.
+    let len = unsafe { GetShortPathNameW(wide.as_ptr(), short.as_mut_ptr(), short.len() as u32) };
+    let len = usize::try_from(len)
+        .ok()
+        .filter(|n| (1..1024).contains(n))?;
+    String::from_utf16(&short[..len]).ok()
+}
+
+/// Folders whose paths are longer than the 260 characters Windows once allowed are compared,
+/// reported on and synchronized like others.
+#[test]
+fn folders_with_very_long_paths_are_compared_and_synchronized() {
+    let d = tmp();
+    let d = &std::fs::canonicalize(d.path()).unwrap();
+    let deep = ["a folder with a rather long name of its own"; 7].join("/");
+    let name = format!("{deep}/file.txt");
+    // As the extended form, which takes no `/`.
+    let at = |root: &str| {
+        d.join(root)
+            .join(name.replace('/', std::path::MAIN_SEPARATOR_STR))
+    };
+    for (root, text) in [("left", "one\n"), ("right", "two\n")] {
+        std::fs::create_dir_all(at(root).parent().unwrap()).unwrap();
+        std::fs::write(at(root), text).unwrap();
+        std::fs::write(at(root).with_file_name("same.txt"), "same\n").unwrap();
+    }
+    std::fs::write(at("left").with_file_name("new.txt"), "new\n").unwrap();
+    let plain = std::path::PathBuf::from(d.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let ran = |args: &[&str], code: i32| {
+        let run = oxidemerge(&plain, args);
+        assert_eq!(run.code, code, "{args:?}: {}{}", run.stdout, run.stderr);
+        run
+    };
+    ran(&["--cli", "-r", "left", "right"], 1);
+    let (left, right) = (format!("left/{name}"), format!("right/{name}"));
+    ran(&["--cli", &left, &right], 1);
+    let report = format!("left/{deep}/report.html");
+    ran(&["--cli", "--report", &report, &left, &right], 1);
+    let report = at("left").with_file_name("report.html");
+    assert!(read(&report).contains("two"));
+    std::fs::remove_file(report).unwrap();
+    // An input is not replaced here either.
+    let run = ran(&["--cli", "--report", &left, &left, &right], 2);
+    assert!(run.stderr.contains("cannot replace"), "{}", run.stderr);
+    assert_eq!(read(at("left")), "one\n");
+
+    let plan = [
+        "--sync-plan",
+        "mirror",
+        "left",
+        "right",
+        "--report",
+        "plan.json",
+    ];
+    ran(&plan, 1);
+    ran(&["--sync-apply", "plan.json", "--yes", "left", "right"], 0);
+    assert_eq!(read(at("right")), "one\n");
+    assert_eq!(read(at("right").with_file_name("new.txt")), "new\n");
+    ran(&["--cli", "-r", "left", "right"], 0);
 }
 
 /// Every file and folder below `dir`, each file with what it holds.
@@ -6384,7 +6924,7 @@ fn a_job_checks_a_policy_and_tells_what_came_of_it() {
     assert!(run.stdout.contains("policy: "), "{}", run.stdout);
 }
 
-/// The samples of `samples/policy` give what their README says, and the CI examples use options
+/// The policy in `samples/policy` gives what the README says, and the CI examples use options
 /// that there are.
 #[test]
 fn the_policy_samples_do_as_their_readme_says() {
@@ -6394,7 +6934,8 @@ fn the_policy_samples_do_as_their_readme_says() {
     let d = tmp();
     let run = |options: &[&str]| {
         let path = |name: &str| samples.join(name).display().to_string();
-        let [policy, left, right] = ["release.policy.json", "left", "right"].map(path);
+        let [policy, left, right] =
+            ["release.policy.json", "../left/policy", "../right/policy"].map(path);
         let args = [&["--check-policy", &policy], options, &[&left, &right]].concat();
         oxidemerge(d.path(), &args)
     };

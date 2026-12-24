@@ -940,6 +940,18 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     segmented_tips(ui, value, &options)
 }
 
+/// How wide [`segmented`] is away from a toolbar.
+fn segmented_width<T>(ui: &Ui, options: &[(T, &str)]) -> f32 {
+    let font = FontId::proportional(theme::size::dense());
+    let label = |label: &str| {
+        let galley =
+            (ui.painter()).layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER);
+        galley.size().x + 20.0
+    };
+    let labels: f32 = options.iter().map(|(_, text)| label(text)).sum();
+    labels + 2.0 * options.len().saturating_sub(1) as f32 + 2.0 * f32::from(theme::space::XXS)
+}
+
 /// [`segmented`] with a tooltip for each choice that has one.
 pub fn segmented_tips<T: PartialEq + Copy>(
     ui: &mut Ui,
@@ -2428,7 +2440,14 @@ pub fn elided_galley(
 /// The chip of a choice on its own, named `name` for screen readers: its `value` and a chevron,
 /// at least `min_width` wide, as compact as a [`chip_button`] and in its shape, for rows of
 /// small text such as a pane's footer; clicking it opens the choices, as in [`chip_popup`].
-pub fn chip_select(ui: &mut Ui, name: &str, value: &str, min_width: f32) -> Response {
+///
+/// It is as wide as its value needs within `widths`; a value too long for that is cut.
+pub fn chip_select(
+    ui: &mut Ui,
+    name: &str,
+    value: &str,
+    widths: std::ops::RangeInclusive<f32>,
+) -> Response {
     let p = pal(ui);
     let value_g = ui.painter().layout_no_wrap(
         value.to_string(),
@@ -2436,7 +2455,9 @@ pub fn chip_select(ui: &mut Ui, name: &str, value: &str, min_width: f32) -> Resp
         p.text,
     );
     let chevron_w = theme::icon_px(12.0);
-    let w = (10.0 + value_g.size().x.min(260.0) + 4.0 + chevron_w + 6.0).max(min_width);
+    let w = (10.0 + value_g.size().x.min(260.0) + 4.0 + chevron_w + 6.0)
+        .max(*widths.start())
+        .min(*widths.end());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0 + theme::grow()), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{name} {value}")));
     if ui.is_rect_visible(rect) {
@@ -2772,10 +2793,15 @@ pub fn pane_header(ui: &mut Ui, rect: Rect, h: &PaneHeader, controls: impl FnOnc
             .max_rect(rect.shrink2(Vec2::new(8.0, 3.0))),
         |ui| {
             ui.horizontal_centered(|ui| {
-                side_chip_named(ui, h.side, h.panes, h.label);
+                let chip = side_chip_named(ui, h.side, h.panes, h.label);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     controls(ui);
+                    // A name cut to nothing would lie over the chip, which tells it instead.
+                    if ui.available_width() < NAME_LEAST {
+                        chip.on_hover_text(h.hover);
+                        return;
+                    }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let mut job = LayoutJob::default();
                         let name_font = if h.active {
@@ -2800,6 +2826,25 @@ pub fn pane_header(ui: &mut Ui, rect: Rect, h: &PaneHeader, controls: impl FnOnc
             });
         },
     );
+}
+
+/// The least room for the name in a pane header.
+const NAME_LEAST: f32 = 20.0;
+
+/// Whether a pane header has room for [`pane_state`] beside the lock, which says as much of
+/// whether the side can be edited.
+pub fn pane_state_fits(ui: &Ui) -> bool {
+    ui.available_width() >= NAME_LEAST + theme::icon_px(12.0) + ui.spacing().item_spacing.x
+}
+
+/// A dot, as an unsaved tab shows.
+pub fn modified_dot(ui: &mut Ui) {
+    use crate::i18n::tr;
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+    let accent = pal(ui).accent;
+    ui.painter().circle_filled(rect.center(), 3.5, accent);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tr("label.modified")));
+    r.on_hover_text(format!("{}: {}", tr("label.modified"), tr("tip.modified")));
 }
 
 /// Editability and unsaved changes in a pane header, with icons when the labels would crowd
@@ -2844,11 +2889,7 @@ pub fn pane_state(ui: &mut Ui, access_key: &'static str, modified: bool, hover: 
         ui.add(egui::Label::new(access)).on_hover_text(tip);
     }
     if modified && narrow {
-        // A dot, as an unsaved tab shows.
-        let (rect, r) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 3.5, pal.accent);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tr("label.modified")));
-        r.on_hover_text(format!("{}: {}", tr("label.modified"), tr("tip.modified")));
+        modified_dot(ui);
     } else if modified {
         ui.add(egui::Label::new(
             egui::RichText::new(tr("label.modified"))
@@ -2942,8 +2983,10 @@ pub const DRAWER_DEFAULT: f32 = 360.0;
 ///
 /// Same room budget as the vertical tab list: keep about [`crate::ui::tabs::MIN_COMPARE_WIDTH`]
 /// for the panes; below that, overlay so left/right reading width is preserved.
-pub fn drawer_overlays(available_width: f32) -> bool {
-    available_width.is_finite() && available_width < crate::ui::tabs::MIN_COMPARE_WIDTH + DRAWER_MIN
+///
+/// `least` is what the drawer needs itself.
+pub fn drawer_overlays(available_width: f32, least: f32) -> bool {
+    available_width.is_finite() && available_width < crate::ui::tabs::MIN_COMPARE_WIDTH + least
 }
 
 /// Side drawer on the right of `ui`, for panels that work beside the main view (changes,
@@ -2975,13 +3018,19 @@ pub fn drawer<T: PartialEq + Copy>(
         .fill(p.frame_background)
         .stroke(Stroke::new(1.0_f32, p.border))
         .inner_margin(Margin::symmetric(theme::space::LG, theme::space::CONTROL));
-    if drawer_overlays(ui.available_width()) {
-        return drawer_overlay(ui, id, panel_id, frame, tab, tabs, add);
+    let room = ui.available_width();
+    // The tabs are not cut, whatever the language and the font make of them.
+    let picker = segmented_width(ui, tabs) + frame.total_margin().sum().x;
+    let least = picker.clamp(DRAWER_MIN, DRAWER_MAX);
+    if drawer_overlays(room, least) {
+        return drawer_overlay(ui, id, panel_id, frame, least, tab, tabs, add);
     }
+    // However wide it was made in a wider window, the comparison keeps its room.
+    let most = (room - crate::ui::tabs::MIN_COMPARE_WIDTH).clamp(least, DRAWER_MAX);
     egui::Panel::right(panel_id)
         .resizable(true)
         .default_size(DRAWER_DEFAULT)
-        .size_range(DRAWER_MIN..=DRAWER_MAX)
+        .size_range(least..=most)
         .frame(frame)
         .show(ui, |ui| {
             drawer_body(ui, id, tab, tabs, add);
@@ -3013,29 +3062,39 @@ fn drawer_body<T: PartialEq + Copy>(
             // Room between the panels' rows.
             ui.spacing_mut().item_spacing =
                 Vec2::new(theme::space::MD as f32, theme::space::SM as f32);
-            add(ui, *tab);
+            // A row too wide for the panel is cut at the window's edge: one that made the panel
+            // wider would move it under the comparison, which egui lays out beside it.
+            let room = ui.available_rect_before_wrap();
+            let mut content = ui.new_child(egui::UiBuilder::new().max_rect(room));
+            add(&mut content, *tab);
+            let mut taken = content.min_rect();
+            taken.max.x = room.right();
+            ui.advance_cursor_after_rect(taken);
         });
 }
 
 /// Floating drawer over the comparison: keeps pane width, dismisses on a click outside.
+#[allow(clippy::too_many_arguments)]
 fn drawer_overlay<T: PartialEq + Copy>(
     ui: &mut Ui,
     id: egui::Id,
     panel_id: egui::Id,
     frame: egui::Frame,
+    least: f32,
     tab: &mut T,
     tabs: &[(T, &str)],
     add: impl FnOnce(&mut Ui, T),
 ) -> bool {
     let p = pal(ui);
-    let full = ui.max_rect();
+    // Below the toolbar, whose button closes it too.
+    let full = ui.available_rect_before_wrap();
     // The id under which egui keeps the size of the panel beside the comparison.
     let panel_id = ui.scope_id().with(panel_id);
     let stored = egui::containers::panel::PanelState::load(ui.ctx(), panel_id)
         .map(|s| s.size().x)
         .unwrap_or(DRAWER_DEFAULT);
     let width = stored
-        .clamp(DRAWER_MIN, DRAWER_MAX)
+        .clamp(least, DRAWER_MAX)
         .min(full.width().max(1.0) * 0.92);
     // Dim the comparison; a click here closes the overlay drawer. The drawer Area sits on
     // a higher layer, so clicks on it do not reach this dim.
@@ -4621,12 +4680,14 @@ mod tests {
 
     #[test]
     fn the_side_drawer_overlays_only_when_the_compare_would_lose_its_room() {
-        let room = crate::ui::tabs::MIN_COMPARE_WIDTH + DRAWER_MIN;
-        assert!(!drawer_overlays(room));
-        assert!(!drawer_overlays(room + 40.0));
-        assert!(drawer_overlays(room - 1.0));
-        assert!(drawer_overlays(640.0));
-        assert!(!drawer_overlays(f32::INFINITY));
+        for least in [DRAWER_MIN, 400.0] {
+            let room = crate::ui::tabs::MIN_COMPARE_WIDTH + least;
+            assert!(!drawer_overlays(room, least));
+            assert!(!drawer_overlays(room + 40.0, least));
+            assert!(drawer_overlays(room - 1.0, least));
+            assert!(drawer_overlays(640.0, least));
+            assert!(!drawer_overlays(f32::INFINITY, least));
+        }
     }
 
     /// Runs a frame of a 400 × 300 window, showing a list of 30 items scrolling like a menu at

@@ -2840,7 +2840,7 @@ fn index_table(
         let it = row.item;
         let cells = vec![
             it.name.clone(),
-            it.rel_dir.clone(),
+            it.rel_dir.to_string(),
             redact.apply(&row.blocks),
             row.read.clone(),
         ];
@@ -2883,7 +2883,7 @@ fn file_table(
     for it in listed {
         let mut cells = vec![
             it.name.clone(),
-            it.rel_dir.clone(),
+            it.rel_dir.to_string(),
             redact.apply(&status_text(it, n)),
         ];
         if let Some(summary) = info
@@ -3653,23 +3653,16 @@ mod tests {
     fn the_file_table_header_is_repeated_on_each_page() {
         use crate::core::folder::CmpStatus;
         let items: Vec<DirItem> = (0..400)
-            .map(|i| DirItem {
-                rel_dir: String::new(),
-                name: format!("file{i}.txt"),
-                is_dir: false,
-                exists: [true, true, false],
-                size: [Some(1), Some(2), None],
-                mtime: [None; 3],
-                ctime: [None; 3],
-                status: CmpStatus::Different,
-                diff_side: None,
-                binary: false,
-                error: None,
-                depth: 0,
-                parent: None,
-                children: Vec::new(),
-                byte_sha256: [None, None, None],
-                change_stats: None,
+            .map(|i| {
+                DirItem::new(
+                    crate::core::folder::ListedRow {
+                        name: format!("file{i}.txt"),
+                        exists: [true, true, false],
+                        size: [Some(1), Some(2), None],
+                        ..Default::default()
+                    },
+                    CmpStatus::Different,
+                )
             })
             .collect();
         let refs: Vec<&DirItem> = items.iter().collect();

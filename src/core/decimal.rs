@@ -16,6 +16,28 @@ pub struct Decimal {
 }
 
 impl Decimal {
+    /// Adds this number to `bytes`, for [`Decimal::unpack`].
+    pub fn pack(&self, bytes: &mut Vec<u8>) {
+        let long = (self.digits.len() as u64) << 1 | u64::from(self.negative);
+        bytes.extend(long.to_le_bytes());
+        bytes.extend(self.exponent.to_le_bytes());
+        bytes.extend(&self.digits);
+    }
+
+    /// Takes the next number from the front of `bytes`; nothing after the last.
+    pub fn unpack(bytes: &mut &[u8]) -> Option<Decimal> {
+        let (long, rest) = bytes.split_first_chunk()?;
+        let (exponent, rest) = rest.split_first_chunk()?;
+        let long = u64::from_le_bytes(*long);
+        let (digits, rest) = rest.split_at_checked((long >> 1) as usize)?;
+        *bytes = rest;
+        Some(Decimal {
+            negative: long & 1 == 1,
+            digits: digits.to_vec(),
+            exponent: i64::from_le_bytes(*exponent),
+        })
+    }
+
     /// Reads `12`, `-0.5`, `.5`, `5.` or `1.5e-3`; no spaces, separators, `inf` or `nan`.
     pub fn parse(text: &str) -> Option<Decimal> {
         let (negative, unsigned) = match text.as_bytes().first()? {

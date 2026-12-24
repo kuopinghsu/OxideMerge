@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::SystemTime;
 
@@ -102,9 +103,12 @@ pub enum CmpStatus {
     Pending,
 }
 
-#[derive(Clone, Debug)]
-pub struct DirItem {
-    pub rel_dir: String,
+/// What listing the folders said of a row. A scan, its queue of files and a view that shows it
+/// while it runs all hold the same one: a folder may have a million rows.
+#[derive(Clone, Debug, Default)]
+pub struct ListedRow {
+    /// Shared by everything in the folder.
+    pub rel_dir: Arc<str>,
     pub name: String,
     pub is_dir: bool,
     pub exists: [bool; 3],
@@ -114,24 +118,101 @@ pub struct DirItem {
     /// same-size rewrite that puts the modification time back is not reused. `None` where
     /// the listing has no change time.
     pub ctime: [Option<SystemTime>; 3],
-    pub status: CmpStatus,
-    /// Three-way: index of the pane that differs from the other two.
-    pub diff_side: Option<usize>,
-    pub binary: bool,
-    pub error: Option<String>,
     pub depth: usize,
     pub parent: Option<usize>,
+}
+
+/// A row, and what comparing it said. The fields of [`ListedRow`] are read and written as if they were
+/// its own; writing one gives the row its own copy when others hold it too.
+#[derive(Clone, Debug)]
+pub struct DirItem {
+    pub(super) row: Arc<ListedRow>,
+    pub status: CmpStatus,
+    /// Three-way: index of the pane that differs from the other two.
+    pub diff_side: Option<u8>,
+    pub binary: bool,
+    pub error: Option<Arc<str>>,
     pub children: Vec<usize>,
-    /// SHA-256 of the raw bytes read on this side during a full compare, for a file small
+    /// SHA-256 of the raw bytes read on each side during a full compare, for a file small
     /// enough to hash then. A sync plan reuses it while the size, modification time, and
-    /// change time still match, instead of reading the file again. Empty when this side was
-    /// not read in full.
-    pub byte_sha256: [Option<String>; 3],
+    /// change time still match, instead of reading the file again. A side that was not read
+    /// in full has none.
+    pub byte_sha256: Digests,
     /// The file's change statistics and their provenance, once measured.
     pub change_stats: Option<Arc<Measured>>,
 }
 
+impl std::ops::Deref for DirItem {
+    type Target = ListedRow;
+
+    fn deref(&self) -> &ListedRow {
+        &self.row
+    }
+}
+
+impl std::ops::DerefMut for DirItem {
+    fn deref_mut(&mut self) -> &mut ListedRow {
+        Arc::make_mut(&mut self.row)
+    }
+}
+
+pub type Sha256Digest = [u8; 32];
+
+/// The SHA-256 of each side of a row that has one. Sides are mostly equal, and then the digest is
+/// kept once.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Digests(Option<Arc<Sides>>);
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Sides {
+    /// The digest of the first side that has one, and which sides have the same.
+    first: Sha256Digest,
+    same: [bool; 3],
+    /// All of them, when they are not the same.
+    each: Option<Box<[Option<Sha256Digest>; 3]>>,
+}
+
+impl Digests {
+    pub fn new(each: [Option<Sha256Digest>; 3]) -> Digests {
+        let Some(first) = each.iter().flatten().next().copied() else {
+            return Digests::default();
+        };
+        let one = each.iter().flatten().all(|d| *d == first);
+        Digests(Some(Arc::new(Sides {
+            first,
+            same: each.map(|d| d == Some(first)),
+            each: (!one).then(|| Box::new(each)),
+        })))
+    }
+
+    pub fn get(&self, side: usize) -> Option<Sha256Digest> {
+        let sides = self.0.as_deref()?;
+        match &sides.each {
+            Some(each) => *each.get(side)?,
+            None => sides.same.get(side)?.then_some(sides.first),
+        }
+    }
+}
+
 impl DirItem {
+    /// A row that nothing is known of yet but its listing and `status`.
+    pub fn new(row: ListedRow, status: CmpStatus) -> DirItem {
+        DirItem::listed(Arc::new(row), status)
+    }
+
+    fn listed(row: Arc<ListedRow>, status: CmpStatus) -> DirItem {
+        DirItem {
+            row,
+            status,
+            diff_side: None,
+            binary: false,
+            error: None,
+            children: Vec::new(),
+            byte_sha256: Digests::default(),
+            change_stats: None,
+        }
+    }
+
     /// The file's change statistics, once measured.
     pub fn statistics(&self) -> Option<&FileStatistics> {
         self.change_stats.as_deref().map(|m| &m.stats)
@@ -156,11 +237,7 @@ impl DirItem {
     }
 
     pub fn path(&self, root: &Path) -> PathBuf {
-        let mut p = root.to_path_buf();
-        for part in self.rel_path().split('/') {
-            p.push(part);
-        }
-        p
+        side_path(root, &self.rel_path())
     }
 }
 
@@ -214,15 +291,27 @@ pub struct Outcome {
     pub index: usize,
     pub status: CmpStatus,
     /// Three-way: the pane that differs from the other two.
-    pub diff_side: Option<usize>,
+    pub diff_side: Option<u8>,
     pub binary: bool,
-    pub error: Option<String>,
+    pub error: Option<Arc<str>>,
     /// See [`DirItem::byte_sha256`].
-    pub byte_sha256: [Option<String>; 3],
+    pub byte_sha256: Digests,
     pub change_stats: Option<Arc<Measured>>,
 }
 
 impl Outcome {
+    fn new(index: usize, status: CmpStatus, error: Option<Arc<str>>) -> Outcome {
+        Outcome {
+            index,
+            status,
+            diff_side: None,
+            binary: false,
+            error,
+            byte_sha256: Digests::default(),
+            change_stats: None,
+        }
+    }
+
     pub fn apply(self, items: &mut [DirItem]) {
         let it = &mut items[self.index];
         it.status = self.status;
@@ -234,10 +323,13 @@ impl Outcome {
     }
 }
 
+/// A file to compare: its index, and its row.
+type Job = (usize, Arc<ListedRow>);
+
 /// Files waiting for a compare worker, filled while the folders are still being scanned.
 #[derive(Default)]
 struct Queue {
-    state: Mutex<(VecDeque<(usize, DirItem)>, bool)>,
+    state: Mutex<(VecDeque<Job>, bool)>,
     ready: Condvar,
 }
 
@@ -249,7 +341,7 @@ impl Queue {
 
     /// Queues every file from one listing under one lock. Wakes every worker when more
     /// than one is waiting, so they share the batch instead of taking it one wakeup at a time.
-    fn push_many(&self, jobs: Vec<(usize, DirItem)>) {
+    fn push_many(&self, jobs: Vec<Job>) {
         let n = jobs.len();
         if n == 0 {
             return;
@@ -263,7 +355,7 @@ impl Queue {
     }
 
     /// Next file, or `None` once the queue is closed and empty.
-    fn pop(&self) -> Option<(usize, DirItem)> {
+    fn pop(&self) -> Option<Job> {
         let mut state = self.state.lock().unwrap();
         loop {
             if let Some(job) = state.0.pop_front() {
@@ -317,7 +409,7 @@ const LIST_BATCH: usize = 64;
 #[derive(Default)]
 struct Listed {
     items: Vec<DirItem>,
-    jobs: Vec<(usize, DirItem)>,
+    jobs: Vec<Job>,
 }
 
 impl Listed {
@@ -1127,6 +1219,8 @@ fn row_keys(sides: &[Vec<(&str, bool)>], fold: NameFold) -> Vec<Vec<RowKey>> {
 struct Walk<'q> {
     /// The files to compare, for the workers.
     queue: &'q Queue,
+    /// What they have found.
+    results: &'q Receiver<Outcome>,
     /// How names are matched across sides.
     fold: NameFold,
     /// The scan's filter, matching chosen paths as `fold` matches names.
@@ -1135,13 +1229,13 @@ struct Walk<'q> {
     devices: [Option<u64>; 3],
 }
 
-/// The folder `rel` (with `/` separators) under `root`.
+/// What `rel` (with `/` separators) is under `root`.
 fn side_path(root: &Path, rel: &str) -> PathBuf {
-    let mut dir = root.to_path_buf();
+    let mut path = root.to_path_buf();
     if !rel.is_empty() {
-        dir.extend(rel.split('/'));
+        path.extend(rel.split('/'));
     }
-    dir
+    super::fsutil::reachable(path)
 }
 
 /// The volume `path` is on, on Unix.
@@ -1182,7 +1276,7 @@ impl<'a> Scanner<'a> {
                 .min(8)
         };
         let queue = Queue::default();
-        let results = Mutex::new(Vec::new());
+        let (send, results) = std::sync::mpsc::channel();
         let norm = Normalizer::new(self.dopts);
         // Names are matched ignoring case only where every side's file system does: on a
         // case-sensitive volume `A.txt` and `a.txt` are two files.
@@ -1191,20 +1285,25 @@ impl<'a> Scanner<'a> {
         let mut items = Vec::new();
         std::thread::scope(|s| {
             for _ in 0..threads.max(1) {
-                s.spawn(|| self.compare_worker(&queue, &results, &norm));
+                let send = send.clone();
+                let (queue, norm) = (&queue, &norm);
+                s.spawn(move || self.compare_worker(queue, send, norm));
             }
+            // The results end when the last worker does.
+            drop(send);
             let walk = Walk {
                 queue: &queue,
+                results: &results,
                 fold,
                 filter: &filter,
                 devices: std::array::from_fn(|s| self.roots.get(s).and_then(|r| device(r))),
             };
             self.scan("", None, 0, [true; 3], &mut items, &walk);
             queue.close();
+            for o in &results {
+                o.apply(&mut items);
+            }
         });
-        for o in results.into_inner().unwrap() {
-            o.apply(&mut items);
-        }
         for it in &mut items {
             if it.status == CmpStatus::Pending {
                 it.status = CmpStatus::NotCompared;
@@ -1215,15 +1314,16 @@ impl<'a> Scanner<'a> {
         items
     }
 
-    fn compare_worker(&self, queue: &Queue, results: &Mutex<Vec<Outcome>>, norm: &Normalizer) {
+    fn compare_worker(&self, queue: &Queue, results: Sender<Outcome>, norm: &Normalizer) {
         let basis = self
             .progress
             .statistics
             .then(|| super::folder_statistics::Basis::of(self.fopts, self.dopts));
-        while let Some((index, it)) = queue.pop() {
+        while let Some((index, row)) = queue.pop() {
             if self.progress.abort.load(Ordering::Relaxed) {
                 break;
             }
+            let it = DirItem::listed(row, CmpStatus::Pending);
             let paths: Vec<PathBuf> = self.roots.iter().map(|r| it.path(r)).collect();
             let mut change_stats = None;
             let o = match compare_files_with_statistics(
@@ -1254,15 +1354,7 @@ impl<'a> Scanner<'a> {
                     }),
                     byte_sha256,
                 },
-                Err(e) => Outcome {
-                    index,
-                    status: CmpStatus::Error,
-                    diff_side: None,
-                    binary: false,
-                    error: Some(format!("{e:#}")),
-                    byte_sha256: [None, None, None],
-                    change_stats: None,
-                },
+                Err(e) => Outcome::new(index, CmpStatus::Error, Some(format!("{e:#}").into())),
             };
             if self.progress.live {
                 self.progress
@@ -1272,7 +1364,8 @@ impl<'a> Scanner<'a> {
                     .results
                     .push(o.clone());
             }
-            results.lock().unwrap().push(o);
+            // Taken for as long as this runs.
+            let _ = results.send(o);
             self.progress.done.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -1301,7 +1394,7 @@ impl<'a> Scanner<'a> {
                 Err(e) => {
                     // An incomplete listing cannot establish that any child is missing.
                     // Discard this subtree rather than offer destructive merge operations.
-                    let error = format!("{}: {e}", dir.display());
+                    let error: Arc<str> = format!("{}: {e}", dir.display()).into();
                     let index = if let Some(p) = parent {
                         items[p].status = CmpStatus::Error;
                         items[p].error = Some(error.clone());
@@ -1309,22 +1402,17 @@ impl<'a> Scanner<'a> {
                     } else {
                         let index = items.len();
                         let item = DirItem {
-                            rel_dir: String::new(),
-                            name: ".".into(),
-                            is_dir: true,
-                            exists: present,
-                            size: [None; 3],
-                            mtime: [None; 3],
-                            ctime: [None; 3],
-                            status: CmpStatus::Error,
-                            diff_side: None,
-                            binary: false,
                             error: Some(error.clone()),
-                            depth,
-                            parent: None,
-                            children: Vec::new(),
-                            byte_sha256: [None, None, None],
-                            change_stats: None,
+                            ..DirItem::new(
+                                ListedRow {
+                                    name: ".".into(),
+                                    is_dir: true,
+                                    exists: present,
+                                    depth,
+                                    ..Default::default()
+                                },
+                                CmpStatus::Error,
+                            )
                         };
                         if self.progress.live {
                             self.progress
@@ -1338,15 +1426,8 @@ impl<'a> Scanner<'a> {
                         index
                     };
                     if self.progress.live {
-                        self.progress.updates.lock().unwrap().results.push(Outcome {
-                            index,
-                            status: CmpStatus::Error,
-                            diff_side: None,
-                            binary: false,
-                            error: Some(error),
-                            byte_sha256: [None, None, None],
-                            change_stats: None,
-                        });
+                        let o = Outcome::new(index, CmpStatus::Error, Some(error));
+                        self.progress.updates.lock().unwrap().results.push(o);
                     }
                     return;
                 }
@@ -1363,44 +1444,40 @@ impl<'a> Scanner<'a> {
             })
             .collect();
         let keys = row_keys(&names, walk.fold);
-        let mut merged: BTreeMap<RowKey, DirItem> = BTreeMap::new();
-        for ((side, entries), keys) in listings.iter().zip(keys) {
-            let side = *side;
-            for (e, key) in entries.iter().zip(keys) {
-                let item = merged.entry(key).or_insert_with(|| DirItem {
-                    rel_dir: rel.to_string(),
-                    name: e.name.clone(),
-                    is_dir: e.is_dir,
-                    exists: [false; 3],
-                    size: [None; 3],
-                    mtime: [None; 3],
-                    ctime: [None; 3],
-                    status: CmpStatus::Unique,
-                    diff_side: None,
-                    binary: false,
-                    error: None,
-                    depth,
-                    parent,
-                    children: Vec::new(),
-                    byte_sha256: [None, None, None],
-                    change_stats: None,
+        let rel_dir: Arc<str> = rel.into();
+        // Each with whether one side has something there that is not a regular file or folder.
+        let mut merged: BTreeMap<RowKey, (ListedRow, bool)> = BTreeMap::new();
+        for ((side, entries), keys) in listings.into_iter().zip(keys) {
+            for (e, key) in entries.into_iter().zip(keys) {
+                let (row, special) = merged.entry(key).or_insert_with(|| {
+                    let row = ListedRow {
+                        rel_dir: rel_dir.clone(),
+                        name: e.name,
+                        is_dir: e.is_dir,
+                        depth,
+                        parent,
+                        ..Default::default()
+                    };
+                    (row, false)
                 });
-                item.exists[side] = true;
+                row.exists[side] = true;
                 if !e.is_dir {
-                    item.size[side] = Some(e.size);
+                    row.size[side] = Some(e.size);
                 }
-                item.mtime[side] = e.mtime;
-                item.ctime[side] = e.ctime;
-                if e.special {
-                    item.status = CmpStatus::Error;
-                    item.error = Some(format!("{}: not a regular file", item.rel_path()));
-                }
+                row.mtime[side] = e.mtime;
+                row.ctime[side] = e.ctime;
+                *special |= e.special;
             }
         }
         *self.progress.current.lock().unwrap() = rel.to_string();
         let mut listed = Listed::default();
-        for (_, item) in merged {
+        for (_, (row, special)) in merged {
+            let mut item = DirItem::new(row, CmpStatus::Unique);
             let rel_path = item.rel_path();
+            if special {
+                item.status = CmpStatus::Error;
+                item.error = Some(format!("{rel_path}: not a regular file").into());
+            }
             let keep = if item.is_dir {
                 walk.filter.include_dir(&rel_path, &item.name)
             } else {
@@ -1413,7 +1490,6 @@ impl<'a> Scanner<'a> {
             if let Some(p) = parent {
                 items[p].children.push(idx);
             }
-            let mut item = item;
             let all = item.exists[..n].iter().all(|&e| e);
             if item.is_dir && all {
                 // Until scanned, a folder must not look like an empty, identical one.
@@ -1433,7 +1509,7 @@ impl<'a> Scanner<'a> {
                 listed.items.push(item.clone());
             }
             if queue {
-                listed.jobs.push((idx, item.clone()));
+                listed.jobs.push((idx, item.row.clone()));
             }
             let (is_dir, exists) = (item.is_dir, item.exists);
             let descend =
@@ -1441,6 +1517,10 @@ impl<'a> Scanner<'a> {
             items.push(item);
             if descend || listed.full() {
                 listed.flush(self.progress, walk.queue);
+                // Taken as they come, so that they are not all kept until the end.
+                for o in walk.results.try_iter() {
+                    o.apply(items);
+                }
             }
             if descend {
                 // A folder on another volume than its parent (one mounted there) may match
@@ -1462,6 +1542,7 @@ impl<'a> Scanner<'a> {
                     let filter = walk.filter.with_name_fold(fold);
                     let inside = Walk {
                         queue: walk.queue,
+                        results: walk.results,
                         fold,
                         filter: &filter,
                         devices,
@@ -1485,15 +1566,7 @@ impl<'a> Scanner<'a> {
         }
         items[index].status = CmpStatus::Identical;
         if self.progress.live {
-            let o = Outcome {
-                index,
-                status: CmpStatus::Identical,
-                diff_side: None,
-                binary: false,
-                error: None,
-                byte_sha256: [None, None, None],
-                change_stats: None,
-            };
+            let o = Outcome::new(index, CmpStatus::Identical, None);
             self.progress.updates.lock().unwrap().results.push(o);
         }
     }
@@ -1627,14 +1700,14 @@ const LOAD_LIMIT: u64 = 16 << 20;
 const COMPARE_HASH_LIMIT: u64 = 256 * 1024;
 
 /// SHA-256 of `bytes` when that is the whole file `size` describes and it is small enough to
-/// keep. The hex matches the digest a sync plan computes if it has to read the file itself.
-fn content_hash(bytes: &[u8], size: Option<u64>) -> Option<String> {
+/// keep. It is the digest a sync plan computes if it has to read the file itself.
+fn content_hash(bytes: &[u8], size: Option<u64>) -> Option<Sha256Digest> {
     let n = bytes.len() as u64;
     if n > COMPARE_HASH_LIMIT || size.is_some_and(|s| s != n) {
         return None;
     }
     use sha2::{Digest, Sha256};
-    Some(super::fsutil::hex(&Sha256::digest(bytes)))
+    Some(Sha256::digest(bytes).into())
 }
 
 struct Loaded {
@@ -1751,7 +1824,7 @@ fn pairwise(
     n: usize,
     binary: bool,
     mut eq: impl FnMut(usize, usize) -> Result<bool>,
-) -> Result<(CmpStatus, Option<usize>, bool)> {
+) -> Result<(CmpStatus, Option<u8>, bool)> {
     let e01 = eq(0, 1)?;
     if n == 2 {
         return Ok(three_way_status(2, e01, false, false, binary));
@@ -1763,7 +1836,7 @@ fn pairwise(
 
 /// Status, the side that differs in a 3-way compare, whether the file is binary, and a digest
 /// of each side when its bytes were held.
-type FileCompare = Result<(CmpStatus, Option<usize>, bool, [Option<String>; 3])>;
+type FileCompare = Result<(CmpStatus, Option<u8>, bool, Digests)>;
 
 fn full_contents(
     paths: &[PathBuf],
@@ -1838,7 +1911,7 @@ fn full_contents(
                 *out = None;
             }
         }
-        return Ok((status, diff_side, binary, sha));
+        return Ok((status, diff_side, binary, Digests::new(sha)));
     }
     let binary: Vec<bool> = paths
         .iter()
@@ -1861,7 +1934,7 @@ fn full_contents(
         Ok(equal(la, lb, &paths[a]))
     })?;
     // Over the load limit the bytes were streamed and not kept, so there is no digest to reuse.
-    Ok((compared.0, compared.1, compared.2, [None, None, None]))
+    Ok((compared.0, compared.1, compared.2, Digests::default()))
 }
 
 // Keep the optional extra alignment bounded even when the regular folder compare can handle
@@ -1950,7 +2023,7 @@ fn three_way_statistics(
     options: &DiffOptions,
     path: &Path,
     structured: bool,
-    diff_side: Option<usize>,
+    diff_side: Option<u8>,
 ) -> std::result::Result<FileStatistics, StatisticsFailure> {
     if loaded.len() != 3 {
         return Err(StatisticsFailure::Unsupported);
@@ -2191,15 +2264,21 @@ pub fn statistics_candidate(
 /// existing pixel comparison. Decode limits prevent a tiny compressed input expanding
 /// into a huge allocation; regions are deliberately omitted (view-dependent grouping).
 fn exact_image_statistics(
+    path: &Path,
     a: &[u8],
     b: &[u8],
     cancel: &AtomicBool,
 ) -> std::result::Result<ChangeStats, StatisticsFailure> {
     use StatisticsFailure::*;
+    let named = image::ImageFormat::from_path(path).ok();
     let decode = |bytes: &[u8]| {
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|_| Unsupported)?;
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+        // The first bytes tell the format. Those of a TGA do not: its name does, which is also
+        // what opens the pair as images.
+        if let Some(format) = named {
+            reader.set_format(format);
+        }
+        let mut reader = reader.with_guessed_format().map_err(|_| Unsupported)?;
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(STAT_IMAGE_SIDE);
         limits.max_image_height = Some(STAT_IMAGE_SIDE);
@@ -2295,9 +2374,9 @@ pub fn calculate_statistics(
         if item.size[side] != Some(bytes.len() as u64) {
             return Err(Stale);
         }
-        if let Some(expected) = &item.byte_sha256[side] {
+        if let Some(expected) = item.byte_sha256.get(side) {
             use sha2::{Digest, Sha256};
-            if super::fsutil::hex(&Sha256::digest(&bytes)) != *expected {
+            if Sha256Digest::from(Sha256::digest(&bytes)) != expected {
                 return Err(Stale);
             }
         }
@@ -2348,7 +2427,7 @@ pub fn calculate_statistics(
         if byte_mode {
             Ok(ChangeStats::from_bytes(&a.bytes, &b.bytes))
         } else if text::is_image_path(&paths[0]) {
-            exact_image_statistics(&a.bytes, &b.bytes, cancel)
+            exact_image_statistics(&paths[0], &a.bytes, &b.bytes, cancel)
         } else if a.binary && b.binary && manual {
             Ok(ChangeStats::from_bytes(&a.bytes, &b.bytes))
         } else {
@@ -2389,8 +2468,8 @@ pub fn calculate_statistics(
 }
 
 /// A comparison that did not read the raw bytes, so it has no digest to hand to a sync plan.
-fn without_hash(compared: Result<(CmpStatus, Option<usize>, bool)>) -> FileCompare {
-    compared.map(|(status, diff_side, binary)| (status, diff_side, binary, [None, None, None]))
+fn without_hash(compared: Result<(CmpStatus, Option<u8>, bool)>) -> FileCompare {
+    compared.map(|(status, diff_side, binary)| (status, diff_side, binary, Digests::default()))
 }
 
 pub(super) fn compare_files_with_cancel(
@@ -2497,7 +2576,7 @@ fn three_way_status(
     e12: bool,
     e02: bool,
     binary: bool,
-) -> (CmpStatus, Option<usize>, bool) {
+) -> (CmpStatus, Option<u8>, bool) {
     if n == 2 {
         let st = if e01 {
             CmpStatus::Identical
@@ -2568,8 +2647,8 @@ pub fn refresh_file_item(
                         it.diff_side = None;
                         it.binary = false;
                         // With its cause, as the scan gives it.
-                        it.error = Some(format!("{e:#}"));
-                        it.byte_sha256 = [None, None, None];
+                        it.error = Some(format!("{e:#}").into());
+                        it.byte_sha256 = Digests::default();
                     }
                 }
             } else {
@@ -2577,7 +2656,7 @@ pub fn refresh_file_item(
                 it.diff_side = None;
                 it.binary = false;
                 it.error = None;
-                it.byte_sha256 = [None, None, None];
+                it.byte_sha256 = Digests::default();
             }
         }
     }
@@ -2930,24 +3009,14 @@ mod tests {
         let norm = Normalizer::new(&dopts);
         let status = |fopts: &FolderOptions, name: &str, n: usize| {
             let paths: Vec<PathBuf> = roots[..n].iter().map(|r| r.join(name)).collect();
-            let mut item = DirItem {
-                rel_dir: String::new(),
-                name: name.into(),
-                is_dir: false,
-                exists: [true; 3],
-                size: [None; 3],
-                mtime: [None; 3],
-                ctime: [None; 3],
-                status: CmpStatus::Pending,
-                diff_side: None,
-                binary: false,
-                error: None,
-                depth: 0,
-                parent: None,
-                children: Vec::new(),
-                byte_sha256: [None, None, None],
-                change_stats: None,
-            };
+            let mut item = DirItem::new(
+                ListedRow {
+                    name: name.into(),
+                    exists: [true; 3],
+                    ..Default::default()
+                },
+                CmpStatus::Pending,
+            );
             for (side, path) in paths.iter().enumerate() {
                 item.size[side] = Some(std::fs::metadata(path).unwrap().len());
             }
@@ -2985,22 +3054,17 @@ mod tests {
         }
         std::fs::write(roots[0].join("f.txt"), "x").unwrap();
         let mut items = vec![DirItem {
-            rel_dir: String::new(),
-            name: "f.txt".into(),
-            is_dir: false,
-            exists: [true, true, false],
-            size: [Some(1), Some(1), None],
-            mtime: [None; 3],
-            ctime: [None; 3],
-            status: CmpStatus::Error,
-            diff_side: None,
             binary: true,
             error: Some("cannot read".into()),
-            depth: 0,
-            parent: None,
-            children: Vec::new(),
-            byte_sha256: [None, None, None],
-            change_stats: None,
+            ..DirItem::new(
+                ListedRow {
+                    name: "f.txt".into(),
+                    exists: [true, true, false],
+                    size: [Some(1), Some(1), None],
+                    ..Default::default()
+                },
+                CmpStatus::Error,
+            )
         }];
         let (fopts, dopts) = (FolderOptions::default(), DiffOptions::default());
         refresh_file_item(&mut items, 0, &roots, &fopts, &dopts);
@@ -3036,24 +3100,15 @@ mod tests {
         }
         let dopts = DiffOptions::default();
         assert!(super::super::unpacker::find(&dopts, &paths[0]).is_some());
-        let mut item = DirItem {
-            rel_dir: String::new(),
-            name: "lib.so".into(),
-            is_dir: false,
-            exists: [true, true, false],
-            size: [Some(72), Some(72), None],
-            mtime: [None; 3],
-            ctime: [None; 3],
-            status: CmpStatus::Pending,
-            diff_side: None,
-            binary: false,
-            error: None,
-            depth: 0,
-            parent: None,
-            children: Vec::new(),
-            byte_sha256: [None, None, None],
-            change_stats: None,
-        };
+        let mut item = DirItem::new(
+            ListedRow {
+                name: "lib.so".into(),
+                exists: [true, true, false],
+                size: [Some(72), Some(72), None],
+                ..Default::default()
+            },
+            CmpStatus::Pending,
+        );
         let fopts = FolderOptions::default();
         assert_eq!(fopts.method, CompareMethod::FullContents);
         let norm = Normalizer::new(&dopts);
@@ -3390,7 +3445,7 @@ mod tests {
         let row = |rel_dir: &str, name: &str| {
             items
                 .iter()
-                .find(|i| i.rel_dir == rel_dir && i.name == name)
+                .find(|i| *i.rel_dir == *rel_dir && i.name == name)
                 .unwrap_or_else(|| panic!("{rel_dir}/{name}: {items:?}"))
         };
         // Two names on the case-sensitive volume: neither row is looked up under the other.
@@ -3614,24 +3669,15 @@ mod tests {
                 write(&format!("{name}.a"), &a),
                 write(&format!("{name}.b"), &b),
             ];
-            let mut item = DirItem {
-                rel_dir: String::new(),
-                name: name.into(),
-                is_dir: false,
-                exists: [true, true, false],
-                size: [Some(a.len() as u64), Some(b.len() as u64), None],
-                mtime: [None; 3],
-                ctime: [None; 3],
-                status: CmpStatus::Pending,
-                diff_side: None,
-                binary: false,
-                error: None,
-                depth: 0,
-                parent: None,
-                children: Vec::new(),
-                byte_sha256: [None, None, None],
-                change_stats: None,
-            };
+            let mut item = DirItem::new(
+                ListedRow {
+                    name: name.into(),
+                    exists: [true, true, false],
+                    size: [Some(a.len() as u64), Some(b.len() as u64), None],
+                    ..Default::default()
+                },
+                CmpStatus::Pending,
+            );
             let expected = if equal {
                 CmpStatus::Identical
             } else {
@@ -3651,24 +3697,15 @@ mod tests {
 
     #[test]
     fn unscanned_folders_stay_pending() {
-        let mut items = vec![DirItem {
-            rel_dir: String::new(),
-            name: "dir".into(),
-            is_dir: true,
-            exists: [true, true, false],
-            size: [None; 3],
-            mtime: [None; 3],
-            ctime: [None; 3],
-            status: CmpStatus::Pending,
-            diff_side: None,
-            binary: false,
-            error: None,
-            depth: 0,
-            parent: None,
-            children: Vec::new(),
-            byte_sha256: [None, None, None],
-            change_stats: None,
-        }];
+        let mut items = vec![DirItem::new(
+            ListedRow {
+                name: "dir".into(),
+                is_dir: true,
+                exists: [true, true, false],
+                ..Default::default()
+            },
+            CmpStatus::Pending,
+        )];
         aggregate(&mut items, 2);
         assert_eq!(items[0].status, CmpStatus::Pending);
     }

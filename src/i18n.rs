@@ -2096,7 +2096,7 @@ mod tests {
             for i in ids.iter().filter(|i| !status.contains_key(**i)) {
                 problems.push(format!("{:?} rests on {i}, which has no row", c[1]));
             }
-            // `ᴺ`: what the last release lacks, in whole or in part, and an unreleased version adds.
+            // `ᴺ`: what the version compared adds, and the last release lacks, in whole or in part.
             let added = c[2].ends_with('ᴺ');
             let unreleased = ids.iter().any(|i| {
                 let status = status.get(*i);
@@ -2105,10 +2105,10 @@ mod tests {
             if added && !unreleased {
                 problems.push(format!("{:?} rests on nothing unreleased: {by}", c[1]));
             }
-            if c[2] == "❌ᴺ" {
+            if added {
                 continue;
             }
-            // The ratings describe the last release.
+            // Without the mark, the last release has it too.
             let released = ids
                 .iter()
                 .any(|i| status.get(*i).is_some_and(|s| s.starts_with("released")));
@@ -2129,7 +2129,7 @@ mod tests {
     #[test]
     fn both_feature_comparisons_give_the_same_ratings() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mark = regex::Regex::new(r"^(?:✅|[◐❌]ᴺ?|◐ᴾ?ᵂ?ᴱ?|\?)$").unwrap();
+        let mark = regex::Regex::new(r"^(?:❌|[✅◐]ᴺ?|◐ᴾ?ᵂ?ᴱ?|\?)$").unwrap();
         let version = regex::Regex::new(r"\d+(?:\.\d+)+").unwrap();
         let note = regex::Regex::new(r"(?m)^(\d+)\. \*\*").unwrap();
         let read = |doc: &str| {

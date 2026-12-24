@@ -8,12 +8,12 @@
     "left": {
       "kind": "folder",
       "files": 4,
-      "fingerprint": "af83b853a71fb427ba0ea96c17f79c2180d15f8b655ced8bb92e3d22db494993"
+      "fingerprint": "bb45b0c5063f232fc55f5509144a53d981682325d1020bc7c9aafe1663beb7d1"
     },
     "right": {
       "kind": "folder",
       "files": 5,
-      "fingerprint": "056f3adb2f17341764a10493046537ce4fbc1edf9b38cc8979b3989c759aeecb"
+      "fingerprint": "d637dd2b6c0a3d8849dd79a51d0f3409798bdd22d4fbc150481608dc5e608ed7"
     },
     "counts": {
       "added": 1,
@@ -60,7 +60,7 @@
         },
         {
           "what": "changed_too_much_percent",
-          "path": "設定 `x`|y.json",
+          "path": "設定 `x`!y.json",
           "line": 1,
           "field": "$[\"speed\"]",
           "message": "changed by more than 60 %",
@@ -72,7 +72,7 @@
       "not_evaluated": [
         {
           "what": "no_such_field",
-          "path": "設定 `x`|y.json",
+          "path": "設定 `x`!y.json",
           "field": "$.db_password",
           "message": "leads to nothing in this file"
         }

@@ -985,24 +985,14 @@ mod tests {
                 std::fs::create_dir_all(root).unwrap();
                 std::fs::write(root.join(name), bytes).unwrap();
             }
-            items.push(DirItem {
-                rel_dir: String::new(),
-                name: name.into(),
-                is_dir: false,
-                exists: [true, true, false],
-                size: [None; 3],
-                mtime: [None; 3],
-                ctime: [None; 3],
-                status: CmpStatus::Different,
-                diff_side: None,
-                binary: false,
-                error: None,
-                depth: 0,
-                parent: None,
-                children: Vec::new(),
-                byte_sha256: [None, None, None],
-                change_stats: None,
-            });
+            items.push(DirItem::new(
+                crate::core::folder::ListedRow {
+                    name: name.into(),
+                    exists: [true, true, false],
+                    ..Default::default()
+                },
+                CmpStatus::Different,
+            ));
         }
         let display = ["left".to_string(), "right".to_string()];
         let opts = DiffOptions::default();

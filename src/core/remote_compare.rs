@@ -815,24 +815,16 @@ fn verify_file(
         for (size, path) in size.iter_mut().zip(&paths) {
             *size = Some(std::fs::metadata(path)?.len());
         }
-        let item = DirItem {
-            rel_dir: String::new(),
-            name: name.to_string(),
-            is_dir: false,
-            exists: std::array::from_fn(|side| side < paths.len()),
-            size,
-            mtime: std::array::from_fn(|side| before.get(side).and_then(|m| m.modified)),
-            ctime: [None; 3],
-            status: CmpStatus::Pending,
-            diff_side: None,
-            binary: false,
-            error: None,
-            depth: 0,
-            parent: None,
-            children: Vec::new(),
-            byte_sha256: [None, None, None],
-            change_stats: None,
-        };
+        let item = DirItem::new(
+            folder::ListedRow {
+                name: name.to_string(),
+                exists: std::array::from_fn(|side| side < paths.len()),
+                size,
+                mtime: std::array::from_fn(|side| before.get(side).and_then(|m| m.modified)),
+                ..Default::default()
+            },
+            CmpStatus::Pending,
+        );
         folder::compare_files_with_cancel(&paths, &item, fopts, dopts, norm, Some(stop))?.0
             == CmpStatus::Identical
     } else if sizes_differ {

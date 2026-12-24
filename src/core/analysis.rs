@@ -180,17 +180,17 @@ pub fn check_output(path: &Path, inputs: &[std::path::PathBuf]) -> Result<std::p
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let parent = parent.canonicalize();
-    let parent = parent.with_context(|| path.display().to_string())?;
+    let real = |p: &Path| p.canonicalize().map(super::fsutil::without_own_share);
+    let parent = real(parent).with_context(|| path.display().to_string())?;
     let destination = parent.join(
         path.file_name()
             .ok_or_else(|| anyhow::anyhow!("Invalid report path"))?,
     );
     if inputs.iter().any(|p| {
         std::path::absolute(p).is_ok_and(|p| p == absolute)
-            || p.canonicalize()
+            || real(p)
                 .is_ok_and(|p| p == destination || (p.is_dir() && destination.starts_with(&p)))
-            || (path.exists() && same_file::is_same_file(p, path).unwrap_or(false))
+            || super::fsutil::same_file(p, path)
     }) {
         bail!("An analysis report cannot replace an input");
     }
@@ -213,6 +213,22 @@ mod tests {
         let alias = dir.path().join("alias");
         std::fs::hard_link(&input, &alias).unwrap();
         assert!(report(&"report", &alias, std::slice::from_ref(&input)).is_err());
+        // The same folder as the share that Windows makes of its drive.
+        #[cfg(windows)]
+        {
+            let dir = std::path::absolute(dir.path()).unwrap();
+            let dir = dir.to_str().unwrap();
+            let share = format!(r"\\localhost\{}${}", &dir[..1], &dir[2..]);
+            let share = Path::new(&share);
+            if share.is_dir() {
+                let new = share.join("new.json");
+                assert!(report(&"report", &new, &[dir.into()]).is_err());
+                assert!(
+                    report(&"report", &Path::new(dir).join("new.json"), &[share.into()]).is_err()
+                );
+                assert!(!new.exists());
+            }
+        }
         assert_eq!(std::fs::read(input).unwrap(), b"original");
     }
 }
