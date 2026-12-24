@@ -96,7 +96,7 @@ release on GitHub uses its section of this file as the release notes.
   file or folder with each other, `--commit` compares a commit with its parent (`--parent` for a
   merge commit, an empty side for a root commit), `--merge-base` compares the common ancestor of
   two branches with one of them, and `--revision-scope changed` keeps only the files that differ
-  and counts the rest (Git copies only those files when both sides are commits). With Git both sides are resolved to commits first and labeled with them; both
+  and counts the rest. With Git both sides are resolved to commits first and labeled with them; both
   are read-only. Recent comparisons remember such a compare as the path and
   its two revisions, shown as `repo  v1 ↔ v2`, and capture them again when opened, rather than
   listing the temporary copies; choosing one whose tab is still open goes to that tab. With Git a
@@ -249,6 +249,11 @@ release on GitHub uses its section of this file as the release notes.
   checks out every changed path in one `git checkout-index` per side, instead of two `git
   cat-file` processes per file. The Compare two revisions window starts with **Changed files
   only** on for folders, so a large repository is not copied in full unless you ask.
+  With Subversion, Mercurial and Perforce only the changed files are read as well, where both
+  revisions were copied whole. With 20,000 files and 12 of them changed, that takes 0.7 s instead of
+  9.7 s with Mercurial and 0.3 s instead of 9.5 s with Subversion. With 1,000 files in Perforce, whose
+  server was on the same computer, it takes 0.2 s instead of 50 s. When all files are compared, both
+  sides are copied at the same time, and Perforce reads several files at once: 5.5 s for those 1,000.
 - **Tab strip matches Chrome’s layout.** A downward pull-down on the left opens **Switch tab**
   (search, open comparisons with place/status/time and a close icon, and **Recently closed**;
   relative times freeze when the menu opens). The house button is gone; **+** after the tabs (and
@@ -672,6 +677,8 @@ release on GitHub uses its section of this file as the release notes.
   write the accents in its name in different ways.
 - On Linux, one file whose name is not valid Unicode no longer keeps a folder from being compared
   between two Git revisions. The file is left out and named, as it is on macOS and Windows.
+- With a wide interface font, the panel beside a comparison is as wide as its tabs. In Spanish and Russian
+  its contents could lie over the edge that changes its width.
 - With a wide interface font, the theme editor fits the smallest window in German. Its *Reset all*
   button did not go to the next line, and the dialog was wider than the window.
 - Updated `rustix` to 1.1.7 to address RUSTSEC-2026-0486. OxideMerge does not call the affected

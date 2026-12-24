@@ -16,7 +16,7 @@
 //! while it is still running, not from this journal.
 
 use super::folder_sync::ObjectId;
-use super::fsutil::hex;
+use super::fsutil::{hex, Locked};
 use crate::i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -186,7 +186,7 @@ pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// a recovery started meanwhile does not take it for one that did not finish.
 pub struct Writer {
     dir: PathBuf,
-    file: std::fs::File,
+    file: Locked,
     changes: usize,
 }
 
@@ -214,6 +214,7 @@ impl Writer {
             .append(true)
             .open(dir.path().join(JOURNAL_FILE))?;
         file.lock()?;
+        let file = Locked(file);
         let roots: Vec<PathBuf> = roots
             .iter()
             .map(|r| std::path::absolute(r).unwrap_or_else(|_| r.clone()))
@@ -297,16 +298,14 @@ impl Writer {
 
     /// Leaves the journal for recovery, as when undoing did not put everything back.
     pub fn keep(self) -> PathBuf {
-        let _ = self.file.unlock();
         self.dir
     }
 }
 
-fn remove(dir: &Path, file: std::fs::File) -> std::io::Result<()> {
+fn remove(dir: &Path, file: Locked) -> std::io::Result<()> {
     // The header first, so a journal half removed is not offered for recovery.
     std::fs::remove_file(dir.join(HEADER_FILE))?;
     let _ = sync_dir(dir);
-    let _ = file.unlock();
     drop(file);
     std::fs::remove_dir_all(dir)
 }
@@ -402,11 +401,11 @@ fn read_changes(file: &std::fs::File) -> std::io::Result<(Option<PathBuf>, Vec<C
 }
 
 /// Opens and locks the journal file of `dir`; `None` while a merge uses it.
-fn claim(dir: &Path) -> std::io::Result<Option<std::fs::File>> {
+fn claim(dir: &Path) -> std::io::Result<Option<Locked>> {
     let file = open_journal(dir)?;
     for tries in 1..=10 {
         match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
+            Ok(()) => return Ok(Some(Locked(file))),
             Err(std::fs::TryLockError::WouldBlock) if tries < 10 => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -418,10 +417,10 @@ fn claim(dir: &Path) -> std::io::Result<Option<std::fs::File>> {
 }
 
 /// [`claim`] without waiting: for UI previews that must not stall the frame.
-fn try_claim(dir: &Path) -> std::io::Result<Option<std::fs::File>> {
+fn try_claim(dir: &Path) -> std::io::Result<Option<Locked>> {
     let file = open_journal(dir)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(Locked(file))),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(e),
     }
@@ -745,6 +744,23 @@ mod tests {
         std::fs::write(&file, b"kept\n").unwrap();
         sync_file(&file).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"kept\n");
+    }
+
+    /// A program being started holds a copy of every open file until it runs, here one that
+    /// takes long: a journal the merge or a recovery is done with is free all the same.
+    #[test]
+    fn a_journal_let_go_of_is_free_while_a_program_starts() {
+        let journal = tempfile::tempdir().unwrap();
+        let (_d, roots) = roots();
+        let writer = Writer::create(journal.path(), &roots).unwrap();
+        let held_by_the_merge = writer.file.try_clone().unwrap();
+        let dir = writer.keep();
+        let claimed = claim(&dir).unwrap().expect("free after the merge");
+        let held_by_a_recovery = claimed.try_clone().unwrap();
+        assert!(try_claim(&dir).unwrap().is_none());
+        drop(claimed);
+        assert!(try_claim(&dir).unwrap().is_some());
+        drop((held_by_the_merge, held_by_a_recovery));
     }
 
     #[test]

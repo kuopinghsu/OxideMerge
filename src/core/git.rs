@@ -269,7 +269,7 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Ve
 }
 
 /// Waits for `child` to end, killing it (and failing) as soon as `cancel` is set.
-fn wait(
+pub(super) fn wait(
     child: &mut std::process::Child,
     program: &str,
     cancel: &AtomicBool,

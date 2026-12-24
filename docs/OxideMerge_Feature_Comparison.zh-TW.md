@@ -250,7 +250,7 @@
 5. **三方功能：** Beyond Compare 的三方文字與資料夾合併需要 Pro，Araxis Merge 的任何三方比較或合併需要 Professional。WinMerge 與 Meld 的免費產品就包含三方檔案與資料夾比較。
 6. **儲存的自動化工作：** OxideMerge 的工作檔會依序執行比較（及其報告與修補檔）、同步與原則檢查；會變更檔案的步驟需要 `--yes`（[工作](user-guide.zh-TW.adoc#jobs)）。它沒有排程功能。Beyond Compare 對應的是指令碼檔；Araxis Merge 提供自動化 API（Windows）與 AppleScript（macOS）。
 7. **版本控制：**「整合」、difftool 與 mergetool 各列，問的是版本控制系統能否啟動該程式來顯示差異或合併。「比較……修訂版本」各列，問的是程式本身能否讀取修訂版本：✅ 可指定任何修訂版本；◐ 只有工作複本的基底版本、限於某個版次，或只能使用版本控制系統啟動程式時交給它的版本。
-   - OxideMerge 的「與修訂版本比較」支援 Git、Subversion 與 Mercurial。「比較兩個修訂版本」除了這三種，也支援以 `p4 print` 讀取的 Perforce（[兩個修訂版本](user-guide.zh-TW.adoc#two-revisions)）；Perforce 的自動化測試使用模擬的 `p4`；若已安裝 `p4d`，也會使用真正的伺服器，例如 macOS 上的 2026.2（3151160）。各工具如何處理草稿的結束代碼，以及不讀取結束代碼的 P4V，請參閱[草稿與已完成的合併](user-guide.zh-TW.adoc#safe-merge)；實際試用過的版本列在英文版 11 月 8 日與 9 日的修訂紀錄。
+   - OxideMerge 的「與修訂版本比較」支援 Git、Subversion 與 Mercurial。「比較兩個修訂版本」除了這三種，也支援 Perforce 的 depot 路徑與工作區路徑，並以 `p4 print` 讀取；兩側都是唯讀副本，比較資料夾時可選擇「僅限變更的檔案」（[兩個修訂版本](user-guide.zh-TW.adoc#two-revisions)）。Perforce 的自動化測試使用模擬的 `p4`；若已安裝 `p4d`，也會使用真正的伺服器，例如 macOS 上的 2026.2（3151160）。各工具如何處理草稿的結束代碼，以及不讀取結束代碼的 P4V，請參閱[草稿與已完成的合併](user-guide.zh-TW.adoc#safe-merge)；實際試用過的版本列在英文版 11 月 8 日與 9 日的修訂紀錄。
    - Meld 的版本控制檢視會比較工作複本與其基底版本。Beyond Compare Pro 可開啟 Subversion 儲存庫的指定修訂版本。Araxis Merge 透過唯讀外掛程式，可開啟 Git 或 Mercurial 的任何修訂版本。
 8. **行內／合併式差異：** OxideMerge 有單欄檢視；WinMerge 在另一個窗格顯示目前的差異；Meld 與 Beyond Compare 可儲存合併式修補檔（Beyond Compare 另有交錯排列的報告）；Araxis Merge 有上下對照的行詳細資料面板。
 9. **Meld 的資料夾比較：** 三方檔案與資料夾比較，不等於完整的三方資料夾合併與同步。

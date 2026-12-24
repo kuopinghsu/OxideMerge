@@ -16,6 +16,7 @@
 use super::git::{self, CommitInfo};
 use super::vcs::{self, Vcs};
 use anyhow::{bail, Context, Result};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -96,7 +97,7 @@ pub enum Scope {
     /// Every file of the folder in both revisions.
     #[default]
     Full,
-    /// Only the files that differ (Git): the others are counted, not copied.
+    /// Only the files that differ: the others are counted, not copied.
     Changed,
 }
 
@@ -403,8 +404,9 @@ pub fn folder_at(
         } else {
             git::canonical_path(&path)?
         };
-        anyhow::ensure!(perforce::is_folder(&path, &[rev], cancel)?, missing());
-        let got = perforce::copy_of(&path, rev, true, cancel)?;
+        let found = perforce::Found::at(&path, [rev], cancel)?;
+        anyhow::ensure!(found.is_folder(&path)?, missing());
+        let ([got], _) = found.copies(&path, false, cancel)?;
         return Ok(FolderAt {
             copy: got.copy,
             pin: None,
@@ -439,7 +441,7 @@ struct LeftOut {
     names: Vec<String>,
     /// What tells each of them from another state of it, where that is known: where a link leads,
     /// or a revision.
-    held: std::collections::BTreeMap<String, String>,
+    held: BTreeMap<String, String>,
 }
 
 impl From<Vec<String>> for LeftOut {
@@ -474,6 +476,12 @@ fn known_to_differ(left_out: &[LeftOut; 2]) -> Vec<String> {
 }
 
 impl Capture {
+    /// The files that did not change, where they are known.
+    #[cfg(test)]
+    pub fn unchanged(&self) -> &[String] {
+        &self.unchanged
+    }
+
     /// Whether one of the two revisions has a file at `rel`, a path in the folder compared, also
     /// where the copies are without it. The files of the working tree do not count: an earlier
     /// report may be among them.
@@ -577,49 +585,63 @@ fn capture_now(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
             spec.trim()
         );
     }
-    let mut pins = [None, None];
-    let mut specs = [String::new(), String::new()];
-    for i in 0..2 {
+    // Both sides at once here and below: most of the time goes into waiting for a program that
+    // starts slowly, or for a server.
+    let found = vcs::both(|i| {
         let spec = resolvable(req, i);
         let spec = vcs.rev_or_default(&spec);
-        pins[i] = vcs::pin(vcs, path, spec, cancel)?;
-        specs[i] = match &pins[i] {
+        let pin = vcs::pin(vcs, path, spec, cancel)?;
+        let rev = match &pin {
             Some(pin) => vcs::at_pin(spec, pin),
             None => spec.to_string(),
         };
-    }
-    let [left, right] = specs;
+        let node = vcs::revision_node(vcs, path, &rev, cancel)?;
+        Ok((pin, rev, node))
+    })?;
+    let [(left_pin, left, left_node), (right_pin, right, right_node)] = found;
+    let pins = [left_pin, right_pin];
+    let revs = [left.as_str(), right.as_str()];
     // The working copy is not a side of this compare: a file or folder there now must not
     // hide what the two revisions have.
-    let folder = vcs::same_node_shape(
-        path,
-        &[
-            (left.as_str(), vcs::revision_node(vcs, path, &left, cancel)?),
-            (
-                right.as_str(),
-                vcs::revision_node(vcs, path, &right, cancel)?,
-            ),
-        ],
-    )?;
+    let folder = vcs::same_node_shape(path, &[(revs[0], left_node), (revs[1], right_node)])?;
+    let mut unchanged = Vec::new();
+    let mut copies = None;
+    if req.scope == Scope::Changed && [left_node, right_node] == [Some(true); 2] {
+        match vcs::changed_between(vcs, path, revs, cancel) {
+            Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+            // Two whole copies are compared instead. What is wrong with a revision is wrong with
+            // that as well.
+            Err(_) => {}
+            Ok(between) => {
+                copies = Some(between.copies.map(|(temp, copy)| (temp, copy, false)));
+                unchanged = between.unchanged;
+            }
+        }
+    }
+    let copies = match copies {
+        Some(copies) => copies,
+        None => vcs::both(|i| {
+            let rev = revs[i];
+            if !folder && !vcs::revision_has_file(vcs, path, rev, cancel)? {
+                let (temp, copy) = empty_side(path, false)?;
+                return Ok((temp, copy, true));
+            }
+            let (temp, copy) = vcs::copy_revision(vcs, path, rev, folder, cancel)
+                .with_context(|| format!("revision {rev}"))?;
+            Ok((temp, copy, false))
+        })?,
+    };
     let mut temps = Vec::new();
     let mut paths = Vec::new();
     let mut sides = Vec::new();
-    for (spec, rev, pin) in [(&req.left, &left, &pins[0]), (&req.right, &right, &pins[1])] {
+    for (i, (temp, copy, empty)) in copies.into_iter().enumerate() {
+        let spec = [&req.left, &req.right][i];
         let given = vcs.rev_or_default(spec.trim());
-        let shown = match pin {
+        let shown = match &pins[i] {
             Some(pin) if !pin.starts_with(given.trim_start_matches('r')) => {
                 format!("{given} ({})", &pin[..pin.len().min(12)])
             }
             _ => given.to_string(),
-        };
-        let absent = !folder && !vcs::revision_has_file(vcs, path, rev, cancel)?;
-        let (temp, copy, empty) = if absent {
-            let (temp, copy) = empty_side(path, false)?;
-            (temp, copy, true)
-        } else {
-            let (temp, copy) = vcs::copy_revision(vcs, path, rev, folder, cancel)
-                .with_context(|| format!("revision {rev}"))?;
-            (temp, copy, false)
         };
         temps.push(temp);
         paths.push(copy);
@@ -638,7 +660,8 @@ fn capture_now(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
         names: git::unexported(copy),
         held: git::unexported_links(copy),
     });
-    finish(req, pins, sides, paths, temps, left_out, cancel)
+    let unchanged = (left_out, unchanged);
+    finish(req, pins, sides, paths, temps, unchanged, cancel)
 }
 
 /// Refuses a commit compared with its parent (`--commit`, written `X^`) in Subversion or
@@ -668,8 +691,9 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// Both sides captured in full: with [`Scope::Changed`] the files the same on both sides are
-/// taken out and counted, then both are made read-only. `left_out` is what each could not copy.
+/// Both sides captured: with [`Scope::Changed`] the files the same on both sides are taken out and
+/// counted, then both are made read-only. `left_out` is what each could not copy, and `unchanged`
+/// the files known to be the same, which the copies are without already.
 #[allow(clippy::too_many_arguments)]
 fn finish(
     req: &Request,
@@ -677,16 +701,22 @@ fn finish(
     sides: Vec<Side>,
     paths: Vec<PathBuf>,
     temps: Vec<tempfile::TempDir>,
-    left_out: [LeftOut; 2],
+    (left_out, unchanged): ([LeftOut; 2], Vec<String>),
     cancel: &AtomicBool,
 ) -> Result<Capture> {
     let [l, r]: [PathBuf; 2] = paths.try_into().expect("two sides");
+    // One that did not change is only counted, also when a side tried to copy it for a link to it.
+    let same: HashSet<&String> = unchanged.iter().collect();
+    let left_out = left_out.map(|mut side| {
+        side.names.retain(|name| !same.contains(name));
+        side
+    });
     let skipped_differ = known_to_differ(&left_out);
     let left_out = left_out.map(|side| side.names);
     let skipped = either([&left_out[0], &left_out[1]]);
     let gone = take_out([&l, &r], left_out)?;
     let unchanged = if req.scope == Scope::Changed && l.is_dir() && r.is_dir() {
-        Some(prune_unchanged(&l, &r)?)
+        Some(prune_unchanged([&l, &r], unchanged)?)
     } else {
         // A file path (or a Perforce depot file) has nothing to prune; keep both sides whole.
         None
@@ -776,52 +806,136 @@ fn resolvable(req: &Request, i: usize) -> String {
     [left, right][i].to_string()
 }
 
-/// Takes out of both copies every file that is byte for byte the same in both, identical
-/// symlinks (same target text), and the folders left empty by that; returns which entries were
-/// taken out of each.
-fn prune_unchanged(left: &Path, right: &Path) -> Result<Vec<String>> {
-    let mut same = Vec::new();
-    let name = |rel: &Path| {
-        let name = rel.to_string_lossy();
-        if cfg!(windows) {
-            name.replace('\\', "/")
-        } else {
-            name.into_owned()
-        }
-    };
-    for entry in walkdir::WalkDir::new(left) {
-        let entry = entry?;
-        let ft = entry.file_type();
-        let rel = entry.path().strip_prefix(left).expect("under left");
-        let other = right.join(rel);
-        if ft.is_symlink() {
-            let Ok(other_md) = std::fs::symlink_metadata(&other) else {
-                continue;
-            };
-            if !other_md.file_type().is_symlink() {
-                continue;
+/// Takes out of both `copies` every file that is byte for byte the same in both, or `known` to be
+/// the same, identical symlinks (same target text), and the folders left empty by that; returns
+/// which files are in neither copy, `known` or not. What a link leads to that is not the same stays
+/// in both, as the compare follows that link.
+fn prune_unchanged(copies: [&Path; 2], known: Vec<String>) -> Result<Vec<String>> {
+    let mut same: BTreeSet<String> = known.into_iter().collect();
+    // The files and links of each copy, and whether they are links.
+    let mut entries = [BTreeMap::new(), BTreeMap::new()];
+    for (copy, entries) in copies.into_iter().zip(&mut entries) {
+        for entry in walkdir::WalkDir::new(copy) {
+            let entry = entry?;
+            let kind = entry.file_type();
+            if kind.is_symlink() || kind.is_file() {
+                let rel = entry.path().strip_prefix(copy).expect("in the copy");
+                entries.insert(git::with_slashes(rel), kind.is_symlink());
             }
-            if std::fs::read_link(entry.path())? == std::fs::read_link(&other)? {
-                std::fs::remove_file(entry.path())?;
-                std::fs::remove_file(&other)?;
-                same.push(name(rel));
-            }
-            continue;
-        }
-        if !ft.is_file() {
-            continue;
-        }
-        let is_file = std::fs::symlink_metadata(&other).is_ok_and(|m| m.is_file());
-        if is_file && same_bytes(entry.path(), &other)? {
-            std::fs::remove_file(entry.path())?;
-            std::fs::remove_file(&other)?;
-            same.push(name(rel));
         }
     }
-    for root in [left, right] {
+    for (name, link) in &entries[0] {
+        let [a, b] = copies.map(|copy| copy.join(name));
+        // By its path, as a file system that ignores capitals finds it.
+        let other = std::fs::symlink_metadata(&b);
+        let other = other.ok().filter(|_| !same.contains(name));
+        let alike = match other.map(|m| m.file_type()) {
+            Some(kind) if kind.is_symlink() => {
+                *link && std::fs::read_link(&a)? == std::fs::read_link(&b)?
+            }
+            Some(kind) if kind.is_file() => !link && same_bytes(&a, &b)?,
+            _ => false,
+        };
+        if alike {
+            same.insert(name.clone());
+        }
+    }
+    let mut led_to = BTreeSet::new();
+    for (copy, entries) in copies.into_iter().zip(&entries) {
+        let links = entries
+            .iter()
+            .filter(|(name, link)| **link && !same.contains(*name));
+        for (name, _) in links {
+            led_to.extend(led_through(copy, name)?);
+        }
+    }
+    let mut made: Vec<&String> = Vec::new();
+    for entries in &entries {
+        for name in entries.keys().filter(|name| same.contains(*name)) {
+            let [a, b] = copies.map(|copy| copy.join(name));
+            let there = [&a, &b].map(|file| git::entry_present(file));
+            if !led_to.contains(name) {
+                for file in [&a, &b] {
+                    remove_file_there(file)?;
+                }
+            } else if there != [true, true] {
+                // One of them was copied for its link alone.
+                let (from, to) = if there[0] { (&a, &b) } else { (&b, &a) };
+                std::fs::create_dir_all(to.parent().context("no folder")?)?;
+                #[cfg(unix)]
+                if from.is_symlink() {
+                    std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+                    made.push(name);
+                    continue;
+                }
+                std::fs::copy(from, to)?;
+            }
+        }
+    }
+    // One that leads nowhere in that copy is in none, as when all files are copied. Without it
+    // another one may lead nowhere.
+    loop {
+        let before = made.len();
+        for name in std::mem::take(&mut made) {
+            let both = copies.map(|copy| copy.join(name));
+            if both.iter().all(|link| link.exists()) {
+                made.push(name);
+                continue;
+            }
+            for link in &both {
+                remove_file_there(link)?;
+            }
+        }
+        if made.len() == before {
+            break;
+        }
+    }
+    for root in copies {
         remove_empty_folders(root);
     }
-    Ok(same)
+    let kept = |name: &String| led_to.contains(name) && git::entry_present(&copies[0].join(name));
+    same.retain(|name| !kept(name));
+    Ok(same.into_iter().collect())
+}
+
+/// Removes `file` if it is there.
+fn remove_file_there(file: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// The links and at last the file, relative to the folder `root`, that the link `name` in it leads
+/// through, as far as they are in it.
+fn led_through(root: &Path, name: &str) -> Result<Vec<String>> {
+    use std::path::Component;
+    let mut through = Vec::new();
+    let mut at = PathBuf::new();
+    let steps = |path: &Path| -> Vec<PathBuf> {
+        let steps = path.components().rev();
+        steps.map(|step| PathBuf::from(step.as_os_str())).collect()
+    };
+    // The next one last.
+    let mut rest = steps(Path::new(name));
+    while let Some(step) = rest.pop() {
+        match step.components().next() {
+            Some(Component::Normal(name)) => at.push(name),
+            Some(Component::ParentDir) if at.pop() => continue,
+            Some(Component::CurDir) => continue,
+            _ => return Ok(through),
+        }
+        let link = std::fs::symlink_metadata(root.join(&at)).is_ok_and(|m| m.is_symlink());
+        // As many as systems follow.
+        if !link || through.len() > 40 {
+            continue;
+        }
+        through.push(git::with_slashes(&at));
+        rest.extend(steps(&std::fs::read_link(root.join(&at))?));
+        at.pop();
+    }
+    through.push(git::with_slashes(&at));
+    Ok(through)
 }
 
 fn same_bytes(a: &Path, b: &Path) -> Result<bool> {
@@ -877,14 +991,22 @@ fn capture_p4(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
     };
     let (mut temps, mut paths, mut sides) = (Vec::new(), Vec::new(), Vec::new());
     let mut left_out = [LeftOut::default(), LeftOut::default()];
-    let folder = perforce::is_folder(&path, &[&req.left, &req.right], cancel)?;
-    for (i, spec) in [&req.left, &req.right].into_iter().enumerate() {
-        let suffix = perforce::rev_suffix(spec)?;
-        let got = perforce::copy_of(&path, spec, folder, cancel)
-            .with_context(|| format!("revision {suffix}"))?;
+    let specs = [&req.left[..], &req.right[..]];
+    let found = perforce::Found::at(&path, specs, cancel)?;
+    let (copies, unchanged) = if found.is_folder(&path)? {
+        found.copies(&path, req.scope == Scope::Changed, cancel)?
+    } else {
+        let copy = |spec| {
+            let suffix = perforce::rev_suffix(spec)?;
+            perforce::file_at(&path, spec, cancel).with_context(|| format!("revision {suffix}"))
+        };
+        ([copy(specs[0])?, copy(specs[1])?], Vec::new())
+    };
+    for (i, got) in copies.into_iter().enumerate() {
+        let suffix = perforce::rev_suffix(specs[i])?;
         let name = file_name(&path);
         sides.push(Side {
-            spec: spec.clone(),
+            spec: specs[i].to_owned(),
             commit: None,
             label: if got.missing {
                 format!("{name}{suffix} (not there)")
@@ -900,7 +1022,8 @@ fn capture_p4(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
         paths.push(got.copy);
         temps.push(got.temp);
     }
-    finish(req, [None, None], sides, paths, temps, left_out, cancel)
+    let unchanged = (left_out, unchanged);
+    finish(req, [None, None], sides, paths, temps, unchanged, cancel)
 }
 
 /// What `path` is in commit `id`: a folder, a file, or not there.
@@ -1039,6 +1162,7 @@ fn capture_git_states(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
         _ => Vec::new(),
     };
     let left_out = left_out.map(LeftOut::from);
+    let left_out = (left_out, Vec::new());
     let mut capture = finish(req, pins, sides, paths, temps, left_out, cancel)?;
     capture.skipped_differ = differ;
     Ok(capture)
@@ -1207,7 +1331,7 @@ fn capture_git(req: &Request, cancel: &AtomicBool) -> Result<Capture> {
         let skipped = either([&left_out[0], &left_out[1]]);
         let gone = take_out([&l, &r], left_out)?;
         if changed {
-            unchanged = prune_unchanged(&l, &r)?;
+            unchanged = prune_unchanged([&l, &r], Vec::new())?;
         }
         ([l, r], changed.then_some(unchanged.len()), gone, skipped)
     };
@@ -2202,10 +2326,12 @@ esac
     }
 
     fn with_stub<T>(extra: &str, f: impl FnOnce(&Path) -> T) -> T {
-        let dir = tempfile::tempdir().unwrap();
-        let p = stub(dir.path(), extra);
+        let temp = tempfile::tempdir().unwrap();
+        // As the program names a folder of the workspace.
+        let dir = std::fs::canonicalize(temp.path()).unwrap();
+        let p = stub(&dir, extra);
         PROGRAM.with(|s| *s.borrow_mut() = Some(p));
-        let out = f(dir.path());
+        let out = f(&dir);
         PROGRAM.with(|s| *s.borrow_mut() = None);
         out
     }
@@ -2219,6 +2345,76 @@ esac
             provider: Provider::Perforce,
             ..Request::default()
         }
+    }
+
+    /// What `p4` was told to print, in the order of the names.
+    fn printed(dir: &Path) -> Vec<String> {
+        let log = std::fs::read_to_string(dir.join("log")).unwrap();
+        let printed = log.lines().filter(|line| line.starts_with("print"));
+        let specs = printed.filter_map(|line| line.rsplit(' ').next());
+        let mut specs: Vec<String> = specs.map(str::to_owned).collect();
+        specs.sort();
+        specs
+    }
+
+    /// A file that is at the same number on both sides is the same, and is not read.
+    #[test]
+    fn files_at_the_same_number_are_not_printed() {
+        for path in ["//depot/proj", "ws"] {
+            with_stub("", |dir| {
+                let there = dir.join("ws");
+                std::fs::create_dir_all(&there).unwrap();
+                let path = if path.starts_with("//") {
+                    path
+                } else {
+                    there.to_str().unwrap()
+                };
+                let never = AtomicBool::new(false);
+                let got = capture(&p4_req(path, "1", "2", Scope::Changed), &never).unwrap();
+                let read = |i: usize, name: &str| std::fs::read(got.paths[i].join(name)).ok();
+                assert_eq!(read(0, "a.txt").unwrap(), b"one\n");
+                assert_eq!(read(1, "a.txt").unwrap(), b"two\n");
+                assert_eq!(read(0, "gone.txt").unwrap(), b"old\n");
+                assert_eq!(read(1, "b.txt").unwrap(), b"new\n");
+                assert_eq!([0, 1].map(|i| read(i, "sub/x@y.txt")), [None, None]);
+                assert_eq!(got.unchanged(), ["sub/x@y.txt"]);
+                assert_eq!(got.unchanged_omitted, Some(1));
+                assert!(got.skipped.is_empty(), "{:?}", got.skipped);
+                assert_eq!(
+                    printed(dir),
+                    ["a.txt#1", "a.txt#2", "b.txt#1", "gone.txt#1"]
+                        .map(|f| format!("//depot/proj/{f}"))
+                );
+                // Everything is read when all files are asked for.
+                capture(&p4_req(path, "1", "2", Scope::Full), &never).unwrap();
+                assert_eq!(printed(dir).len(), 4 + 6);
+            });
+        }
+    }
+
+    /// A link that changed is followed to a file that did not, which is read for it.
+    #[test]
+    fn what_a_changed_perforce_link_leads_to_is_printed() {
+        // `a.txt` is a link: to `gone.txt`, then to the file in the folder.
+        let extra = r#"case "$*" in
+*print*a.txt#1) while [ "$1" != -o ]; do shift; done; ln -s gone.txt "$2"; exit ;;
+*print*a.txt#2) while [ "$1" != -o ]; do shift; done; ln -s sub/x@y.txt "$2"; exit ;;
+esac"#;
+        with_stub(extra, |dir| {
+            let never = AtomicBool::new(false);
+            let request = p4_req("//depot/proj", "1", "2", Scope::Changed);
+            let got = capture(&request, &never).unwrap();
+            let read = |i: usize, name: &str| std::fs::read(got.paths[i].join(name)).ok();
+            assert_eq!(read(0, "a.txt").unwrap(), b"old\n");
+            assert_eq!(read(1, "a.txt").unwrap(), b"at\n");
+            // On both sides, else it was shown as being on one only.
+            assert_eq!(
+                [0, 1].map(|i| read(i, "sub/x@y.txt").unwrap()),
+                [b"at\n", b"at\n"]
+            );
+            assert_eq!(got.unchanged_omitted, Some(0));
+            assert_eq!(printed(dir).len(), 5, "{:?}", printed(dir));
+        });
     }
 
     #[test]
@@ -2366,7 +2562,9 @@ esac
             let c = run(path, ["1", "2"], Scope::Changed).unwrap();
             assert_eq!(files(&c.paths[0]), ["a.txt", "gone.txt"]);
             assert_eq!(files(&c.paths[1]), ["a.txt", "b.txt"]);
-            assert_eq!(c.unchanged_omitted, Some(ODD_NAMES.len()));
+            // The link that leads out did not change either.
+            assert_eq!(c.unchanged_omitted, Some(ODD_NAMES.len() + 1));
+            assert!(c.skipped.is_empty(), "{:?}", c.skipped);
             // One file, by its own numbers, and one that is not there any more.
             let c = run(&format!("{path}/a.txt"), ["#1", "#2"], Scope::Full).unwrap();
             let texts = [0, 1].map(|side| std::fs::read_to_string(&c.paths[side]).unwrap());
@@ -2387,6 +2585,100 @@ esac
         let sign_in = failed("//depot/proj", "2");
         assert!(sign_in.contains("p4 login"), "{sign_in}");
         use_client(None);
+    }
+
+    /// Makes the files and links in folder `ws`, which is `//depot/proj`, a new changelist. `p4
+    /// reconcile` would take a folder or a link in the place of a file for an edit of that file.
+    fn submit(p4: &dyn Fn(&[&str]) -> String, ws: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let now = crate::core::vcs::changed::tests::files_in(ws);
+        let is_link = |name: &String| usize::from(ws.join(name).is_symlink());
+        let had = p4(&["-F", "%depotFile%", "files", "-e", "//depot/proj/..."]);
+        let name = |file: &str| {
+            let name = file.trim_start_matches("//depot/proj/");
+            let name = name.replace("%40", "@").replace("%23", "#");
+            name.replace("%2A", "*").replace("%25", "%")
+        };
+        let had: Vec<(&str, String)> = had.lines().map(|file| (file, name(file))).collect();
+        let told = |args: &[&str], files: Vec<&str>| {
+            if !files.is_empty() {
+                p4(&[args, &files].concat());
+            }
+        };
+        let gone = had.iter().filter(|(_, name)| !now.contains(name));
+        told(&["delete", "-k"], gone.map(|(file, _)| *file).collect());
+        for (i, kind) in ["text", "symlink"].into_iter().enumerate() {
+            let there = |name: &String| now.contains(name) && is_link(name) == i;
+            let edited = had.iter().filter(|(_, name)| there(name));
+            let edited = edited.map(|(file, _)| *file).collect();
+            told(&["edit", "-k", "-t", kind], edited);
+            let new = now.iter().filter(|name| there(name));
+            let new = new.filter(|name| !had.iter().any(|(_, had)| had == *name));
+            told(
+                &["add", "-f", "-t", kind],
+                new.map(String::as_str).collect(),
+            );
+        }
+        let sent = p4(&["submit", "-f", "revertunchanged", "-d", "message"]);
+        let done = sent.contains("submitted.") || sent.contains("No files to submit");
+        assert!(done || sent.contains("reverted"), "{sent}");
+        assert_eq!(p4(&["opened"]).lines().count(), 1, "{sent}");
+        // It makes a file read-only, and with a link to a folder that folder.
+        for entry in walkdir::WalkDir::new(ws) {
+            let entry = entry.unwrap();
+            if entry.file_type().is_dir() {
+                let all = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(entry.path(), all).unwrap();
+            }
+        }
+    }
+
+    /// Whatever two changelists of a real server have, copies with the changed files only are the
+    /// same as whole ones without those that did not change.
+    #[test]
+    fn a_real_server_gives_all_that_differs_between_two_changelists() {
+        use crate::core::vcs::between::tests::check_in;
+        use crate::core::vcs::changed::tests::{change, Rng};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().canonicalize().unwrap();
+        let Some(program) = server(&d) else {
+            return;
+        };
+        PROGRAM.with(|s| *s.borrow_mut() = Some(program.clone()));
+        let ws = d.join("ws/proj");
+        let p4 = |args: &[&str]| {
+            let mut run = std::process::Command::new(&program);
+            let out = run.args(args).current_dir(&ws).output().unwrap();
+            String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+        };
+        // A file may be where a folder was, as in the other systems.
+        p4(&["configure", "set", "submit.collision.check=0"]);
+        let count = |name: &str| std::env::var(name).ok().and_then(|n| n.parse().ok());
+        let first: Option<u64> = count("OXIDEMERGE_TEST_SEED");
+        let cases = first.map_or(count("OXIDEMERGE_TEST_CASES").unwrap_or(1), |_| 1);
+        for case in 0..cases {
+            let seed = first.unwrap_or(1) + case;
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let mut revs = Vec::new();
+            for changes in [12, 4, 7] {
+                for _ in 0..changes {
+                    // Nothing is told: Perforce finds out itself what changed.
+                    change(&mut rng, Vcs::Subversion, &ws, false);
+                }
+                submit(&p4, &ws);
+                let last = p4(&["changes", "-m1", "-s", "submitted"]);
+                revs.push(last.split(' ').nth(1).unwrap().to_owned());
+            }
+            let about = format!("seed {seed}");
+            for path in ["//depot/proj", ws.to_str().unwrap()] {
+                for (left, right) in [(0, 1), (2, 0), (1, 1)] {
+                    let path = (Provider::Perforce, Path::new(path));
+                    let got = check_in(path, [&revs[left], &revs[right]], &about);
+                    assert!(got.is_some(), "{about}");
+                }
+            }
+        }
+        PROGRAM.with(|s| *s.borrow_mut() = None);
     }
 
     fn files(root: &Path) -> Vec<String> {

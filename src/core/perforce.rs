@@ -8,15 +8,22 @@
 
 use super::git;
 use anyhow::{bail, Context, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 /// The most a captured revision may hold, as for the other systems.
 const MAX_BYTES: u64 = 8 << 30;
 const MAX_FILES: u64 = 500_000;
+/// How many files of a side are read at once, each by a `p4` of its own, which mostly waits for the
+/// server.
+const AT_ONCE: usize = 4;
+/// The most files a `p4 where` is asked for, and letters: Windows takes 32,767.
+const WHERE_FILES: usize = 128;
+const WHERE_LETTERS: usize = 24_000;
 
 #[cfg(test)]
 thread_local! {
@@ -61,17 +68,7 @@ fn output(mut cmd: Command, cancel: &AtomicBool) -> Result<(Vec<u8>, String)> {
         .with_context(|| format!("{program} could not be started"))?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
-    let status = loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("{program} was stopped");
-        }
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
+    let status = git::wait(&mut child, &program, cancel)?;
     let stdout = stdout.join().unwrap_or_default();
     let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
     if !status.success() {
@@ -377,56 +374,125 @@ fn safe_name(rel: &str) -> bool {
     !rel.contains(['\\', ':']) && git::export_path_bytes_ok(rel.as_bytes())
 }
 
-/// Local paths for many depot files, in as few `p4 where` calls as the command line allows.
-fn where_locals(
-    dir: &Path,
-    depot_files: &[String],
-    cancel: &AtomicBool,
-) -> Result<Vec<(String, Option<PathBuf>)>> {
-    let mut out = Vec::with_capacity(depot_files.len());
-    // Stay well under a Windows command-line limit; each filespec is escaped.
-    for chunk in depot_files.chunks(40) {
-        let specs: Vec<String> = chunk.iter().map(|f| escape(&unescape(f))).collect();
-        let mut args = vec!["-ztag".to_string(), "where".to_string()];
-        args.extend(specs);
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let printed = run(dir, &arg_refs, cancel)?;
-        let recs = records(&printed);
-        // One filespec can print several mapping lines; the last one wins, as for a single query.
-        let mut by_depot: HashMap<String, Option<PathBuf>> = HashMap::new();
-        for r in recs {
-            let Some(depot) = r.get("depotFile").cloned() else {
-                continue;
-            };
-            let mapped = if r.contains_key("unmap") {
-                None
-            } else {
-                r.get("path").map(PathBuf::from)
-            };
-            by_depot.insert(depot.clone(), mapped.clone());
-            by_depot.insert(unescape(&depot), mapped);
+/// What `work` does for each of `n` numbers, a few at once, in their order.
+fn at_once<T: Send>(
+    n: usize,
+    threads: usize,
+    work: impl Fn(usize) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    // A test's own program is known to its thread only.
+    #[cfg(test)]
+    let program = PROGRAM.with(|p| p.borrow().clone());
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let some = || -> Result<Vec<(usize, T)>> {
+        #[cfg(test)]
+        PROGRAM.with(|p| p.borrow_mut().clone_from(&program));
+        let mut done = Vec::new();
+        while !failed.load(Ordering::Relaxed) {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n {
+                break;
+            }
+            let one = work(i).inspect_err(|_| failed.store(true, Ordering::Relaxed));
+            done.push((i, one?));
         }
-        for file in chunk {
-            let local = by_depot
-                .get(file)
-                .cloned()
-                .or_else(|| by_depot.get(&unescape(file)).cloned())
-                .flatten();
-            out.push((file.clone(), local));
-        }
+        Ok(done)
+    };
+    let parts: Vec<_> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..n.min(threads)).map(|_| s.spawn(some)).collect();
+        threads.into_iter().map(|t| t.join()).collect()
+    });
+    let mut all = Vec::with_capacity(n);
+    for part in parts {
+        all.extend(part.map_err(|_| anyhow::anyhow!("reading from Perforce failed"))??);
     }
-    Ok(out)
+    all.sort_by_key(|(i, _)| *i);
+    Ok(all.into_iter().map(|(_, one)| one).collect())
 }
 
-/// `file` relative to workspace folder `root`, as a `/` path.
-fn rel_under_path(file: &Path, root: &Path) -> Option<String> {
-    let root = super::git::canonical_path(root).unwrap_or_else(|_| root.to_path_buf());
-    let file = super::git::canonical_path(file).unwrap_or_else(|_| file.to_path_buf());
-    let file = file.to_string_lossy().replace('\\', "/");
-    let root = root.to_string_lossy().replace('\\', "/");
-    let root = root.trim_end_matches('/');
-    let prefix = format!("{root}/");
-    rel_under(&file, &prefix)
+/// [`at_once`] for all of `N`.
+fn each<const N: usize, T: Send>(work: impl Fn(usize) -> Result<T> + Sync) -> Result<[T; N]> {
+    let all = at_once(N, N, work)?;
+    all.try_into().map_err(|_| anyhow::anyhow!("not {N}"))
+}
+
+/// Local paths of depot files, in as few `p4 where` calls as the command line allows. One that is
+/// not mapped is not among them.
+fn where_locals(
+    dir: &Path,
+    depot_files: &[&str],
+    cancel: &AtomicBool,
+) -> Result<HashMap<String, PathBuf>> {
+    let mut chunks: Vec<Vec<String>> = Vec::new();
+    let mut letters = 0;
+    for file in depot_files {
+        let spec = escape(&unescape(file));
+        letters += spec.len() + 1;
+        match chunks.last_mut() {
+            Some(last) if last.len() < WHERE_FILES && letters < WHERE_LETTERS => last.push(spec),
+            _ => {
+                letters = spec.len() + 1;
+                chunks.push(vec![spec]);
+            }
+        }
+    }
+    let locals = at_once(chunks.len(), 2 * AT_ONCE, |i| {
+        let mut args = vec!["-ztag", "where"];
+        args.extend(chunks[i].iter().map(String::as_str));
+        let printed = run(dir, &args, cancel)?;
+        // One filespec can print several mapping lines; the last one wins, as for a single query.
+        let mut by_depot: HashMap<String, Option<PathBuf>> = HashMap::new();
+        for r in records(&printed) {
+            let Some(depot) = r.get("depotFile") else {
+                continue;
+            };
+            let mapped = r.get("path").filter(|_| !r.contains_key("unmap"));
+            by_depot.insert(unescape(depot), mapped.map(PathBuf::from));
+        }
+        Ok(by_depot)
+    })?;
+    let locals = locals.into_iter().flatten();
+    Ok(locals.filter_map(|(file, at)| Some((file, at?))).collect())
+}
+
+/// A folder of a workspace, whose files Perforce may name by another path that leads to it.
+struct Within {
+    root: String,
+    /// The folders above files looked at so far, and whether each is this folder.
+    seen: HashMap<PathBuf, bool>,
+}
+
+impl Within {
+    fn new(root: &Path) -> Within {
+        Within {
+            root: resolved(root),
+            seen: HashMap::new(),
+        }
+    }
+
+    /// `file` relative to the folder, as a `/` path. Links are followed as far as the folder only:
+    /// in it, one that leads to a folder is a file of its own name to Perforce.
+    fn rel(&mut self, file: &Path) -> Option<String> {
+        let mut above: Vec<&Path> = file.ancestors().skip(1).collect();
+        above.reverse();
+        let folder = above.into_iter().find(|folder| {
+            if let Some(is_root) = self.seen.get(*folder) {
+                return *is_root;
+            }
+            let is_root = resolved(folder).eq_ignore_ascii_case(&self.root);
+            self.seen.insert(folder.to_path_buf(), is_root);
+            is_root
+        })?;
+        Some(git::with_slashes(file.strip_prefix(folder).ok()?))
+    }
+}
+
+/// The path of a folder with its links followed, with `/` and none at the end.
+fn resolved(folder: &Path) -> String {
+    let real = git::canonical_path(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let real = real.to_string_lossy().replace('\\', "/");
+    real.trim_end_matches('/').to_owned()
 }
 
 /// `file` relative to `prefix`, ignoring ASCII case so a case-insensitive server's
@@ -460,23 +526,141 @@ pub struct Copy {
     pub skipped: Vec<String>,
     /// What tells each of them from another revision of it: where a link leads, or a number made
     /// from the content.
-    pub held: std::collections::BTreeMap<String, String>,
+    pub held: BTreeMap<String, String>,
 }
 
-/// Whether two-revision capture of `path` is a folder: one any of `revs` has as a folder.
-/// The working copy is not one of those revisions, so a file or folder there does not decide.
-/// A file in one revision and a folder in another is an error.
-pub fn is_folder(path: &Path, revs: &[&str], cancel: &AtomicBool) -> Result<bool> {
-    let mut sides = Vec::new();
-    for rev in revs {
-        sides.push((*rev, node_at_rev(path, rev, cancel)?));
+/// What the depot has at a path (local in a workspace, or `//depot/…`) in each of some revisions.
+pub struct Found<'a, const N: usize> {
+    revs: [&'a str; N],
+    nodes: [Node; N],
+}
+
+/// What a path is in one revision.
+enum Node {
+    /// A folder with these files, each with its number.
+    Folder(Vec<(String, String)>),
+    File,
+    Nothing,
+}
+
+/// A file of a folder in one revision.
+struct Listed {
+    /// What `p4 print` takes for it.
+    spec: String,
+    /// The number of its revision.
+    number: String,
+    /// Where it is in the folder.
+    rel: String,
+}
+
+/// The files of a folder in one revision, and those that are not in its copy, whatever they are,
+/// each with what tells it from another revision of it.
+type Side = (Vec<Listed>, BTreeMap<String, String>);
+
+impl<'a, const N: usize> Found<'a, N> {
+    pub fn at(path: &Path, revs: [&'a str; N], cancel: &AtomicBool) -> Result<Found<'a, N>> {
+        let nodes = each(|i| node_at_rev(path, revs[i], cancel))?;
+        Ok(Found { revs, nodes })
     }
-    super::vcs::same_node_shape(path, &sides)
+
+    /// Whether `path` is compared as a folder: one any of the revisions has as a folder. The
+    /// working copy is not one of those revisions, so a file or folder there does not decide. A
+    /// file in one revision and a folder in another is an error.
+    pub fn is_folder(&self, path: &Path) -> Result<bool> {
+        let sides = self.revs.iter().zip(&self.nodes).map(|(rev, node)| {
+            let folder = match node {
+                Node::Folder(_) => Some(true),
+                Node::File => Some(false),
+                Node::Nothing => None,
+            };
+            (*rev, folder)
+        });
+        super::vcs::same_node_shape(path, &sides.collect::<Vec<_>>())
+    }
+
+    /// The folder `path` as it was in each revision. With `changed`, without the files that are at
+    /// the same number in all of them, which are returned: Perforce never changes what a number
+    /// of a file holds.
+    pub fn copies(
+        &self,
+        path: &Path,
+        changed: bool,
+        cancel: &AtomicBool,
+    ) -> Result<([Copy; N], Vec<String>)> {
+        let sides = self.sides(path, cancel)?;
+        let mut same = HashSet::new();
+        if changed {
+            let numbers = sides.each_ref().map(|(files, _)| {
+                let mut numbers: HashMap<&str, Option<&str>> = HashMap::new();
+                for one in files {
+                    // Of two files that the workspace has in one place, the last one is there.
+                    let number = numbers.entry(&one.rel).or_insert(Some(&one.spec));
+                    *number = number.filter(|number| *number == one.spec);
+                }
+                numbers
+            });
+            if let Some(first) = numbers.first() {
+                let alike = |rel: &&str| {
+                    let number = first.get(rel).copied().flatten();
+                    number.is_some() && numbers.iter().all(|of| of.get(rel) == Some(&number))
+                };
+                same = first.keys().copied().filter(alike).collect();
+            }
+        }
+        let copies: [Copy; N] = each(|i| copy_of(path, &sides[i], &same, cancel))?;
+        let same = same.into_iter().map(str::to_owned).collect();
+        Ok((copies, same))
+    }
+
+    fn sides(&self, path: &Path, cancel: &AtomicBool) -> Result<[Side; N]> {
+        let listed = self.nodes.each_ref().map(|node| match node {
+            Node::Folder(files) => &files[..],
+            _ => &[],
+        });
+        let root = depot_spec(path, true);
+        let prefix = root.trim_end_matches("...");
+        let locals = match is_depot_path(path) {
+            true => None,
+            // Local syntax is limited to the client view. Depot syntax lists every file
+            // under the mapped depot path, including ones the view excludes, and misses
+            // files an overlay brings in from elsewhere.
+            false => {
+                let files = listed.iter().flat_map(|files| files.iter());
+                let mut files: Vec<&str> = files.map(|(file, _)| &file[..]).collect();
+                files.sort_unstable();
+                files.dedup();
+                Some(where_locals(&work_dir(path), &files, cancel)?)
+            }
+        };
+        let mut within = Within::new(path);
+        let mut sides = [const { (Vec::new(), BTreeMap::new()) }; N];
+        for (i, (files, held)) in sides.iter_mut().enumerate() {
+            let suffix = rev_suffix(self.revs[i])?;
+            for (file, number) in listed[i] {
+                let rel = match &locals {
+                    None => rel_under(file, prefix).map(|rel| unescape(&rel)),
+                    Some(locals) => {
+                        let local = locals.get(&unescape(file));
+                        local.and_then(|local| within.rel(local))
+                    }
+                };
+                match rel {
+                    // The very revision listed, so a change submitted meanwhile is not mixed in.
+                    Some(rel) => files.push(Listed {
+                        spec: print_spec(file, number, &suffix),
+                        number: number.clone(),
+                        rel,
+                    }),
+                    None => drop(held.insert(unescape(file), format!("#{number}"))),
+                }
+            }
+        }
+        Ok(sides)
+    }
 }
 
-/// `Some(true)` if the depot has `path` as a folder at `rev`, `Some(false)` as a file, `None`
-/// if that revision has neither.
-fn node_at_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<Option<bool>> {
+/// What `path` is at `rev`.
+fn node_at_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<Node> {
     let dir = work_dir(path);
     let suffix = rev_suffix(rev)?;
     let folder = if is_depot_path(path) {
@@ -488,33 +672,28 @@ fn node_at_rev(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<Option<boo
             suffix
         )
     };
-    if !files(&dir, &folder, cancel)?.is_empty() {
-        return Ok(Some(true));
+    let listed = files(&dir, &folder, cancel)?;
+    if !listed.is_empty() {
+        return Ok(Node::Folder(listed));
     }
     let file = if is_depot_path(path) {
         format!("{}{}", depot_spec(path, false), suffix)
     } else {
         format!("{}{}", depot_of(path, false, cancel)?, suffix)
     };
-    if !files(&dir, &file, cancel)?.is_empty() {
-        Ok(Some(false))
-    } else {
-        Ok(None)
-    }
+    Ok(match files(&dir, &file, cancel)?.is_empty() {
+        true => Node::Nothing,
+        false => Node::File,
+    })
 }
 
-/// File or folder `path` (local in a workspace, or `//depot/…`) as it was at `rev`; `folder`
-/// says which (see [`is_folder`]).
-pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Result<Copy> {
-    let suffix = rev_suffix(rev)?;
-    let dir = work_dir(path);
-    let depot = is_depot_path(path);
-    let name = if depot {
+/// A temporary folder, and where in it the copy of `path` goes.
+fn place_for(path: &Path) -> Result<(tempfile::TempDir, PathBuf)> {
+    let name = if is_depot_path(path) {
         depot_name(path)
     } else {
-        path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
+        let name = path.file_name();
+        name.map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     };
     // One that cannot be a name here, such as `a*b` on Windows, must not lead elsewhere.
     let name = if safe_name(&name) {
@@ -526,132 +705,114 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
         .prefix("oxidemerge-p4-")
         .tempdir()?;
     let copy = temp.path().join(&name);
-    let printed = temp.path().join(".p4-print");
-    let mut skipped = Vec::new();
-    if !folder {
-        let file = if depot {
-            depot_spec(path, false)
-        } else {
-            depot_of(path, false, cancel)?
-        };
-        let Some((listed, file_rev)) = files(&dir, &format!("{file}{suffix}"), cancel)?
-            .into_iter()
-            .next()
-        else {
-            std::fs::write(&copy, b"")?;
-            return Ok(Copy {
-                temp,
-                copy,
-                missing: true,
-                skipped,
-                held: Default::default(),
-            });
-        };
-        print(
-            &dir,
-            &print_spec(&listed, &file_rev, &suffix),
-            &printed,
-            &copy,
-            cancel,
-        )?;
-        // A file compare shows a symlink as its target text, as Git's single-file save does.
-        as_file_text(&copy)?;
-        return Ok(Copy {
-            temp,
-            copy,
-            missing: false,
-            skipped,
-            held: Default::default(),
-        });
-    }
-    std::fs::create_dir_all(&copy)?;
-    let mut planned: Vec<(String, String, String)> = Vec::new();
-    // Those that cannot be written here: they are only read, to tell whether they are the same.
-    let mut unwritable: Vec<(String, String, String)> = Vec::new();
-    let mut held = std::collections::BTreeMap::new();
-    if depot {
-        let root = depot_spec(path, true);
-        let prefix = root.trim_end_matches("...").to_string();
-        let listed = files(&dir, &format!("{root}{suffix}"), cancel)?;
-        for (file, file_rev) in listed {
-            let Some(rel) = rel_under(&file, &prefix) else {
-                held.insert(unescape(&file), format!("#{file_rev}"));
-                continue;
-            };
-            let rel = unescape(&rel);
-            if !safe_name(&rel) {
-                unwritable.push((file, file_rev, rel));
-                continue;
-            }
-            planned.push((file, file_rev, rel));
-        }
+    Ok((temp, copy))
+}
+
+/// File `path` (local in a workspace, or `//depot/…`) as it was at `rev`.
+pub fn file_at(path: &Path, rev: &str, cancel: &AtomicBool) -> Result<Copy> {
+    let suffix = rev_suffix(rev)?;
+    let dir = work_dir(path);
+    let (temp, copy) = place_for(path)?;
+    let file = if is_depot_path(path) {
+        depot_spec(path, false)
     } else {
-        // Local syntax is limited to the client view. Depot syntax lists every file
-        // under the mapped depot path, including ones the view excludes, and misses
-        // files an overlay brings in from elsewhere.
-        let spec = format!(
-            "{}/...{}",
-            escape(&path.display().to_string().replace('\\', "/")),
-            suffix
-        );
-        let listed = files(&dir, &spec, cancel)?;
-        let depot_files: Vec<String> = listed.iter().map(|(file, _)| file.clone()).collect();
-        let mapped = where_locals(&dir, &depot_files, cancel)?;
-        for ((file, file_rev), (_, local)) in listed.into_iter().zip(mapped) {
-            let rel = local.and_then(|local| rel_under_path(&local, path));
-            let Some(rel) = rel else {
-                held.insert(unescape(&file), format!("#{file_rev}"));
-                continue;
-            };
-            if !safe_name(&rel) {
-                unwritable.push((file, file_rev, rel));
-                continue;
-            }
-            planned.push((file, file_rev, rel));
+        depot_of(path, false, cancel)?
+    };
+    let listed = files(&dir, &format!("{file}{suffix}"), cancel)?;
+    let missing = match listed.first() {
+        Some((file, number)) => {
+            let spec = print_spec(file, number, &suffix);
+            print(&dir, &spec, &temp.path().join(PRINTED), &copy, cancel)?;
+            // A file compare shows a symlink as its target text, as Git's single-file save does.
+            as_file_text(&copy)?;
+            false
         }
-    }
+        None => {
+            std::fs::write(&copy, b"")?;
+            true
+        }
+    };
+    Ok(Copy {
+        temp,
+        copy,
+        missing,
+        skipped: Vec::new(),
+        held: BTreeMap::new(),
+    })
+}
+
+/// What `p4` writes to, beside the copy.
+const PRINTED: &str = ".p4-print";
+
+/// Folder `path` with the files of a side, but for those of `same` that no link leads to.
+fn copy_of(
+    path: &Path,
+    (files, held): &Side,
+    same: &HashSet<&str>,
+    cancel: &AtomicBool,
+) -> Result<Copy> {
+    let dir = work_dir(path);
+    let (temp, copy) = place_for(path)?;
+    let mut held = held.clone();
+    std::fs::create_dir_all(&copy)?;
     let fold = super::folder::NameFold {
         case: super::fsutil::ignores_case(&copy),
         unicode: super::fsutil::ignores_normalization(&copy),
     };
+    let (writable, mut unwritable): (Vec<&Listed>, Vec<&Listed>) =
+        files.iter().partition(|one| safe_name(&one.rel));
+    let mut collided = HashSet::new();
     if fold.folds() {
-        let collided = folded_out(planned.iter().map(|p| p.2.as_str()), fold);
-        let mut keep = Vec::new();
-        for (i, item) in planned.into_iter().enumerate() {
-            if collided.contains(&i) {
-                unwritable.push(item);
-            } else {
-                keep.push(item);
-            }
-        }
-        planned = keep;
+        collided = folded_out(writable.iter().map(|one| one.rel.as_str()), fold);
     }
-    let (mut count, mut bytes) = (0u64, 0u64);
-    for (file, file_rev, rel) in planned {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            bail!("stopped");
+    // Those that cannot be written here are only read, to tell whether they are the same.
+    let mut left = Vec::new();
+    let mut now = Vec::new();
+    for (i, one) in writable.into_iter().enumerate() {
+        match (collided.contains(&i), same.contains(&one.rel[..])) {
+            (true, _) => unwritable.push(one),
+            (_, true) => left.push(one),
+            _ => now.push(one),
         }
-        let dest = copy.join(&rel);
-        // A depot symlink is printed as a real link. A later file under that name
-        // must not be written through it, or `p4 print -o` would land outside `copy`.
-        if super::git::through_link(&copy, &rel) {
-            unwritable.push((file, file_rev, rel));
-            continue;
+    }
+    let (count, bytes) = (AtomicU64::new(0), AtomicU64::new(0));
+    while !now.is_empty() {
+        let staged = |i: usize| temp.path().join(format!("{PRINTED}-{i}"));
+        at_once(now.len(), AT_ONCE, |i| {
+            let printed = temp.path().join(format!("{PRINTED}-{i}-now"));
+            print(&dir, &now[i].spec, &printed, &staged(i), cancel)?;
+            let count = 1 + count.fetch_add(1, Ordering::Relaxed);
+            let size = std::fs::symlink_metadata(staged(i)).map_or(0, |m| m.len());
+            let bytes = size + bytes.fetch_add(size, Ordering::Relaxed);
+            if count > MAX_FILES || bytes > MAX_BYTES {
+                bail!(
+                    "stopped after {} GB or {} files; export a smaller revision or folder",
+                    MAX_BYTES >> 30,
+                    MAX_FILES
+                );
+            }
+            Ok(())
+        })?;
+        // One after the other: a depot symlink is printed as a real link, and a later file under
+        // that name must not be written through it, or it would land outside `copy`.
+        for (i, one) in now.into_iter().enumerate() {
+            if git::through_link(&copy, &one.rel) {
+                std::fs::remove_file(staged(i))?;
+                unwritable.push(one);
+                continue;
+            }
+            let dest = copy.join(&one.rel);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::rename(staged(i), &dest).with_context(|| dest.display().to_string())?;
         }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        // The very revision listed, so a change submitted meanwhile is not mixed in.
-        let spec = print_spec(&file, &file_rev, &suffix);
-        print(&dir, &spec, &printed, &dest, cancel)?;
-        count += 1;
-        bytes += std::fs::symlink_metadata(&dest).map_or(0, |m| m.len());
-        if count > MAX_FILES || bytes > MAX_BYTES {
-            bail!(
-                "stopped after {} GB or {} files; export a smaller revision or folder",
-                MAX_BYTES >> 30,
-                MAX_FILES
-            );
+        // A compare follows a link to what it leads to, which may not have changed itself.
+        now = Vec::new();
+        if !left.is_empty() {
+            let missing = super::vcs::missing_targets(&copy);
+            let led = |one: &&Listed| missing.iter().any(|to| git::leads_through(to, &one.rel));
+            (now, left) = left.into_iter().partition(led);
         }
     }
     // A link crafted to point outside `copy` could otherwise be opened as if it were
@@ -660,22 +821,23 @@ pub fn copy_of(path: &Path, rev: &str, folder: bool, cancel: &AtomicBool) -> Res
         let target = target.to_string_lossy().into_owned();
         held.insert(git::with_slashes(&gone), target);
     }
-    for (file, file_rev, rel) in unwritable {
-        let spec = print_spec(&file, &file_rev, &suffix);
-        let content = match number_of(&dir, &spec, &printed, cancel) {
-            Ok(number) => number,
+    for one in unwritable
+        .into_iter()
+        .filter(|one| !same.contains(&one.rel[..]))
+    {
+        let content = match number_of(&dir, &one.spec, &temp.path().join(PRINTED), cancel) {
+            Ok(content) => content,
             Err(_) if cancel.load(Ordering::Relaxed) => bail!("stopped"),
             // One that the server does not give, such as one in an archive.
-            Err(_) => format!("#{file_rev}"),
+            Err(_) => format!("#{}", one.number),
         };
-        held.insert(rel, content);
+        held.insert(one.rel.clone(), content);
     }
-    skipped.extend(held.keys().cloned());
     Ok(Copy {
         temp,
         copy,
         missing: false,
-        skipped,
+        skipped: held.keys().cloned().collect(),
         held,
     })
 }
@@ -748,6 +910,8 @@ fn print(dir: &Path, spec: &str, printed: &Path, dest: &Path, cancel: &AtomicBoo
         .with_context(|| spec.to_string())?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
+    // Looked at often at first, as most files take a few milliseconds.
+    let mut pause = Duration::from_millis(1);
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -767,7 +931,8 @@ fn print(dir: &Path, spec: &str, printed: &Path, dest: &Path, cancel: &AtomicBoo
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(20));
     };
     let _ = stdout.join();
     let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
@@ -853,6 +1018,35 @@ mod tests {
             depot_spec(Path::new("//depot/proj/x%40y.txt"), false),
             "//depot/proj/x%40y.txt"
         );
+    }
+
+    /// Perforce names a file by the root in the client, which can be a link, and a link in the
+    /// workspace by the name of the link.
+    #[cfg(unix)]
+    #[test]
+    fn workspace_files_are_named_as_perforce_has_them() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let ws = d.path().join("ws");
+        std::fs::create_dir_all(ws.join("proj/x")).unwrap();
+        std::fs::write(ws.join("proj/x/a.txt"), "").unwrap();
+        symlink("../x", ws.join("proj/x/f")).unwrap();
+        symlink(&ws, d.path().join("by-way")).unwrap();
+        for root in [&ws, &d.path().join("by-way")] {
+            let mut within = Within::new(&ws.join("proj"));
+            let mut rel = |name: &str| within.rel(&root.join(name));
+            assert_eq!(rel("proj/x/a.txt").as_deref(), Some("x/a.txt"));
+            assert_eq!(rel("proj/x/f").as_deref(), Some("x/f"));
+            // Not in the workspace now.
+            assert_eq!(rel("proj/gone/b.txt").as_deref(), Some("gone/b.txt"));
+            assert_eq!(rel("other/a.txt"), None);
+            assert_eq!(rel("proj"), None);
+            assert_eq!(rel("project/a.txt"), None);
+        }
+        // One that was never synced.
+        let mut within = Within::new(&ws.join("new/in"));
+        let file = d.path().join("by-way/new/in/a.txt");
+        assert_eq!(within.rel(&file).as_deref(), Some("a.txt"));
     }
 
     #[test]

@@ -2222,10 +2222,13 @@ OxideMerge exits.
   names. With Git, the parent side of a root commit is empty.
 * `--merge-base` (Git) compares the common ancestor of the two revisions with `--rev-right`.
 * `--revision-scope changed` keeps only the files that differ and says how many unchanged files
-  it left out; the default, `full`, keeps every file of both revisions. For a folder at two Git
-  commits, only the changed files are copied; with `INDEX` or `WORKTREE`, and with Subversion,
-  Mercurial and Perforce, both revisions are copied and the files the same on both sides are then
-  taken out. Submodules, Mercurial subrepositories, links that lead out of the folder, and names that cannot
+  it left out; the default, `full`, keeps every file of both revisions. Of a folder, only the changed
+  files are read from the repository or server, which says which those are. Both revisions are copied
+  whole, and the files the same on both sides then taken out, with `INDEX` or `WORKTREE`; with Subversion
+  and Mercurial when this system takes two names for the same one, such as `a.txt` and `A.txt`; and with
+  Subversion when the folder has externals, when more than 200 files changed, or when one side is `BASE`
+  and the working copy has switched folders or copies that are not committed yet. The result is the same,
+  but takes longer. Submodules, Mercurial subrepositories, links that lead out of the folder, and names that cannot
   be written on this system, or not beside another name that differs only in case, are listed and left out
   of both sides. OxideMerge also says which of them are known not to
   be the same in the two revisions, such as a submodule at another commit, or a link that leads elsewhere in

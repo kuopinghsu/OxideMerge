@@ -2974,7 +2974,8 @@ pub fn card(ui: &Ui) -> egui::Frame {
         .inner_margin(Margin::same(theme::space::XL))
 }
 
-/// Narrowest / widest / default width of a side drawer, matching the push panel range.
+/// Narrowest / widest / default width of a side drawer, matching the push panel range. One whose
+/// tabs need more than the widest is as wide as they are.
 pub const DRAWER_MIN: f32 = 280.0;
 pub const DRAWER_MAX: f32 = 720.0;
 pub const DRAWER_DEFAULT: f32 = 360.0;
@@ -3019,18 +3020,21 @@ pub fn drawer<T: PartialEq + Copy>(
         .stroke(Stroke::new(1.0_f32, p.border))
         .inner_margin(Margin::symmetric(theme::space::LG, theme::space::CONTROL));
     let room = ui.available_width();
-    // The tabs are not cut, whatever the language and the font make of them.
-    let picker = segmented_width(ui, tabs) + frame.total_margin().sum().x;
-    let least = picker.clamp(DRAWER_MIN, DRAWER_MAX);
+    // The tabs are not cut, whatever the language and the font make of them. If they were wider
+    // than the panel, egui would put the edge that is dragged on top of what is in it. It also
+    // draws a line beside the frame.
+    let line = ui.visuals().widgets.noninteractive.bg_stroke.width.round();
+    let picker = segmented_width(ui, tabs) + frame.total_margin().sum().x + line;
+    let least = picker.max(DRAWER_MIN);
     if drawer_overlays(room, least) {
         return drawer_overlay(ui, id, panel_id, frame, least, tab, tabs, add);
     }
     // However wide it was made in a wider window, the comparison keeps its room.
-    let most = (room - crate::ui::tabs::MIN_COMPARE_WIDTH).clamp(least, DRAWER_MAX);
+    let most = (room - crate::ui::tabs::MIN_COMPARE_WIDTH).min(DRAWER_MAX);
     egui::Panel::right(panel_id)
         .resizable(true)
         .default_size(DRAWER_DEFAULT)
-        .size_range(least..=most)
+        .size_range(least..=most.max(least))
         .frame(frame)
         .show(ui, |ui| {
             drawer_body(ui, id, tab, tabs, add);
@@ -3094,7 +3098,7 @@ fn drawer_overlay<T: PartialEq + Copy>(
         .map(|s| s.size().x)
         .unwrap_or(DRAWER_DEFAULT);
     let width = stored
-        .clamp(least, DRAWER_MAX)
+        .clamp(least, DRAWER_MAX.max(least))
         .min(full.width().max(1.0) * 0.92);
     // Dim the comparison; a click here closes the overlay drawer. The drawer Area sits on
     // a higher layer, so clicks on it do not reach this dim.

@@ -22,8 +22,12 @@ use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-mod changed;
+pub(super) mod between;
+pub(super) mod changed;
 mod svn_place;
+
+pub(super) use between::{both, copies as changed_between};
+pub(super) use changed::missing_targets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Vcs {

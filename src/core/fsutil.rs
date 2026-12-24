@@ -700,6 +700,31 @@ pub fn backup_on() -> bool {
     BACKUP.load(Ordering::Relaxed)
 }
 
+/// A journal file this program holds the lock of, let go of when it is dropped. Closing the
+/// file alone is not enough: a program being started at that moment holds a copy of every
+/// open file until it runs, and with it the lock, so a window listing the journals then would
+/// find this one in use. Letting the lock go explicitly frees it for those copies too.
+pub(crate) struct Locked(pub(crate) std::fs::File);
+
+impl std::ops::Deref for Locked {
+    type Target = std::fs::File;
+    fn deref(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Locked {
+    fn deref_mut(&mut self) -> &mut std::fs::File {
+        &mut self.0
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// `bytes` in lowercase hexadecimal, as digests are written.
 pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;

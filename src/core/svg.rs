@@ -333,6 +333,7 @@ mod tests {
             weight: fontdb::Weight::BOLD,
             ..Default::default()
         });
+        let weight = fonts.face(base.unwrap()).unwrap().weight.0;
         let choose = fallback_selector();
         for c in ['力', '한', 'あ'] {
             // Computers without a font for the character have none to choose.
@@ -348,7 +349,9 @@ mod tests {
             assert_eq!(face.families[0].0, expected, "{c}");
             let name = |f: &&fontdb::FaceInfo| f.families[0].0 == expected;
             let heaviest = fonts.faces().filter(name).map(|f| f.weight.0).max();
-            assert!(face.weight.0 >= heaviest.unwrap().min(600), "{c}");
+            // The font of the text is bold only where such a face is installed.
+            let as_heavy = heaviest.unwrap().min(weight).min(600);
+            assert!(face.weight.0 >= as_heavy, "{c}");
         }
     }
 

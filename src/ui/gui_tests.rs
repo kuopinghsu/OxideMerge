@@ -15905,7 +15905,15 @@ fn side_panel_leaves_room(
                     found.push(format!("{view}: {:?} is cut off at {:?}", w.label, w.rect));
                 }
             }
-            if edge >= crate::ui::tabs::MIN_COMPARE_WIDTH {
+            // Only beside the comparison has it an edge to drag.
+            let dragged =
+                |w: &Widget| w.label == "Resize panel" && (w.rect.center().x - edge).abs() < 8.0;
+            if gui.widgets.iter().any(dragged) {
+                if edge < crate::ui::tabs::MIN_COMPARE_WIDTH {
+                    found.push(format!(
+                        "{view}: the comparison has {edge} beside the panel"
+                    ));
+                }
                 crowded_controls(&gui, &view, &mut found);
                 crowded_labels(&gui, &view, &mut found);
                 continue;
@@ -15945,6 +15953,48 @@ fn the_verification_panel_leaves_a_folder_merge_its_room_in_every_language() {
         "analysis.preview_merge",
         "analysis.not_run",
     );
+}
+
+/// With a font that makes the panel's tabs wider than the panel is otherwise allowed to be, it is
+/// as wide as they are: what is in it stays beside the edge that is dragged, and in the window.
+#[test]
+fn the_side_panel_is_as_wide_as_its_tabs_with_a_wide_font() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let files = ["left", "base", "right"].map(|side| format!("{side}/a.txt"));
+    write(d, &files.each_ref().map(|file| (file.as_str(), "x\n")));
+    let sides = ["left", "base", "right"].map(|side| d.join(side));
+    let mut cfg = largest_default_config("es");
+    cfg.ui_font.size *= 1.5;
+    let mut gui = Gui::with_config("wide_tabs", cfg, compare(&sides));
+    // Wide enough for the panel beside the comparison, and then only over it.
+    gui.screen = egui::vec2(1800.0, 1000.0);
+    gui.settle();
+    gui.click(tr("drawer.toggle"));
+    let tabs = [
+        "workspace.title",
+        "analysis.merge_verification",
+        "baseline.title",
+    ]
+    .map(tr);
+    gui.click(tabs[1]);
+    gui.frames(4);
+    let across = |gui: &Gui| tabs.map(|tab| gui.widget(tab).rect);
+    let [first, _, last] = across(&gui);
+    let wide = last.right() - first.left();
+    assert!(wide > widgets::DRAWER_MAX, "the tabs take {wide}");
+    let edge = gui.widget("Resize panel").rect;
+    assert!(edge.right() < first.left(), "{edge:?} is on {first:?}");
+    assert!(last.right() < 1800.0, "{last:?} is cut off");
+
+    gui.screen.x = 1280.0;
+    gui.frames(4);
+    let [first, _, last] = across(&gui);
+    assert!(
+        first.left() > 0.0 && last.right() < 1280.0,
+        "{first:?} {last:?}"
+    );
+    i18n::set_language("en");
 }
 
 #[test]

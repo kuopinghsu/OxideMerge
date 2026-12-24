@@ -24,7 +24,7 @@ const IGNORED: &str = "oxidemerge-ignored-files.txt";
 /// There once a compare used that list: the next one has to ask again what changed.
 const USED: &str = "oxidemerge-changed-files-used";
 /// Above this many files, the whole revision takes Subversion less time than each on its own.
-const MANY_SVN_FILES: usize = 200;
+pub(super) const MANY_SVN_FILES: usize = 200;
 
 /// Folder `path` as [`export_folder`] copies it, but with only the files that are not as they are
 /// in the working copy.
@@ -143,7 +143,7 @@ fn move_into(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// The links in folder `copy` that lead to a place in it where nothing is: those places.
-fn missing_targets(copy: &Path) -> Vec<String> {
+pub(in crate::core) fn missing_targets(copy: &Path) -> Vec<String> {
     let links = walkdir::WalkDir::new(copy).into_iter().flatten();
     let links = links.filter(|entry| entry.path_is_symlink());
     let mut missing: Vec<String> = links
@@ -156,7 +156,7 @@ fn missing_targets(copy: &Path) -> Vec<String> {
 
 /// Refuses names of which some are the same to the file system of the temporary folder `temp`:
 /// which one of them is in the working copy takes more than its status to tell.
-fn ensure_apart<'a>(temp: &Path, names: impl Iterator<Item = &'a str>) -> Result<()> {
+pub(super) fn ensure_apart<'a>(temp: &Path, names: impl Iterator<Item = &'a str>) -> Result<()> {
     anyhow::ensure!(
         !git::fold_together(temp, names),
         "names that differ in case only"
@@ -166,17 +166,19 @@ fn ensure_apart<'a>(temp: &Path, names: impl Iterator<Item = &'a str>) -> Result
 
 /// What `svn status --xml` says of one path.
 #[derive(Debug, Default, PartialEq)]
-struct SvnStatus {
-    path: String,
-    item: String,
-    props: String,
-    copied: bool,
+pub(super) struct SvnStatus {
+    pub path: String,
+    pub item: String,
+    pub props: String,
+    pub copied: bool,
     conflicted: bool,
+    /// From another place in the repository than the folder it is in.
+    pub switched: bool,
 }
 
 /// The entries of `svn status --xml`, or the paths of `svn diff --summarize --xml`, whose `kind` is
 /// in the place of the properties when it is a folder.
-fn parse_svn_changes(xml: &str) -> Result<Vec<SvnStatus>> {
+pub(super) fn parse_svn_changes(xml: &str) -> Result<Vec<SvnStatus>> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml.trim_start_matches('\u{feff}'));
     reader.config_mut().expand_empty_elements = true;
@@ -197,6 +199,7 @@ fn parse_svn_changes(xml: &str) -> Result<Vec<SvnStatus>> {
                         last.props = attr("props");
                         last.copied = attr("copied") == "true";
                         last.conflicted = attr("tree-conflicted") == "true";
+                        last.switched = attr("switched") == "true";
                     }
                     "path" => {
                         in_path = true;
@@ -232,7 +235,7 @@ fn parse_svn_changes(xml: &str) -> Result<Vec<SvnStatus>> {
 }
 
 /// `url` with its `%` escapes read.
-fn decode_url_path(url: &str) -> Result<String> {
+pub(super) fn decode_url_path(url: &str) -> Result<String> {
     let mut bytes = Vec::with_capacity(url.len());
     let mut rest = url.as_bytes();
     while let Some((&b, after)) = rest.split_first() {
@@ -245,7 +248,8 @@ fn decode_url_path(url: &str) -> Result<String> {
 }
 
 /// Where Subversion reads the files of the revision from.
-enum SvnFrom {
+#[derive(Debug, PartialEq)]
+pub(super) enum SvnFrom {
     /// The working copy, which has `BASE`.
     Base,
     /// A folder of the repository, at a revision.
@@ -429,44 +433,52 @@ fn svn_copy(
     })
 }
 
-fn svn(
+/// Where `rev` of the folder at `path`, which is `cwd`, is read from, and whether it names a place
+/// in the repository rather than a revision of the folder.
+pub(super) fn svn_from(
     path: &Path,
+    cwd: &Path,
     rev: &str,
     cancel: &AtomicBool,
-) -> Result<(tempfile::TempDir, PathBuf, Changed)> {
-    let place = svn_place::find(path, rev, cancel)?;
-    let cwd = git::canonical_path(path)?;
-    let is_place = place.is_some();
-    let (rev, from) = match place {
-        Some(place) => {
-            let (url, at) = place.parts();
-            (at.clone(), SvnFrom::Url(url, at))
-        }
-        None => {
-            let rev = svn_rev(rev)?;
-            let from = if rev == "BASE" {
-                SvnFrom::Base
-            } else {
-                let of_folder = |item: &str| {
-                    let info = ["info", "--show-item", item, "-r", &rev, "--", ".@"];
-                    let told = super::svn(&cwd, &info, cancel)?;
-                    anyhow::Ok(tool_text(&told).trim().to_owned())
-                };
-                let url = encode_at_in_path(&of_folder("url")?);
-                SvnFrom::Url(url, of_folder("revision")?)
-            };
-            (rev, from)
-        }
-    };
-    let SvnChanges { changed, there } = svn_changes(&cwd, &rev, &from, is_place, cancel)?;
-    if there.len() > MANY_SVN_FILES {
-        let spec = match (&from, is_place) {
-            (SvnFrom::Url(url, at), true) => format!("{url}@{at}"),
-            _ => rev,
-        };
-        let (temp, copy) = svn_export(path, &spec, cancel)?;
-        return Ok((temp, copy, changed));
+) -> Result<(SvnFrom, bool)> {
+    if let Some(place) = svn_place::find(path, rev, cancel)? {
+        let (url, at) = place.parts();
+        return Ok((SvnFrom::Url(url, at), true));
     }
+    let rev = svn_rev(rev)?;
+    if rev == "BASE" {
+        return Ok((SvnFrom::Base, false));
+    }
+    let of_folder = |item: &str| {
+        let info = |at: &str| {
+            let info = ["info", "--show-item", item, "-r", &rev, "--", at];
+            super::svn(cwd, &info, cancel)
+        };
+        let told = match info(".@") {
+            // Another folder that had this name then, as a whole export finds it.
+            Err(e) if super::says(&e, SVN_NOT_THERE) => info(&format!(".@{rev}")),
+            told => told,
+        };
+        anyhow::Ok(tool_text(&told?).trim().to_owned())
+    };
+    let (url, at) = std::thread::scope(|s| {
+        let at = s.spawn(|| match is_svn_number(&rev) {
+            true => Ok(rev.clone()),
+            false => of_folder("revision"),
+        });
+        (of_folder("url"), at.join().expect("svn is only read"))
+    });
+    Ok((SvnFrom::Url(encode_at_in_path(&url?), at?), false))
+}
+
+/// A copy of the folder `cwd` with only `there`, files or folders of `from`, and what links among
+/// them lead to.
+pub(super) fn svn_some(
+    cwd: &Path,
+    from: &SvnFrom,
+    there: &[String],
+    cancel: &AtomicBool,
+) -> Result<(tempfile::TempDir, PathBuf)> {
     let temp = tempfile::Builder::new()
         .prefix("oxidemerge-svn-")
         .tempdir()?;
@@ -475,7 +487,7 @@ fn svn(
         None => "files".into(),
     });
     std::fs::create_dir_all(&copy)?;
-    svn_copy(&cwd, &from, (&there, false), (temp.path(), &copy), cancel)?;
+    svn_copy(cwd, from, (there, false), (temp.path(), &copy), cancel)?;
     // A compare follows a link to what it leads to, which may not have changed itself.
     let mut tried = HashSet::new();
     loop {
@@ -486,11 +498,35 @@ fn svn(
         if more.is_empty() {
             break;
         }
-        svn_copy(&cwd, &from, (&more, true), (temp.path(), &copy), cancel)?;
+        svn_copy(cwd, from, (&more, true), (temp.path(), &copy), cancel)?;
     }
     let gone = archive::remove_links_outside(&copy)?;
     note_links(temp.path(), &gone, "", Vec::new())?;
     bound_exported_folder(&copy)?;
+    Ok((temp, copy))
+}
+
+fn svn(
+    path: &Path,
+    rev: &str,
+    cancel: &AtomicBool,
+) -> Result<(tempfile::TempDir, PathBuf, Changed)> {
+    let cwd = git::canonical_path(path)?;
+    let (from, is_place) = svn_from(path, &cwd, rev, cancel)?;
+    let rev = match &from {
+        SvnFrom::Url(_, at) if is_place => at.clone(),
+        _ => svn_rev(rev)?,
+    };
+    let SvnChanges { changed, there } = svn_changes(&cwd, &rev, &from, is_place, cancel)?;
+    let (temp, copy) = if there.len() > MANY_SVN_FILES {
+        let spec = match &from {
+            SvnFrom::Url(url, at) if is_place => format!("{url}@{at}"),
+            _ => rev,
+        };
+        svn_export(path, &spec, cancel)?
+    } else {
+        svn_some(&cwd, &from, &there, cancel)?
+    };
     Ok((temp, copy, changed))
 }
 
@@ -501,26 +537,13 @@ fn hg(
 ) -> Result<(tempfile::TempDir, PathBuf, Changed)> {
     let rev = hg_rev(rev)?;
     let (root, rel) = hg_locate(path, Repo::Trusted)?;
-    let pattern = format!("path:{rel}");
+    let folder = (root.as_path(), rel.as_str());
     let within = |name: &str| git::within_folder(&rel, name);
-    // Which subrepositories there are, which are not in an archive.
-    let subrepos = ".hgsubstate";
-    let list = |args: &[&str], more: &[&str]| {
-        let mut args = args.to_vec();
-        if !rel.is_empty() {
-            args.extend(["--", &pattern]);
-            args.extend(more);
-        }
-        let out = git::run_cancellable(hg_command(&root, &args, Repo::Trusted), cancel);
-        out.map(|out| tool_text(&out))
-    };
     // Mercurial starts slowly, so all at once.
     let (status, removed, files) = std::thread::scope(|s| {
-        let args = ["files", &rev, "--template", "{path}\\0"];
-        let files = s.spawn(move || list(&args, &["path:.hgsubstate"]));
-        let names = ["-n", "--template", "{path}\\0"];
-        let removed = s.spawn(move || list(&[&["status", "-r"], &names[..]].concat(), &[]));
-        let status = list(&[&["status", &rev, "-mardui"], &names[..]].concat(), &[]);
+        let files = s.spawn(|| hg_files(folder, &rev, cancel));
+        let removed = s.spawn(|| hg_list(folder, &["status", "-r", "-n"], &[], cancel));
+        let status = hg_list(folder, &["status", &rev, "-mardui", "-n"], &[], cancel);
         let read = "Mercurial is only read";
         (
             status,
@@ -528,77 +551,123 @@ fn hg(
             files.join().expect(read),
         )
     });
-    let files = match files {
-        Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
-        // The folder is new.
-        Err(e) if e.to_string().contains("no such file") => String::new(),
-        files => files?,
-    };
-    let mut files: Vec<&str> = files.split('\0').filter(|name| !name.is_empty()).collect();
-    let has_subrepos = files.contains(&subrepos);
-    files.retain(|name| within(name).is_some());
-    let (status, removed) = (status?, removed?);
-    let mut status: BTreeSet<&str> = status.split('\0').collect();
+    let (files, has_subrepos) = files?;
+    let mut status: BTreeSet<String> = status?.into_iter().collect();
     // Of a file that it was told to forget, and that `rev` does not have, it says nothing.
-    let there = |name: &&str| git::entry_present(&root.join(name));
-    status.extend(removed.split('\0').filter(there));
+    let removed = removed?.into_iter();
+    status.extend(removed.filter(|name| git::entry_present(&root.join(name))));
     status.retain(|name| within(name).is_some());
 
-    let temp = tempfile::Builder::new()
-        .prefix("oxidemerge-hg-")
-        .tempdir()?;
-    ensure_apart(temp.path(), status.iter().chain(&files).copied())?;
-    let (there, same): (Vec<&str>, Vec<&str>) =
-        files.iter().partition(|name| status.contains(*name));
-    let mut there: Vec<String> = there.into_iter().map(str::to_owned).collect();
+    let all = status.iter().chain(&files).map(String::as_str);
+    ensure_apart(&std::env::temp_dir(), all)?;
+    let (there, same): (Vec<String>, Vec<String>) =
+        (files.iter().cloned()).partition(|name| status.contains(name));
     let changed = Changed {
         paths: status.iter().filter_map(|name| within(name)).collect(),
         unchanged: same.iter().filter_map(|name| within(name)).collect(),
     };
+    let (temp, copy) = hg_some((&root, &rel), &rev, (&files, has_subrepos), there, cancel)?;
+    Ok((temp, copy, changed))
+}
 
+/// Which subrepositories there are, which are not in an archive.
+const HG_SUBREPOS: &str = ".hgsubstate";
+
+/// What `hg` prints, separated by NUL, of folder `rel` of the repository at `root`, and of the files
+/// `more`, for `args`.
+pub(super) fn hg_list(
+    (root, rel): (&Path, &str),
+    args: &[&str],
+    more: &[&str],
+    cancel: &AtomicBool,
+) -> Result<Vec<String>> {
+    let pattern = format!("path:{rel}");
+    let mut args = [args, &["--template", "{path}\\0"]].concat();
+    if !rel.is_empty() {
+        args.extend(["--", &pattern]);
+        args.extend(more);
+    }
+    let out = git::run_cancellable(hg_command(root, &args, Repo::Trusted), cancel)?;
+    let names = tool_text(&out);
+    let names = names.split('\0').filter(|name| !name.is_empty());
+    Ok(names.map(str::to_owned).collect())
+}
+
+/// The files in folder `rel` of `rev`, relative to the repository at `root`, and whether it has
+/// subrepositories.
+pub(super) fn hg_files(
+    (root, rel): (&Path, &str),
+    rev: &str,
+    cancel: &AtomicBool,
+) -> Result<(Vec<String>, bool)> {
+    let state = format!("path:{HG_SUBREPOS}");
+    let mut files = match hg_list((root, rel), &["files", rev], &[&state], cancel) {
+        // The folder is new.
+        Err(e) if !cancel.load(Ordering::Relaxed) && e.to_string().contains("no such file") => {
+            Vec::new()
+        }
+        files => files?,
+    };
+    let has_subrepos = files.iter().any(|name| name == HG_SUBREPOS);
+    files.retain(|name| git::within_folder(rel, name).is_some());
+    Ok((files, has_subrepos))
+}
+
+/// A copy of folder `rel` with only `there`, some of the `files` that it has in `rev`, and what links
+/// among them lead to.
+pub(super) fn hg_some(
+    (root, rel): (&Path, &str),
+    rev: &str,
+    (files, has_subrepos): (&[String], bool),
+    mut there: Vec<String>,
+    cancel: &AtomicBool,
+) -> Result<(tempfile::TempDir, PathBuf)> {
+    let temp = tempfile::Builder::new()
+        .prefix("oxidemerge-hg-")
+        .tempdir()?;
     let dest = temp.path().join("files");
-    let copy = dest.join(&rel);
-    if has_subrepos && !there.iter().any(|name| name == subrepos) {
-        there.push(subrepos.into());
+    let copy = dest.join(rel);
+    if has_subrepos && !there.iter().any(|name| name == HG_SUBREPOS) {
+        there.push(HG_SUBREPOS.into());
     }
     if !there.is_empty() {
-        hg_archive(&root, &rev, (&rel, &there, false), &dest, cancel)?;
+        hg_archive(root, rev, (rel, &there, false), &dest, cancel)?;
     }
     std::fs::create_dir_all(&copy)?;
     // A compare follows a link to what it leads to, which may not have changed itself.
     let mut had: HashSet<String> = there.into_iter().collect();
     loop {
         let missing = missing_targets(&copy);
-        let led = |name: &&&str| {
-            let inner = within(name);
-            let inner = inner.as_deref().filter(|_| !had.contains(**name));
+        let led = |name: &&String| {
+            let inner = git::within_folder(rel, name);
+            let inner = inner.as_deref().filter(|_| !had.contains(*name));
             inner.is_some_and(|inner| missing.iter().any(|to| git::leads_through(to, inner)))
         };
-        let more: Vec<String> = files.iter().filter(led).map(|n| (*n).to_owned()).collect();
+        let more: Vec<String> = files.iter().filter(led).cloned().collect();
         if more.is_empty() {
             break;
         }
         let some = temp.path().join("some");
-        hg_archive(&root, &rev, (&rel, &more, false), &some, cancel)?;
+        hg_archive(root, rev, (rel, &more, false), &some, cancel)?;
         move_into(&some, &dest)?;
         let _ = std::fs::remove_dir_all(&some);
         had.extend(more);
     }
     let gone = archive::remove_links_outside(&dest)?;
-    note_links(temp.path(), &gone, &rel, hg_subrepos(&dest, &rel))?;
+    note_links(temp.path(), &gone, rel, hg_subrepos(&dest, rel))?;
     bound_exported_folder(&dest)?;
-    Ok((temp, copy, changed))
+    Ok((temp, copy))
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::core) mod tests {
     use super::*;
     use crate::core::folder::{CmpStatus, FolderOptions, Progress, Scanner};
     use std::collections::BTreeMap;
     use std::process::Command;
 
     /// Runs `program` in `dir`; whether it could be, and it worked.
-    fn ran(dir: &Path, program: &str, args: &[&str]) -> Option<bool> {
+    pub(in crate::core::vcs) fn ran(dir: &Path, program: &str, args: &[&str]) -> Option<bool> {
         let mut cmd = Command::new(program);
         cmd.args(args).current_dir(dir).env("HGRCPATH", "");
         for who in ["AUTHOR", "COMMITTER"] {
@@ -609,7 +678,7 @@ mod tests {
     }
 
     /// An empty working copy of `vcs` in the folder `dir`; none where that is not installed.
-    fn working_copy(vcs: Vcs, dir: &Path) -> Option<PathBuf> {
+    pub(in crate::core::vcs) fn working_copy(vcs: Vcs, dir: &Path) -> Option<PathBuf> {
         let wc = dir.join("wc");
         let program = match vcs {
             Vcs::Git => "git",
@@ -620,12 +689,16 @@ mod tests {
         let made = ran(&wc, program, &["init", "-q"]);
         if made.is_none() {
             eprintln!("{program} is not installed; skipped");
+        } else if vcs == Vcs::Git {
+            // The tests compare what is copied out, which gets the line endings a `core.autocrlf`
+            // of the machine's own settings gives a checkout.
+            ran(&wc, program, &["config", "core.autocrlf", "false"]);
         }
         made.map(|_| wc)
     }
 
     /// Makes the working copy `wc` as it is a new revision.
-    fn commit(vcs: Vcs, wc: &Path) {
+    pub(in crate::core::vcs) fn commit(vcs: Vcs, wc: &Path) {
         match vcs {
             Vcs::Git => {
                 assert_eq!(ran(wc, "git", &["add", "-A"]), Some(true));
@@ -645,20 +718,19 @@ mod tests {
             }
             Vcs::Subversion => {
                 let never = AtomicBool::new(false);
+                // In UTF-8, whatever the locale of the tests: else it takes no `é.txt`.
+                let svn = |args: &[&str]| super::super::svn(wc, args, &never);
                 // What is gone, or is a folder where a file was, or the other way around.
-                let xml = super::super::svn(wc, &["status", "--xml"], &never).unwrap();
+                let xml = svn(&["status", "--xml"]).unwrap();
                 for one in parse_svn_changes(&tool_text(&xml)).unwrap() {
                     if matches!(&one.item[..], "missing" | "obstructed") {
                         let args = ["delete", "-q", "--force", "--keep-local", "--"];
                         let name = format!("{}@", one.path);
-                        ran(wc, "svn", &[&args[..], &[&name]].concat());
+                        let _ = svn(&[&args[..], &[&name]].concat());
                     }
                 }
-                ran(wc, "svn", &["add", "-q", "--force", "."]);
-                assert_eq!(
-                    ran(wc, "svn", &["commit", "-q", "-m", "message"]),
-                    Some(true)
-                );
+                let _ = svn(&["add", "-q", "--force", "."]);
+                svn(&["commit", "-q", "-m", "message"]).unwrap();
                 assert_eq!(ran(wc, "svn", &["update", "-q"]), Some(true));
             }
         }
@@ -686,7 +758,7 @@ mod tests {
     }
 
     /// The files and links in folder `dir`.
-    fn files_in(dir: &Path) -> Vec<String> {
+    pub(in crate::core) fn files_in(dir: &Path) -> Vec<String> {
         let all = walkdir::WalkDir::new(dir).into_iter().flatten();
         let files = all.filter(|entry| !entry.file_type().is_dir());
         let mut names: Vec<String> = files
@@ -848,10 +920,10 @@ mod tests {
     }
 
     /// xorshift64*: the same changes on every run and platform.
-    struct Rng(u64);
+    pub(in crate::core) struct Rng(pub u64);
 
     impl Rng {
-        fn below(&mut self, n: usize) -> usize {
+        pub fn below(&mut self, n: usize) -> usize {
             self.0 ^= self.0 >> 12;
             self.0 ^= self.0 << 25;
             self.0 ^= self.0 >> 27;
@@ -861,7 +933,7 @@ mod tests {
 
     /// Changes something in the working copy `wc`, or with `tell` what its version control system
     /// knows of it.
-    fn change(rng: &mut Rng, vcs: Vcs, wc: &Path, tell: bool) {
+    pub(in crate::core) fn change(rng: &mut Rng, vcs: Vcs, wc: &Path, tell: bool) {
         const NAMES: [&str; 12] = [
             "a.txt",
             "b b.txt",
