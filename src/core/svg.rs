@@ -298,9 +298,10 @@ mod tests {
         }
         // With no font installed, the one that comes with the program is used.
         let mut alone = system_fonts::for_drawings();
-        let others: Vec<_> = alone.faces().map(|f| f.id).collect();
-        let (_own, others) = others.split_last().unwrap();
-        others.iter().for_each(|id| alone.remove_face(*id));
+        let installed = |f: &&fontdb::FaceInfo| !matches!(f.source, fontdb::Source::Binary(_));
+        let others: Vec<_> = alone.faces().filter(installed).map(|f| f.id).collect();
+        others.into_iter().for_each(|id| alone.remove_face(id));
+        assert_eq!(alone.len(), 1);
         let options = usvg::Options {
             fontdb: Arc::new(alone),
             font_resolver: usvg::FontResolver {
