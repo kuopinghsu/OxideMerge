@@ -102,7 +102,7 @@ impl Progress {
         };
         let total = self.total.load(Ordering::Relaxed);
         let done = self.done.load(Ordering::Relaxed).min(total);
-        (phase, (total > 0).then(|| done as f32 / total as f32))
+        (phase, (total > 0).then_some(done as f32 / total as f32))
     }
 }
 
