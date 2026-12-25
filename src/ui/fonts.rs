@@ -1046,7 +1046,8 @@ fn load_document_fonts(lang: &str, families: &Families) -> crate::core::pdf_repo
         sans: chain(
             sans.map(|(_, f)| f),
             &rest,
-            builtin(&["Ubuntu-Light", "NotoEmoji-Regular"]),
+            // The code font last: it has the arrows, which the others lack.
+            builtin(&["Ubuntu-Light", "NotoEmoji-Regular", "Hack"]),
         ),
     }
 }
@@ -1456,6 +1457,29 @@ mod tests {
                 .filter(|g| g.index == f.index && (*g.data).as_ref() == (*f.data).as_ref())
                 .count();
             assert_eq!(same_bytes, 1, "a font file is embedded twice");
+        }
+    }
+
+    /// Where no font is installed, the built-in ones draw the arrows and other signs that
+    /// reports write themselves, in the text as well as in the code.
+    #[test]
+    fn built_in_fonts_draw_the_signs_of_reports() {
+        let built_in = FontDefinitions::default();
+        let is_built_in = |f: &&crate::core::pdf_report::FontFile| {
+            let bytes = (*f.data).as_ref();
+            let mut own = built_in.font_data.values();
+            own.any(|d| (*d.font).as_ref() == bytes)
+        };
+        let fonts = document_fonts("en");
+        for (list, name) in [(&fonts.mono, "code"), (&fonts.sans, "text")] {
+            for c in "→↔•…–—·×≠‱″".chars() {
+                let mut own = list.iter().filter(is_built_in);
+                let drawn = own.any(|f| {
+                    let face = ttf_parser::Face::parse((*f.data).as_ref(), f.index);
+                    face.is_ok_and(|face| face.glyph_index(c).is_some())
+                });
+                assert!(drawn, "{c} in the {name}");
+            }
         }
     }
 

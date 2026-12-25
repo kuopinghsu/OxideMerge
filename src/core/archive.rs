@@ -904,6 +904,18 @@ fn sevenz_password(password: Option<&Secret>) -> sevenz_rust2::Password {
     password.map_or_else(sevenz_rust2::Password::empty, |p| p.as_str().into())
 }
 
+/// Whether `e` says that data does not decompress or check out, rather than that a file could
+/// not be read or written. The decompressors tell the first in three ways: corrupt data is
+/// `InvalidInput` to most of them, which is also what the system calls an invalid argument.
+fn does_not_decode(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind as K;
+    e.raw_os_error().is_none()
+        && matches!(
+            e.kind(),
+            K::InvalidData | K::InvalidInput | K::UnexpectedEof
+        )
+}
+
 /// The error for a 7z archive that could not be read: [`NeedsPassword`] when a password was
 /// missing or, judging by encrypted data that would not decode, wrong.
 fn sevenz_error(path: &Path, password: Option<&Secret>, e: sevenz_rust2::Error) -> anyhow::Error {
@@ -915,14 +927,7 @@ fn sevenz_error(path: &Path, password: Option<&Secret>, e: sevenz_rust2::Error) 
         E::FileOpen(..) | E::MaxMemLimited { .. } => anyhow::anyhow!("{}: {e}", path.display()),
         // A failure to write, or to read the archive file, says nothing of the password: only
         // data that does not decode does.
-        E::Io(ref io, _)
-            if !matches!(
-                io.kind(),
-                std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
-            ) =>
-        {
-            anyhow::anyhow!("{}: {e}", path.display())
-        }
+        E::Io(ref io, _) if !does_not_decode(io) => anyhow::anyhow!("{}: {e}", path.display()),
         _ if password.is_some() && sevenz_encrypted(path) => needs_password(path, password),
         e => anyhow::anyhow!("{}: {e}", path.display()),
     }
@@ -1096,8 +1101,8 @@ fn zip_entry<'a, R: Read + Seek>(
 }
 
 /// The error for reading an entry of the zip at `path` that failed: for one with the old zip
-/// encryption (`classic`), data that does not check out means the password was wrong (a
-/// wrong one passes its first check one time in 256). AES checks the password before any data
+/// encryption (`classic`), data that does not decode means the password was wrong (a wrong
+/// one passes its first check one time in 256). AES checks the password before any data
 /// is read, so data failing there is damaged, not opened with the wrong password.
 fn zip_read_error(
     path: &Path,
@@ -1105,7 +1110,7 @@ fn zip_read_error(
     classic: bool,
     e: std::io::Error,
 ) -> anyhow::Error {
-    if classic && e.kind() == std::io::ErrorKind::InvalidData {
+    if classic && does_not_decode(&e) {
         needs_password(path, password)
     } else {
         e.into()
@@ -3007,6 +3012,37 @@ mod tests {
         }
     }
 
+    /// A wrong password that the old zip encryption takes for the right one, as one in 256 is,
+    /// is told to be wrong too, however the data that comes out fails: it is no deflate
+    /// stream, it ends too early or it has another checksum.
+    #[test]
+    fn a_wrong_password_the_old_zip_encryption_lets_pass_is_asked_for_again() {
+        use zip::write::SimpleFileOptions;
+        let work = tempfile::tempdir().unwrap();
+        let path = work.path().join("secret.zip");
+        let secret: Secret = Arc::new(Zeroizing::new("open sesame".to_string()));
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let o = SimpleFileOptions::default();
+        let o = locked(o, Some(ZipLock::Classic), Some(&secret)).unwrap();
+        w.start_file("a.txt", o).unwrap();
+        w.write_all("some text, and more of it\n".repeat(9).as_bytes())
+            .unwrap();
+        w.finish().unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        let mut ar = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut passes = |wrong: &String| ar.by_index_decrypt(0, wrong.as_bytes()).is_ok();
+        let passing = (0..1_000_000).map(|n| n.to_string());
+        for wrong in passing.filter(|wrong| passes(wrong)).take(24) {
+            give_password(&path, Zeroizing::new(wrong.clone()));
+            let err = extract_to_temp(&path).unwrap_err();
+            assert!(asks_password(err, &path), "{wrong}");
+        }
+        give_password(&path, Zeroizing::new(secret.as_str().into()));
+        extract_to_temp(&path).unwrap();
+        forget_password(&path);
+    }
+
     /// An encrypted 7z, with its names encrypted too or not, asks for its password and is
     /// written back encrypted as it was, the block left alone copied as it was.
     #[test]
@@ -3050,6 +3086,15 @@ mod tests {
             give_password(&path, Zeroizing::new("open says me".into()));
             let err = extract_to_temp(&path).unwrap_err();
             assert!(asks_password(err, &path), "{names_locked}");
+            // So does data that does not decompress, but not a file that cannot be written.
+            let tried: Secret = Arc::new(Zeroizing::new("open says me".to_string()));
+            let failed = |e: std::io::Error| {
+                sevenz_error(&path, Some(&tried), sevenz_rust2::Error::Io(e, "a".into()))
+            };
+            let corrupt = std::io::Error::new(std::io::ErrorKind::InvalidInput, "corrupt");
+            assert!(asks_password(failed(corrupt), &path), "{names_locked}");
+            let refused = failed(std::io::Error::from_raw_os_error(22));
+            assert!(!refused.is::<NeedsPassword>(), "{names_locked}");
             give_password(&path, Zeroizing::new(password.into()));
             let extracted = extract_to_temp(&path).unwrap();
             let x = extracted.path();

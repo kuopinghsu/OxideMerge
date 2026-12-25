@@ -458,6 +458,9 @@ release on GitHub uses its section of this file as the release notes.
   side of more than 4,096 pixels.
 - *Open all in tabs* leaves the folder comparison in front also when an archive or a large file opens a moment
   later. Its tab came to the front, so a click meant for the folder comparison could go to the archive's.
+- A wrong password for a ZIP archive with the original ZIP encryption is always asked for again. One in 256
+  passes that encryption's own check, and the archive was then said to be corrupt.
+- PDF reports draw arrows such as → also on a computer without a font that has them. They were printed as `?`.
 - `--report` and `--patch` never replace a compared file, a file that both compared folders have, or each
   other's file. A mistyped name wrote the report over one of the compared files.
 - A Git release baseline (`git:REV:PATH`) whose folder is not in the revision is refused. It was read as
