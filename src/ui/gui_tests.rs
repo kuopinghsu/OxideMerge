@@ -16384,8 +16384,11 @@ fn a_folder_compare_saves_as_a_job_and_a_sync_job_runs_only_once_allowed() {
 fn a_job_of_two_revisions_keeps_the_commits_or_follows_the_branch() {
     use crate::core::{job::JobFile, revisions};
     use crate::ui::job_dialog::{RunJob, SaveKind};
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("repo");
+    let temp = tempfile::tempdir().unwrap();
+    // By its full name, as a repository is shown and kept: Windows can give the temporary folder
+    // with a short one in it, `RUNNER~1`.
+    let dir = crate::core::git::canonical_path(temp.path()).unwrap();
+    let repo = dir.join("repo");
     std::fs::create_dir(&repo).unwrap();
     let git = |args: &[&str]| {
         let run = std::process::Command::new("git")
@@ -16393,7 +16396,7 @@ fn a_job_of_two_revisions_keeps_the_commits_or_follows_the_branch() {
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(&repo)
-            .env("GIT_CONFIG_GLOBAL", dir.path().join(".gitconfig"))
+            .env("GIT_CONFIG_GLOBAL", dir.join(".gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .output();
         run.is_ok_and(|o| o.status.success())
@@ -16436,7 +16439,7 @@ fn a_job_of_two_revisions_keeps_the_commits_or_follows_the_branch() {
     // Two revisions are read-only: there is nothing to synchronize.
     let save = gui.app.save_job.as_mut().expect("the dialog");
     save.kind = SaveKind::Sync;
-    assert!(save.job(&dir.path().join("x.oxjob")).is_err());
+    assert!(save.job(&dir.join("x.oxjob")).is_err());
     save.kind = SaveKind::Compare;
 
     // Written as the dialog's Save would, and run: the report's text and what was compared.
@@ -16444,7 +16447,7 @@ fn a_job_of_two_revisions_keeps_the_commits_or_follows_the_branch() {
         let save = gui.app.save_job.as_mut().expect("the dialog");
         save.relative = true;
         save.output = format!("{stem}.html");
-        let file = dir.path().join(format!("{stem}.oxjob"));
+        let file = dir.join(format!("{stem}.oxjob"));
         save.write(&file).unwrap();
         let mut run = RunJob::new(file.clone());
         assert!(!run.needs_confirmation());
@@ -16456,7 +16459,7 @@ fn a_job_of_two_revisions_keeps_the_commits_or_follows_the_branch() {
         let job = JobFile::read(&file).unwrap().jobs.remove(0);
         assert_eq!(job.right.as_deref(), Some("repo"));
         assert_eq!(job.left, None, "not the temporary copy");
-        (read(&dir.path().join(format!("{stem}.html"))), job)
+        (read(&dir.join(format!("{stem}.html"))), job)
     };
     let (report, job) = run(&mut gui, "kept");
     assert!(report.contains("second.txt"), "{report}");
@@ -16469,7 +16472,7 @@ fn a_job_of_two_revisions_keeps_the_commits_or_follows_the_branch() {
     gui.click(tr("btn.cancel"));
 
     // The results open the two revisions, and not the working folder.
-    gui.app.start_run_job(dir.path().join("kept.oxjob"));
+    gui.app.start_run_job(dir.join("kept.oxjob"));
     gui.wait_until("the results", |g| {
         (g.app.run_job.as_ref()).is_some_and(|run| run.exit_code().is_some())
     });

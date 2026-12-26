@@ -568,17 +568,17 @@ pub(in crate::core) mod tests {
     #[test]
     fn files_that_did_not_change_are_not_copied() {
         each_vcs(|vcs, wc| {
-            for name in [
-                "same.txt",
-                "in/same.txt",
-                "in/a.txt",
-                "gone.txt",
-                "é 中.txt",
-            ] {
+            // Mercurial takes no name on Windows that the code page of the system cannot spell, and
+            // which that is depends on the machine. It then commits none of the files.
+            let odd = match vcs {
+                Vcs::Mercurial if cfg!(windows) => "x y.txt",
+                _ => "é 中.txt",
+            };
+            for name in ["same.txt", "in/same.txt", "in/a.txt", "gone.txt", odd] {
                 write(wc, name, "old\n");
             }
             commit(vcs, wc);
-            for name in ["in/a.txt", "é 中.txt", "new/b.txt"] {
+            for name in ["in/a.txt", odd, "new/b.txt"] {
                 write(wc, name, "new\n");
             }
             std::fs::remove_file(wc.join("gone.txt")).unwrap();
@@ -586,8 +586,8 @@ pub(in crate::core) mod tests {
             let revs = first_two(vcs);
             let between = copies(vcs, wc, revs, &NEVER).unwrap();
             let there = between.copies.each_ref().map(|(_, copy)| files_in(copy));
-            let left = ["gone.txt", "in/a.txt", "é 中.txt"];
-            let right = ["in/a.txt", "new/b.txt", "é 中.txt"];
+            let left = ["gone.txt", "in/a.txt", odd];
+            let right = ["in/a.txt", "new/b.txt", odd];
             assert_eq!(
                 there,
                 [left, right].map(|names| names.map(String::from).to_vec())

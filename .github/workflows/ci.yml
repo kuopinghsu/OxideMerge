@@ -120,7 +120,9 @@ jobs:
     if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch')
     name: Windows ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # Without a cache, which GitHub drops after a week without a run, the tests alone have taken
+    # over 30 minutes to build, and Clippy builds OpenSSL a first time before them.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -162,6 +164,18 @@ jobs:
         with:
           key: ${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # OpenSSL (for libssh2) is configured with Perl. In Git Bash, `perl` is the one of Git for
+      # Windows, which lacks modules that needs: name the Strawberry Perl of the runner instead.
+      - name: Choose Perl for OpenSSL
+        shell: pwsh
+        run: |
+          $perl = 'C:\Strawberry\perl\bin\perl.exe'
+          if (Test-Path $perl) {
+            "OPENSSL_SRC_PERL=$perl" >> $env:GITHUB_ENV
+          } else {
+            "::warning::No Strawberry Perl at $perl; OpenSSL is built with the perl on PATH"
+          }
 
       # The code is the same on both architectures, so lint once.
       - name: Clippy
@@ -929,10 +943,9 @@ jobs:
     if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch')
     name: macOS universal
     runs-on: macos-15
-    # Two slices, then the tests. A cold Apple silicon test build has taken about 50
-    # minutes, and the Intel slice is compiled after it; 60 minutes was cancelling
-    # that build while it was still compiling dependencies.
-    timeout-minutes: 120
+    # Two slices, then the tests. An Apple silicon test build without a cache has taken 96
+    # minutes, and the Intel slice is compiled after it; 120 minutes was cancelling that build.
+    timeout-minutes: 180
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:

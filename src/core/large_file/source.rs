@@ -17,29 +17,75 @@ impl std::fmt::Display for Changed {
 
 impl std::error::Error for Changed {}
 
+/// The device and the number of a file on it.
+#[cfg(unix)]
+type Place = (u64, u64);
+#[cfg(windows)]
+type Place = crate::core::folder_sync::ObjectId;
+
 /// What tells a file from the one that was there before, without reading it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct Stamp {
     len: u64,
     modified: Option<SystemTime>,
-    /// The device and the number of the file on it, where the system has them.
-    place: Option<(u64, u64)>,
+    /// Where the system tells it.
+    place: Option<Place>,
 }
 
 impl Stamp {
-    fn of(meta: &std::fs::Metadata) -> Stamp {
-        #[cfg(unix)]
-        let place = {
-            use std::os::unix::fs::MetadataExt;
-            Some((meta.dev(), meta.ino()))
-        };
-        #[cfg(not(unix))]
-        let place = None;
+    fn new(meta: &std::fs::Metadata, place: Option<Place>) -> Stamp {
         Stamp {
             len: meta.len(),
             modified: meta.modified().ok(),
             place,
         }
+    }
+
+    #[cfg(unix)]
+    fn of(file: &std::fs::File) -> std::io::Result<Stamp> {
+        Ok(Self::with_place(&file.metadata()?))
+    }
+
+    /// Of the file that `path` leads to now.
+    #[cfg(unix)]
+    fn at(path: &Path) -> std::io::Result<Stamp> {
+        Ok(Self::with_place(&std::fs::metadata(path)?))
+    }
+
+    #[cfg(unix)]
+    fn with_place(meta: &std::fs::Metadata) -> Stamp {
+        use std::os::unix::fs::MetadataExt;
+        Self::new(meta, Some((meta.dev(), meta.ino())))
+    }
+
+    #[cfg(windows)]
+    fn of(file: &std::fs::File) -> std::io::Result<Stamp> {
+        Ok(Self::new(&file.metadata()?, Place::from_file(file).ok()))
+    }
+
+    /// Of the file that `path` leads to now. Windows tells the number of an open file only. This one
+    /// is opened for that alone and not to read, which also works while others have it open.
+    #[cfg(windows)]
+    fn at(path: &Path) -> std::io::Result<Stamp> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .and_then(|file| Self::of(&file))
+            .or_else(|_| Ok(Self::new(&std::fs::metadata(path)?, None)))
+    }
+
+    /// Whether `now` can be of the same file, unchanged. Two files written one after the other can
+    /// have the same time, as Windows gives it, and a copy has that of the original: only their
+    /// places tell those apart.
+    fn is_still(&self, now: &Stamp) -> bool {
+        let same_place = match (&self.place, &now.place) {
+            (Some(place), Some(now)) => place == now,
+            _ => true,
+        };
+        self.len == now.len && self.modified == now.modified && same_place
     }
 }
 
@@ -64,8 +110,8 @@ impl Source {
     pub fn open(path: &Path) -> Result<Source> {
         let open = || {
             let file = crate::core::fsutil::open_regular(path)?;
-            let meta = file.metadata()?;
-            std::io::Result::Ok((file, Stamp::of(&meta)))
+            let stamp = Stamp::of(&file)?;
+            std::io::Result::Ok((file, stamp))
         };
         let (file, stamp) = open().with_context(|| path.display().to_string())?;
         Ok(Source {
@@ -135,13 +181,13 @@ impl Source {
         let Some(stamp) = &self.stamp else {
             return Ok(());
         };
+        let still = |now: std::io::Result<Stamp>| now.is_ok_and(|now| stamp.is_still(&now));
         let held = match &self.bytes {
-            Bytes::File(file) => file.metadata().ok().map(|m| Stamp::of(&m)),
+            Bytes::File(file) => still(Stamp::of(file)),
             #[cfg(test)]
-            Bytes::Memory(_) => None,
+            Bytes::Memory(_) => false,
         };
-        let there = std::fs::metadata(&self.path).ok().map(|m| Stamp::of(&m));
-        if held.as_ref() == Some(stamp) && there.as_ref() == Some(stamp) {
+        if held && still(Stamp::at(&self.path)) {
             return Ok(());
         }
         Err(Changed(self.path.clone()).into())
@@ -197,11 +243,15 @@ mod tests {
         assert!(source.check_fresh().unwrap_err().is::<Changed>());
         drop(file);
 
-        // Another file of the same length in its place.
+        // Another file of the same length and time in its place.
         std::fs::write(&path, vec![1; 100]).unwrap();
         let source = Source::open(&path).unwrap();
+        source.check_fresh().unwrap();
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
         let other = dir.path().join("g");
         std::fs::write(&other, vec![2; 100]).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&other);
+        file.unwrap().set_modified(time).unwrap();
         if std::fs::rename(&other, &path).is_ok() {
             assert!(source.check_fresh().is_err());
         }
