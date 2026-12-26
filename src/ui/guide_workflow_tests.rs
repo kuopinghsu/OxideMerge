@@ -307,6 +307,10 @@ fn two_tags_are_compared_with_only_the_files_that_differ() {
             let p = e.unwrap().path();
             crate::core::folder::copy_recursive(&p, &repo.join(p.file_name().unwrap())).unwrap();
         }
+        // The copies keep their times, and a fresh checkout gives both sides the same. Git
+        // would then take a changed file of the same size, which can also get the inode of the
+        // one it replaces, for the one it has in its index: start from an empty one.
+        assert!(git(&["read-tree", "--empty"]));
         assert!(git(&["add", "-A"]));
         assert!(git(&["commit", "-qm", tag]));
         assert!(git(&["tag", tag]));
