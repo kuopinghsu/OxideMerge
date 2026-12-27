@@ -2,7 +2,7 @@ ifdef::backend-pdf[= OxideMerge User Guide: Compare, review and merge files and 
 ifndef::backend-pdf[= OxideMerge User Guide]
 :description: How to compare, review and merge files and folders with OxideMerge.
 :revnumber: 0.9.13
-:revdate: 2026-12-23
+:revdate: 2026-12-27
 :doctype: book
 :toc: left
 :toclevels: 2
@@ -34,11 +34,6 @@ is built in Rust.
 
 This guide covers OxideMerge {revnumber}. It is also available in
 xref:user-guide.zh-TW.adoc[繁體中文].
-
-NOTE: Version 0.9.13 is not released yet. This guide describes the `main` branch; what the
-{repo-url}/blob/main/CHANGELOG.md[changelog] lists under 0.9.13, such as drafts and finalized
-merges, comparing two revisions, settings transfer and undoing interrupted folder merges, is not
-in the 0.9.12 download.
 
 === Who this guide is for
 
@@ -135,7 +130,7 @@ Check <<troubleshooting>> and <<limitations>> first.
 |Version |Date |Changes
 
 |0.9.13
-|Unreleased
+|2026-12-27
 |Rewrote *Troubleshooting* by symptom, with the cause, check, solution and limitation of each
 problem. Documented drafts and finalized merges, comparing two revisions (with the revision names
 of each system and the equivalent version control commands), settings transfer, job checks and
@@ -756,10 +751,6 @@ the pictures.
 The examples use the {repo-url}/tree/main/samples[`samples` folder] of the source code, which the
 downloads do not include. Several steps save files, so work on a copy of that folder. The paths and
 commands below start from the folder that holds `samples`.
-
-NOTE: Version 0.9.13 is not released yet. In 0.9.12, <<wf-releases>> and <<wf-settings>> are missing,
-a merge has no *Finalize merge*, and an image comparison has no *Line up moved rows*. To compare two
-releases there, use `git difftool --dir-diff`, and for a Git merge, read the caution in <<git>>.
 
 [[wf-text]]
 === Compare two text files
@@ -1958,8 +1949,6 @@ position.
 [[table-profiles]]
 ==== Measurements: tolerances, units and dates for each column
 
-NOTE: This is new in 0.9.13, which is not released yet.
-
 One tolerance rarely fits all columns of a table of measurements. A _table profile_ is a JSON file
 with a rule for each column. It also says which columns are the keys and which columns belong
 together when the two files name them differently:
@@ -2132,7 +2121,7 @@ oxidemerge --rev HEAD --revision-scope full .
 [[two-revisions]]
 ==== Comparing two revisions
 
-NOTE: Comparing two revisions is new in 0.9.13, which is not released yet. With 0.9.12 and
+NOTE: Comparing two revisions needs OxideMerge 0.9.13 or later. With 0.9.12 and
 earlier, use *Compare with revision* for one revision and the working copy, or let the version
 control tool start OxideMerge, as the table at the end of this section shows.
 
@@ -3540,8 +3529,6 @@ The status bar shows how many pixels are different, and in how many regions.
 
 [[svg-images]]
 === SVG files as images
-
-NOTE: This is new in 0.9.13, which is not released yet.
 
 An SVG file is a drawing written as XML, so it opens as text. To see what the change looks like:
 
@@ -5933,8 +5920,6 @@ affects nothing.
 [[firmware-comparison]]
 === Compare firmware and programs by address, section and symbol
 
-NOTE: This is new in 0.9.13, which is not released yet.
-
 A firmware file built again has other bytes nearly everywhere: a function that grew moves all that
 follow it, and a HEX file puts the same bytes on other lines. `--firmware` compares what two files
 hold instead of their bytes in order. It only reads them: nothing is run, loaded or written to a
@@ -5994,8 +5979,6 @@ To try it, see *Firmware by address, section and symbol* in `samples/README.md`.
 [[table-reports]]
 === Compare tables and workbooks by record
 
-NOTE: This is new in 0.9.13, which is not released yet.
-
 `--table` compares the records of two CSV or TSV files, or the sheets of two workbooks, and reports
 what differs with the rules of <<table-profiles>>. It writes nothing but the report.
 
@@ -6034,8 +6017,6 @@ To try it, see *Measurements and workbooks* in `samples/README.md`.
 
 [[policies]]
 === Check files against a policy
-
-NOTE: This is new in 0.9.13, which is not released yet.
 
 A policy is a JSON file that says what a new version of some files has to meet, such as "no conflict is
 left", "nobody deleted the license" or "this limit rose by 10 % at most". A build server runs it on every
@@ -6334,8 +6315,7 @@ key is not in the same file (see <<remote-advanced>>). `--client-key` requires `
 
 |`--rev-left <REV>`, `--rev-right <REV>`
 |Compares two revisions of the path given, or of the current folder, with each other (see
-<<two-revisions>>). Give both, and at most one path. New in 0.9.13, not released yet, as are the
-other options to the end of this table.
+<<two-revisions>>). Give both, and at most one path.
 
 |`--commit <REV>`, `--parent <N>`
 |Git and Mercurial: compares a commit with its parent, the first unless `--parent` names another.

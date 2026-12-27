@@ -15,9 +15,6 @@ toolkit, released under the [MIT License](LICENSE), and named after iron oxide, 
 [Supported formats](docs/supported-formats.md) ·
 [Changelog](CHANGELOG.md)
 
-This README and the guides describe the `main` branch. What is marked *(0.9.13)* below, and listed
-in the [changelog](CHANGELOG.md) under **0.9.13 (Unreleased)**, is not in the 0.9.12 download yet.
-
 **Where to start**
 
 - **New to OxideMerge:** [install it](#installation), try the [quick start](#quick-start), then
@@ -52,7 +49,7 @@ Use it when you want to:
 - **Know that a conflict is really resolved.** A three-way merge is *finalized* only when no
   conflict and no conflict marker is left, and only then is Git told that the file is resolved. Until
   then it is a draft. See
-  [Drafts and finalized merges](docs/user-guide.adoc#safe-merge) *(0.9.13)*.
+  [Drafts and finalized merges](docs/user-guide.adoc#safe-merge).
 - **Change a whole folder without surprises.** A synchronization or folder merge shows its plan
   first, checks each file again before it changes it, and tries to undo what it did when it fails or
   you stop it. See [Synchronizing two folders](docs/user-guide.adoc#folder-sync).
@@ -77,7 +74,7 @@ Download the package for your system from the
 [latest release](https://github.com/kuopinghsu/OxideMerge/releases/latest):
 
 - **Windows 10 or 11, x64 or Arm64:** extract `windows-x64.zip` or `windows-arm64.zip`, and run
-  `oxidemerge.exe`. Keep `oxidemerge.com` beside it *(0.9.13)*: PowerShell and `cmd` use it when you
+  `oxidemerge.exe`. Keep `oxidemerge.com` beside it: PowerShell and `cmd` use it when you
   type `oxidemerge`.
 - **macOS 11 or later, Apple silicon or Intel:** open `macos-universal.dmg` and drag **OxideMerge** to
   **Applications**. macOS may block the app the first time, because it has an ad hoc signature and is
@@ -137,18 +134,18 @@ Next steps:
 - **Folders:** with subfolders and [name filters](docs/user-guide.adoc#filters), all changed text files
   in one list with [All differences](docs/user-guide.adoc#all-differences), a preview that
   [goes on to the next changed file](docs/user-guide.adoc#folder-navigation), and a **Changes**
-  column that shows how much of each file changed *(0.9.13)*. **Pair selected files** compares two
+  column that shows how much of each file changed. **Pair selected files** compares two
   files with different names. See [Comparing folders](docs/user-guide.adoc#folder-comparison).
-- **An overview** *(0.9.13)*: the [Outline](docs/user-guide.adoc#outline) lists every difference below its
+- **An overview:** the [Outline](docs/user-guide.adoc#outline) lists every difference below its
   heading, key or folder, and the **Change inspector** says why the selected one counts.
-- **Very large files** *(0.9.13)*: logs and disk images of several gigabytes are compared
+- **Very large files:** logs and disk images of several gigabytes are compared
   [in parts](docs/user-guide.adoc#large-files), read-only, in little memory.
 - **Only the differences that matter:** ignore white space, letter case, line endings, comments or
   lines that match a pattern, and allow a tolerance for numbers. Keep the choice in a
   [rules file](docs/user-guide.adoc#compare-rules) to share it.
 - **Revisions:** compare a file or folder with a
   [Git, Subversion or Mercurial revision](docs/user-guide.adoc#git-revision), or
-  [two revisions](docs/user-guide.adoc#two-revisions) with each other, also with Perforce *(0.9.13)*.
+  [two revisions](docs/user-guide.adoc#two-revisions) with each other, also with Perforce.
 - **Servers and archives:** compare over [SFTP and FTP](docs/user-guide.adoc#remote-sftp), and open
   ZIP, TAR, 7z and RAR [archives](docs/user-guide.adoc#archives) as folders. Saving writes the changes
   back, except to RAR archives, which are read-only.
@@ -162,7 +159,7 @@ Next steps:
 - **Three-way merge:** one step takes every change that does not conflict, and the merge bar counts
   the conflicts that are left. [Files with conflict markers](docs/user-guide.adoc#conflict-files) open
   in the same view.
-- **Drafts and finalized merges** *(0.9.13)*: the save button reads **Save draft** or **Finalize
+- **Drafts and finalized merges:** the save button reads **Save draft** or **Finalize
   merge**, so you always know which one you are saving, and the result is kept apart from the base file.
   **Verify** checks the unsaved result, and
   **Export evidence...** writes what was checked to a file.
@@ -170,8 +167,8 @@ Next steps:
   meaning: it never shows that a merge is correct. See
   [Merge verification](docs/user-guide.adoc#merge-verification).
 - **Recovery:** unsaved text can be [restored after a crash](docs/user-guide.adoc#recovery), and
-  [Operation History](docs/user-guide.adoc#operation-history) undoes a synchronization, or a folder
-  merge *(0.9.13)*, that was interrupted.
+  [Operation History](docs/user-guide.adoc#operation-history) undoes a synchronization or a folder
+  merge that was interrupted.
 
 ### Keep two folders in step
 
@@ -190,20 +187,20 @@ Next steps:
   [merges the changes that do not conflict](docs/user-guide.adoc#semantic); the
   [Tree view](docs/user-guide.adoc#tree) shows both files as one aligned tree, with search by path. A
   [semantic profile](docs/user-guide.adoc#semantic-profiles) says what does not count, and a
-  [JSON Schema](docs/user-guide.adoc#schema-check) what is allowed *(0.9.13)*.
+  [JSON Schema](docs/user-guide.adoc#schema-check) what is allowed.
 - **CSV and TSV tables:** compare and edit cells, match rows by
   [key columns](docs/user-guide.adoc#table-keys), and treat close numbers as equal. Each column can have
-  [its own tolerance, unit and date format](docs/user-guide.adoc#table-profiles) *(0.9.13)*.
+  [its own tolerance, unit and date format](docs/user-guide.adoc#table-profiles).
 - **Word, Excel, PowerPoint, OpenDocument, RTF and PDF files:** compare the text and tables they hold,
   read-only. Word, Excel, PowerPoint and PDF files also have a
   [Formatted view](docs/user-guide.adoc#documents-formatted) with headings, lists and pictures. Page
   layout is not compared.
 - **Notebooks and programs:** Jupyter notebooks cell by cell, without outputs, and ELF programs by
   headers, sections and symbols.
-- **[Firmware](docs/user-guide.adoc#firmware-comparison)** *(0.9.13)*: Intel HEX, S-record and raw images by
+- **[Firmware](docs/user-guide.adoc#firmware-comparison):** Intel HEX, S-record and raw images by
   address, ELF, PE and Mach-O programs by section and symbol, and linker maps, on the command line.
 - **Images, binary files and web pages:** [images](docs/user-guide.adoc#image-comparison) by overlay,
-  swipe, blink or difference, with moved rows lined up *(0.9.13)*;
+  swipe, blink or difference, with moved rows lined up;
   [bytes](docs/user-guide.adoc#binary-comparison) that you can edit, with moved blocks marked; and
   [web pages](docs/user-guide.adoc#web-comparison) without a browser.
 
@@ -218,7 +215,7 @@ edited and saved, and the limits.
   one file to go on elsewhere. When a file changes, its earlier decisions are marked as out of date.
 - **[Release summary](docs/user-guide.adoc#baselines):** compare two folders, revisions or saved
   reviews as releases, with moved and renamed files listed on their own.
-- **[Policy checks](docs/user-guide.adoc#policies)** *(0.9.13)*: a file says what a release has to meet, and
+- **[Policy checks](docs/user-guide.adoc#policies):** a file says what a release has to meet, and
   a build server or you check it, with a report and an exit code.
 - **[Potential impact](docs/user-guide.adoc#impact):** find the code that names what changed, with its
   source lines. It is a list of places to look at, not proof of how the program behaves.
@@ -238,8 +235,7 @@ The [analysis guide](docs/analysis-guide.md) has the exact rules and limits of t
   [one you add](docs/user-guide.adoc#adding-language). The translations were made with machine help.
 - **Working style:** horizontal or vertical tabs, and a command search (⌘K on macOS, Ctrl+K on Windows
   and Linux).
-- **Another computer:** [move your settings](docs/user-guide.adoc#settings-transfer) in one file
-  *(0.9.13)*.
+- **Another computer:** [move your settings](docs/user-guide.adoc#settings-transfer) in one file.
 
 ## Screenshots
 
@@ -285,7 +281,7 @@ oxidemerge -r old-folder new-folder --report report.html --report-diffs
 | `2` | An error happened. |
 
 A three-way merge started by a version control system, or with `-o`, exits with `0` only when the
-result was finalized *(0.9.13)*. The analysis and synchronization commands have codes of their own.
+result was finalized. The analysis and synchronization commands have codes of their own.
 
 A job file runs several comparisons, reports and synchronizations in order:
 

@@ -3,7 +3,7 @@
 All notable changes to OxideMerge are listed here, newest first. Each
 release on GitHub uses its section of this file as the release notes.
 
-## [0.9.13] - Unreleased
+## [0.9.13] - 2026-12-27
 
 ### Added
 
@@ -389,9 +389,9 @@ release on GitHub uses its section of this file as the release notes.
   documents as bytes and writes no result for archives.
 - **README.** Both READMEs are now an overview of about half the length: what OxideMerge is for, the
   downloads, a quick start with the built-in sample and one short example, the features by goal, and
-  the limits to know first, each with a link to the chapter that has the details. Features that
-  0.9.12 lacks are marked *(0.9.13)*. Details that only the READMEs had, such as checking a download
-  with `SHA256SUMS` and the packages Linux needs for the window, are now in the user guides.
+  the limits to know first, each with a link to the chapter that has the details. Details
+  that only the READMEs had, such as checking a download with `SHA256SUMS` and the packages Linux
+  needs for the window, are now in the user guides.
   Corrected: the start page's button is *Sample*, not *Open a sample*.
 - **Command-line, job and revision documentation.** The guides list each version control
   system's revision names, say what each two-revision example compares, map the native commands
@@ -407,8 +407,8 @@ release on GitHub uses its section of this file as the release notes.
   documentation, and no cell is left unchecked. 18 ratings changed, 11 of them in favor of
   another product, each with its reason and most with a link. 35 rows are new, among them settings export, recovery
   after a crash, two-way synchronization, reading the revisions of each version control system, very large
-  files and policy checks. OxideMerge is rated for 0.9.13, and what 0.9.12 does not have is marked. The
-  notes are shorter, and there is a Traditional Chinese version, which a test keeps equal.
+  files and policy checks. OxideMerge is rated for 0.9.13, and the revision notes say what 0.9.12
+  lacks. The notes are shorter, and there is a Traditional Chinese version, which a test keeps equal.
 - **Pictures in the user guides.** All pictures of OxideMerge are new, and three are added: vertical
   tabs, the command palette and *Comparison diagnostics*. The picture of a conflict opened by
   `p4 resolve` shows that conflict rather than the start page with an error. Paths in the pictures

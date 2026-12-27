@@ -13,9 +13,6 @@ OxideMerge 是免費且開放原始碼的桌面程式，可在 Windows、macOS �
 [支援的格式](docs/supported-formats.zh-TW.md) ·
 [變更紀錄](CHANGELOG.md)（英文）
 
-本說明與各指南描述的是 `main` 分支。下文標示 *（0.9.13）* 的內容，以及[變更紀錄](CHANGELOG.md)中列於
-**0.9.13（Unreleased，尚未發行）** 的內容，尚未包含在 0.9.12 的下載版本中。
-
 **從哪裡開始**
 
 - **第一次使用 OxideMerge：** 先[安裝](#安裝)，試試[快速入門](#快速入門)，再[選擇工作流程](docs/user-guide.zh-TW.adoc#workflows)。
@@ -43,7 +40,7 @@ OxideMerge 是免費且開放原始碼的桌面程式，可在 Windows、macOS �
 
 適合下列需求：
 
-- **確定衝突真的已經解決。** 三方合併只有在沒有未解決的衝突，也沒有殘留的衝突標記時，才算「已完成」，此時才會告知 Git 檔案已解決；在那之前都是草稿。請參閱[草稿與已完成的合併](docs/user-guide.zh-TW.adoc#safe-merge) *（0.9.13）*。
+- **確定衝突真的已經解決。** 三方合併只有在沒有未解決的衝突，也沒有殘留的衝突標記時，才算「已完成」，此時才會告知 Git 檔案已解決；在那之前都是草稿。請參閱[草稿與已完成的合併](docs/user-guide.zh-TW.adoc#safe-merge)。
 - **變更整個資料夾而沒有意外。** 同步與資料夾合併會先顯示計畫，變更每個檔案前再檢查一次；若失敗或由您停止，則會嘗試復原已完成的變更。請參閱[同步兩個資料夾](docs/user-guide.zh-TW.adoc#folder-sync)。
 - **看見變更，而不是排版。** JSON、XML、TOML 與 YAML 檔案依結構比較，重新排列的鍵與新的縮排不會掩蓋唯一變更的值。請參閱[語意比較](docs/user-guide.zh-TW.adoc#semantic)。
 - **不只比較文字。** Office 文件、PDF、筆記本、影像、壓縮檔、網頁與 ELF 程式都能直接開啟，不需要其他軟體。請參閱[支援的格式](docs/supported-formats.zh-TW.md)。
@@ -57,7 +54,7 @@ OxideMerge 是免費且開放原始碼的桌面程式，可在 Windows、macOS �
 請從[最新版本](https://github.com/kuopinghsu/OxideMerge/releases/latest)下載適合您系統的套件：
 
 - **Windows 10 或 11，x64 或 Arm64：** 解壓縮 `windows-x64.zip` 或 `windows-arm64.zip`，再執行 `oxidemerge.exe`。請將
-  `oxidemerge.com` 與它放在一起 *(0.9.13)*：輸入 `oxidemerge` 時，PowerShell 與 `cmd` 會使用它。
+  `oxidemerge.com` 與它放在一起：輸入 `oxidemerge` 時，PowerShell 與 `cmd` 會使用它。
 - **macOS 11 或更新版本，Apple 晶片或 Intel：** 開啟 `macos-universal.dmg`，將 **OxideMerge** 拖曳到「**應用程式**」。macOS 第一次可能會阻擋此應用程式，因為它採用臨時簽署，且未經 Apple 公證。請先嘗試開啟一次，再到「**系統設定 → 隱私權與安全性**」中選擇「**強制打開**」。請參閱 [macOS 簽署](docs/macos-signing.md)（英文）。
 - **使用 X11 或 Wayland 的 Linux，x64 或 Arm64：** 對 `.AppImage` 執行 `chmod +x` 再啟動它，或解壓縮 `.tar.gz`。AppImage 可在 Ubuntu 20.04、RHEL 8、Debian 10 及更新版本上執行。
 
@@ -97,12 +94,12 @@ oxidemerge old.toml new.toml
 ### 查看變更內容
 
 - **檔案：** 以並排或單欄方式檢視，標示變更的文字與移動的區塊，並提供語法色彩、搜尋與書籤。各列可以緊密或對齊排列，也可用[同步點](docs/user-guide.zh-TW.adoc#sync-points)修正錯誤的對應。請參閱[比較文字檔](docs/user-guide.zh-TW.adoc#text-comparison)。
-- **資料夾：** 可包含子資料夾，並依[名稱篩選](docs/user-guide.zh-TW.adoc#filters)；以「[所有差異](docs/user-guide.zh-TW.adoc#all-differences)」在同一份清單中檢視所有變更過的文字檔；預覽會[接著前往下一個有變更的檔案](docs/user-guide.zh-TW.adoc#folder-navigation)；「**變更統計**」欄顯示每個檔案的變更比例 *（0.9.13）*。「**配對選取的檔案**」可比較兩個名稱不同的檔案。請參閱[比較資料夾](docs/user-guide.zh-TW.adoc#folder-comparison)。
-- **總覽** *（0.9.13）*：[大綱](docs/user-guide.zh-TW.adoc#outline)將每個差異列在所屬的標題、索引鍵或資料夾之下，「**變更檢查器**」則說明所選差異為何計入。
-- **非常大的檔案** *（0.9.13）*：數 GB 的記錄檔與磁碟映像會以唯讀方式[分段比較](docs/user-guide.zh-TW.adoc#large-files)，只需少量記憶體。
+- **資料夾：** 可包含子資料夾，並依[名稱篩選](docs/user-guide.zh-TW.adoc#filters)；以「[所有差異](docs/user-guide.zh-TW.adoc#all-differences)」在同一份清單中檢視所有變更過的文字檔；預覽會[接著前往下一個有變更的檔案](docs/user-guide.zh-TW.adoc#folder-navigation)；「**變更統計**」欄顯示每個檔案的變更比例。「**配對選取的檔案**」可比較兩個名稱不同的檔案。請參閱[比較資料夾](docs/user-guide.zh-TW.adoc#folder-comparison)。
+- **總覽：** [大綱](docs/user-guide.zh-TW.adoc#outline)將每個差異列在所屬的標題、索引鍵或資料夾之下，「**變更檢查器**」則說明所選差異為何計入。
+- **非常大的檔案：** 數 GB 的記錄檔與磁碟映像會以唯讀方式[分段比較](docs/user-guide.zh-TW.adoc#large-files)，只需少量記憶體。
 - **只看重要的差異：** 可忽略空白、大小寫、換行字元、註解或符合模式的行，並容許數字的誤差。將這些選擇存成[規則檔](docs/user-guide.zh-TW.adoc#compare-rules)即可與他人共用。
 - **修訂版本：** 將檔案或資料夾與
-  [Git、Subversion 或 Mercurial 修訂版本](docs/user-guide.zh-TW.adoc#git-revision)比較，或互相比較[兩個修訂版本](docs/user-guide.zh-TW.adoc#two-revisions)，後者也支援 Perforce *（0.9.13）*。
+  [Git、Subversion 或 Mercurial 修訂版本](docs/user-guide.zh-TW.adoc#git-revision)比較，或互相比較[兩個修訂版本](docs/user-guide.zh-TW.adoc#two-revisions)，後者也支援 Perforce。
 - **伺服器與壓縮檔：** 透過 [SFTP 與 FTP](docs/user-guide.zh-TW.adoc#remote-sftp) 比較，並將 ZIP、TAR、7z 與 RAR
   [壓縮檔](docs/user-guide.zh-TW.adoc#archives)當作資料夾開啟。儲存時會將變更寫回，但 RAR 壓縮檔為唯讀。
 - **剪貼簿：** 「**比較剪貼簿**」完全不需要檔案。
@@ -111,9 +108,9 @@ oxidemerge old.toml new.toml
 
 - **複製、輸入與復原：** 在兩側之間複製變更，以一個或[多個游標](docs/user-guide.zh-TW.adoc#multiple-cursors)編輯文字，並可復原任何步驟。另有選項可為每個覆寫的檔案保留 `.bak` 複本。
 - **三方合併：** 一個步驟就能套用所有不衝突的變更，合併列會顯示剩餘的衝突數。[含有衝突標記的檔案](docs/user-guide.zh-TW.adoc#conflict-files)也會在同一個檢視中開啟。
-- **草稿與已完成的合併** *（0.9.13）*：儲存按鈕會顯示「**儲存草稿**」或「**完成合併**」，讓您隨時知道儲存的是哪一種，且結果與基底檔案分開儲存。「**驗證**」會檢查尚未儲存的結果，「**匯出合併證據...**」則將檢查內容寫入檔案。
+- **草稿與已完成的合併：** 儲存按鈕會顯示「**儲存草稿**」或「**完成合併**」，讓您隨時知道儲存的是哪一種，且結果與基底檔案分開儲存。「**驗證**」會檢查尚未儲存的結果，「**匯出合併證據...**」則將檢查內容寫入檔案。
 - **合併驗證**會將已儲存的結果與規劃的合併比較。它檢查的是位元組而非意義，無法證明合併是正確的。請參閱[合併驗證](docs/user-guide.zh-TW.adoc#merge-verification)。
-- **復原：** 未儲存的文字可在[當機後還原](docs/user-guide.zh-TW.adoc#recovery)；[操作紀錄](docs/user-guide.zh-TW.adoc#operation-history)可復原中斷的同步，或中斷的資料夾合併 *（0.9.13）*。
+- **復原：** 未儲存的文字可在[當機後還原](docs/user-guide.zh-TW.adoc#recovery)；[操作紀錄](docs/user-guide.zh-TW.adoc#operation-history)可復原中斷的同步，或中斷的資料夾合併。
 
 ### 讓兩個資料夾保持一致
 
@@ -123,13 +120,13 @@ oxidemerge old.toml new.toml
 
 ### 深入結構化資料與文件
 
-- **JSON、XML、TOML 與 YAML：** 「**語意**」檢視依路徑比較值，並可[合併不衝突的變更](docs/user-guide.zh-TW.adoc#semantic)；[樹狀檢視](docs/user-guide.zh-TW.adoc#tree)將兩個檔案顯示為一棵對齊的樹，並可依路徑搜尋。[語意設定檔](docs/user-guide.zh-TW.adoc#semantic-profiles)說明哪些內容不計入，[JSON Schema](docs/user-guide.zh-TW.adoc#schema-check) 則說明允許的內容 *（0.9.13）*。
-- **CSV 與 TSV 表格：** 比較與編輯儲存格、依[鍵欄](docs/user-guide.zh-TW.adoc#table-keys)對應各列，並將相近的數字視為相等。每一欄可以有[各自的容許誤差、單位與日期格式](docs/user-guide.zh-TW.adoc#table-profiles) *（0.9.13）*。
+- **JSON、XML、TOML 與 YAML：** 「**語意**」檢視依路徑比較值，並可[合併不衝突的變更](docs/user-guide.zh-TW.adoc#semantic)；[樹狀檢視](docs/user-guide.zh-TW.adoc#tree)將兩個檔案顯示為一棵對齊的樹，並可依路徑搜尋。[語意設定檔](docs/user-guide.zh-TW.adoc#semantic-profiles)說明哪些內容不計入，[JSON Schema](docs/user-guide.zh-TW.adoc#schema-check) 則說明允許的內容。
+- **CSV 與 TSV 表格：** 比較與編輯儲存格、依[鍵欄](docs/user-guide.zh-TW.adoc#table-keys)對應各列，並將相近的數字視為相等。每一欄可以有[各自的容許誤差、單位與日期格式](docs/user-guide.zh-TW.adoc#table-profiles)。
 - **Word、Excel、PowerPoint、OpenDocument、RTF 與 PDF 檔案：** 以唯讀方式比較其中的文字與表格。Word、Excel、PowerPoint 與
   PDF 檔案另有[格式化檢視](docs/user-guide.zh-TW.adoc#documents-formatted)，會顯示標題、清單與圖片。不比較頁面版面。
 - **筆記本與程式：** 逐一比較 Jupyter 筆記本的儲存格（不含輸出），並依標頭、區段與符號比較 ELF 程式。
-- **[韌體](docs/user-guide.zh-TW.adoc#firmware-comparison)** *（0.9.13）*：在命令列依位址比較 Intel HEX、S-record 與原始映像檔，依區段與符號比較 ELF、PE 與 Mach-O 程式，以及比較連結器對應檔。
-- **影像、二進位檔與網頁：** 以重疊、滑動、閃爍或差異方式比較[影像](docs/user-guide.zh-TW.adoc#image-comparison)，並可對齊移動的列 *（0.9.13）*；[位元組](docs/user-guide.zh-TW.adoc#binary-comparison)可以編輯，並標示移動的區塊；比較[網頁](docs/user-guide.zh-TW.adoc#web-comparison)不需要瀏覽器。
+- **[韌體](docs/user-guide.zh-TW.adoc#firmware-comparison)：** 在命令列依位址比較 Intel HEX、S-record 與原始映像檔，依區段與符號比較 ELF、PE 與 Mach-O 程式，以及比較連結器對應檔。
+- **影像、二進位檔與網頁：** 以重疊、滑動、閃爍或差異方式比較[影像](docs/user-guide.zh-TW.adoc#image-comparison)，並可對齊移動的列；[位元組](docs/user-guide.zh-TW.adoc#binary-comparison)可以編輯，並標示移動的區塊；比較[網頁](docs/user-guide.zh-TW.adoc#web-comparison)不需要瀏覽器。
 
 各檔案類型比較哪些內容、哪些可以編輯與儲存及其限制，請參閱[支援的格式](docs/supported-formats.zh-TW.md)。
 
@@ -138,7 +135,7 @@ oxidemerge old.toml new.toml
 - **報告：** HTML、PDF 與 XML [報告](docs/user-guide.zh-TW.adoc#reports)、HTML 投影片、CSV 與文字摘要，以及列印。也可以建立與套用修補檔。
 - **審閱工作區：** 為每個檔案與變更記錄決定、註解與標籤，並存成一個檔案，以便在其他地方繼續。檔案變更後，先前的決定會標示為過期。
 - **[版本摘要](docs/user-guide.zh-TW.adoc#baselines)：** 將兩個資料夾、修訂版本或已儲存的審閱當作版本比較，並另外列出移動與重新命名的檔案。
-- **[原則檢查](docs/user-guide.zh-TW.adoc#policies)** *（0.9.13）*：以一個檔案說明版本必須符合的條件，由建置伺服器或您自己檢查，並提供報告與結束代碼。
+- **[原則檢查](docs/user-guide.zh-TW.adoc#policies)：** 以一個檔案說明版本必須符合的條件，由建置伺服器或您自己檢查，並提供報告與結束代碼。
 - **[潛在影響](docs/user-guide.zh-TW.adoc#impact)：** 找出提到變更內容的程式碼及其原始碼行。這是供您查看的位置清單，並不證明程式的行為。
 - **稍後再繼續：** 儲存[專案](docs/user-guide.zh-TW.adoc#projects)、附有註記的比較、資料夾審閱與[具名工作區](docs/user-guide.zh-TW.adoc#workspaces)，或複製某個變更的位置來分享。
 
@@ -149,7 +146,7 @@ oxidemerge old.toml new.toml
 - **外觀：** 淺色與深色佈景主題、高對比、色盲友善色彩、減少動態效果、緊湊配置，以及[佈景主題編輯器](docs/user-guide.zh-TW.adoc#theme-editor)。[`assets/themes`](assets/themes) 中有 26 個現成的佈景主題檔。
 - **語言：** 英文、繁體中文、簡體中文、日文、韓文、德文、法文、西班牙文、俄文、巴西葡萄牙文與義大利文，或[您自行新增的語言](docs/user-guide.zh-TW.adoc#adding-language)。翻譯由機器輔助完成。
 - **操作方式：** 水平或垂直分頁，以及命令搜尋（macOS 為 ⌘K，Windows 與 Linux 為 Ctrl+K）。
-- **換一台電腦：** 以一個檔案[移轉您的設定](docs/user-guide.zh-TW.adoc#settings-transfer) *（0.9.13）*。
+- **換一台電腦：** 以一個檔案[移轉您的設定](docs/user-guide.zh-TW.adoc#settings-transfer)。
 
 ## 螢幕截圖
 
@@ -194,7 +191,7 @@ oxidemerge -r old-folder new-folder --report report.html --report-diffs
 | `1` | 內容不同。 |
 | `2` | 發生錯誤。 |
 
-由版本控制系統啟動，或使用 `-o` 的三方合併，只有在結果已完成時才會以 `0` 結束 *（0.9.13）*。分析與同步命令有各自的代碼。
+由版本控制系統啟動，或使用 `-o` 的三方合併，只有在結果已完成時才會以 `0` 結束。分析與同步命令有各自的代碼。
 
 工作檔可依序執行多個比較、報告與同步：
 

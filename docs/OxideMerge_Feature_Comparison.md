@@ -2,17 +2,17 @@
 
 English | [繁體中文](OxideMerge_Feature_Comparison.zh-TW.md)
 
-**Review date:** December 21, 2026. Every rating was checked on that day (those of the rows added on December 22 and 23, on the day they were added), for these versions, against the documentation listed under [Sources](#sources):
+**Review date:** December 21, 2026. Every rating was checked on that day (those of the rows added on December 22 and 23, on the day they were added), for these versions, against the documentation listed under [Sources](#sources). On December 27, 2026, the versions of the other products were still the current ones:
 
 | Product | Version | Editions | Runs on |
 |---|---|---|---|
-| OxideMerge | 0.9.13 (not released yet) | One | Windows, macOS, Linux |
+| OxideMerge | 0.9.13 (December 27, 2026) | One | Windows, macOS, Linux |
 | WinMerge | 2.16.60.2 (November 27, 2026) | One | Windows |
 | Meld | 3.24.1 (October 5, 2026) | One | Linux, Windows; semi-official builds for macOS |
 | Beyond Compare | 5.2.8, build 33052 (November 10, 2026) | Standard, Pro | Windows, macOS, Linux |
 | Araxis Merge | 2026.1 (September 23, 2026) | Standard, Professional | Windows 10 22H2 and 11, macOS 15 or later |
 
-**Released and unreleased:** an OxideMerge rating describes version 0.9.13, which is not released yet. The last release is 0.9.12 (December 12, 2026). What it lacks, in whole or in part, is marked ᴺ, and the [revision notes](#revision-notes) of December 23 give its rating for each marked row. The code and tests behind each rating are in the [feature evidence register](feature-evidence.md#feature-comparison-rows).
+**OxideMerge ratings** describe version 0.9.13. What it adds to 0.9.12 (December 12, 2026), with the rating that each of those rows had for 0.9.12, is in the [revision notes](#revision-notes) of December 23. The code and tests behind each rating are in the [feature evidence register](feature-evidence.md#feature-comparison-rows).
 
 **Legend:**
 
@@ -23,13 +23,22 @@ English | [繁體中文](OxideMerge_Feature_Comparison.zh-TW.md)
 | ❌ | Not found in the vendor's feature list or manual |
 | ? | Not checked against the vendor's documentation (no cell is, at present) |
 
-Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional only (in part, in a ◐ cell) · **ᵂ** Windows only, in a product that also runs elsewhere · **ᴱ** documented as experimental · **ᴺ** new in OxideMerge 0.9.13, which is not released yet: 0.9.12 lacks it, in whole or in part.
+Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional only (in part, in a ◐ cell) · **ᵂ** Windows only, in a product that also runs elsewhere · **ᴱ** documented as experimental.
 
 > This is a documentation-based comparison, not hands-on feature or performance validation. ✅ does not imply equal depth, implementation quality, or usability. ❌ means the documentation reviewed did not establish a capability; it is not proof that the capability is impossible. Rows describing OxideMerge-specific features (journals, review decisions, impact analysis and similar) are ❌ for another product whenever its documentation describes nothing comparable.
 
 ## Revision notes
 
 The newest notes come first. Older ones stay as they were written: the ratings and marks they name are those of their day.
+
+**December 27, 2026**
+
+- OxideMerge 0.9.13 is released, and no rating changed. The mark ᴺ is gone from the tables and the legend. It stood for what 0.9.13 has and 0.9.12 lacks, in whole or in part, in 19 rows: the 17 in the table of December 23, and the two that were new that day.
+- These additions of 0.9.13 were not named here before. Each adds to a row that is ✅ already:
+  - *Image comparison:* SVG files can be drawn and compared as images, read-only. They still open as text ([SVG files as images](user-guide.adoc#svg-images)).
+  - *Compare Git revisions*, *Compare Subversion revisions* and *Compare Mercurial revisions:* comparing a folder with a revision reads only the files that changed since then. `--revision-scope full` lists every file, as 0.9.12 did.
+  - *CSV / TSV comparison:* on the command line, `--table` with a key compares files of any size ([tables by record](user-guide.adoc#table-reports)).
+- The versions of the other products were looked up again and are still the current ones. Their ratings were not checked again.
 
 **December 23, 2026**
 
@@ -207,7 +216,7 @@ The newest notes come first. Older ones stay as they were written: the ratings a
 | Color themes (editor, theme files) | ✅ | ✅ | ◐ | ✅ | ◐ |
 | High-contrast and color-blind options | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Multiple languages | ✅ | ✅ | ✅ | ◐ | ✅ |
-| Settings export and import | ✅ᴺ | ✅ | ❌ | ✅ | ✅ |
+| Settings export and import | ✅ | ✅ | ❌ | ✅ | ✅ |
 | Customizable keyboard shortcuts | ❌ | ❌ | ❌ | ✅ | ◐ |
 | Command search | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Vertical tab list | ✅ | ❌ | ❌ | ❌ | ❌ |
@@ -245,9 +254,9 @@ The newest notes come first. Older ones stay as they were written: the ratings a
 | Conflict marker resolution | ✅ | ✅ | ◐ | ❌ | ❌ |
 | Multi-cursor text editing | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Clipboard text comparison | ✅ | ✅ | ◐ | ✅ | ✅ |
-| List of a file's differences, with search | ✅ᴺ | ❌ | ❌ | ❌ | ❌ |
-| Explanation of a selected difference | ✅ᴺ | ❌ | ❌ | ❌ | ❌ |
-| Files larger than memory, compared in parts | ✅ᴺ | ❌ | ❌ | ❌ | ❌ |
+| List of a file's differences, with search | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Explanation of a selected difference | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Files larger than memory, compared in parts | ✅ | ❌ | ❌ | ❌ | ❌ |
 
 ### 3. Folder Comparison and Synchronization
 
@@ -268,8 +277,8 @@ The newest notes come first. Older ones stay as they were written: the ratings a
 | Two-way synchronization | ✅ | ❌ | ❌ | ✅ | ❌ |
 | Synchronization preview | ✅ | ❌ | ❌ | ✅ | ❌ |
 | Rename / move detection | ✅ | ✅ | ❌ | ◐ | ❌ |
-| Number of changes in each file, in the folder list | ✅ᴺ | ✅ | ❌ | ❌ | ✅ |
-| Percentage changed of each file and folder | ✅ᴺ | ❌ | ❌ | ❌ | ❌ |
+| Number of changes in each file, in the folder list | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Percentage changed of each file and folder | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Stale-file revalidation | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Recovery journal | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Rollback on synchronization failure | ✅ | ❌ | ❌ | ❌ | ❌ |
@@ -294,27 +303,27 @@ What an OxideMerge rating covers here, and in the structured formats of section 
 | Image blink / swipe | ✅ | ✅ | ❌ | ◐ | ◐ |
 | Image difference view | ✅ | ✅ | ❌ | ✅ | ✅ |
 | Image color tolerance | ✅ | ✅ | ❌ | ✅ | ❌ |
-| Lining up inserted or moved image rows | ✅ᴺ | ✅ | ❌ | ◐ | ❌ |
+| Lining up inserted or moved image rows | ✅ | ✅ | ❌ | ◐ | ❌ |
 | CSV / TSV comparison | ✅ | ✅ | ❌ | ✅ | ◐ |
 | Table cell editing | ✅ | ✅ | ❌ | ✅ | ❌ |
 | Key-based row matching | ✅ | ❌ | ❌ | ✅ | ◐ |
 | Column matching by header name | ✅ | ❌ | ❌ | ✅ | ❌ |
 | Numeric tolerance | ✅ | ◐ | ❌ | ✅ | ✅ |
-| Tolerance for each table column | ✅ᴺ | ❌ | ❌ | ✅ | ❌ |
-| Statistics of the differences in a table column | ✅ᴺ | ❌ | ❌ | ◐ | ❌ |
+| Tolerance for each table column | ✅ | ❌ | ❌ | ✅ | ❌ |
+| Statistics of the differences in a table column | ✅ | ❌ | ❌ | ◐ | ❌ |
 | PDF text comparison | ✅ | ◐ | ❌ | ✅ | ✅ |
 | Word DOCX comparison | ✅ | ◐ | ❌ | ✅ | ✅ |
 | PowerPoint PPTX comparison | ✅ | ◐ | ❌ | ◐ | ◐ |
 | Excel XLSX comparison | ✅ | ◐ | ❌ | ✅ | ✅ |
-| Workbook formulas compared apart from results | ✅ᴺ | ❌ | ❌ | ◐ᵂ | ❌ |
+| Workbook formulas compared apart from results | ✅ | ❌ | ❌ | ◐ᵂ | ❌ |
 | OpenDocument and RTF comparison | ✅ | ◐ | ❌ | ◐ | ✅ |
 | Formatted document content | ✅ | ◐ | ❌ | ❌ | ❌ |
 | Office layout fidelity | ❌ | ◐ | ❌ | ❌ | ❌ |
 | Conversion through external programs | ✅ | ✅ | ❌ | ✅ | ✅ |
 | ELF binary structure comparison | ✅ | ❌ | ❌ | ❌ | ❌ |
-| PE and Mach-O program structure comparison | ✅ᴺ | ◐ | ❌ | ❌ | ◐ |
-| Firmware image comparison by address | ✅ᴺ | ❌ | ❌ | ❌ | ◐ |
-| Linker map comparison | ✅ᴺ | ❌ | ❌ | ❌ | ❌ |
+| PE and Mach-O program structure comparison | ✅ | ◐ | ❌ | ❌ | ◐ |
+| Firmware image comparison by address | ✅ | ❌ | ❌ | ❌ | ◐ |
+| Linker map comparison | ✅ | ❌ | ❌ | ❌ | ❌ |
 | HTML / web page comparison | ✅ | ◐ᴱ | ❌ | ✅ | ✅ |
 | ZIP / TAR / 7z / RAR comparison | ✅ | ✅ | ❌ | ✅ | ◐ᵂ |
 | Password-protected archives | ✅ | ◐ | ❌ | ❌ | ❌ |
@@ -340,9 +349,9 @@ What an OxideMerge rating covers here, and in the structured formats of section 
 | Semantic three-way merge | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Source-linked tree navigation | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Structure-aware folder comparison | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Ignored paths, keys and tolerances by path | ✅ᴺ | ◐ | ❌ | ❌ | ❌ |
-| JSON Schema check | ✅ᴺ | ❌ | ❌ | ❌ | ❌ |
-| JSON Patch output | ✅ᴺ | ❌ | ❌ | ❌ | ❌ |
+| Ignored paths, keys and tolerances by path | ✅ | ◐ | ❌ | ❌ | ❌ |
+| JSON Schema check | ✅ | ❌ | ❌ | ❌ | ❌ |
+| JSON Patch output | ✅ | ❌ | ❌ | ❌ | ❌ |
 
 ### 6. Reports, Review, and Automation
 
@@ -359,7 +368,7 @@ What an OxideMerge rating covers here, and in the structured formats of section 
 | Per-change review decisions | ✅ | ❌ | ❌ | ❌ | ◐ |
 | Portable review workspace | ✅ | ❌ | ❌ | ❌ | ✅ |
 | Merge verification | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Policy check with exit codes for CI | ✅ᴺ | ❌ | ❌ | ❌ | ❌ |
+| Policy check with exit codes for CI | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Release comparison summary | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Potential change-impact analysis | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Batch / scripted comparison | ✅ | ✅ | ❌ | ✅ | ✅ |
@@ -374,14 +383,14 @@ What an OxideMerge rating covers here, and in the structured formats of section 
 | Git difftool | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Git mergetool | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Compare Git revisions | ✅ | ◐ | ◐ | ◐ | ✅ |
-| Compare two revisions with each other | ✅ᴺ | ◐ | ◐ | ◐ | ✅ |
+| Compare two revisions with each other | ✅ | ◐ | ◐ | ◐ | ✅ |
 | Git folder comparison | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Subversion integration | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Compare Subversion revisions | ✅ | ◐ | ◐ | ◐ᴾ | ◐ |
 | Mercurial integration | ✅ | ❌ | ✅ | ✅ | ✅ |
 | Compare Mercurial revisions | ✅ | ❌ | ◐ | ◐ | ✅ |
 | Perforce integration | ✅ | ❌ | ❌ | ✅ | ✅ |
-| Compare Perforce revisions | ✅ᴺ | ❌ | ❌ | ◐ | ◐ |
+| Compare Perforce revisions | ✅ | ❌ | ❌ | ◐ | ◐ |
 
 ## Interpretation notes
 
