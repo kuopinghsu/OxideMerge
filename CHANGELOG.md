@@ -5,6 +5,11 @@ release on GitHub uses its section of this file as the release notes.
 
 ## [0.9.14] - Unreleased
 
+### Security
+
+- Update the Linux D-Bus dependency `zbus` (and `zbus_macros`) to 5.19.1 to fix
+  RUSTSEC-2026-0724, which could interrupt file dialog and accessibility D-Bus connections.
+
 ## [0.9.13] - 2026-12-27
 
 ### Added
