@@ -6,13 +6,13 @@
 
 | 產品 | 版本 | 版次 | 執行平台 |
 |---|---|---|---|
-| OxideMerge | 0.9.13（2026 年 12 月 27 日） | 單一 | Windows、macOS、Linux |
+| OxideMerge | 0.9.14（尚未發行） | 單一 | Windows、macOS、Linux |
 | WinMerge | 2.16.60.2（2026 年 11 月 27 日） | 單一 | Windows |
 | Meld | 3.24.1（2026 年 10 月 5 日） | 單一 | Linux、Windows；macOS 有半官方組建 |
 | Beyond Compare | 5.2.8，組建 33052（2026 年 11 月 10 日） | Standard、Pro | Windows、macOS、Linux |
 | Araxis Merge | 2026.1（2026 年 9 月 23 日） | Standard、Professional | Windows 10 22H2 與 11、macOS 15 以上 |
 
-**OxideMerge 的評等**描述 0.9.13。該版本比 0.9.12（2026 年 12 月 12 日）新增的功能，以及這些列在 0.9.12 的評等，列在下方 12 月 23 日的[修訂紀錄](#修訂紀錄)。每項評等背後的程式碼與測試列在[功能佐證清冊](feature-evidence.md#feature-comparison-rows)（英文）。
+**已發行與尚未發行：** OxideMerge 的評等描述 0.9.14，該版本尚未發行。最新的發行版本是 0.9.13（2026 年 12 月 27 日），兩者的評等完全相同。0.9.13 比 0.9.12（2026 年 12 月 12 日）新增的功能，以及這些列在 0.9.12 的評等，列在下方 12 月 23 日的[修訂紀錄](#修訂紀錄)。每項評等背後的程式碼與測試列在[功能佐證清冊](feature-evidence.md#feature-comparison-rows)（英文）。
 
 **圖例：**
 
@@ -30,6 +30,10 @@
 ## 修訂紀錄
 
 完整的修訂紀錄，包括每次變更的欄位、原來與新的評等、理由與連結，只保留在[英文版](OxideMerge_Feature_Comparison.md#revision-notes)。
+
+**2026 年 12 月 28 日**
+
+- OxideMerge 改以 0.9.14 評等，該版本尚未發行。0.9.13 已於 2026 年 12 月 27 日發行，之後沒有任何變更，因此所有評等維持不變。其他產品沒有重新查核。
 
 **2026 年 12 月 27 日**
 

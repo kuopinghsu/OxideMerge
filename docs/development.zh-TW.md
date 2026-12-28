@@ -547,7 +547,7 @@ gh workflow run ci.yml --ref <branch>
   這也會取代在 GitHub 上手動設定的標示。若該步驟重試後仍失敗，請以儲存庫與版本號最高的正式版本標籤手動設定：
 
   ```sh
-  repo=kuopinghsu/OxideMerge tag=v0.9.13
+  repo=kuopinghsu/OxideMerge tag=v0.9.14
   id=$(gh api "repos/$repo/releases/tags/$tag" --jq .id)
   gh api -X PATCH "repos/$repo/releases/$id" -f make_latest=true
   ```
@@ -713,7 +713,7 @@ GNOME 不會為 Wayland 視窗提供標題列，因此由 winit 以 sctk-adwaita
 合併請求會列出這些步驟（[合併請求範本](../.github/pull_request_template.md)）。
 
 讀我檔案與使用者指南描述的是 `main`。差異會造成影響時，請明確說明，而不要留下使用最新發行版本的使用者
-無法重現的說法：在讀我檔案中，請為最新發行版本沒有的功能標上版本，例如 *（0.9.13）*，檔案開頭的提示會說明其意義。
+無法重現的說法：在讀我檔案中，請為最新發行版本沒有的功能標上版本，例如 *（0.9.14）*，檔案開頭的提示會說明其意義。
 
 讀我檔案依讀者的目標說明 OxideMerge 的功能，每項一兩行，並連結到有詳細說明的章節。新的選項、表格或限制請寫在
 使用者指南中，而不是讀我檔案。
@@ -747,7 +747,7 @@ GNOME 不會為 Wayland 視窗提供標題列，因此由 winit 以 sctk-adwaita
 
 ### 發布規則
 
-- 推送 `v0.9.13` 這類標籤時，會將套件發布到 GitHub 的發行頁面。
+- 推送 `v0.9.14` 這類標籤時，會將套件發布到 GitHub 的發行頁面。
 - 標籤必須與 `Cargo.toml` 中的版本一致，並由 `v` 與以點分隔的數字組成（例如 `v1.2.3`），
   可再加上預先發行部分（例如 `-rc1`）。第一個持續整合工作會檢查這一點，因此 `v1.2.3+build1`
   這類標籤會在建置任何套件之前失敗。
@@ -757,21 +757,21 @@ GNOME 不會為 Wayland 視窗提供標題列，因此由 winit 以 sctk-adwaita
 發行說明取自變更紀錄中對應的段落，後面附上下載說明。工作流程只會讀取變更紀錄，不會修改它。
 
 發布前，工作流程會確認該版本尚未發布，並確認所有預期的套件都已產生，且沒有多餘的檔案。
-每個版本都會註明建置時使用的原始碼提交，GitHub 也會列出每個檔案的 SHA-256 檢查碼。以 0.9.13 版為例，
+每個版本都會註明建置時使用的原始碼提交，GitHub 也會列出每個檔案的 SHA-256 檢查碼。以 0.9.14 版為例，
 發行版本只包含下列檔案，其中 `SHA256SUMS` 列出其他檔案的檢查碼：
 
 ```text
-oxidemerge-0.9.13-aarch64.AppImage
-oxidemerge-0.9.13-aarch64.AppImage.zsync
-oxidemerge-0.9.13-linux-arm64.tar.gz
-oxidemerge-0.9.13-linux-x64.tar.gz
-oxidemerge-0.9.13-macos-universal.dmg
-oxidemerge-0.9.13-user-guide.pdf
-oxidemerge-0.9.13-user-guide.zh-TW.pdf
-oxidemerge-0.9.13-windows-arm64.zip
-oxidemerge-0.9.13-windows-x64.zip
-oxidemerge-0.9.13-x86_64.AppImage
-oxidemerge-0.9.13-x86_64.AppImage.zsync
+oxidemerge-0.9.14-aarch64.AppImage
+oxidemerge-0.9.14-aarch64.AppImage.zsync
+oxidemerge-0.9.14-linux-arm64.tar.gz
+oxidemerge-0.9.14-linux-x64.tar.gz
+oxidemerge-0.9.14-macos-universal.dmg
+oxidemerge-0.9.14-user-guide.pdf
+oxidemerge-0.9.14-user-guide.zh-TW.pdf
+oxidemerge-0.9.14-windows-arm64.zip
+oxidemerge-0.9.14-windows-x64.zip
+oxidemerge-0.9.14-x86_64.AppImage
+oxidemerge-0.9.14-x86_64.AppImage.zsync
 SHA256SUMS
 ```
 
@@ -780,15 +780,15 @@ AppImage 一律用於 Linux，所以依 AppImage 的命名慣例，檔名只標�
 
 ### 發布新版本
 
-以下以 `0.9.13` 版為例，請改為您要發布的版本號。
+以下以 `0.9.14` 版為例，請改為您要發布的版本號。
 
 1. 修改 `Cargo.toml` 中的 `version`，再執行 `cargo build` 更新 `Cargo.lock`。
-2. 檢查 `CHANGELOG.md` 中 `0.9.13` 的段落，將標題中的 `Unreleased` 改為 `YYYY-MM-DD`
+2. 檢查 `CHANGELOG.md` 中 `0.9.14` 的段落，將標題中的 `Unreleased` 改為 `YYYY-MM-DD`
    格式的發行日期。將兩份使用者指南開頭的 `:revnumber:` 與 `:revdate:` 改為該版本與日期，GitHub 會顯示這兩項。
-3. 執行 `make fmt-check ci`，並以 `scripts/release-notes.sh 0.9.13` 檢查發行說明。接著檢查文件
+3. 執行 `make fmt-check ci`，並以 `scripts/release-notes.sh 0.9.14` 檢查發行說明。接著檢查文件
    （請參閱[文件維護](#文件維護)）：
-   - 從兩份讀我檔案（包括功能旁的 *（0.9.13）* 標記）、兩份使用者指南（包括修訂紀錄中 0.9.13 的那一列）、支援的格式頁面與兩份功能比較的開頭，
-     移除將 0.9.13 標示為尚未發行的說明（以及表格與圖例中的 ᴺ，評等維持不變）。
+   - 從兩份讀我檔案（包括功能旁的 *（0.9.14）* 標記）、兩份使用者指南（包括修訂紀錄中 0.9.14 的那一列）、支援的格式頁面與兩份功能比較的開頭，
+     移除將 0.9.14 標示為尚未發行的說明（以及表格與圖例中的 ᴺ，評等維持不變）。
      兩份功能比較的產品表格中，版本旁也要改為發行日期。`make release-check` 會列出尚未處理的部分。
    - 檢視自上次發行以來有變更之處的圖片；不再符合目前程式的圖片，請以 `make update-snapshots` 重新拍攝。
    - 這次發行改變的每項評等，都要在功能比較中加上註明日期的審查說明。
@@ -805,9 +805,9 @@ AppImage 一律用於 Linux，所以依 AppImage 的命名慣例，檔名只標�
    就是通過檢查的提交。
 
    ```sh
-   git tag -a v0.9.13 -m "OxideMerge 0.9.13"
+   git tag -a v0.9.14 -m "OxideMerge 0.9.14"
    make release-check
-   git push origin v0.9.13
+   git push origin v0.9.14
    ```
 
    `make release-check` 會執行持續整合在打包標籤前做的檢查：標籤必須與 `Cargo.toml` 中的版本相符，
@@ -820,21 +820,21 @@ AppImage 一律用於 Linux，所以依 AppImage 的命名慣例，檔名只標�
 ### 修正建置失敗的版本
 
 工作流程只會在所有建置與測試工作都通過後才發布版本。因此，若發行標籤的其中一項建置或測試工作失敗，
-就不會發布任何內容，您可以從修正後的提交，重新發布同一個版本。以下以 `v0.9.13` 為例，
+就不會發布任何內容，您可以從修正後的提交，重新發布同一個版本。以下以 `v0.9.14` 為例，
 請改為建置失敗的版本號。
 
-1. 確認 GitHub 上沒有 `v0.9.13` 的發行版本：
+1. 確認 GitHub 上沒有 `v0.9.14` 的發行版本：
 
    ```sh
-   gh release view v0.9.13
+   gh release view v0.9.14
    ```
 
    此指令需要已登入的 GitHub 命令列工具，且必須回覆 `release not found`。
    您也可以到[發行頁面](https://github.com/kuopinghsu/OxideMerge/releases)確認。若該版本已存在，
    即使只有部分檔案，也請勿移動標籤，改依 [修正已發布的版本](#修正已發布的版本)處理。
 
-2. 在 `main` 上修正問題。`Cargo.toml` 與變更紀錄中的版本維持 `0.9.13`；若發行日期改變，
-   請更新變更紀錄標題中的日期。執行 `make fmt-check ci`，並以 `scripts/release-notes.sh 0.9.13`
+2. 在 `main` 上修正問題。`Cargo.toml` 與變更紀錄中的版本維持 `0.9.14`；若發行日期改變，
+   請更新變更紀錄標題中的日期。執行 `make fmt-check ci`，並以 `scripts/release-notes.sh 0.9.14`
    檢查發行說明，再提交並推送到 `main`。在 `main` 上手動執行持續整合工作流程（`gh workflow run ci.yml --ref main`），
    並等待它通過。
 
@@ -844,8 +844,8 @@ AppImage 一律用於 Linux，所以依 AppImage 的命名慣例，檔名只標�
    git switch main
    git pull --ff-only origin main
    git log -1 --oneline
-   git tag -a -f v0.9.13 -m "OxideMerge 0.9.13"
-   git push --force origin v0.9.13
+   git tag -a -f v0.9.14 -m "OxideMerge 0.9.14"
+   git push --force origin v0.9.14
    ```
 
    `git log` 顯示的必須是通過檢查的提交。推送標籤後，會為修正後的提交重新執行工作流程。
@@ -863,7 +863,7 @@ AppImage 一律用於 Linux，所以依 AppImage 的命名慣例，檔名只標�
 工作流程也會拒絕發布已存在的版本。請改為發布新的修補版本：
 
 1. 在 `main` 上修正問題。
-2. 以下一個修補版本號（例如 `0.9.12` 之後使用 `0.9.13`）依照[發布新版本](#發布新版本)的步驟操作，
+2. 以下一個修補版本號（例如 `0.9.13` 之後使用 `0.9.14`）依照[發布新版本](#發布新版本)的步驟操作，
    並在新版本的變更紀錄段落中說明修正內容。
 
 請保留舊標籤與舊版本已發布的檔案。

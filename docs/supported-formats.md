@@ -3,7 +3,7 @@
 English | [繁體中文](supported-formats.zh-TW.md)
 
 This is the reference for which files OxideMerge compares, how it compares them, and which of
-them it can edit and save. It describes version 0.9.13, and was checked
+them it can edit and save. It describes the `main` branch, 0.9.14 (unreleased); it was checked
 against the program on December 21, 2026. The [user guide](user-guide.adoc) explains how to use
 each view; this page links to its chapters rather than repeating them. When this page and the
 program disagree, the program is right and this page is a bug.

@@ -1,8 +1,8 @@
 ifdef::backend-pdf[= OxideMerge User Guide: Compare, review and merge files and folders]
 ifndef::backend-pdf[= OxideMerge User Guide]
 :description: How to compare, review and merge files and folders with OxideMerge.
-:revnumber: 0.9.13
-:revdate: 2026-12-27
+:revnumber: 0.9.14
+:revdate: 2026-12-28
 :doctype: book
 :toc: left
 :toclevels: 2
@@ -34,6 +34,9 @@ is built in Rust.
 
 This guide covers OxideMerge {revnumber}. It is also available in
 xref:user-guide.zh-TW.adoc[繁體中文].
+
+NOTE: Version 0.9.14 is not released yet. This guide describes the `main` branch; what the
+{repo-url}/blob/main/CHANGELOG.md[changelog] lists under 0.9.14 is not in the 0.9.13 download.
 
 === Who this guide is for
 
@@ -5120,7 +5123,7 @@ The following example shows a text comparison report:
 
 [source,xml]
 ----
-<comparison format="1" tool="OxideMerge" version="0.9.13" type="text" created="…">
+<comparison format="1" tool="OxideMerge" version="0.9.14" type="text" created="…">
   <side index="0" role="left" name="a.txt"/>
   <side index="1" role="right" name="b.txt"/>
   <statistics differences="1" ignored="0" identical-lines="1" changed-lines="1" added-lines="0" removed-lines="0"/>

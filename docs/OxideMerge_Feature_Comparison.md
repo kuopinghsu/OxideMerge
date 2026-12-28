@@ -6,13 +6,13 @@ English | [繁體中文](OxideMerge_Feature_Comparison.zh-TW.md)
 
 | Product | Version | Editions | Runs on |
 |---|---|---|---|
-| OxideMerge | 0.9.13 (December 27, 2026) | One | Windows, macOS, Linux |
+| OxideMerge | 0.9.14 (not released yet) | One | Windows, macOS, Linux |
 | WinMerge | 2.16.60.2 (November 27, 2026) | One | Windows |
 | Meld | 3.24.1 (October 5, 2026) | One | Linux, Windows; semi-official builds for macOS |
 | Beyond Compare | 5.2.8, build 33052 (November 10, 2026) | Standard, Pro | Windows, macOS, Linux |
 | Araxis Merge | 2026.1 (September 23, 2026) | Standard, Professional | Windows 10 22H2 and 11, macOS 15 or later |
 
-**OxideMerge ratings** describe version 0.9.13. What it adds to 0.9.12 (December 12, 2026), with the rating that each of those rows had for 0.9.12, is in the [revision notes](#revision-notes) of December 23. The code and tests behind each rating are in the [feature evidence register](feature-evidence.md#feature-comparison-rows).
+**Released and unreleased:** an OxideMerge rating describes version 0.9.14, which is not released yet. The last release is 0.9.13 (December 27, 2026), and every rating is the same for both. What 0.9.13 adds to 0.9.12 (December 12, 2026), with the rating that each of those rows had for 0.9.12, is in the [revision notes](#revision-notes) of December 23. The code and tests behind each rating are in the [feature evidence register](feature-evidence.md#feature-comparison-rows).
 
 **Legend:**
 
@@ -30,6 +30,10 @@ Footnotes in a cell: **ᴾ** Beyond Compare Pro or Araxis Merge Professional onl
 ## Revision notes
 
 The newest notes come first. Older ones stay as they were written: the ratings and marks they name are those of their day.
+
+**December 28, 2026**
+
+- OxideMerge is rated for 0.9.14, which is not released yet. 0.9.13 was released on December 27, 2026. Nothing has changed since then, so every rating stays as it was. No other product was checked again.
 
 **December 27, 2026**
 

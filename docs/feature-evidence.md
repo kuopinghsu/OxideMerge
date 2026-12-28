@@ -8,7 +8,8 @@ themselves. The README is an overview and names only the main capabilities; the 
 all.
 
 **Reviewed:** December 22, 2026, against `main` at `59db29ba3060fcd9db0e5fe49e014c5f404525a9` and
-the uncommitted changes of that day. **Version:** 0.9.13, released December 27, 2026. **Release before it:** 0.9.12,
+the uncommitted changes of that day. **Version:** 0.9.14, not released. **Last release:** 0.9.13,
+December 27, 2026, tag `v0.9.13` (`1128167306d62681d33915830bc32eefefe6916c`). **Release before it:** 0.9.12,
 tag `v0.9.12` (`d6a8af0cb1b9d6ea0a231a86469bd26242f3b072`).
 
 `make docs-check` checks this file: every row has a status below, every source file and test it
@@ -21,6 +22,8 @@ true: review a row when its capability changes, and the statuses at each release
 | Status | Meaning |
 |---|---|
 | `released` | In the 0.9.13 download. What is there since 0.9.12 or earlier was checked at tag `v0.9.12`, by its interface strings, command-line options or code. |
+| `0.9.14` | Only on `main`. The README marks it *(0.9.14)*, and the user guides say that 0.9.14 is not released yet. |
+| `changed in 0.9.14` | Released, but the documents describe behavior added after 0.9.13. |
 | `changed in 0.9.13` | Released, but the documents describe behavior added after 0.9.12. |
 | `partial` | Works with limits that the user guide states, or that the row's notes give. |
 | `unverified` | No automated test checks it; it was checked by hand, or not at all. |
@@ -172,7 +175,7 @@ has no row: no document may describe it as available.
 ## Feature comparison rows
 
 What supports the OxideMerge rating of each row of the
-[feature comparison](OxideMerge_Feature_Comparison.md). The ratings are those of 0.9.13. A row rated
+[feature comparison](OxideMerge_Feature_Comparison.md). The ratings are those of 0.9.14. A row rated
 ❌ is *not supported*; any other rests on at least one capability in the last release.
 
 | Comparison rows | Evidence |

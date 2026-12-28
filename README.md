@@ -15,6 +15,9 @@ toolkit, released under the [MIT License](LICENSE), and named after iron oxide, 
 [Supported formats](docs/supported-formats.md) ·
 [Changelog](CHANGELOG.md)
 
+This README and the guides describe the `main` branch. What is marked *(0.9.14)* below, and listed
+in the [changelog](CHANGELOG.md) under **0.9.14 (Unreleased)**, is not in the 0.9.13 download yet.
+
 **Where to start**
 
 - **New to OxideMerge:** [install it](#installation), try the [quick start](#quick-start), then

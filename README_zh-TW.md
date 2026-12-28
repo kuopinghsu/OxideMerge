@@ -13,6 +13,9 @@ OxideMerge 是免費且開放原始碼的桌面程式，可在 Windows、macOS �
 [支援的格式](docs/supported-formats.zh-TW.md) ·
 [變更紀錄](CHANGELOG.md)（英文）
 
+本說明與各指南描述的是 `main` 分支。下文標示 *（0.9.14）* 的內容，以及[變更紀錄](CHANGELOG.md)中列於
+**0.9.14（Unreleased，尚未發行）** 的內容，尚未包含在 0.9.13 的下載版本中。
+
 **從哪裡開始**
 
 - **第一次使用 OxideMerge：** 先[安裝](#安裝)，試試[快速入門](#快速入門)，再[選擇工作流程](docs/user-guide.zh-TW.adoc#workflows)。

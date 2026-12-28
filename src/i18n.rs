@@ -1978,7 +1978,8 @@ mod tests {
         let text = std::fs::read_to_string(root.join(doc)).unwrap();
         let statuses = [
             "released",
-            "0.9.13",
+            "0.9.14",
+            "changed in 0.9.14",
             "changed in 0.9.13",
             "partial",
             "unverified",
@@ -2100,7 +2101,9 @@ mod tests {
             let added = c[2].ends_with('ᴺ');
             let unreleased = ids.iter().any(|i| {
                 let status = status.get(*i);
-                status.is_some_and(|s| s.starts_with(char::is_numeric) || s.contains("changed in"))
+                status.is_some_and(|s| {
+                    s.starts_with(char::is_numeric) || s.contains("changed in 0.9.14")
+                })
             });
             if added && !unreleased {
                 problems.push(format!("{:?} rests on nothing unreleased: {by}", c[1]));
