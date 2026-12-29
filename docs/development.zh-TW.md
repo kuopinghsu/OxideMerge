@@ -524,8 +524,9 @@ gh workflow run ci.yml --ref <branch>
 
 推送發行標籤，以及開啟 `packages` 的手動執行，都會產生並驗證下列套件：
 
-- **Windows x64 與 Arm64：** ZIP 套件包含 `oxidemerge.exe`、`oxidemerge.com`（[啟動器](#windows-啟動器)）、
-  `LICENSE`，以及 `assets/themes` 中的主題檔（放在 `themes` 資料夾）。會檢查兩個程式的處理器架構，並實際啟動。
+- **Windows x64 與 Arm64：** 免安裝 ZIP 與 Inno Setup 安裝程式皆包含 `oxidemerge.exe`、
+  `oxidemerge.com`（[啟動器](#windows-啟動器)）、`LICENSE`，以及 `assets/themes` 中的主題檔
+  （放在 `themes` 資料夾）。CI 會檢查兩個程式的處理器架構並實際啟動，也會驗證兩種安裝範圍的檔案、桌面捷徑與解除安裝。
 - **Linux x64 與 Arm64：** 在 Ubuntu 22.04 上建置的 TAR.GZ 套件。會實際啟動程式，
   並確認不會變更設定。
 - **Linux AppImage：** 在使用 glibc 2.28 的 AlmaLinux 8 上建置。套件內含 X11 擴充、Wayland 游標與鍵盤函式庫，
@@ -768,7 +769,9 @@ oxidemerge-0.9.14-linux-x64.tar.gz
 oxidemerge-0.9.14-macos-universal.dmg
 oxidemerge-0.9.14-user-guide.pdf
 oxidemerge-0.9.14-user-guide.zh-TW.pdf
+oxidemerge-0.9.14-windows-arm64-setup.exe
 oxidemerge-0.9.14-windows-arm64.zip
+oxidemerge-0.9.14-windows-x64-setup.exe
 oxidemerge-0.9.14-windows-x64.zip
 oxidemerge-0.9.14-x86_64.AppImage
 oxidemerge-0.9.14-x86_64.AppImage.zsync

@@ -214,7 +214,8 @@ shasum -a 256 -c --ignore-missing SHA256SUMS
 |系統 |套件
 
 |Windows 10 或 11，x64 或 Arm64
-|`oxidemerge-<version>-windows-x64.zip` 或 `oxidemerge-<version>-windows-arm64.zip`
+|`oxidemerge-<version>-windows-x64-setup.exe` 或 `oxidemerge-<version>-windows-arm64-setup.exe`。
+免安裝版的檔名以 `.zip` 取代 `-setup.exe`。
 
 |macOS 11 或更新版本
 |`oxidemerge-<version>-macos-universal.dmg`，適用於 Apple 晶片與 Intel 處理器
@@ -229,8 +230,11 @@ Intel 與 AMD 處理器請選 `oxidemerge-<version>-x86_64.AppImage` 或 `oxidem
 [[install-windows]]
 === Windows
 
-Windows 版不需安裝：解壓縮 ZIP 後執行 `oxidemerge.exe`。請將 `oxidemerge.com` 與它放在一起：輸入
-`oxidemerge` 時，PowerShell 與 `cmd` 會使用它（請參閱 <<windows-shells>>）。
+執行適用於您處理器的安裝程式，選擇僅為目前使用者安裝，或為所有使用者安裝。為所有使用者安裝需要系統管理員權限。
+安裝程式會依選擇將 OxideMerge 捷徑放在您的桌面或共用桌面。若要移除程式，請在 Windows 設定中解除安裝 OxideMerge。
+
+若要使用免安裝版，請解壓縮 ZIP，再執行 `oxidemerge.exe`。若要在 PowerShell 或 `cmd` 中使用，請將
+`oxidemerge.com` 與它放在一起（請參閱 <<windows-shells>>）。
 
 * 視窗會依所在顯示器設定的縮放比例繪製；視窗開啟時若變更縮放比例，也會隨之調整。
 * 路徑超過 260 個字元的檔案與資料夾，也能像其他檔案一樣比較與同步，報告與修補檔也能儲存到該處，不論

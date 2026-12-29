@@ -603,9 +603,10 @@ Some more details:
 
 Release tags and manual runs with `packages` build and check these packages:
 
-- **Windows x64 and Arm64:** ZIP packages with `oxidemerge.exe`, `oxidemerge.com`
-  ([the launcher](#the-windows-launcher)), `LICENSE` and the theme files of `assets/themes` in a
-  `themes` folder. Both programs are checked for the right processor and are started.
+- **Windows x64 and Arm64:** portable ZIPs and Inno Setup installers with `oxidemerge.exe`,
+  `oxidemerge.com` ([the launcher](#the-windows-launcher)), `LICENSE` and the theme files of
+  `assets/themes` in a `themes` folder. CI checks both programs' processor architecture and runs
+  them. It also checks the installed files, desktop shortcut, and uninstall for each install scope.
 - **Linux x64 and Arm64:** TAR.GZ packages built on Ubuntu 22.04. The program is started, and the
   check confirms that it does not change the settings.
 - **Linux AppImage:** packages built on AlmaLinux 8 with glibc 2.28. They include the X11 extension,
@@ -886,7 +887,9 @@ oxidemerge-0.9.14-linux-x64.tar.gz
 oxidemerge-0.9.14-macos-universal.dmg
 oxidemerge-0.9.14-user-guide.pdf
 oxidemerge-0.9.14-user-guide.zh-TW.pdf
+oxidemerge-0.9.14-windows-arm64-setup.exe
 oxidemerge-0.9.14-windows-arm64.zip
+oxidemerge-0.9.14-windows-x64-setup.exe
 oxidemerge-0.9.14-windows-x64.zip
 oxidemerge-0.9.14-x86_64.AppImage
 oxidemerge-0.9.14-x86_64.AppImage.zsync

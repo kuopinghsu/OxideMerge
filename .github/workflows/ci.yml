@@ -287,17 +287,6 @@ jobs:
           OXIDEMERGE_DOC_IMAGE_DIR=target/guide-screenshots \
             bash scripts/doc-screenshots.sh "$dir/oxidemerge.exe" docked p4-merge
 
-      - name: Keep test output
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: test-output-windows-${{ matrix.arch }}
-          path: |
-            target/gui-tests
-            target/gui-smoke
-            target/guide-screenshots
-          if-no-files-found: ignore
-
       - name: Package
         if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.packages))
         id: package
@@ -350,8 +339,62 @@ jobs:
             }
           }
 
-          Get-ChildItem dist | Format-Table Name, Length
           "name=$name" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Build and check Windows installer
+        if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.packages))
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          PACKAGE_NAME: ${{ steps.package.outputs.name }}
+          APP_VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          # The x86 Inno Setup compiler runs on both runners and packs the native binaries.
+          $innoVersion = '6.7.4'
+          $innoHash = 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C'
+          $innoSetup = "$env:RUNNER_TEMP/innosetup-$innoVersion.exe"
+          $release = $innoVersion.Replace('.', '_')
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-$release/innosetup-$innoVersion.exe"
+          Invoke-WebRequest $url -OutFile $innoSetup -MaximumRetryCount 3 -RetryIntervalSec 5 -TimeoutSec 90
+          if ((Get-FileHash $innoSetup).Hash -ne $innoHash) {
+            throw 'Inno Setup compiler download failed its SHA-256 check'
+          }
+          $compilerDir = Join-Path $env:RUNNER_TEMP 'inno-setup'
+          $log = Join-Path (Resolve-Path target).Path 'inno-setup.log'
+          $compilerSetup = Start-Process $innoSetup -Wait -PassThru -WindowStyle Hidden -ArgumentList @(
+            '/PORTABLE=1', '/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/TASKS=""',
+            "/DIR=`"$compilerDir`"", "/LOG=`"$log`""
+          )
+          if ($compilerSetup.ExitCode -ne 0) {
+            throw "Inno Setup compiler installation failed with exit code $($compilerSetup.ExitCode)"
+          }
+
+          # Compile from the ZIP contents already checked in the Package step.
+          $packageDir = (Resolve-Path check).Path
+          $dist = (Resolve-Path dist).Path
+          $versionNumber = ($env:APP_VERSION -split '[-+]', 2)[0]
+          $setupName = "$env:PACKAGE_NAME-setup"
+          & (Join-Path $compilerDir 'ISCC.exe') "/DAppVersion=$env:APP_VERSION" "/DVersionNumber=$versionNumber" `
+            "/DArch=$env:ARCH" "/DPackageDir=$packageDir" "/O$dist" "/F$setupName" scripts/windows-installer.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
+          }
+          scripts/windows-installer-smoke.ps1 "$dist/$setupName.exe" $packageDir
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Keep test output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-output-windows-${{ matrix.arch }}
+          path: |
+            target/gui-tests
+            target/gui-smoke
+            target/guide-screenshots
+            target/inno-setup.log
+            target/oxidemerge-*.log
+          if-no-files-found: ignore
 
       - if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.packages))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1365,7 +1408,8 @@ jobs:
             "x86_64.AppImage" "x86_64.AppImage.zsync" "linux-x64.tar.gz" \
             "macos-universal.dmg" \
             "user-guide.pdf" "user-guide.zh-TW.pdf" \
-            "windows-arm64.zip" "windows-x64.zip"; do
+            "windows-arm64-setup.exe" "windows-arm64.zip" \
+            "windows-x64-setup.exe" "windows-x64.zip"; do
             echo "oxidemerge-$v-$f"
           done | sort)
           ls -l dist
@@ -1394,7 +1438,7 @@ jobs:
             echo "## Downloads"
             echo
             cat <<'EOF'
-          **Windows (x64 or Arm64):** download `oxidemerge-*-windows-x64.zip` (Intel and AMD PCs) or `oxidemerge-*-windows-arm64.zip` (Arm PCs such as Snapdragon laptops), unzip it, and run `oxidemerge.exe`; there is nothing to install. Beside it are `oxidemerge.com`, which makes PowerShell and `cmd` wait for OxideMerge when you type `oxidemerge` (keep the two in one folder), `LICENSE`, and a `themes` folder of ready-made theme files to import in the theme editor. Run `oxidemerge --register-shell` once to add the Explorer context menu.
+          **Windows (x64 or Arm64):** run the `oxidemerge-*-windows-x64-setup.exe` installer for Intel and AMD PCs or `oxidemerge-*-windows-arm64-setup.exe` for Arm PCs. Choose the current user or all users. Setup creates a desktop shortcut for the chosen scope. For portable use, extract the corresponding `.zip` and run `oxidemerge.exe`. Keep `oxidemerge.com` beside it so PowerShell and `cmd` wait when you type `oxidemerge`. Both downloads include the launcher, license, and ready-made themes. Run `oxidemerge --register-shell` once to add the Explorer context menu.
 
           **Linux (x64 or Arm64):** pick `oxidemerge-*-x86_64.AppImage` or `oxidemerge-*-linux-x64.tar.gz` for Intel and AMD machines, and `oxidemerge-*-aarch64.AppImage` or `oxidemerge-*-linux-arm64.tar.gz` for 64-bit Arm. The AppImage runs without installing anything on Ubuntu 20.04, RHEL 8, Debian 10, and newer: `chmod +x` it, then run it. It carries the libraries OxideMerge needs besides glibc, libstdc++, the graphics driver and the base X11 and Wayland client libraries that every desktop has. Without FUSE, start it with `--appimage-extract-and-run`. To update it in place later, run [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) on it (`appimageupdatetool oxidemerge-*.AppImage`): it downloads only what changed, using the `.AppImage.zsync` file published here. Its theme files come out with `--appimage-extract 'usr/share/oxidemerge/themes/*'`, into `squashfs-root/usr/share/oxidemerge/themes`. `oxidemerge-*-linux-<arch>.tar.gz` holds the bare program instead, with a desktop file, an icon and a `themes` folder of theme files. File dialogs use the XDG desktop portal (`xdg-desktop-portal`).
 

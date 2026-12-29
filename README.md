@@ -76,9 +76,10 @@ documentation, is in the [feature comparison](docs/OxideMerge_Feature_Comparison
 Download the package for your system from the
 [latest release](https://github.com/kuopinghsu/OxideMerge/releases/latest):
 
-- **Windows 10 or 11, x64 or Arm64:** extract `windows-x64.zip` or `windows-arm64.zip`, and run
-  `oxidemerge.exe`. Keep `oxidemerge.com` beside it: PowerShell and `cmd` use it when you
-  type `oxidemerge`.
+- **Windows 10 or 11, x64 or Arm64:** run `windows-x64-setup.exe` or `windows-arm64-setup.exe`
+  *(0.9.14)*. Choose the current user or all users. Setup creates a desktop shortcut for the
+  selected scope. For portable use, extract the corresponding ZIP and run `oxidemerge.exe`.
+  Keep `oxidemerge.com` beside it for use from PowerShell and `cmd`.
 - **macOS 11 or later, Apple silicon or Intel:** open `macos-universal.dmg` and drag **OxideMerge** to
   **Applications**. macOS may block the app the first time, because it has an ad hoc signature and is
   not notarized by Apple. Try to open it once, then choose **Open Anyway** in **System Settings →

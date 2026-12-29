@@ -56,8 +56,9 @@ OxideMerge 是免費且開放原始碼的桌面程式，可在 Windows、macOS �
 
 請從[最新版本](https://github.com/kuopinghsu/OxideMerge/releases/latest)下載適合您系統的套件：
 
-- **Windows 10 或 11，x64 或 Arm64：** 解壓縮 `windows-x64.zip` 或 `windows-arm64.zip`，再執行 `oxidemerge.exe`。請將
-  `oxidemerge.com` 與它放在一起：輸入 `oxidemerge` 時，PowerShell 與 `cmd` 會使用它。
+- **Windows 10 或 11，x64 或 Arm64：** 執行 `windows-x64-setup.exe` 或 `windows-arm64-setup.exe` *（0.9.14）*。
+  可選擇僅為目前使用者安裝，或為所有使用者安裝。安裝程式會在所選範圍建立桌面捷徑。若要使用免安裝版，
+  請解壓縮對應的 ZIP，再執行 `oxidemerge.exe`。若要在 PowerShell 或 `cmd` 中使用，請將 `oxidemerge.com` 與它放在一起。
 - **macOS 11 或更新版本，Apple 晶片或 Intel：** 開啟 `macos-universal.dmg`，將 **OxideMerge** 拖曳到「**應用程式**」。macOS 第一次可能會阻擋此應用程式，因為它採用臨時簽署，且未經 Apple 公證。請先嘗試開啟一次，再到「**系統設定 → 隱私權與安全性**」中選擇「**強制打開**」。請參閱 [macOS 簽署](docs/macos-signing.md)（英文）。
 - **使用 X11 或 Wayland 的 Linux，x64 或 Arm64：** 對 `.AppImage` 執行 `chmod +x` 再啟動它，或解壓縮 `.tar.gz`。AppImage 可在 Ubuntu 20.04、RHEL 8、Debian 10 及更新版本上執行。
 

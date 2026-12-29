@@ -225,7 +225,8 @@ in `SHA256SUMS`.
 |System |Package
 
 |Windows 10 or 11, x64 or Arm64
-|`oxidemerge-<version>-windows-x64.zip` or `oxidemerge-<version>-windows-arm64.zip`
+|`oxidemerge-<version>-windows-x64-setup.exe` or `oxidemerge-<version>-windows-arm64-setup.exe`.
+The portable packages have a `.zip` extension in place of `-setup.exe`.
 
 |macOS 11 or later
 |`oxidemerge-<version>-macos-universal.dmg`, for Apple silicon and Intel
@@ -241,9 +242,13 @@ or `oxidemerge-<version>-linux-arm64.tar.gz`.
 [[install-windows]]
 === Windows
 
-OxideMerge for Windows needs no installer. Extract the ZIP file and run `oxidemerge.exe`. Keep
-`oxidemerge.com` beside it: PowerShell and `cmd` use it when you type `oxidemerge` (see
-<<windows-shells>>).
+Run the installer for your processor. Choose *Install for me only* or *Install for all users*.
+Installing for all users requires administrator privileges. Setup creates an OxideMerge shortcut on
+your desktop or the shared desktop, depending on your choice. To remove the program, uninstall
+OxideMerge from Windows Settings.
+
+For portable use, extract the ZIP file and run `oxidemerge.exe`. Keep `oxidemerge.com` beside it
+for use from PowerShell and `cmd` (see <<windows-shells>>).
 
 * The window is drawn at the scale set for the display it is on, and follows a change of that scale
   while it is open.

@@ -7,7 +7,8 @@
 # A .zip or .tar.gz must list and decompress without error, an .AppImage must be an ELF
 # program with the AppImage type 2 mark, an .AppImage.zsync must be a zsync control file that
 # points to the AppImage beside it and gives its size and SHA-1, a .dmg must end with its "koly"
-# trailer, and a .pdf must start with %PDF- and end with %%EOF. Any other file fails the check.
+# trailer, a Windows setup must be a PE executable, and a .pdf must start with %PDF- and end
+# with %%EOF. Any other file fails the check.
 # This catches truncated or damaged uploads; it does not check signatures (see
 # docs/macos-signing.md).
 set -euo pipefail
@@ -55,6 +56,10 @@ for f in *; do
     continue
   }
   case "$f" in
+  *-setup.exe)
+    kind=$(LC_ALL=C file -b -- "$f")
+    [[ $kind == PE32*executable*Windows* ]] || fail "$f" "is not a Windows PE executable"
+    ;;
   *.zip)
     unzip -tq "$f" >/dev/null 2>&1 || fail "$f" "is not a readable zip archive"
     ;;
