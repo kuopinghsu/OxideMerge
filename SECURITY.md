@@ -178,9 +178,8 @@ advisories that were reviewed and accepted, with the reason each one does not af
 OxideMerge. An advisory that has a fixed release is closed by upgrading; it is not added
 to that list. `serde_json` is kept at 1.0.157 or newer, which closes RUSTSEC-2026-0649
 and RUSTSEC-2026-0650, and `rustix` 1.x at 1.1.6 or newer, which closes RUSTSEC-2026-0486.
-The locked Linux D-Bus dependency `zbus` is updated to 5.19.2, the fixed 5.x release
-for RUSTSEC-2026-0724 and RUSTSEC-2026-0740, and `zvariant` to 5.15.2 for RUSTSEC-2026-0741;
-this keeps the existing file dialog and accessibility libraries.
+The Linux D-Bus dependency `zbus` is locked at 5.19.3, which fixes RUSTSEC-2026-0724,
+RUSTSEC-2026-0740 and RUSTSEC-2026-0752. `zvariant` is locked at 5.15.2 for RUSTSEC-2026-0741.
 Advisories for unmaintained and unsound crates count for every dependency, also for those
 that only other crates use.
 

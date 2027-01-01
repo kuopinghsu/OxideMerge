@@ -16,6 +16,7 @@ section of this file as the release notes.
   which could interrupt file dialog and accessibility D-Bus connections.
 - Update `zbus` (and `zbus_macros`) to 5.19.2 and `zvariant` to 5.15.2 to fix RUSTSEC-2026-0740
   and RUSTSEC-2026-0741, which could use up memory or interrupt those same D-Bus connections.
+- Update `zbus` and `zbus_macros` to 5.19.3 to fix a D-Bus service deadlock (RUSTSEC-2026-0752).
 
 ## [0.9.13] - 2026-12-27
 
